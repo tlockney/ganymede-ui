@@ -155,8 +155,39 @@ struct ContentView: View {
     #endif
 
     #if os(macOS)
-    /// The window: split view, toolbar, open requests, tabs.
-    private var macWindow: some View {
+    /// The window: split view, toolbar, open requests, tabs. Split into small
+    /// sub-expressions so SwiftUI's type checker stays well within budget (#356).
+    private var macDetailColumn: some View {
+        VStack(spacing: 0) {
+            WorkspaceTabStrip(
+                tabs: tabController.descriptors,
+                selectedID: tabController.selectedID,
+                newMenu: tabNewMenuItems,
+                controller: tabController,
+                onSelect: { tabController.select($0) },
+                onClose: { tabController.closeTab($0, in: tabController.hostWindow) },
+                onCloseOthers: { tabController.closeOthers(keeping: $0, in: tabController.hostWindow) },
+                onMoveToNewWindow: { sessionID in
+                    WorkspaceTabHandoff.shared.detachToNewWindow(
+                        sessionID: sessionID,
+                        from: tabController
+                    )
+                }
+            )
+            ZStack {
+                workspace
+                if tabController.isShowingOverview {
+                    TabOverviewOverlay(
+                        controller: tabController,
+                        newMenu: tabNewMenuItems,
+                        dismiss: { tabController.isShowingOverview = false }
+                    )
+                }
+            }
+        }
+    }
+
+    private var macSplitView: some View {
         // The app draws the sidebar, toolbar and menus; the page shows the
         // notebook (#206, #207).
         NavigationSplitView(columnVisibility: Binding(
@@ -176,33 +207,7 @@ struct ContentView: View {
             sidebar
                 .navigationSplitViewColumnWidth(min: 180, ideal: 240, max: 400)
         } detail: {
-            VStack(spacing: 0) {
-                WorkspaceTabStrip(
-                    tabs: tabController.descriptors,
-                    selectedID: tabController.selectedID,
-                    newMenu: tabNewMenuItems,
-                    controller: tabController,
-                    onSelect: { tabController.select($0) },
-                    onClose: { tabController.closeTab($0, in: tabController.hostWindow) },
-                    onCloseOthers: { tabController.closeOthers(keeping: $0, in: tabController.hostWindow) },
-                    onMoveToNewWindow: { sessionID in
-                        WorkspaceTabHandoff.shared.detachToNewWindow(
-                            sessionID: sessionID,
-                            from: tabController
-                        )
-                    }
-                )
-                ZStack {
-                    workspace
-                    if tabController.isShowingOverview {
-                        TabOverviewOverlay(
-                            controller: tabController,
-                            newMenu: tabNewMenuItems,
-                            dismiss: { tabController.isShowingOverview = false }
-                        )
-                    }
-                }
-            }
+            macDetailColumn
         }
         .toolbar {
             WorkspaceToolbar(mode: activeToolbarMode, update: updater.available)
@@ -237,6 +242,10 @@ struct ContentView: View {
         // surface; terminal and machine tabs keep their distinct chrome.
         .modifier(NotebookSurface(notebook: usesPageSurface))
         .modifier(KeychainAlert(model: model))
+    }
+
+    private var macTabSync: some View {
+        macSplitView
         // Notebooks opened from the Finder (#228): the first window to see
         // them takes them. Each opens in a new tab (or brings forward
         // the one showing it), except that the window the app opened on
@@ -246,87 +255,15 @@ struct ContentView: View {
             guard !pending.isEmpty, activePlace.isThisDevice, activePage != nil else { return }
             DispatchQueue.main.async(execute: takeOpenRequests)
         }
-        .onAppear {
-            if let handoff {
-                WorkspaceTabHandoff.shared.take(handoff)
-                didRestoreTabs = true
-                if let activePage {
-                    target = activePage.target
-                }
-            } else if let request {
-                WorkspaceTabs.take(request)
-                didRestoreTabs = true
-                if let initialTab = tabController.sessions.first?.pageTab, target == nil {
-                    target = request.target
-                    initialTab.target = request.target
-                }
-            } else if !didRestoreTabs {
-                didRestoreTabs = true
-                if let restored = RestorableTabSet.resolve(
-                    savedTabs: savedTabs,
-                    legacyTarget: savedTarget,
-                    legacySidebar: savedSidebar
-                ), (!savedTabs.isEmpty || target == nil) {
-                    tabController.restore(
-                        from: restored,
-                        placeResolver: { model.place(for: $0) },
-                        machineNameResolver: { $0.machineID.flatMap(model.machineName(_:)) },
-                        thisMacRootResolver: { model.thisMacRoot(for: $0) },
-                        fallbackRoot: model.root
-                    )
-                    target = activePage?.target
-                } else if let initialTab = tabController.sessions.first?.pageTab,
-                          WindowTarget(saved: savedTarget) == target {
-                    // Legacy restored window whose value already matched savedTarget.
-                    restoreSidebar(in: initialTab)
-                }
-            }
-            savedTabs = restorableSnapshot
-            savedSidebar = FolderEntry.storageKey(activeSidebarRoot)
-            savedTarget = WindowTarget.saved(target)
-            noteOpenRequests()
-            model.openRequests.openWindow = { [openWindow] nextTarget in
-                WorkspaceTabs.openTarget(nextTarget) { openWindow(value: $0) }
-            }
-        }
+        .onAppear(perform: handleWindowAppear)
         .onChange(of: restorableSnapshot) { _, snapshot in
             savedTabs = snapshot
         }
         .onChange(of: target) { _, newTarget in
-            noteOpenRequests()
-            // Restored after the view was made, before the page said
-            // anything: show it, not what the page was loaded for.
-            if let newTarget,
-               handoff == nil,
-               savedTabs.isEmpty,
-               tabController.sessions.count == 1,
-               let onlyPage = activePage,
-               !onlyPage.pageReported,
-               newTarget != onlyPage.loaded,
-               newTarget != onlyPage.target {
-                let restored = WindowTarget(saved: savedTarget) == newTarget
-                show(newTarget, in: onlyPage)
-                if restored { restoreSidebar(in: onlyPage) }
-            }
-            savedTarget = WindowTarget.saved(newTarget)
-            if let window = tabController.hostWindow { noteWindow(window) }
+            handleTargetChange(newTarget)
         }
         .onChange(of: tabController.selectedID) { _, _ in
-            if let activePage {
-                if target != activePage.target { target = activePage.target }
-                savedTarget = WindowTarget.saved(activePage.target)
-                savedSidebar = FolderEntry.storageKey(activePage.sidebarRoot)
-            }
-            if activeIsTerminal && layout.filled != nil {
-                layout.restore()
-            }
-            noteOpenRequests()
-            syncVariablesInspection()
-            if let window = tabController.hostWindow {
-                noteWindow(window)
-                WorkspaceTabs.markBusy(window, activePage?.page.state.isBusy ?? false)
-                tabController.syncWindowChrome(window)
-            }
+            handleSelectedTabChange()
         }
         .onChange(of: tabController.sessions.count) { _, _ in
             noteOpenRequests()
@@ -347,6 +284,10 @@ struct ContentView: View {
             savedSidebar = FolderEntry.storageKey(newRoot)
             if let window = tabController.hostWindow { noteWindow(window) }
         }
+    }
+
+    private var macWindow: some View {
+        macTabSync
         .onChange(of: showsNotebook) { _, _ in
             syncVariablesInspection()
         }
@@ -382,39 +323,123 @@ struct ContentView: View {
             }
         }
         // Notebook windows are tabs too (#247, #905).
-        .background(WindowReader { window in
-            tabController.attach(to: window)
-            WorkspaceTabs.registerController(tabController, for: window)
-            // So a terminal tab can move into this panel (#248).
-            panel.attach(to: window)
-            WorkspaceTabs.join(window, alone: request?.alone ?? false)
-            if !tabController.didPositionHandoff, let dropPoint = handoff?.dropPoint {
-                tabController.didPositionHandoff = true
-                let screen = NSScreen.screens.first(where: { $0.frame.contains(dropPoint) })
-                    ?? window.screen
-                    ?? NSScreen.main
-                if let visible = screen?.visibleFrame {
-                    let origin = TabDragGeometry.detachedWindowOrigin(
-                        dropPoint: dropPoint,
-                        windowSize: window.frame.size,
-                        visibleFrame: visible
-                    )
-                    window.setFrameOrigin(origin)
-                }
-            }
-            noteWindow(window)
-            // A page already running when the window arrives gets its dot.
-            WorkspaceTabs.markBusy(window, activePage?.page.state.isBusy ?? false)
-            // A window opened as launch ended may get its NSWindow only
-            // after `front` was published.
-            if let front = model.openRequests.front, front == target {
-                DispatchQueue.main.async { bringForward(window) }
-            }
-        })
+        .background(WindowReader(onWindow: attachHostWindow))
         .focusedSceneValue(\.pageDocument, activePage?.document)
         .focusedSceneValue(\.pageModel, activePage?.page)
         .focusedSceneValue(\.editorDocument, activeEditor?.document)
         .focusedSceneValue(\.workspaceTabController, tabController)
+    }
+
+    private func handleWindowAppear() {
+        if let handoff {
+            WorkspaceTabHandoff.shared.take(handoff)
+            didRestoreTabs = true
+            if let activePage {
+                target = activePage.target
+            }
+        } else if let request {
+            WorkspaceTabs.take(request)
+            didRestoreTabs = true
+            if let initialTab = tabController.sessions.first?.pageTab, target == nil {
+                target = request.target
+                initialTab.target = request.target
+            }
+        } else if !didRestoreTabs {
+            didRestoreTabs = true
+            if let restored = RestorableTabSet.resolve(
+                savedTabs: savedTabs,
+                legacyTarget: savedTarget,
+                legacySidebar: savedSidebar
+            ), (!savedTabs.isEmpty || target == nil) {
+                tabController.restore(
+                    from: restored,
+                    placeResolver: { model.place(for: $0) },
+                    machineNameResolver: { $0.machineID.flatMap(model.machineName(_:)) },
+                    thisMacRootResolver: { model.thisMacRoot(for: $0) },
+                    fallbackRoot: model.root
+                )
+                target = activePage?.target
+            } else if let initialTab = tabController.sessions.first?.pageTab,
+                      WindowTarget(saved: savedTarget) == target {
+                // Legacy restored window whose value already matched savedTarget.
+                restoreSidebar(in: initialTab)
+            }
+        }
+        savedTabs = restorableSnapshot
+        savedSidebar = FolderEntry.storageKey(activeSidebarRoot)
+        savedTarget = WindowTarget.saved(target)
+        noteOpenRequests()
+        model.openRequests.openWindow = { [openWindow] nextTarget in
+            WorkspaceTabs.openTarget(nextTarget) { openWindow(value: $0) }
+        }
+    }
+
+    private func handleTargetChange(_ newTarget: WindowTarget?) {
+        noteOpenRequests()
+        // Restored after the view was made, before the page said
+        // anything: show it, not what the page was loaded for.
+        if let newTarget,
+           handoff == nil,
+           savedTabs.isEmpty,
+           tabController.sessions.count == 1,
+           let onlyPage = activePage,
+           !onlyPage.pageReported,
+           newTarget != onlyPage.loaded,
+           newTarget != onlyPage.target {
+            let restored = WindowTarget(saved: savedTarget) == newTarget
+            show(newTarget, in: onlyPage)
+            if restored { restoreSidebar(in: onlyPage) }
+        }
+        savedTarget = WindowTarget.saved(newTarget)
+        if let window = tabController.hostWindow { noteWindow(window) }
+    }
+
+    private func handleSelectedTabChange() {
+        if let activePage {
+            if target != activePage.target { target = activePage.target }
+            savedTarget = WindowTarget.saved(activePage.target)
+            savedSidebar = FolderEntry.storageKey(activePage.sidebarRoot)
+        }
+        if activeIsTerminal && layout.filled != nil {
+            layout.restore()
+        }
+        noteOpenRequests()
+        syncVariablesInspection()
+        if let window = tabController.hostWindow {
+            noteWindow(window)
+            WorkspaceTabs.markBusy(window, activePage?.page.state.isBusy ?? false)
+            tabController.syncWindowChrome(window)
+        }
+    }
+
+    private func attachHostWindow(_ window: NSWindow) {
+        tabController.attach(to: window)
+        WorkspaceTabs.registerController(tabController, for: window)
+        // So a terminal tab can move into this panel (#248).
+        panel.attach(to: window)
+        WorkspaceTabs.join(window, alone: request?.alone ?? false)
+        if !tabController.didPositionHandoff, let dropPoint = handoff?.dropPoint {
+            tabController.didPositionHandoff = true
+            let screen = NSScreen.screens.first(where: { $0.frame.contains(dropPoint) })
+                ?? window.screen
+                ?? NSScreen.main
+            if let visible = screen?.visibleFrame {
+                let origin = TabDragGeometry.detachedWindowOrigin(
+                    dropPoint: dropPoint,
+                    windowSize: window.frame.size,
+                    visibleFrame: visible
+                )
+                window.setFrameOrigin(origin)
+            }
+        }
+        noteWindow(window)
+        // A page already running when the window arrives gets its dot.
+        WorkspaceTabs.markBusy(window, activePage?.page.state.isBusy ?? false)
+        // A window opened as launch ended may get its NSWindow only
+        // after `front` was published.
+        if let front = model.openRequests.front, front == target {
+            DispatchQueue.main.async { bringForward(window) }
+        }
     }
 
     /// `macWindow` with the bottom panel and the keyboard kept in step.
