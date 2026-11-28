@@ -43,6 +43,9 @@ const projects: Project[] = useWebkit
         use: {
           ...devices['Desktop Safari'],
           viewport: { width: 1280, height: 820 },
+          // Playwright WebKit bypasses page.route()/context.route() once sw.js claims a page;
+          // specs testing Service Worker behavior opt back into `serviceWorkers: 'allow'`.
+          serviceWorkers: 'block',
         },
         testIgnore: WEBKIT_DESKTOP_IGNORE,
       },

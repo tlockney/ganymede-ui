@@ -3,6 +3,8 @@ import { expect, test } from '@playwright/test';
 import { outputs, removeFromServer, waitForIdle, waitForReady } from './helpers';
 import { openNewBrowserNotebook, openNewServerNotebook, runPaletteCommand } from './webkit-helpers';
 
+test.use({ serviceWorkers: 'allow' });
+
 test.afterEach(async () => {
   await removeFromServer('Untitled.ipynb');
 });
