@@ -47,6 +47,10 @@ plutil -lint "$agent" > /dev/null || fail "LaunchAgent plist is not valid"
   fail "LaunchAgent BundleProgram is not Contents/Helpers/ganymede"
 [[ "$(plist "$agent" ProgramArguments:0)" == ganymede && "$(plist "$agent" ProgramArguments:1)" == serve ]] ||
   fail "LaunchAgent ProgramArguments do not start with ganymede serve"
+[[ "$(plist "$agent" ProgramArguments:5)" == --path-from-login-shell ]] ||
+  fail "LaunchAgent ProgramArguments missing --path-from-login-shell"
+[[ "$(plist "$agent" ProgramArguments:6)" == --log-file && "$(plist "$agent" ProgramArguments:7)" == "~/Library/Logs/Ganymede/server.log" ]] ||
+  fail "LaunchAgent ProgramArguments missing --log-file ~/Library/Logs/Ganymede/server.log"
 [[ "$(plist "$agent" RunAtLoad)" == true ]] || fail "LaunchAgent RunAtLoad is not true"
 [[ "$(plist "$agent" KeepAlive)" == true ]] || fail "LaunchAgent KeepAlive is not true"
 [[ "$(plist "$agent" ProcessType)" == Interactive ]] || fail "LaunchAgent ProcessType is not Interactive"
