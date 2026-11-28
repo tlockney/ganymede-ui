@@ -3,18 +3,19 @@ import AppKit
 import Sparkle
 import SwiftUI
 
-/// Finds and installs new releases of the Mac app (#411), with Sparkle.
+/// Finds and installs new builds of the Mac app (#411, #966), with Sparkle.
 ///
-/// Only release builds update themselves: `release-app.sh` sets the feed
-/// (`SUFeedURL`) and the key its updates are signed with (`SUPublicEDKey`).
-/// Other builds (CI, Xcode, `bootstrap.sh`) leave both empty, and the
-/// updater is never started.
+/// Only signed release and main builds update themselves: `release-app.sh`
+/// sets the feeds (`SUFeedURL`, `GanymedeMainFeedURL`) and the key updates
+/// are signed with (`SUPublicEDKey`). Other builds (CI, Xcode,
+/// `bootstrap.sh`) leave them empty, and the updater is never started.
 ///
-/// Checks run daily by default, and installing asks first: Settings ›
-/// General changes both. A scheduled check that finds an update doesn't
-/// open Sparkle's window over the person's work: it sets `available`, and
-/// the toolbar shows a button that opens it (Sparkle's "gentle reminders").
-/// Check for Updates… in the app menu always opens it.
+/// Checks run hourly by default (`SUScheduledCheckInterval`), and installing
+/// asks first: Settings › General › Updates changes both, as well as the
+/// release channel (Releases or Bleeding edge). A scheduled check that finds
+/// an update doesn't open Sparkle's window over the person's work: it sets
+/// `available`, and the toolbar shows a button that opens it (Sparkle's
+/// "gentle reminders"). Check for Updates… in the app menu always opens it.
 @MainActor
 @Observable
 final class AppUpdater: NSObject {
@@ -31,6 +32,11 @@ final class AppUpdater: NSObject {
     /// Sparkle's own settings, kept here so views see them change.
     private(set) var checksAutomatically = false
     private(set) var downloadsAutomatically = false
+    /// Selected release channel (#966): persisted in UserDefaults, defaults to
+    /// Releases on all installs.
+    private(set) var channel: UpdateChannel = UpdateChannel.load()
+    /// Whether this build embeds a bleeding-edge feed URL.
+    private(set) var supportsBleedingEdge = false
 
     struct Available: Equatable {
         var version: String
@@ -47,7 +53,10 @@ final class AppUpdater: NSObject {
 
     /// At launch: starts the updater when this build has a feed.
     func start() {
-        guard controller == nil, UpdateFeed.url(in: Bundle.main.infoDictionary ?? [:]) != nil else { return }
+        let info = Bundle.main.infoDictionary ?? [:]
+        guard controller == nil, UpdateFeed.url(in: info) != nil else { return }
+        channel = UpdateChannel.load()
+        supportsBleedingEdge = UpdateFeed.supportsBleedingEdge(in: info)
         startController()
         isEnabled = true
     }
@@ -59,7 +68,7 @@ final class AppUpdater: NSObject {
         observations = []
         controller = nil
         let controller = SPUStandardUpdaterController(
-            startingUpdater: true, updaterDelegate: nil, userDriverDelegate: self
+            startingUpdater: true, updaterDelegate: self, userDriverDelegate: self
         )
         self.controller = controller
         let updater = controller.updater
@@ -113,9 +122,34 @@ final class AppUpdater: NSObject {
         downloadsAutomatically = updater.automaticallyDownloadsUpdates
     }
 
+    func setChannel(_ newChannel: UpdateChannel) {
+        guard newChannel != channel else { return }
+        channel = newChannel
+        newChannel.save()
+        guard let updater = controller?.updater else { return }
+        if UpdateCheck.resetsControllerOnChannelChange(
+            sessionInProgress: updater.sessionInProgress,
+            toolbarUpdateDownloaded: available?.downloaded
+        ) {
+            available = nil
+            startController()
+            if checksAutomatically {
+                controller?.updater.checkForUpdatesInBackground()
+            }
+        } else {
+            updater.resetUpdateCycleAfterShortDelay()
+        }
+    }
+
     /// The running app's version, for Settings.
     static var currentVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        UpdateVersion.display(in: Bundle.main.infoDictionary ?? [:])
+    }
+}
+
+extension AppUpdater: SPUUpdaterDelegate {
+    func feedURLString(for updater: SPUUpdater) -> String? {
+        UpdateFeed.feedURL(in: Bundle.main.infoDictionary ?? [:], channel: channel)?.absoluteString
     }
 }
 
@@ -177,8 +211,8 @@ struct UpdateAvailableButton: View {
     }
 }
 
-/// Settings › General: whether to check, and whether to install without
-/// asking.
+/// Settings › General: whether to check, whether to install without asking,
+/// and which release channel to follow (#411, #966).
 struct UpdateSettings: View {
     private let updater = AppUpdater.shared
 
@@ -194,12 +228,26 @@ struct UpdateSettings: View {
                     set: { updater.setDownloadsAutomatically($0) }
                 ))
                 .disabled(!updater.checksAutomatically)
+                if updater.supportsBleedingEdge {
+                    Picker("Release channel", selection: Binding(
+                        get: { updater.channel },
+                        set: { updater.setChannel($0) }
+                    )) {
+                        Text("Releases").tag(UpdateChannel.releases)
+                        Text("Bleeding edge").tag(UpdateChannel.bleedingEdge)
+                    }
+                    Text(updater.channel == .bleedingEdge
+                        ? "Bleeding edge installs the latest build of main, which may be less stable. Switching back to Releases waits for the next release rather than downgrading."
+                        : "Releases installs published versions from GitHub. Bleeding edge tracks the latest build of main.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 LabeledContent("Version \(AppUpdater.currentVersion)") {
                     Button("Check Now") { updater.checkForUpdates() }
                         .disabled(!updater.canCheck)
                 }
                 Text(updater.checksAutomatically
-                    ? "Ganymede checks once a day. When an update is found, a button in the toolbar and a badge on the Dock icon show it; installing asks first unless updates install automatically."
+                    ? "Ganymede checks every hour. When an update is found, a button in the toolbar and a badge on the Dock icon show it; installing asks first unless updates install automatically."
                     : "Ganymede checks only when you click Check Now or choose Check for Updates….")
                     .font(.caption)
                     .foregroundStyle(.secondary)

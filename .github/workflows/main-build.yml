@@ -2,16 +2,19 @@ name: Main build
 
 # The Mac app built from `main`, signed with the Developer ID, notarized
 # and stapled (apple/scripts/release-app.sh), replacing Ganymede-macOS.zip
-# on the rolling `main-build` prerelease, so one link always has the
-# latest build (#539):
+# and its signed appcast.xml on the rolling `main-build` prerelease, so one
+# link always has the latest build (#539, #966):
 # https://github.com/tlockney/ganymede-ui/releases/download/main-build/Ganymede-macOS.zip
 #
 # It runs on each push to main that changes the app (scripts/ci-changes.sh
-# `macos`), and by hand on main. It is not a release: no version tag, no
-# appcast.xml, and the prerelease is never "latest", so the update feed
-# (/releases/latest/download/appcast.xml) never offers it. The build reads
-# that same feed, with a build number just above the latest release's,
-# so the current release isn't offered to it and the next one replaces it.
+# `macos`), and by hand on main. It is not a release: no version tag, and
+# the prerelease is never "latest", so the release update feed
+# (/releases/latest/download/appcast.xml) never offers it. Installs with
+# Settings › General › Updates set to Bleeding edge read
+# /releases/download/main-build/appcast.xml; other installs read the release
+# feed. Its build number sits just above the latest release's
+# (<release-run>.<main-run>), so newer main builds update older ones and the
+# next release replaces it when switching back to Releases.
 
 on:
   push:
@@ -80,36 +83,27 @@ jobs:
         with:
           sentry-sourcemaps: 'true'
           sentry-auth-token: ${{ secrets.SENTRY_AUTH_TOKEN }}
-      # From the latest release: its build number, and the public key its
-      # app accepts updates signed with. A main build signs no update, so
-      # it never gets the private key.
+      # From the latest release: its build number.
       # Sparkle compares build numbers component by component: 24.12 is
-      # above release build 24 and below the next release's run number.
-      - name: Version, build number and update key
-        env:
-          GH_TOKEN: ${{ github.token }}
+      # above release build 24, below newer main build 24.13, and below the
+      # next release's run number.
+      - name: Version and build number
         run: |
           version=$(jq -r .version package.json)
           latest="https://github.com/$GITHUB_REPOSITORY/releases/latest/download"
           base=$(curl -fsSL --retry 3 "$latest/appcast.xml" |
             sed -n 's:.*<sparkle\:version>\([0-9][0-9]*\)</sparkle\:version>.*:\1:p' | head -n 1)
           [[ -n "$base" ]] || { echo "::error::no sparkle:version in the latest release's appcast.xml"; exit 1; }
-          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/latest.zip" "$latest/Ganymede-macOS-${tag#v}.zip"
-          unzip -p "$RUNNER_TEMP/latest.zip" Ganymede.app/Contents/Info.plist > "$RUNNER_TEMP/Info.plist"
-          key=$(plutil -extract SUPublicEDKey raw "$RUNNER_TEMP/Info.plist")
-          [[ -n "$key" ]] || { echo "::error::$tag's app has no SUPublicEDKey"; exit 1; }
-          rm "$RUNNER_TEMP/latest.zip"
           {
             echo "VERSION=$version"
             echo "BUILD_NUMBER=$base.$GITHUB_RUN_NUMBER"
-            echo "SPARKLE_PUBLIC_ED_KEY=$key"
           } >> "$GITHUB_ENV"
-          echo "Ganymede $version ($base.$GITHUB_RUN_NUMBER) from ${GITHUB_SHA::12}; update key from $tag: $key"
+          echo "Ganymede $version ($base.$GITHUB_RUN_NUMBER) from ${GITHUB_SHA::12}"
       - name: Sign, notarize, and staple
         run: apple/scripts/release-app.sh
         env:
           MAIN_BUILD: '1'
+          MAIN_COMMIT: ${{ github.sha }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
@@ -117,12 +111,13 @@ jobs:
           APPSTORE_API_KEY_P8: ${{ secrets.APPSTORE_API_KEY_P8 }}
           APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
           APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
       - name: Notes
         run: |
           cat > apple/build/notes.md <<EOF
           The latest build of \`main\`, not a release: Ganymede $VERSION (build $BUILD_NUMBER), built from $GITHUB_SHA. Each push to main that changes the app replaces it.
 
-          \`Ganymede-macOS.zip\` is the Mac app for Apple silicon, signed with the Developer ID and notarized. It is the same app as the release (same settings and data), and replaces it if you move it to Applications. It does not update to newer main builds; the next release's update replaces it.
+          \`Ganymede-macOS.zip\` is the Mac app for Apple silicon, signed with the Developer ID and notarized. It is the same app as the release (same settings and data), and replaces it if you move it to Applications. By default it waits for the next release; switch **Release channel** to **Bleeding edge** in Settings › General › Updates to track newer main builds automatically.
           EOF
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -130,6 +125,7 @@ jobs:
           path: |
             apple/build/Ganymede-macOS.zip
             apple/build/SHA256SUMS-macOS
+            apple/build/appcast.xml
             apple/build/notes.md
           if-no-files-found: error
 
@@ -190,12 +186,15 @@ jobs:
             echo "::warning::created $TAG at $parent, not $GITHUB_SHA; the assets are still this build"
           fi
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            # The app before its checksum: a download in between fails
-            # its checksum rather than matching a stale one.
+            # Upload the app, then its checksum, then the update feed last:
+            # a download during the upload either fails its checksum / EdDSA
+            # signature rather than matching a stale feed, or sees the new
+            # feed once the new zip is already in place.
             gh release upload "$TAG" dist/Ganymede-macOS.zip --repo "$GITHUB_REPOSITORY" --clobber
             gh release upload "$TAG" dist/SHA256SUMS-macOS --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" dist/appcast.xml --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file dist/notes.md --prerelease --latest=false
           else
-            gh release create "$TAG" dist/Ganymede-macOS.zip dist/SHA256SUMS-macOS --repo "$GITHUB_REPOSITORY" --verify-tag \
+            gh release create "$TAG" dist/Ganymede-macOS.zip dist/SHA256SUMS-macOS dist/appcast.xml --repo "$GITHUB_REPOSITORY" --verify-tag \
               --title "Latest main build" --notes-file dist/notes.md --prerelease --latest=false
           fi
