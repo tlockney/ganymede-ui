@@ -416,7 +416,7 @@ final class BackgroundServerTests: XCTestCase {
             [
                 "ganymede",
                 "serve",
-                "--no-browser",
+                "--own-server",
                 "--port",
                 "0",
                 "--path-from-login-shell",

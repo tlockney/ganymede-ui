@@ -12,7 +12,7 @@
 	<array>
 		<string>ganymede</string>
 		<string>serve</string>
-		<string>--no-browser</string>
+		<string>--own-server</string>
 		<string>--port</string>
 		<string>0</string>
 		<string>--path-from-login-shell</string>
