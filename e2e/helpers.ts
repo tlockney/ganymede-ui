@@ -207,7 +207,23 @@ export function tabKeysFor(
  */
 export async function tabTo(page: Page, target: Locator, max = 20): Promise<TabKey> {
   const keys = tabKeysFor(page.context().browser()?.browserType().name());
-  for (const key of keys) {
+  for (let k = 0; k < keys.length; k++) {
+    if (k > 0) {
+      // Reset focus before trying the fallback key so an element focused by
+      // the previous pass (e.g. a later text input) does not strand the next
+      // pass mid-document.
+      await page.evaluate(() => {
+        const active = document.activeElement;
+        if (
+          active &&
+          active !== document.body &&
+          typeof (active as HTMLElement).blur === 'function'
+        ) {
+          (active as HTMLElement).blur();
+        }
+      });
+    }
+    const key = keys[k];
     for (let i = 0; i < max; i++) {
       await page.keyboard.press(key);
       if (await target.evaluate(el => el === document.activeElement)) return key;

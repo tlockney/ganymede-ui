@@ -33,4 +33,15 @@ waiting for `<button type="button">Try a Notebook</button>` to take focus.
   `Open a Notebook…` → `Connect to a Server…`), while keeping plain `Tab` and
   `Shift+Tab` inside `ConnectSheet`, where
   [`useModalFocus`](../../src/lib/modal-focus.ts)'s `containTab` traps and
-  moves focus itself.
+  moves focus itself. Before starting the fallback `'Alt+Tab'` pass, `tabTo()`
+  blurs `document.activeElement` (when not `document.body`) so a later input
+  focused during the plain `Tab` pass does not strand the fallback pass
+  mid-document.
+- **Unit tests ([`e2e/helpers.test.ts`](../../e2e/helpers.test.ts),
+  [`vitest.config.ts`](../../vitest.config.ts),
+  [`playwright.config.ts`](../../playwright.config.ts)):** Added Vitest unit
+  tests for `tabKeysFor()` and `tabTo()` (platform/browser selection, pass-1
+  plain `Tab`, macOS WebKit `Alt+Tab` fallback, `[tabindex="0"]` pass-1 fast
+  path, pre-fallback focus reset from a later `<input>`, and clean failure on
+  unreachable targets), included `e2e/**/*.test.ts` in Vitest, and scoped
+  Playwright `testMatch` to `**/*.spec.ts`.
