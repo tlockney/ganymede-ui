@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   type AgentSettings,
   DEFAULT_SETTINGS,
@@ -77,15 +77,19 @@ export function SettingsSheet({
     if (loadedTheme.owner === 'page') applyTheme(next);
   };
 
-  useEffect(() => {
-    const initial = initialThemeRef.current;
-    const owner = loadedTheme.owner;
-    return () => {
-      if (owner === 'page' && themeTouchedRef.current && !themeSavedRef.current) {
-        applyTheme(initial);
-      }
-    };
+  const restoreThemePreview = useCallback(() => {
+    if (loadedTheme.owner === 'page' && themeTouchedRef.current && !themeSavedRef.current) {
+      themeTouchedRef.current = false;
+      applyTheme(initialThemeRef.current);
+    }
   }, [loadedTheme.owner]);
+
+  const cancel = useCallback(() => {
+    restoreThemePreview();
+    onClose();
+  }, [restoreThemePreview, onClose]);
+
+  useEffect(() => restoreThemePreview, [restoreThemePreview]);
 
   // The provider's saved key, when the sheet opens and when the provider changes.
   useEffect(() => {
@@ -125,11 +129,11 @@ export function SettingsSheet({
       if (e.key !== 'Escape') return;
       e.preventDefault();
       e.stopPropagation();
-      onClose();
+      cancel();
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
+  }, [cancel]);
 
   const update = (patch: Partial<AgentSettings>) => {
     testAbort.current?.abort();
@@ -406,7 +410,7 @@ export function SettingsSheet({
         {error && <p className="sheet-error">{error}</p>}
 
         <div className="sheet-buttons">
-          <button type="button" className="push-button" onClick={onClose}>
+          <button type="button" className="push-button" onClick={cancel}>
             Cancel
           </button>
           <button type="submit" className="push-button primary">

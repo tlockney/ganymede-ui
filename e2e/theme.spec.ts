@@ -66,7 +66,7 @@ test('switches themes and forced appearance, recolors SVGs, and persists across 
     });
 
   // Starts on default Ganymede light.
-  expect(await rootVars()).toEqual({
+  await expect.poll(rootVars).toEqual({
     theme: 'ganymede',
     scheme: 'light',
     windowBg: '#fbf9f5',
@@ -84,7 +84,7 @@ test('switches themes and forced appearance, recolors SVGs, and persists across 
   await dialog.getByRole('radio', { name: /Solarized/ }).click();
   await dialog.getByRole('radio', { name: 'Dark' }).click();
 
-  expect(await rootVars()).toEqual({
+  await expect.poll(rootVars).toEqual({
     theme: 'solarized',
     scheme: 'dark',
     windowBg: '#002b36',
@@ -97,7 +97,7 @@ test('switches themes and forced appearance, recolors SVGs, and persists across 
 
   // Switching to another dark theme (Nord dark) recolors the SVG again without changing scheme.
   await dialog.getByRole('radio', { name: /Nord/ }).click();
-  expect(await rootVars()).toEqual({
+  await expect.poll(rootVars).toEqual({
     theme: 'nord',
     scheme: 'dark',
     windowBg: '#242933',
@@ -115,7 +115,7 @@ test('switches themes and forced appearance, recolors SVGs, and persists across 
   await page.reload();
   await openWithToken(page);
   await openNotebook(page, SVG_NOTEBOOK);
-  expect(await rootVars()).toEqual({
+  await expect.poll(rootVars).toEqual({
     theme: 'nord',
     scheme: 'dark',
     windowBg: '#242933',
@@ -131,9 +131,10 @@ test('switches themes and forced appearance, recolors SVGs, and persists across 
   await page.getByRole('button', { name: 'Settings' }).click();
   await dialog.getByRole('radio', { name: /Tahoe/ }).click();
   await dialog.getByRole('radio', { name: 'Light' }).click();
-  expect((await rootVars()).theme).toBe('tahoe');
+  await expect.poll(async () => (await rootVars()).theme).toBe('tahoe');
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-  expect(await rootVars()).toEqual({
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(rootVars).toEqual({
     theme: 'nord',
     scheme: 'dark',
     windowBg: '#242933',

@@ -339,12 +339,27 @@ describe('SettingsSheet theme (#856)', () => {
     expect(document.documentElement.dataset.theme).toBe('solarized');
     expect(document.documentElement.dataset.scheme).toBe('dark');
 
-    // Cancel without saving reverts the live preview on unmount.
+    // Cancel without saving reverts the live preview immediately before unmount.
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(onClose).toHaveBeenCalledOnce();
+    expect(document.documentElement.dataset.theme).toBe('ganymede');
     unmount();
     expect(document.documentElement.dataset.theme).toBe('ganymede');
     expect(localStorage.getItem('ganymede-ui:theme')).toBeNull();
+
+    // Unmounting directly without Cancel/Save still reverts an unsaved preview.
+    const { unmount: unmountDirect } = render(
+      <SettingsSheet
+        onClose={vi.fn()}
+        store={new BrowserCredentialStore(sessionStorage, localStorage)}
+        loadModels={vi.fn()}
+        theme={{ setting: { theme: 'ganymede', appearance: 'system' }, owner: 'page' }}
+      />,
+    );
+    await userEvent.click(screen.getByRole('radio', { name: /Tahoe/ }));
+    expect(document.documentElement.dataset.theme).toBe('tahoe');
+    unmountDirect();
+    expect(document.documentElement.dataset.theme).toBe('ganymede');
 
     // Saving persists the chosen theme and appearance.
     const onClose2 = vi.fn();
