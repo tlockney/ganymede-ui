@@ -1670,11 +1670,12 @@ struct ContentView: View {
     /// covered, hidden or filled over, so the page and shells keep running.
     private var iPadWorkspace: some View {
         GeometryReader { area in
+            let fillingColumn = inspectorFillingColumn
             let notebookWidth = IPadInspectorLayout.notebookWidth(
                 detailWidth: area.size.width,
                 inspectorWidth: inspector.width,
                 columnShown: inspectorColumnShown,
-                fills: workspaceLayout.inspectorFills
+                fills: fillingColumn
             )
             ZStack {
                 HStack(spacing: 0) {
@@ -1709,11 +1710,11 @@ struct ContentView: View {
                         .allowsHitTesting(panelShown)
                         .accessibilityHidden(!panelShown)
                     }
-                    .opacity(workspaceLayout.inspectorFills ? 0 : 1)
-                    .allowsHitTesting(!workspaceLayout.inspectorFills)
-                    .accessibilityHidden(workspaceLayout.inspectorFills)
+                    .opacity(fillingColumn ? 0 : 1)
+                    .allowsHitTesting(!fillingColumn)
+                    .accessibilityHidden(fillingColumn)
 
-                    if inspectorColumnShown, !workspaceLayout.inspectorFills {
+                    if inspectorColumnShown, !fillingColumn {
                         IPadInspectorColumn(
                             inspector: inspector,
                             page: pageModel,
@@ -1725,7 +1726,7 @@ struct ContentView: View {
                     }
                 }
 
-                if inspectorColumnShown, workspaceLayout.inspectorFills {
+                if fillingColumn {
                     IPadInspectorColumn(
                         inspector: inspector,
                         page: pageModel,
@@ -1877,6 +1878,14 @@ struct ContentView: View {
         )
     }
 
+    private var inspectorFillingColumn: Bool {
+        workspaceLayout.isInspectorFillingColumn(
+            inspectorVisible: inspector.isVisible,
+            mode: inspectorMode,
+            measured: hasMeasuredIPadGeometry
+        )
+    }
+
     private var inspectorSheetShown: Bool {
         workspaceLayout.showsInspectorSheet(
             inspectorVisible: inspector.isVisible,
@@ -1930,7 +1939,7 @@ struct ContentView: View {
     }
 
     /// Whether the panel fills the detail area over the notebook.
-    private var notebookHidden: Bool { workspaceLayout.panelFills && panelShown }
+    private var notebookHidden: Bool { workspaceLayout.hidesNotebookForPanel(panelShown: panel.isShown) }
 
     /// The detail area fills the screen, or goes back to how it was.
     private func toggleMainFill() {

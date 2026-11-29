@@ -219,21 +219,29 @@ private struct VariableRow: View {
 
     private var chevronWidth: CGFloat {
         #if os(iOS)
-        28
+        IPadLayout.minimumTouchTarget
         #else
         12
         #endif
     }
 
+    private var rowAlignment: VerticalAlignment {
+        #if os(iOS)
+        .center
+        #else
+        .firstTextBaseline
+        #endif
+    }
+
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 4) {
+        HStack(alignment: rowAlignment, spacing: 4) {
             Group {
                 if row.expandable {
                     Button(action: toggle) {
                         Image(systemName: row.expanded ? "chevron.down" : "chevron.right")
                             .font(.caption)
                             #if os(iOS)
-                            .frame(width: chevronWidth, height: 28)
+                            .frame(width: chevronWidth, height: IPadLayout.minimumTouchTarget)
                             .contentShape(Rectangle())
                             #else
                             .frame(width: chevronWidth)

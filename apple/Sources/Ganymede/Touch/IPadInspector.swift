@@ -32,7 +32,7 @@ struct IPadInspectorColumn: View {
         }
         .frame(width: fills ? nil : CGFloat(InspectorController.clamp(inspector.width, available: available)))
         .frame(maxWidth: fills ? .infinity : nil, maxHeight: .infinity)
-        .background(Color(uiColor: .secondarySystemBackground).ignoresSafeArea(.container, edges: .bottom))
+        .background(Color(uiColor: .secondarySystemBackground).ignoresSafeArea(.container, edges: [.top, .bottom]))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("inspector-panel")
     }

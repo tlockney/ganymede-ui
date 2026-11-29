@@ -244,18 +244,41 @@ struct IPadWorkspaceLayout: Equatable {
         }
     }
 
+    /// Whether the notebook stack collapses under a filled bottom panel.
+    func hidesNotebookForPanel(panelShown: Bool) -> Bool {
+        filled == .panel && showsPanel(panelShown: panelShown)
+    }
+
+    /// Whether the inspector column actively fills the screen over the
+    /// underlying notebook and bottom panel — the single predicate gating both
+    /// hiding the notebook+panel stack and presenting the full-screen column,
+    /// avoiding a transient blank frame on mode or visibility transitions.
+    func isInspectorFillingColumn(
+        inspectorVisible: Bool,
+        mode: IPadInspectorMode,
+        measured: Bool = true
+    ) -> Bool {
+        filled == .inspector && showsInspectorColumn(
+            inspectorVisible: inspectorVisible,
+            mode: mode,
+            measured: measured
+        )
+    }
+
     /// Whether the notebook is hidden from the user under a filled panel or
     /// filled inspector column.
     func hidesNotebook(
         panelShown: Bool,
         inspectorVisible: Bool,
-        inspectorMode: IPadInspectorMode
+        inspectorMode: IPadInspectorMode,
+        measured: Bool = true
     ) -> Bool {
-        switch filled {
-        case .panel: panelShown
-        case .inspector: inspectorVisible && inspectorMode == .column
-        case .notebook, nil: false
-        }
+        hidesNotebookForPanel(panelShown: panelShown)
+            || isInspectorFillingColumn(
+                inspectorVisible: inspectorVisible,
+                mode: inspectorMode,
+                measured: measured
+            )
     }
 
     /// Whether the trailing inspector column is shown on screen.

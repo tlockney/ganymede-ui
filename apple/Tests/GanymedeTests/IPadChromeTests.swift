@@ -394,12 +394,23 @@ final class IPadChromeTests: XCTestCase {
             .column
         )
 
-        // Unmeasured geometry stays off column and fails hasMeasuredSize.
+        // Unmeasured and half-measured geometry stays off column and fails hasMeasuredSize.
         XCTAssertFalse(IPadInspectorLayout.hasMeasuredSize(windowSize: .zero, detailWidth: 800))
+        XCTAssertFalse(IPadInspectorLayout.hasMeasuredSize(windowSize: CGSize(width: 1180, height: 0), detailWidth: 860))
+        XCTAssertFalse(IPadInspectorLayout.hasMeasuredSize(windowSize: CGSize(width: 0, height: 820), detailWidth: 860))
+        XCTAssertFalse(IPadInspectorLayout.hasMeasuredSize(windowSize: CGSize(width: 1180, height: -1), detailWidth: 860))
         XCTAssertFalse(IPadInspectorLayout.hasMeasuredSize(windowSize: CGSize(width: 1180, height: 820), detailWidth: 0))
         XCTAssertTrue(IPadInspectorLayout.hasMeasuredSize(windowSize: CGSize(width: 1180, height: 820), detailWidth: 860))
         XCTAssertEqual(
             IPadInspectorLayout.mode(size: .zero, availableWidth: 0, horizontalWidthClass: .regular),
+            .sheet
+        )
+        XCTAssertEqual(
+            IPadInspectorLayout.mode(
+                size: CGSize(width: 1180, height: 0),
+                availableWidth: 860,
+                horizontalWidthClass: .regular
+            ),
             .sheet
         )
 
@@ -602,5 +613,81 @@ final class IPadChromeTests: XCTestCase {
         layout.setPanelFills(true)
         layout.noteInspectorToggle(nowShown: true)
         XCTAssertNil(layout.filled)
+    }
+
+    func testWorkspaceLayoutToggleMainFillRestorePanelVisibilityAndContentOpen() {
+        var layout = IPadWorkspaceLayout()
+
+        // toggleMainFill() toggles both into and out of `.notebook`.
+        layout.toggleMainFill()
+        XCTAssertEqual(layout.filled, .notebook)
+        layout.toggleMainFill()
+        XCTAssertNil(layout.filled)
+
+        // restore() clears every fill state.
+        layout.toggleMainFill()
+        layout.restore()
+        XCTAssertNil(layout.filled)
+
+        layout.setPanelFills(true)
+        layout.restore()
+        XCTAssertNil(layout.filled)
+
+        layout.toggleInspectorFill(inspectorVisible: true, mode: .column)
+        layout.restore()
+        XCTAssertNil(layout.filled)
+
+        // Showing the panel restores from `.notebook` fill and preserves `.panel` fill.
+        layout.toggleMainFill()
+        layout.notePanelVisibilityChange(shown: true)
+        XCTAssertNil(layout.filled)
+        XCTAssertTrue(layout.showsPanel(panelShown: true))
+
+        layout.setPanelFills(true)
+        layout.notePanelVisibilityChange(shown: true)
+        XCTAssertEqual(layout.filled, .panel)
+
+        // Hiding the panel clears `.panel` fill without disturbing `.notebook` fill.
+        layout.notePanelVisibilityChange(shown: false)
+        XCTAssertNil(layout.filled)
+
+        layout.toggleMainFill()
+        layout.notePanelVisibilityChange(shown: false)
+        XCTAssertEqual(layout.filled, .notebook)
+
+        // Opening content clears `.panel` fill while keeping `.notebook` fill intact.
+        layout.setPanelFills(true)
+        layout.noteContentOpened()
+        XCTAssertNil(layout.filled)
+
+        layout.toggleMainFill()
+        layout.noteContentOpened()
+        XCTAssertEqual(layout.filled, .notebook)
+    }
+
+    func testInspectorFillingColumnPredicatePreventsTransientBlankFrame() {
+        var layout = IPadWorkspaceLayout()
+
+        // Panel-fill predicate only hides notebook when panel is both filled and shown.
+        XCTAssertFalse(layout.hidesNotebookForPanel(panelShown: true))
+        layout.setPanelFills(true)
+        XCTAssertTrue(layout.hidesNotebookForPanel(panelShown: true))
+        XCTAssertFalse(layout.hidesNotebookForPanel(panelShown: false))
+        layout.restore()
+
+        // Inspector-fill predicate gates both hiding the workspace stack and
+        // rendering the full-screen column on one condition.
+        layout.toggleInspectorFill(inspectorVisible: true, mode: .column)
+        XCTAssertTrue(layout.isInspectorFillingColumn(inspectorVisible: true, mode: .column, measured: true))
+        XCTAssertTrue(layout.hidesNotebook(panelShown: false, inspectorVisible: true, inspectorMode: .column, measured: true))
+
+        // On the transient frame where mode switches to `.sheet` or visibility
+        // drops before `.onChange` clears `filled`, the notebook is never blanked.
+        XCTAssertFalse(layout.isInspectorFillingColumn(inspectorVisible: true, mode: .sheet, measured: true))
+        XCTAssertFalse(layout.hidesNotebook(panelShown: false, inspectorVisible: true, inspectorMode: .sheet, measured: true))
+        XCTAssertFalse(layout.isInspectorFillingColumn(inspectorVisible: false, mode: .column, measured: true))
+        XCTAssertFalse(layout.hidesNotebook(panelShown: false, inspectorVisible: false, inspectorMode: .column, measured: true))
+        XCTAssertFalse(layout.isInspectorFillingColumn(inspectorVisible: true, mode: .column, measured: false))
+        XCTAssertFalse(layout.hidesNotebook(panelShown: false, inspectorVisible: true, inspectorMode: .column, measured: false))
     }
 }

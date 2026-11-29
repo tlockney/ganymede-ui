@@ -116,7 +116,7 @@ struct VariablesInspectionSync {
         guard wantsVariables != active else { return nil }
         active = wantsVariables
         reloadedWhileActive = false
-        if !wantsVariables { sawVariables = false }
+        sawVariables = false
         let arg = wantsVariables ? "on" : "off"
         page.run("inspect-variables", arg: arg)
         return arg
@@ -128,7 +128,7 @@ struct VariablesInspectionSync {
     @discardableResult
     mutating func notePageReady(_ ready: Bool, wantsVariables: Bool, page: PageModel) -> Bool {
         if !ready {
-            if active { reloadedWhileActive = true }
+            reloadedWhileActive = active
             return false
         }
         guard reloadedWhileActive else { return false }
@@ -159,8 +159,6 @@ struct VariablesInspectionSync {
 
     /// Resets tracked state when the scene drops its page (e.g. place switch).
     mutating func reset() {
-        active = false
-        reloadedWhileActive = false
-        sawVariables = false
+        self = VariablesInspectionSync()
     }
 }
