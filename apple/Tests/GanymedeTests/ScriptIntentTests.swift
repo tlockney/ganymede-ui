@@ -6,7 +6,7 @@ import XCTest
 
 // Shortcuts' "Run Script on Device" (#434, #446): structured outputs,
 // recent notebook entity queries, content-hash keying for locationless copies,
-// and end-to-end `perform()`.
+// security-scoped access lifetime, and end-to-end `perform()`.
 @MainActor
 final class ScriptIntentTests: XCTestCase {
     private var root: URL!
@@ -46,6 +46,24 @@ final class ScriptIntentTests: XCTestCase {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try content.write(to: url, atomically: true, encoding: .utf8)
         return url
+    }
+
+    private func makeEnvironment(
+        engineText: String?,
+        bridge: @escaping @MainActor () -> DeviceBridge = { DeviceBridge() },
+        recentNotebooks: @escaping @MainActor () -> [URL] = { [] },
+        withFileAccess: (@MainActor (URL?, UserDefaults, () async throws -> RunScriptOutput) async throws -> RunScriptOutput)? = nil
+    ) -> RunScriptIntent.Environment {
+        let defaults = self.defaults!
+        return RunScriptIntent.Environment(
+            defaults: { defaults },
+            engine: { engineText },
+            bridge: bridge,
+            recentNotebooks: recentNotebooks,
+            withFileAccess: withFileAccess ?? { url, defaults, body in
+                try await ScriptNotebooks.withFolderAccess(url: url, defaults: defaults, body)
+            }
+        )
     }
 
     // MARK: Source & Input
@@ -101,6 +119,9 @@ final class ScriptIntentTests: XCTestCase {
         let png = Data([0x89, 0x50, 0x4E, 0x47])
         let csv = Data("a,b\n1,2\n".utf8)
         let raw = Data([0x00, 0x01, 0x02])
+        let unknownMIME = "application/x-ganymede-unknown-999"
+        XCTAssertEqual(UTType(mimeType: unknownMIME)?.isDynamic, true, "test precondition: unknown MIME must produce a dynamic UTType")
+
         let output = try RunScriptOutput.from(ScriptResult(
             value: "ignored when device.output is set",
             output: RunOutput(
@@ -111,6 +132,8 @@ final class ScriptIntentTests: XCTestCase {
                     RunFile(name: "table.csv", type: "", data: csv),
                     RunFile(name: "mystery.definitelyunknownext999", type: "", data: raw),
                     RunFile(name: "noext", type: "", data: raw),
+                    RunFile(name: "fallback.png", type: unknownMIME, data: png),
+                    RunFile(name: "dynamic-noext", type: unknownMIME, data: raw),
                 ]
             )
         ))
@@ -118,9 +141,9 @@ final class ScriptIntentTests: XCTestCase {
         XCTAssertEqual(output.text, "summary")
         XCTAssertEqual(output.url, URL(string: "https://example.com/report"))
         XCTAssertEqual(output.summaryText, "summary")
-        XCTAssertEqual(output.files.count, 4)
+        XCTAssertEqual(output.files.count, 6)
 
-        // MIME type wins over misleading extension.
+        // Known MIME type wins over misleading extension.
         XCTAssertEqual(output.files[0].filename, "chart.bin")
         XCTAssertEqual(output.files[0].type, .png)
         XCTAssertEqual(output.files[0].data, png)
@@ -138,6 +161,15 @@ final class ScriptIntentTests: XCTestCase {
         XCTAssertEqual(output.files[3].filename, "noext")
         XCTAssertEqual(output.files[3].type, .data)
         XCTAssertEqual(output.files[3].data, raw)
+
+        // Dynamic MIME types are skipped so known extension or `.data` wins.
+        XCTAssertEqual(output.files[4].filename, "fallback.png")
+        XCTAssertEqual(output.files[4].type, .png)
+        XCTAssertEqual(output.files[4].data, png)
+
+        XCTAssertEqual(output.files[5].filename, "dynamic-noext")
+        XCTAssertEqual(output.files[5].type, .data)
+        XCTAssertEqual(output.files[5].data, raw)
     }
 
     func testRunScriptOutputFallbacksAndErrors() throws {
@@ -176,7 +208,7 @@ final class ScriptIntentTests: XCTestCase {
         }
     }
 
-    // MARK: Recent notebook entity query
+    // MARK: Recent notebook entity query & LinkFolderStore isolation
 
     func testScriptNotebookStorePersistsDeduplicatedIPynbRecents() throws {
         let first = try writeFile("first.ipynb", content: "{}")
@@ -191,17 +223,27 @@ final class ScriptIntentTests: XCTestCase {
         ])
     }
 
+    func testLinkFolderStoreUsesIsolatedDefaultsWhenProvided() async {
+        let isolated = ScriptNotebooks.linkFolderStore(defaults: defaults)
+        let shared = ScriptNotebooks.linkFolderStore(defaults: UITestHarness.defaults)
+        XCTAssertFalse(isolated === LinkFolderStore.shared, "custom defaults must not reuse LinkFolderStore.shared")
+        XCTAssertTrue(shared === LinkFolderStore.shared)
+
+        let value = await isolated.withAccess { _ in
+            await Task.yield()
+            return "async-ok"
+        }
+        XCTAssertEqual(value, "async-ok")
+    }
+
     func testScriptNotebookQueryListsFiltersAndResolvesRecentNotebooks() async throws {
         let alpha = try writeFile("AlphaReport.ipynb", content: "{}")
         let beta = try writeFile("BetaSummary.ipynb", content: "{}")
         let note = try writeFile("notes.txt", content: "ignored")
         let missing = root.appendingPathComponent("Gone.ipynb")
 
-        let defaults = self.defaults!
-        RunScriptIntent.environment = RunScriptIntent.Environment(
-            defaults: { defaults },
-            engine: { nil },
-            bridge: { DeviceBridge() },
+        RunScriptIntent.environment = makeEnvironment(
+            engineText: nil,
             recentNotebooks: { [beta, alpha, beta, note, missing] }
         )
 
@@ -226,13 +268,7 @@ final class ScriptIntentTests: XCTestCase {
 
     func testPerformThrowsWhenDisabledOrMissingBothInputs() async throws {
         let engineText = try engine()
-        let defaults = self.defaults!
-        RunScriptIntent.environment = RunScriptIntent.Environment(
-            defaults: { defaults },
-            engine: { engineText },
-            bridge: { DeviceBridge() },
-            recentNotebooks: { [] }
-        )
+        RunScriptIntent.environment = makeEnvironment(engineText: engineText)
 
         // Disabled by default.
         let disabledIntent = RunScriptIntent()
@@ -258,7 +294,6 @@ final class ScriptIntentTests: XCTestCase {
 
     func testPerformRunsPickedRecentNotebookAndReturnsTextURLAndFiles() async throws {
         let engineText = try engine()
-        let defaults = self.defaults!
         defaults.set(true, forKey: RunScriptIntent.enabledKey)
 
         let notebookJSON = """
@@ -284,10 +319,8 @@ final class ScriptIntentTests: XCTestCase {
         """
         let notebookURL = try writeFile("daily.ipynb", content: notebookJSON)
 
-        RunScriptIntent.environment = RunScriptIntent.Environment(
-            defaults: { defaults },
-            engine: { engineText },
-            bridge: { DeviceBridge() },
+        RunScriptIntent.environment = makeEnvironment(
+            engineText: engineText,
             recentNotebooks: { [notebookURL] }
         )
 
@@ -308,9 +341,120 @@ final class ScriptIntentTests: XCTestCase {
         XCTAssertEqual(output.files.first?.data, expectedJSON)
     }
 
+    func testPerformPassesResolvedNotebookPathToBridgeForNotebookAndLocationlessCopy() async throws {
+        let engineText = try engine()
+        defaults.set(true, forKey: RunScriptIntent.enabledKey)
+
+        let widgetStore = IntentMemoryWidgetStore()
+        let bridge = DeviceBridge()
+        bridge.addWidgets(PublishedWidgets(store: widgetStore), enabled: { true })
+
+        let notebookURL = try writeFile(
+            "keyed.ipynb",
+            content: #"{"cells":[{"cell_type":"code","source":"await device.widget.update('key-check', { title: 'from-nb' })\nreturn 'ok'"}],"metadata":{}}"#
+        )
+        let copySource = Data("await device.widget.update('key-check', { title: 'from-copy' })\nreturn 'ok'".utf8)
+
+        RunScriptIntent.environment = makeEnvironment(
+            engineText: engineText,
+            bridge: { bridge },
+            recentNotebooks: { [notebookURL] }
+        )
+
+        // 1. Picked recent notebook keys the bridge by its standardized file path.
+        let nbIntent = RunScriptIntent()
+        nbIntent.notebook = ScriptNotebookEntity(url: notebookURL)
+        nbIntent.timeLimit = 10
+        _ = try await nbIntent.perform()
+        let nbWidget = try XCTUnwrap(widgetStore.widgets.first { $0.content.title == "from-nb" })
+        XCTAssertEqual(nbWidget.notebook, notebookURL.standardizedFileURL.path)
+
+        // 2. Locationless `IntentFile` copy keys the bridge by its SHA-256 content hash.
+        let copyIntent = RunScriptIntent()
+        copyIntent.script = IntentFile(data: copySource, filename: "copy.ts", type: .data)
+        copyIntent.timeLimit = 10
+        _ = try await copyIntent.perform()
+        let copyWidget = try XCTUnwrap(widgetStore.widgets.first { $0.content.title == "from-copy" })
+        XCTAssertEqual(copyWidget.notebook, RunScriptIntent.notebookPath(url: nil, data: copySource))
+    }
+
+    func testPerformKeepsFileAccessActiveAcrossRunnerRunAndReleasesAfter() async throws {
+        let engineText = try engine()
+        defaults.set(true, forKey: RunScriptIntent.enabledKey)
+
+        let widgetStore = IntentMemoryWidgetStore()
+        let bridge = DeviceBridge()
+        bridge.addWidgets(PublishedWidgets(store: widgetStore), enabled: { true })
+
+        var events: [String] = []
+        var accessActive = false
+        var accessedURLs: [URL?] = []
+        widgetStore.onSave = { _ in
+            events.append("during-run:\(accessActive)")
+        }
+
+        let notebookURL = try writeFile(
+            "scoped.ipynb",
+            content: #"{"cells":[{"cell_type":"code","source":"await device.widget.update('scope-check', { title: 'ok' })\nreturn 'done'"}],"metadata":{}}"#
+        )
+        let failingNotebookURL = try writeFile(
+            "failing.ipynb",
+            content: #"{"cells":[{"cell_type":"code","source":"throw new Error('boom')"}],"metadata":{}}"#
+        )
+        let scriptURL = try writeFile("scoped.ts", content: "await device.widget.update('scope-check', { title: 'script' })\nreturn 'ok'")
+
+        RunScriptIntent.environment = makeEnvironment(
+            engineText: engineText,
+            bridge: { bridge },
+            recentNotebooks: { [notebookURL, failingNotebookURL] },
+            withFileAccess: { url, _, body in
+                accessedURLs.append(url)
+                accessActive = true
+                events.append("enter")
+                defer {
+                    accessActive = false
+                    events.append("exit")
+                }
+                return try await body()
+            }
+        )
+
+        // Picked notebook: access must remain active while `runner.run` executes, then release.
+        let nbIntent = RunScriptIntent()
+        nbIntent.notebook = ScriptNotebookEntity(url: notebookURL)
+        nbIntent.timeLimit = 10
+        _ = try await nbIntent.perform()
+        XCTAssertFalse(accessActive)
+        XCTAssertEqual(events, ["enter", "during-run:true", "exit"])
+        XCTAssertEqual(accessedURLs.last ?? nil, notebookURL)
+
+        // URL-backed script file: access must also cover `script.fileURL` across the run.
+        events.removeAll()
+        let scriptIntent = RunScriptIntent()
+        scriptIntent.script = IntentFile(fileURL: scriptURL, filename: "scoped.ts", type: .data)
+        scriptIntent.timeLimit = 10
+        _ = try await scriptIntent.perform()
+        XCTAssertFalse(accessActive)
+        XCTAssertEqual(events, ["enter", "during-run:true", "exit"])
+        XCTAssertEqual(accessedURLs.last ?? nil, scriptURL)
+
+        // Failing run: access must still be released on thrown error.
+        events.removeAll()
+        let failingIntent = RunScriptIntent()
+        failingIntent.notebook = ScriptNotebookEntity(url: failingNotebookURL)
+        failingIntent.timeLimit = 10
+        do {
+            _ = try await failingIntent.perform()
+            XCTFail("Expected RunScriptError.failed")
+        } catch {
+            XCTAssertEqual(error as? RunScriptError, .failed("Error: boom"))
+        }
+        XCTAssertFalse(accessActive)
+        XCTAssertEqual(events, ["enter", "exit"])
+    }
+
     func testPerformRunsScriptFileAndPrefersScriptWhenBothProvided() async throws {
         let engineText = try engine()
-        let defaults = self.defaults!
         defaults.set(true, forKey: RunScriptIntent.enabledKey)
 
         let notebookURL = try writeFile(
@@ -318,10 +462,8 @@ final class ScriptIntentTests: XCTestCase {
             content: #"{"cells":[{"cell_type":"code","source":"return 'from-notebook'"}],"metadata":{}}"#
         )
 
-        RunScriptIntent.environment = RunScriptIntent.Environment(
-            defaults: { defaults },
-            engine: { engineText },
-            bridge: { DeviceBridge() },
+        RunScriptIntent.environment = makeEnvironment(
+            engineText: engineText,
             recentNotebooks: { [notebookURL] }
         )
 
@@ -347,15 +489,9 @@ final class ScriptIntentTests: XCTestCase {
 
     func testPerformFailsCleanlyForMissingNotebookFile() async throws {
         let engineText = try engine()
-        let defaults = self.defaults!
         defaults.set(true, forKey: RunScriptIntent.enabledKey)
 
-        RunScriptIntent.environment = RunScriptIntent.Environment(
-            defaults: { defaults },
-            engine: { engineText },
-            bridge: { DeviceBridge() },
-            recentNotebooks: { [] }
-        )
+        RunScriptIntent.environment = makeEnvironment(engineText: engineText)
 
         let missing = root.appendingPathComponent("missing.ipynb")
         let intent = RunScriptIntent()
@@ -373,4 +509,19 @@ final class ScriptIntentTests: XCTestCase {
             }
         }
     }
+}
+
+@MainActor
+private final class IntentMemoryWidgetStore: WidgetStore {
+    var widgets: [PublishedWidget] = []
+    var onSave: (([PublishedWidget]) -> Void)?
+
+    func load() -> [PublishedWidget] { widgets }
+
+    func save(_ widgets: [PublishedWidget]) {
+        self.widgets = widgets
+        onSave?(widgets)
+    }
+
+    func reload() {}
 }

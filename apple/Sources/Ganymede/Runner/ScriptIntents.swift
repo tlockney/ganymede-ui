@@ -132,6 +132,13 @@ enum ScriptNotebooks {
         }
     }
 
+    /// Returns the shared `LinkFolderStore` for the app's live defaults, or an
+    /// isolated store backed by `defaults` so unit tests stay isolated from
+    /// simulator defaults (#446).
+    static func linkFolderStore(defaults: UserDefaults) -> LinkFolderStore {
+        defaults === UITestHarness.defaults ? LinkFolderStore.shared : LinkFolderStore(defaults: defaults)
+    }
+
     /// Reads `url`'s bytes, activating any needed security-scoped folder access on iOS.
     static func readData(at url: URL, defaults: UserDefaults = UITestHarness.defaults) throws -> Data {
         try withFolderAccess(defaults: defaults) {
@@ -139,6 +146,34 @@ enum ScriptNotebooks {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             return try Data(contentsOf: url)
         }
+    }
+
+    /// Activates security-scoped access to `url` (when given), the saved iOS
+    /// root folder, and granted link folders for the duration of an async run,
+    /// so `FileStamp.of` checks inside `PermissionLedger` / `FolderGrants` can
+    /// `stat()` the notebook throughout execution (#446).
+    static func withFolderAccess<T>(
+        url: URL? = nil,
+        defaults: UserDefaults,
+        _ body: () async throws -> T
+    ) async rethrows -> T {
+        let scopedURL = url?.startAccessingSecurityScopedResource() ?? false
+        defer { if scopedURL { url?.stopAccessingSecurityScopedResource() } }
+        #if os(iOS)
+        var stale = false
+        var rootFolder: URL?
+        if let bookmark = defaults.data(forKey: rootBookmarkKey),
+           let folder = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale),
+           folder.startAccessingSecurityScopedResource() {
+            rootFolder = folder
+        }
+        defer { rootFolder?.stopAccessingSecurityScopedResource() }
+        return try await linkFolderStore(defaults: defaults).withAccess { _ in
+            try await body()
+        }
+        #else
+        return try await body()
+        #endif
     }
 
     /// Activates security-scoped access to the saved iOS root folder and granted
@@ -153,7 +188,7 @@ enum ScriptNotebooks {
             rootFolder = folder
         }
         defer { rootFolder?.stopAccessingSecurityScopedResource() }
-        return try LinkFolderStore.shared.withAccess { _ in
+        return try linkFolderStore(defaults: defaults).withAccess { _ in
             try body()
         }
         #else
@@ -249,12 +284,16 @@ struct RunScriptIntent: AppIntent {
         var engine: @MainActor () -> String?
         var bridge: @MainActor () -> DeviceBridge
         var recentNotebooks: @MainActor () -> [URL]
+        var withFileAccess: @MainActor (URL?, UserDefaults, () async throws -> RunScriptOutput) async throws -> RunScriptOutput
 
         @MainActor static let live = Self(
             defaults: { UITestHarness.defaults },
             engine: { ScriptRunner.bundledEngine() },
             bridge: { RunScriptIntent.bridge },
-            recentNotebooks: { ScriptNotebooks.defaultRecents() }
+            recentNotebooks: { ScriptNotebooks.defaultRecents() },
+            withFileAccess: { url, defaults, body in
+                try await ScriptNotebooks.withFolderAccess(url: url, defaults: defaults, body)
+            }
         )
     }
 
@@ -306,18 +345,22 @@ struct RunScriptIntent: AppIntent {
         let defaults = Self.environment.defaults()
         guard defaults.bool(forKey: Self.enabledKey) else { throw RunScriptError.off }
         guard let engine = Self.environment.engine() else { throw RunScriptError.failed("the runner isn't in this build") }
-        let target = try Self.resolveTarget(notebook: notebook, script: script, defaults: defaults)
-        let source = try Self.source(data: target.data, filename: target.filename)
-        let input = Self.input(text: text, link: link, files: (files ?? []).map { ($0.filename, $0.type, $0.data) })
-        let runner = ScriptRunner(
-            bridge: Self.environment.bridge(),
-            notebook: Self.notebookPath(url: target.url, data: target.data),
-            input: input,
-            timeLimit: TimeInterval(timeLimit),
-            engine: engine
-        )
-        let result = await runner.run(source)
-        return .result(value: try RunScriptOutput.from(result))
+        let targetURL: URL? = if let script { script.fileURL } else { notebook?.url }
+        let output = try await Self.environment.withFileAccess(targetURL, defaults) {
+            let target = try Self.resolveTarget(notebook: notebook, script: script, defaults: defaults)
+            let source = try Self.source(data: target.data, filename: target.filename)
+            let input = Self.input(text: text, link: link, files: (files ?? []).map { ($0.filename, $0.type, $0.data) })
+            let runner = ScriptRunner(
+                bridge: Self.environment.bridge(),
+                notebook: Self.notebookPath(url: target.url, data: target.data),
+                input: input,
+                timeLimit: TimeInterval(timeLimit),
+                engine: engine
+            )
+            let result = await runner.run(source)
+            return try RunScriptOutput.from(result)
+        }
+        return .result(value: output)
     }
 
     /// The bridge runs get: every namespace a notebook's kernel has, with

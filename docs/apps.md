@@ -1043,8 +1043,8 @@ Terminals and text files cover the screen.
   no location is keyed by its SHA-256 content hash (`shortcuts/<sha256>`)
   so two scripts with the same name never collide, and gets no pre-existing
   permissions. No imports, and `fetch` streams responses up to 16 MiB,
-  cancelling immediately if `Content-Length` or received bytes cross the
-  cap. Evaluation runs off the main thread so the time limit (30 seconds by
+  cancelling immediately if a response body's `Content-Length` or received
+  bytes cross the cap. Evaluation runs off the main thread so the time limit (30 seconds by
   default, 60 at most) stops waiting without freezing the app even on a
   loop that never yields, though JavaScriptCore has no public API to
   interrupt a tight loop on its worker thread.

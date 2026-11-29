@@ -70,15 +70,24 @@ final class ScriptRunner {
     private let input: RunInput
     private let timeLimit: TimeInterval
     private let engineSource: String
+    private let sessionConfiguration: URLSessionConfiguration
 
     /// `notebook` is the path that keys the ledger, folders and secrets,
     /// as `setNotebook` does for a kernel; `engine` is the bundle's text.
-    init(bridge: DeviceBridge, notebook: String, input: RunInput = RunInput(), timeLimit: TimeInterval = 30, engine: String) {
+    init(
+        bridge: DeviceBridge,
+        notebook: String,
+        input: RunInput = RunInput(),
+        timeLimit: TimeInterval = 30,
+        engine: String,
+        sessionConfiguration: URLSessionConfiguration = .ephemeral
+    ) {
         self.bridge = bridge
         self.notebook = notebook
         self.input = input
         self.timeLimit = timeLimit
         engineSource = engine
+        self.sessionConfiguration = sessionConfiguration
     }
 
     /// The engine bundle the app ships, from Resources/runner/engine.js.
@@ -92,10 +101,11 @@ final class ScriptRunner {
         let device = bridge.engineDevice(headless: true)
         bridge.setNotebook(notebook, for: device.owner)
         device.attachRun(input) { result.output = $0 }
-        let state = RunState()
         // The run's own session: no cookies or cache shared with the app
-        // or another run, and cancelling it ends a download in flight.
-        let session = URLSession(configuration: .ephemeral)
+        // or another run. Owned by `RunState` so task creation and
+        // `invalidateAndCancel()` are synchronized under one lock.
+        let session = URLSession(configuration: sessionConfiguration)
+        let state = RunState(session: session)
         // Dedicated serial queue for this run's JSVirtualMachine / JSContext:
         // every JSC call stays serialized off the main thread so a tight loop
         // cannot freeze the app (#446).
@@ -103,7 +113,6 @@ final class ScriptRunner {
         let runtime = JSRuntime()
         defer {
             _ = state.stop()
-            session.invalidateAndCancel()
             device.release()
             bridge.setNotebook(nil, for: device.owner)
             jsQueue.async { runtime.tearDown() }
@@ -117,23 +126,21 @@ final class ScriptRunner {
         let gate = CompletionGate<EvalOutcome>()
         let outcome = await withTaskCancellationHandler {
             await withCheckedContinuation { (done: CheckedContinuation<EvalOutcome, Never>) in
+                guard gate.attach(done) else { return }
                 let limitTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
                 let safeLimit = timeLimit.isFinite ? min(max(0, timeLimit), 86_400) : 30
                 limitTimer.schedule(deadline: .now() + .microseconds(Int((safeLimit * 1_000_000).rounded())))
                 limitTimer.setEventHandler {
                     gate.finish(.timedOut)
                 }
-                gate.attach(done) {
-                    limitTimer.cancel()
-                }
                 limitTimer.resume()
+                gate.setCleanup { limitTimer.cancel() }
 
                 jsQueue.async {
                     runtime.start(
                         engineSource: engineSource,
                         jobText: jobText,
                         state: state,
-                        session: session,
                         device: device,
                         jsQueue: jsQueue,
                         finish: { gate.finish($0) }
@@ -141,6 +148,7 @@ final class ScriptRunner {
                 }
             }
         } onCancel: {
+            _ = state.stop()
             gate.finish(.failed("the run was cancelled"))
         }
 
@@ -168,12 +176,39 @@ final class ScriptRunner {
 
     /// One `fetch`: the request as JSON text in, the response as JSON text
     /// out, body as base64. Only http and https. Streams the response and
-    /// cancels as soon as `Content-Length` or received bytes exceed `maxBytes`
-    /// (16 MiB by default, #437).
+    /// cancels as soon as `Content-Length` (for responses with a body) or
+    /// received bytes exceed `maxBytes` (16 MiB by default, #437).
     nonisolated static func fetch(
         _ request: String,
         session: URLSession,
         maxBytes: Int = DeviceBridge.maxBinaryBytes
+    ) async -> String {
+        await performFetch(request, maxBytes: maxBytes) { call, delegate, continuation in
+            let task = session.dataTask(with: call)
+            task.delegate = delegate
+            if delegate.attach(task: task, continuation: continuation) {
+                task.resume()
+            } else {
+                task.cancel()
+                continuation.resume(throwing: CancellationError())
+            }
+        }
+    }
+
+    fileprivate nonisolated static func fetch(
+        _ request: String,
+        state: RunState,
+        maxBytes: Int = DeviceBridge.maxBinaryBytes
+    ) async -> String {
+        await performFetch(request, maxBytes: maxBytes) { call, delegate, continuation in
+            state.startDataTask(for: call, delegate: delegate, continuation: continuation)
+        }
+    }
+
+    private nonisolated static func performFetch(
+        _ request: String,
+        maxBytes: Int,
+        startTask: @escaping @Sendable (URLRequest, BoundedFetchDelegate, CheckedContinuation<(Data, URLResponse), Error>) -> Void
     ) async -> String {
         func reply(_ object: [String: Any]) -> String {
             String(data: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), encoding: .utf8) ?? "{}"
@@ -189,7 +224,14 @@ final class ScriptRunner {
         }
         if let body = fields["body"] as? String { call.httpBody = Data(base64Encoded: body) }
         do {
-            let (data, response) = try await boundedData(for: call, session: session, maxBytes: maxBytes)
+            let delegate = BoundedFetchDelegate(maxBytes: maxBytes)
+            let (data, response) = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    startTask(call, delegate, continuation)
+                }
+            } onCancel: {
+                delegate.cancel()
+            }
             let http = response as? HTTPURLResponse
             var headers: [String: String] = [:]
             for (name, value) in http?.allHeaderFields ?? [:] {
@@ -207,25 +249,10 @@ final class ScriptRunner {
             return reply(["error": "the response is over \(limit)"])
         } catch BoundedFetchDelegate.FetchError.badRedirect {
             return reply(["error": "fetch takes an http or https URL"])
+        } catch BoundedFetchDelegate.FetchError.stopped {
+            return reply(["error": "the run was stopped"])
         } catch {
             return reply(["error": error.localizedDescription])
-        }
-    }
-
-    private nonisolated static func boundedData(
-        for request: URLRequest,
-        session: URLSession,
-        maxBytes: Int
-    ) async throws -> (Data, URLResponse) {
-        let delegate = BoundedFetchDelegate(maxBytes: maxBytes)
-        let task = session.dataTask(with: request)
-        task.delegate = delegate
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                delegate.start(task: task, continuation: continuation)
-            }
-        } onCancel: {
-            delegate.cancel(task: task)
         }
     }
 }
@@ -236,13 +263,18 @@ private enum EvalOutcome: Sendable {
     case failed(String)
 }
 
-/// Thread-safe state shared between a run's JS worker queue, its timers, and
-/// `@MainActor` teardown.
+/// Thread-safe state shared between a run's JS worker queue, its timers,
+/// detached `fetch` tasks, and `@MainActor` teardown.
 private final class RunState: @unchecked Sendable {
     private let lock = NSLock()
     private var stopped = false
     private var logLines: [String] = []
     private var timers: [Int: DispatchSourceTimer] = [:]
+    private var session: URLSession?
+
+    init(session: URLSession) {
+        self.session = session
+    }
 
     var isStopped: Bool {
         lock.lock()
@@ -289,15 +321,44 @@ private final class RunState: @unchecked Sendable {
         old?.cancel()
     }
 
+    /// Creates, configures, and resumes a `URLSessionDataTask` atomically with
+    /// respect to `stop()`'s `session.invalidateAndCancel()`.
+    func startDataTask(
+        for request: URLRequest,
+        delegate: BoundedFetchDelegate,
+        continuation: CheckedContinuation<(Data, URLResponse), Error>
+    ) {
+        lock.lock()
+        guard !stopped, let session else {
+            lock.unlock()
+            continuation.resume(throwing: BoundedFetchDelegate.FetchError.stopped)
+            return
+        }
+        let task = session.dataTask(with: request)
+        task.delegate = delegate
+        let shouldResume = delegate.attach(task: task, continuation: continuation)
+        if shouldResume {
+            task.resume()
+            lock.unlock()
+        } else {
+            task.cancel()
+            lock.unlock()
+            continuation.resume(throwing: CancellationError())
+        }
+    }
+
     @discardableResult
     func stop() -> [String] {
         lock.lock()
         stopped = true
-        let active = Array(timers.values)
+        let activeTimers = Array(timers.values)
         timers.removeAll()
+        let activeSession = session
+        session = nil
         let lines = logLines
         lock.unlock()
-        active.forEach { $0.cancel() }
+        activeTimers.forEach { $0.cancel() }
+        activeSession?.invalidateAndCancel()
         return lines
     }
 }
@@ -309,9 +370,11 @@ private final class CompletionGate<Value: Sendable>: @unchecked Sendable {
     private var resolved = false
     private var continuation: CheckedContinuation<Value, Never>?
     private var pending: Value?
-    private var onFinish: (() -> Void)?
+    private var cleanup: (() -> Void)?
 
-    func attach(_ continuation: CheckedContinuation<Value, Never>, onFinish: @escaping () -> Void) {
+    /// Attaches `continuation`. Returns `true` if still pending, or `false` if
+    /// already resolved (in which case `continuation` is resumed immediately).
+    func attach(_ continuation: CheckedContinuation<Value, Never>) -> Bool {
         let immediate: Value?
         lock.lock()
         if resolved {
@@ -319,19 +382,32 @@ private final class CompletionGate<Value: Sendable>: @unchecked Sendable {
             pending = nil
         } else {
             self.continuation = continuation
-            self.onFinish = onFinish
             immediate = nil
         }
         lock.unlock()
         if let immediate {
-            onFinish()
             continuation.resume(returning: immediate)
+            return false
         }
+        return true
+    }
+
+    func setCleanup(_ cleanup: @escaping () -> Void) {
+        let runNow: Bool
+        lock.lock()
+        if resolved {
+            runNow = true
+        } else {
+            self.cleanup = cleanup
+            runNow = false
+        }
+        lock.unlock()
+        if runNow { cleanup() }
     }
 
     func finish(_ value: Value) {
         let cont: CheckedContinuation<Value, Never>?
-        let cleanup: (() -> Void)?
+        let onFinish: (() -> Void)?
         lock.lock()
         guard !resolved else {
             lock.unlock()
@@ -340,13 +416,13 @@ private final class CompletionGate<Value: Sendable>: @unchecked Sendable {
         resolved = true
         cont = continuation
         continuation = nil
-        cleanup = onFinish
-        onFinish = nil
+        onFinish = cleanup
+        cleanup = nil
         if cont == nil {
             pending = value
         }
         lock.unlock()
-        cleanup?()
+        onFinish?()
         cont?.resume(returning: value)
     }
 }
@@ -363,7 +439,6 @@ private final class JSRuntime: @unchecked Sendable {
         engineSource: String,
         jobText: String,
         state: RunState,
-        session: URLSession,
         device: EngineDevice,
         jsQueue: DispatchQueue,
         finish: @escaping @Sendable (EvalOutcome) -> Void
@@ -399,7 +474,7 @@ private final class JSRuntime: @unchecked Sendable {
                 let id = runtime.storeResolver(resolve)
                 Task.detached(priority: .userInitiated) { [weak runtime] in
                     guard !state.isStopped else { return }
-                    let reply = await ScriptRunner.fetch(request, session: session)
+                    let reply = await ScriptRunner.fetch(request, state: state)
                     guard !state.isStopped else { return }
                     jsQueue.async {
                         guard !state.isStopped else { return }
@@ -495,17 +570,19 @@ private final class JSRuntime: @unchecked Sendable {
 }
 
 /// Streams a `URLSessionDataTask` up to `maxBytes`, aborting immediately on
-/// an oversized `Content-Length` header or as soon as received bytes cross
-/// the cap (#437).
+/// an oversized `Content-Length` header (for responses that carry a body) or
+/// as soon as received bytes cross the cap (#437).
 private final class BoundedFetchDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     enum FetchError: Error {
         case tooLarge
         case badRedirect
+        case stopped
         case missingResponse
     }
 
     private let maxBytes: Int
     private let lock = NSLock()
+    private var task: URLSessionDataTask?
     private var response: URLResponse?
     private var data = Data()
     private var tooLarge = false
@@ -518,27 +595,36 @@ private final class BoundedFetchDelegate: NSObject, URLSessionDataDelegate, @unc
         self.maxBytes = maxBytes
     }
 
-    func start(task: URLSessionDataTask, continuation: CheckedContinuation<(Data, URLResponse), Error>) {
+    /// Binds `task` and `continuation`. Returns `true` if the caller should
+    /// resume `task`, or `false` if cancellation already fired before attach.
+    func attach(task: URLSessionDataTask, continuation: CheckedContinuation<(Data, URLResponse), Error>) -> Bool {
         lock.lock()
+        defer { lock.unlock() }
         if cancelledEarly {
             completed = true
-            lock.unlock()
-            task.cancel()
-            continuation.resume(throwing: CancellationError())
-            return
+            return false
         }
+        self.task = task
         self.continuation = continuation
-        lock.unlock()
-        task.resume()
+        return true
     }
 
-    func cancel(task: URLSessionDataTask) {
+    func cancel() {
         lock.lock()
-        if continuation == nil {
-            cancelledEarly = true
-        }
+        cancelledEarly = true
+        let activeTask = task
         lock.unlock()
-        task.cancel()
+        activeTask?.cancel()
+    }
+
+    private static func expectsNoBody(for task: URLSessionDataTask, response: URLResponse) -> Bool {
+        let method = (task.currentRequest?.httpMethod ?? task.originalRequest?.httpMethod)?.uppercased()
+        if method == "HEAD" { return true }
+        if let status = (response as? HTTPURLResponse)?.statusCode,
+           (100..<200).contains(status) || status == 204 || status == 304 {
+            return true
+        }
+        return false
     }
 
     func urlSession(
@@ -565,18 +651,20 @@ private final class BoundedFetchDelegate: NSObject, URLSessionDataDelegate, @unc
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        var declared = response.expectedContentLength
-        if let http = response as? HTTPURLResponse,
-           let header = http.value(forHTTPHeaderField: "Content-Length"),
-           let parsed = Int64(header.trimmingCharacters(in: .whitespaces)) {
-            declared = max(declared, parsed)
-        }
-        if declared > Int64(maxBytes) {
-            lock.lock()
-            tooLarge = true
-            lock.unlock()
-            completionHandler(.cancel)
-            return
+        if !Self.expectsNoBody(for: dataTask, response: response) {
+            var declared = response.expectedContentLength
+            if let http = response as? HTTPURLResponse,
+               let header = http.value(forHTTPHeaderField: "Content-Length"),
+               let parsed = Int64(header.trimmingCharacters(in: .whitespaces)) {
+                declared = max(declared, parsed)
+            }
+            if declared > Int64(maxBytes) {
+                lock.lock()
+                tooLarge = true
+                lock.unlock()
+                completionHandler(.cancel)
+                return
+            }
         }
         lock.lock()
         self.response = response
@@ -611,6 +699,7 @@ private final class BoundedFetchDelegate: NSObject, URLSessionDataDelegate, @unc
             return
         }
         completed = true
+        self.task = nil
         cont = continuation
         continuation = nil
         if tooLarge {
