@@ -39,7 +39,15 @@ struct MountMapping: Equatable, Hashable, Sendable {
     init(name: String, given: URL, canonical: URL? = nil) {
         self.name = name
         self.given = given.standardizedFileURL
-        self.canonical = (canonical ?? FolderMounts.canonicalURL(given)).standardizedFileURL
+        // Never call `.standardizedFileURL` on canonical paths: on macOS it
+        // strips `/private` from `/private/var` only when the path exists on
+        // disk, breaking prefix matching between existing mounts and unsaved
+        // child paths (#465).
+        if let canonical {
+            self.canonical = URL(fileURLWithPath: canonical.standardized.path)
+        } else {
+            self.canonical = FolderMounts.canonicalURL(given)
+        }
     }
 }
 
@@ -74,27 +82,23 @@ enum FolderMounts {
     /// exist yet (for example, an unsaved notebook path), canonicalizes its
     /// deepest existing ancestor and re-appends the remaining components.
     static func canonicalPath(_ url: URL) -> String {
-        let standardized = url.standardizedFileURL
-        if let real = realPath(standardized) {
+        if let real = realPath(url) {
             return real
         }
-        var current = standardized
+        var current = url.standardized
         var tail: [String] = []
         while current.path != "/" && !current.path.isEmpty {
             let component = current.lastPathComponent
-            let parent = current.deletingLastPathComponent().standardizedFileURL
+            let parent = current.deletingLastPathComponent()
             if parent.path == current.path { break }
             tail.append(component)
             current = parent
             if let real = realPath(current) {
-                var rebuilt = URL(fileURLWithPath: real)
-                for part in tail.reversed() {
-                    rebuilt.appendPathComponent(part)
-                }
-                return rebuilt.standardizedFileURL.path
+                let base = real == "/" ? "" : real
+                return base + "/" + tail.reversed().joined(separator: "/")
             }
         }
-        return FileStamp.canonical(standardized)
+        return FileStamp.canonical(url)
     }
 
     static func canonicalURL(_ url: URL) -> URL {
@@ -153,7 +157,10 @@ enum FolderMounts {
     }
 
     private static func normalizedComponents(_ canonicalPath: String) -> [String] {
-        URL(fileURLWithPath: canonicalPath).standardizedFileURL.pathComponents
+        // Purely lexical splitting: never call `.standardizedFileURL`, which
+        // strips `/private` on macOS only for paths that currently exist.
+        let parts = canonicalPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        return canonicalPath.hasPrefix("/") ? ["/"] + parts : parts
     }
 
     /// True when `a` and `b` are the same canonical directory or one is nested

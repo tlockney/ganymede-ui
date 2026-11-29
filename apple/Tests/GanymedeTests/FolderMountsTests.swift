@@ -63,7 +63,10 @@ final class FolderMountsTests: XCTestCase {
         ]
 
         // Existing and not-yet-existing files under alias and canonical paths both map cleanly.
+        let existingNotebook = subDir.appendingPathComponent("Existing.ipynb")
+        try Data("{}".utf8).write(to: existingNotebook)
         let newNotebook = alias.appendingPathComponent("sub/Lab.ipynb")
+        XCTAssertEqual(FolderMounts.apiPath(for: alias.appendingPathComponent("sub/Existing.ipynb"), in: mounts), "Notes/sub/Existing.ipynb")
         XCTAssertEqual(FolderMounts.apiPath(for: newNotebook, in: mounts), "Notes/sub/Lab.ipynb")
         XCTAssertEqual(FolderMounts.apiPath(for: notesDir, in: mounts), "Notes")
         XCTAssertNil(FolderMounts.apiPath(for: outsideDir.appendingPathComponent("X.ipynb"), in: mounts))
@@ -80,6 +83,10 @@ final class FolderMountsTests: XCTestCase {
         XCTAssertNil(FolderMounts.fileURL(forApiPath: "Notes/../app/A.ipynb", in: mounts))
 
         // Canonical absolute path from server (realpath of notesDir) rewrites back to alias (given).
+        let canonicalExisting = FolderMounts.canonicalURL(notesDir).appendingPathComponent("sub/Existing.ipynb").path
+        XCTAssertEqual(
+            FolderMounts.canonicalToGiven(canonicalExisting, in: mounts),
+            alias.appendingPathComponent("sub/Existing.ipynb").standardizedFileURL.path)
         let canonicalFile = FolderMounts.canonicalURL(notesDir).appendingPathComponent("sub/Lab.ipynb").path
         XCTAssertEqual(
             FolderMounts.canonicalToGiven(canonicalFile, in: mounts),
