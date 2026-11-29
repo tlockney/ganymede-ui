@@ -251,7 +251,7 @@ final class KernelHost: NSObject {
         switch m["op"] as? String {
         case "moved":
             if let from = m["from"] as? String, let to = m["to"] as? String {
-                moved(from: resolve(from), to: resolve(to))
+                moved(from: from, to: to)
             }
         case "deleted":
             if let path = m["path"] as? String {
@@ -275,9 +275,19 @@ final class KernelHost: NSObject {
 
     /// A file or folder moved: every notebook at or under `old` follows,
     /// with its kept answers, its folders, its published widgets, its
-    /// background-refresh copy, and its kernels.
-    private func moved(from old: String, to new: String) {
-        guard old != new else { return }
+    /// background-refresh copy, and its kernels. Refuses empty paths, `"/"`,
+    /// `notebookRoot` itself, and paths climbing outside `notebookRoot` so a
+    /// malformed message can never rewrite every grant or widget.
+    private func moved(from rawOld: String, to rawNew: String) {
+        guard !rawOld.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !rawNew.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return }
+        let old = resolve(rawOld)
+        let new = resolve(rawNew)
+        guard old != new,
+              Self.isMutablePath(old, notebookRoot: notebookRoot),
+              Self.isMutablePath(new, notebookRoot: notebookRoot)
+        else { return }
         let rename: (String) -> String? = { path in
             if path == old { return new }
             if path.hasPrefix(old + "/") { return new + path.dropFirst(old.count) }
@@ -298,16 +308,15 @@ final class KernelHost: NSObject {
     /// `notebookRoot` itself (or paths climbing outside `notebookRoot`) so a
     /// malformed message can never wipe every widget.
     private func deleted(_ rawPath: String) {
-        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let resolved = resolve(trimmed)
-        guard Self.isDeletablePath(resolved, notebookRoot: notebookRoot) else { return }
+        guard !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let resolved = resolve(rawPath)
+        guard Self.isMutablePath(resolved, notebookRoot: notebookRoot) else { return }
         device.notebookDeleted(resolved)
         WidgetCleanup.copiesDeleted(path: resolved, copies: widgetCopies)
         kernels.deleted(resolved)
     }
 
-    static func isDeletablePath(_ resolved: String, notebookRoot: URL?) -> Bool {
+    static func isMutablePath(_ resolved: String, notebookRoot: URL?) -> Bool {
         guard !resolved.isEmpty else { return false }
         let normalized = WidgetNotebooks.normalizedDarwinPath(resolved)
         if normalized == "/" { return false }

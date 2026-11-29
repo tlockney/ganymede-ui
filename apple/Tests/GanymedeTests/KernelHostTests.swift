@@ -1118,24 +1118,63 @@ final class KernelHostTests: XCTestCase {
                 && Set(copies.list().map(\.path)) == [travelNorm, otherNorm]
         }
 
-        // Guard unit checks + relay negative tests: empty, root, dot, and escaping paths must be refused.
-        XCTAssertFalse(KernelHost.isDeletablePath("", notebookRoot: rootDir))
-        XCTAssertFalse(KernelHost.isDeletablePath("/", notebookRoot: URL(fileURLWithPath: "/")))
-        XCTAssertFalse(KernelHost.isDeletablePath(rootDir.standardizedFileURL.path, notebookRoot: rootDir))
-        XCTAssertFalse(KernelHost.isDeletablePath("/outside/x.ipynb", notebookRoot: rootDir))
-        XCTAssertTrue(KernelHost.isDeletablePath(travelPath, notebookRoot: rootDir))
+        // Guard unit checks: every condition in `isMutablePath` is uniquely tested,
+        // including `notebookRoot: nil` cases for empty and `"/"`.
+        XCTAssertFalse(KernelHost.isMutablePath("", notebookRoot: nil))
+        XCTAssertFalse(KernelHost.isMutablePath("/", notebookRoot: nil))
+        XCTAssertTrue(KernelHost.isMutablePath("/a/b.ipynb", notebookRoot: nil))
+        XCTAssertFalse(KernelHost.isMutablePath("", notebookRoot: rootDir))
+        XCTAssertFalse(KernelHost.isMutablePath("/", notebookRoot: URL(fileURLWithPath: "/")))
+        XCTAssertTrue(KernelHost.isMutablePath("/Users/alice/A.ipynb", notebookRoot: URL(fileURLWithPath: "/")))
+        XCTAssertFalse(KernelHost.isMutablePath(rootDir.standardizedFileURL.path, notebookRoot: rootDir))
+        XCTAssertFalse(KernelHost.isMutablePath("/outside/x.ipynb", notebookRoot: rootDir))
+        XCTAssertTrue(KernelHost.isMutablePath(travelPath, notebookRoot: rootDir))
 
+        // Relay negative tests for BOTH `moved` and `deleted`: empty, whitespace-only,
+        // root, dot, and escaping paths must be refused.
         _ = try await eval(ui, """
             for (const p of ['', '   ', '/', '.', '..', '../outside']) {
+              webkit.messageHandlers.kernelRelay.postMessage({ op: 'moved', from: p, to: 'safe' });
+              webkit.messageHandlers.kernelRelay.postMessage({ op: 'moved', from: 'travel', to: p });
               webkit.messageHandlers.kernelRelay.postMessage({ op: 'deleted', path: p });
             }
             true
             """)
-        // Wait briefly and confirm nothing was wiped.
+        // Wait briefly and confirm nothing was moved or wiped.
         try await Task.sleep(nanoseconds: 150_000_000)
         XCTAssertEqual(Set(hostStore.load().map(\.notebook)), [travelPath, otherPath])
         XCTAssertEqual(Set(kernelStore.load().map(\.notebook)), [travelPath, otherPath])
         XCTAssertEqual(Set(copies.list().map(\.path)), [travelNorm, otherNorm])
+
+        // Leading/trailing whitespace in a legitimate filename is preserved on move & delete.
+        let spacedFile = rootDir.appendingPathComponent(" spaced.ipynb")
+        try Data("{\"cells\":[]}".utf8).write(to: spacedFile)
+        _ = try copies.add(spacedFile)
+        let spacedPath = spacedFile.standardizedFileURL.path
+        let spacedMovedPath = rootDir.appendingPathComponent(" kept.ipynb").standardizedFileURL.path
+        let spacedMovedNorm = WidgetNotebooks.normalizedDarwinPath(spacedMovedPath)
+        for bridge in [device, kernelDevice] {
+            bridge.setNotebook(spacedPath, for: 3)
+            bridge.respond(
+                to: ["id": 3, "owner": 3, "method": "widget.update", "params": ["kind": "k", "content": ["title": "S"]]]
+            ) { _ in }
+        }
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'moved', from: ' spaced.ipynb', to: ' kept.ipynb' }); true
+            """)
+        try await eventually("leading-space filename moved preserving whitespace") {
+            hostStore.load().contains { $0.notebook == spacedMovedPath }
+                && kernelStore.load().contains { $0.notebook == spacedMovedPath }
+                && copies.list().contains { $0.path == spacedMovedNorm }
+        }
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'deleted', path: ' kept.ipynb' }); true
+            """)
+        try await eventually("leading-space filename deleted preserving whitespace") {
+            !hostStore.load().contains { $0.notebook == spacedMovedPath }
+                && !kernelStore.load().contains { $0.notebook == spacedMovedPath }
+                && !copies.list().contains { $0.path == spacedMovedNorm }
+        }
 
         // Delete through kernelRelay drops `travel` from hostStore, kernelStore, and copies; `trips2` stays.
         _ = try await eval(ui, """

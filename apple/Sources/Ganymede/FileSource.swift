@@ -341,12 +341,12 @@ struct MachineFileSource: FileSource {
     }
 
     /// Maps a machine-relative contents path to its local file URL under
-    /// `localRoot`, or nil for remote machines or empty/root paths.
+    /// `localRoot`, or nil for remote machines or empty/root/dot-segment paths.
     func localFileURL(for machinePath: String) -> URL? {
         guard let localRoot else { return nil }
-        let trimmed = machinePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !trimmed.isEmpty else { return nil }
-        return localRoot.appendingPathComponent(trimmed).standardizedFileURL
+        let parts = machinePath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard !parts.isEmpty, !parts.contains(where: FolderEntry.isDotSegment) else { return nil }
+        return localRoot.appendingPathComponent(parts.joined(separator: "/")).standardizedFileURL
     }
 
     func list(_ folder: URL) async throws -> [FolderEntry] {

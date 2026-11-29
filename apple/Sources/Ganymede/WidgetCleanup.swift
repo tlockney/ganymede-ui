@@ -135,12 +135,6 @@ enum WidgetCleanup {
         appendUnique(WidgetNotebooks.darwinPathSpellings(std))
         let canonical = canonicalPath ?? Self.parentCanonicalPath(for: url)
         appendUnique(WidgetNotebooks.darwinPathSpellings(canonical))
-        let foundationParent = url.standardizedFileURL.deletingLastPathComponent()
-            .resolvingSymlinksInPath()
-            .appendingPathComponent(url.lastPathComponent)
-            .standardizedFileURL
-            .path
-        appendUnique(WidgetNotebooks.darwinPathSpellings(foundationParent))
         return result
     }
 
@@ -152,16 +146,18 @@ enum WidgetCleanup {
                 pairs.append((old, new))
             }
         }
+        func privateDarwinPath(_ normalized: String) -> String {
+            for root in ["/var", "/tmp", "/etc"] where normalized == root || normalized.hasPrefix(root + "/") {
+                return "/private" + normalized
+            }
+            return normalized
+        }
         func addDarwinVariants(_ old: String, _ new: String) {
             add(old, new)
             let oldNorm = WidgetNotebooks.normalizedDarwinPath(old)
             let newNorm = WidgetNotebooks.normalizedDarwinPath(new)
             add(oldNorm, newNorm)
-            for root in ["/var", "/tmp", "/etc"] {
-                let oldPriv = (oldNorm == root || oldNorm.hasPrefix(root + "/")) ? "/private" + oldNorm : oldNorm
-                let newPriv = (newNorm == root || newNorm.hasPrefix(root + "/")) ? "/private" + newNorm : newNorm
-                add(oldPriv, newPriv)
-            }
+            add(privateDarwinPath(oldNorm), privateDarwinPath(newNorm))
         }
 
         let oldStd = oldURL.standardizedFileURL.path
@@ -171,18 +167,6 @@ enum WidgetCleanup {
         let oldCanon = oldCanonical ?? Self.parentCanonicalPath(for: oldURL)
         let newCanon = Self.parentCanonicalPath(for: newURL)
         addDarwinVariants(oldCanon, newCanon)
-
-        let oldFoundation = oldURL.standardizedFileURL.deletingLastPathComponent()
-            .resolvingSymlinksInPath()
-            .appendingPathComponent(oldURL.lastPathComponent)
-            .standardizedFileURL
-            .path
-        let newFoundation = newURL.standardizedFileURL.deletingLastPathComponent()
-            .resolvingSymlinksInPath()
-            .appendingPathComponent(newURL.lastPathComponent)
-            .standardizedFileURL
-            .path
-        addDarwinVariants(oldFoundation, newFoundation)
 
         return pairs
     }

@@ -199,6 +199,44 @@ final class WidgetRefreshTests: XCTestCase {
         XCTAssertEqual(copies.list(), [])
     }
 
+    func testWidgetCleanupDoesNotClimbOnUnstandardizedDotDotURLs() throws {
+        let (defaults, _) = try makeDefaults()
+        let store = UserDefaultsWidgetStore(defaults: defaults, widgetKind: nil, reloadsTimelines: false)
+        let copies = WidgetNotebooks(folder: folder.appendingPathComponent("Widgets", isDirectory: true))
+
+        let inside = try writeNotebook("proj/sub/Inside.ipynb", code: "return 1")
+        let keep = try writeNotebook("Keep.ipynb", code: "return 2")
+        let insidePath = inside.standardizedFileURL.path
+        let keepPath = keep.standardizedFileURL.path
+        let keepNorm = WidgetNotebooks.normalizedDarwinPath(keepPath)
+        try publish(store, notebook: insidePath, kind: "k", title: "Inside")
+        try publish(store, notebook: keepPath, kind: "k", title: "Keep")
+        _ = try copies.add(inside)
+        _ = try copies.add(keep)
+
+        // Unstandardized URLs ending in `..` resolve to `<folder>/proj` and
+        // `<folder>/archive/moved`, NOT `<folder>` / `<folder>/archive`.
+        let unstandardizedProj = URL(fileURLWithPath: folder.path + "/proj/sub/..")
+        let unstandardizedMoved = URL(fileURLWithPath: folder.path + "/archive/moved/sub/..")
+        XCTAssertEqual(unstandardizedProj.lastPathComponent, "..")
+        XCTAssertEqual(unstandardizedMoved.lastPathComponent, "..")
+
+        XCTAssertEqual(WidgetCleanup.notebookMoved(from: unstandardizedProj, to: unstandardizedMoved, store: store, copies: copies), 1)
+        let movedInsidePath = folder.appendingPathComponent("archive/moved/sub/Inside.ipynb").standardizedFileURL.path
+        let movedInsideNorm = WidgetNotebooks.normalizedDarwinPath(movedInsidePath)
+        XCTAssertEqual(Set(store.load().map(\.notebook)), [movedInsidePath, keepPath], "must not climb to parent and move Keep.ipynb")
+        XCTAssertEqual(Set(copies.list().map(\.path)), [movedInsideNorm, keepNorm])
+
+        // Also test delete on a top-level `<folder>/proj2/sub/..` whose unstandardized parent would be `<folder>`.
+        let proj2 = try writeNotebook("proj2/sub/Other.ipynb", code: "return 3")
+        try publish(store, notebook: proj2.standardizedFileURL.path, kind: "k", title: "Other")
+        _ = try copies.add(proj2)
+        let unstandardizedProj2 = URL(fileURLWithPath: folder.path + "/proj2/sub/..")
+        XCTAssertEqual(WidgetCleanup.notebookDeleted(at: unstandardizedProj2, store: store, copies: copies), 1)
+        XCTAssertEqual(Set(store.load().map(\.notebook)), [movedInsidePath, keepPath], "must not climb to parent and delete Keep.ipynb")
+        XCTAssertEqual(Set(copies.list().map(\.path)), [movedInsideNorm, keepNorm])
+    }
+
     func testLocalFileSourceDeleteAndRenameWireToWidgetCleanup() async throws {
         let (defaults, _) = try makeDefaults()
         let store = UserDefaultsWidgetStore(defaults: defaults, widgetKind: nil, reloadsTimelines: false)
@@ -399,6 +437,16 @@ final class WidgetRefreshTests: XCTestCase {
         _ = try await thisMacSource.delete(archiveURL)
         XCTAssertEqual(store.load().map(\.notebook), [sibling.standardizedFileURL.path])
         XCTAssertEqual(copies.list().map(\.path), [WidgetNotebooks.normalizedDarwinPath(sibling.standardizedFileURL.path)])
+
+        // `localFileURL(for:)` rejects empty, root, and dot/encoded-dot traversal segments directly.
+        for bad in ["", "/", "///", ".", "..", "work/../secret.ipynb", "work/./A.ipynb", "%2e/A.ipynb", "%2E%2e/secret.ipynb"] {
+            XCTAssertNil(thisMacSource.localFileURL(for: bad), "must reject \(bad)")
+        }
+        XCTAssertEqual(
+            thisMacSource.localFileURL(for: "work/A.ipynb")?.path,
+            folder.appendingPathComponent("work/A.ipynb").standardizedFileURL.path
+        )
+        XCTAssertNil(remoteSource.localFileURL(for: "work/A.ipynb"))
     }
 
     // MARK: WidgetRefresher

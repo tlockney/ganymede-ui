@@ -29,10 +29,14 @@ decision on #494:
   `LocalFileSource` (macOS, iPad, and iPhone sidebars), `.thisMac`
   `MachineFileSource` (via `localRoot` when `place.indexesLocally` is true so
   background-server and verified local-server sidebars stay in sync without
-  touching remote machines), `KernelHost` + `AppKernels` (`kernelRelay` `moved`
-  now includes `publishedWidgetNotebooks`, and `deleted` handles page-driven
-  deletes while rejecting empty, `"/"`, root, and escaping paths),
-  `WidgetSettings`, and app foreground/launch pruning. Because WidgetKit stores
+  touching remote machines), `src/lib/backends.ts` (connecting `reportRename`
+  for page-driven open-notebook renames and deletes whenever `kernelRelay` is
+  present on the app origin, including `.thisMac` windows while Swift omits
+  `kernelRelay` on untrusted `.machine` windows), `KernelHost` + `AppKernels`
+  (`kernelRelay` `moved` and `deleted` both reject empty, `"/"`, root, and
+  escaping paths while preserving legitimate filename whitespace and updating
+  `publishedWidgetNotebooks` and `WidgetNotebooks`), `WidgetSettings`, and app
+  foreground/launch pruning. Because WidgetKit stores
   placed widget selections by `(kind, notebook path)`, renaming moves the entry
   in the Edit Widget picker and refresh copy store, while an already-placed
   widget needs to be re-picked in Edit Widget.
