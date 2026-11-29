@@ -27,8 +27,8 @@ iPad, and iPhone.
   only on image bytes the cell already holds, it requires neither TCC
   permission nor a ledger prompt and is wired in both `KernelHost.systemBridge`
   (covering in-app kernels and Shortcuts' headless runner) and
-  `ShareModel.bridge` (Share extension), while staying excluded from
-  `deviceRemote`.
+  `ShareBridge.make` (used by `ShareModel.bridge` in the Share extension),
+  while staying excluded from `deviceRemote`.
 - **Real on-device test findings**: Synthetic CoreGraphics/CoreText OCR tests
   confirmed two real Vision quirks: images of 2×2 pixels or smaller fail inside
   Vision (`each dimension has to be more than 2 pixels`), and disabling

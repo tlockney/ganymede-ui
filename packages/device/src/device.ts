@@ -500,6 +500,157 @@ export interface DeviceLocation extends Authorization {
   reverseGeocode(position: { latitude: number; longitude: number }, options?: CallOptions): Promise<Place[]>;
 }
 
+/** A coordinate on the globe, in degrees. */
+export interface MapCoordinate {
+  /** Degrees north of the equator (-90 to 90). */
+  latitude: number;
+  /** Degrees east of Greenwich (-180 to 180). */
+  longitude: number;
+}
+
+/** Mode of travel for `device.maps.directions` and `device.maps.travelTime`. */
+export type MapTransport = "driving" | "walking" | "transit";
+
+/** Options for `device.maps.search`. */
+export interface MapSearchOptions extends CallOptions {
+  /** Center and optional radius in metres (more than 0; 10,000 by default, capped at 500,000) to bias results around. */
+  near?: { latitude: number; longitude: number; radiusMeters?: number };
+  /** Maximum number of places to return (1 to 50; 25 by default). */
+  limit?: number;
+}
+
+/** A place found by `device.maps.search`. */
+export interface MapPlace {
+  /** The place's name, when known. */
+  name?: string;
+  /** Degrees north of the equator. */
+  latitude: number;
+  /** Degrees east of Greenwich. */
+  longitude: number;
+  /** Formatted street address, when known. */
+  address?: string;
+  /** Phone number, when known. */
+  phone?: string;
+  /** Web address, when known. */
+  url?: string;
+  /** MapKit point-of-interest category identifier, when known. */
+  category?: string;
+}
+
+/** Options for `device.maps.directions`. */
+export interface MapDirectionsOptions extends CallOptions {
+  /** Mode of travel: `"driving"` (the default), `"walking"` or `"transit"`. MapKit generally supports `"transit"` only for `travelTime()`. */
+  transport?: MapTransport;
+  /** Whether to ask MapKit for alternate routes; `false` by default. */
+  alternatives?: boolean;
+}
+
+/** One turn-by-turn step along a `MapRoute`. */
+export interface MapRouteStep {
+  /** Spoken or written instruction for this step. */
+  instructions: string;
+  /** Distance covered by this step, in metres. */
+  distanceMeters: number;
+}
+
+/** A route returned by `device.maps.directions`. */
+export interface MapRoute {
+  /** Short name for the route, such as a highway or main street. */
+  name: string;
+  /** Total distance of the route, in metres. */
+  distanceMeters: number;
+  /** Estimated travel time, in seconds. */
+  expectedTravelTimeSeconds: number;
+  /** Mode of travel for this route. */
+  transport: MapTransport;
+  /** Advisory notices for the route, such as tolls or seasonal closures. */
+  advisories: string[];
+  /** Turn-by-turn steps along the route. */
+  steps: MapRouteStep[];
+}
+
+/** Options for `device.maps.travelTime`. */
+export interface MapTravelTimeOptions extends CallOptions {
+  /** Mode of travel: `"driving"` (the default), `"walking"` or `"transit"`. */
+  transport?: MapTransport;
+}
+
+/** A travel-time estimate from `device.maps.travelTime`. */
+export interface MapTravelTime {
+  /** Estimated travel time, in seconds. */
+  expectedTravelTimeSeconds: number;
+  /** Estimated route distance, in metres. */
+  distanceMeters: number;
+  /** Expected arrival time as an ISO 8601 timestamp, when known. */
+  expectedArrivalDate?: string;
+  /** Mode of travel used for the estimate. */
+  transport: MapTransport;
+}
+
+/**
+ * Local place search, directions and travel-time estimates over Apple
+ * MapKit, on the Mac, iPad and iPhone. Needs the network, not location
+ * permission: queries never read the device's own position unless the
+ * cell passes coordinates explicitly. Works in headless runs too.
+ */
+export interface Maps {
+  /**
+   * Searches for places matching a natural-language query.
+   *
+   * @param query A place name, category or address, as a person would type in Apple Maps.
+   * @param options `near` to bias around a coordinate and radius, `limit` (1 to 50; 25 by default), and the call's `signal`. Cancel stops the search and rejects `cancelled`.
+   * @returns Matching places ordered by relevance, or `[]` when none match.
+   * @throws {DeviceError} `failed` when `query` is empty, `near` or `limit` is out of range, or Apple Maps can't be reached.
+   * @example
+   * ```ts
+   * const cafes = await device.maps.search("coffee", {
+   *   near: { latitude: 45.5231, longitude: -122.6765, radiusMeters: 2000 },
+   *   limit: 5,
+   * });
+   * for (const place of cafes) console.log(place.name, place.address);
+   * ```
+   */
+  search(query: string, options?: MapSearchOptions): Promise<MapPlace[]>;
+  /**
+   * Calculates routes between two coordinates.
+   *
+   * @param from Starting coordinate (`latitude` and `longitude`).
+   * @param to Destination coordinate (`latitude` and `longitude`).
+   * @param options `transport` (`"driving"` by default, `"walking"` or `"transit"`), `alternatives` (`false` by default), and the call's `signal`. Cancel stops the calculation and rejects `cancelled`.
+   * @returns One or more routes with distances, travel times, advisories and turn-by-turn steps.
+   * @throws {DeviceError} `failed` when coordinates or options aren't valid, no route can be found, or Apple Maps can't be reached.
+   * @example
+   * ```ts
+   * const [route] = await device.maps.directions(
+   *   { latitude: 45.5231, longitude: -122.6765 },
+   *   { latitude: 45.5898, longitude: -122.5951 },
+   *   { transport: "driving" },
+   * );
+   * if (route) console.log(route.name, `${(route.distanceMeters / 1000).toFixed(1)} km`);
+   * ```
+   */
+  directions(from: MapCoordinate, to: MapCoordinate, options?: MapDirectionsOptions): Promise<MapRoute[]>;
+  /**
+   * Estimates travel time and distance between two coordinates.
+   *
+   * @param from Starting coordinate (`latitude` and `longitude`).
+   * @param to Destination coordinate (`latitude` and `longitude`).
+   * @param options `transport` (`"driving"` by default, `"walking"` or `"transit"`), and the call's `signal`. Cancel stops the calculation and rejects `cancelled`.
+   * @returns Travel time in seconds, distance in metres, mode of travel and expected arrival timestamp.
+   * @throws {DeviceError} `failed` when coordinates or `transport` aren't valid, no route can be found, or Apple Maps can't be reached.
+   * @example
+   * ```ts
+   * const eta = await device.maps.travelTime(
+   *   { latitude: 45.5231, longitude: -122.6765 },
+   *   { latitude: 45.5898, longitude: -122.5951 },
+   *   { transport: "transit" },
+   * );
+   * console.log(Math.round(eta.expectedTravelTimeSeconds / 60), "min");
+   * ```
+   */
+  travelTime(from: MapCoordinate, to: MapCoordinate, options?: MapTravelTimeOptions): Promise<MapTravelTime>;
+}
+
 /** A direction or rate along the device's three axes. */
 export interface Vector3 {
   /** Along the short side, to the right with the screen facing you. */
@@ -926,6 +1077,188 @@ export interface Reminders extends Authorization {
    * ```ts
    * const id = await device.reminders.add({ title: "Test" });
    * console.log(await device.reminders.delete(id)); // true
+   * ```
+   */
+  delete(id: string, options?: CallOptions): Promise<boolean>;
+}
+
+/** A calendar, from `device.calendar.calendars()`. */
+export interface EventCalendar {
+  /** The calendar's id, for `events({ calendar })`, `add({ calendar })` and `update(id, { calendar })`. */
+  id: string;
+  /** The calendar's name, as the Calendar app shows it. */
+  title: string;
+  /** The calendar's colour as `#RRGGBB`, when the store exposes one. */
+  color?: string;
+  /** `true` when events can't be added, edited or deleted in this calendar. */
+  readOnly: boolean;
+  /** The account or source name (such as `"iCloud"`), when known. */
+  source?: string;
+  /** Whether `add` puts events here when it isn't given a calendar. */
+  isDefault: boolean;
+}
+
+/** A calendar event as `device.calendar` reads and returns it: a plain record. */
+export interface CalendarEvent {
+  /** The store's identifier, for `update` and `delete`. */
+  id: string;
+  /** The event's title. */
+  title: string;
+  /** When the event starts, as an ISO 8601 date and time. */
+  start: string;
+  /** When the event ends, as an ISO 8601 date and time. */
+  end: string;
+  /** Whether the event lasts all day. */
+  allDay: boolean;
+  /** The id of the calendar it is in. */
+  calendar: string;
+  /** Location, when it has one. */
+  location?: string;
+  /** Notes, when it has any. */
+  notes?: string;
+  /** Associated URL as stored on the event, when it has one (`add` and `update` require `http` or `https`). */
+  url?: string;
+}
+
+/** Options for `device.calendar.events`. */
+export interface ListEventsOptions extends CallOptions {
+  /** Range start: an ISO 8601 date and time string (with timezone), or a `Date`. */
+  start: string | Date;
+  /** Range end: an ISO 8601 date and time string (with timezone), or a `Date`; must not be before `start`. */
+  end: string | Date;
+  /** A calendar's id from `calendars()`; every calendar when left out. */
+  calendar?: string;
+  /** Maximum number of events to return, from 1 to 1,000; 200 by default. */
+  limit?: number;
+}
+
+/** An event for `device.calendar.add`: title, start and end, and the rest optional. */
+export interface CalendarEventInput {
+  /** The event's title (non-empty). */
+  title: string;
+  /** When the event starts: an ISO 8601 date and time string (with timezone), or a `Date`. */
+  start: string | Date;
+  /** When the event ends: an ISO 8601 date and time string (with timezone), or a `Date`; must not be before `start`. */
+  end: string | Date;
+  /** Whether the event lasts all day; `false` by default. */
+  allDay?: boolean;
+  /** The id of the calendar to add it to; the default calendar when left out. */
+  calendar?: string;
+  /** Location. */
+  location?: string;
+  /** Notes. */
+  notes?: string;
+  /** Associated `http` or `https` URL. */
+  url?: string;
+}
+
+/** Fields to change in `device.calendar.update`; pass `null` to clear `location`, `notes` or `url`. */
+export interface CalendarEventPatch {
+  /** New title (non-empty). */
+  title?: string;
+  /** New start: an ISO 8601 date and time string (with timezone), or a `Date`. */
+  start?: string | Date;
+  /** New end: an ISO 8601 date and time string (with timezone), or a `Date`. */
+  end?: string | Date;
+  /** Whether the event lasts all day. */
+  allDay?: boolean;
+  /** The id of a writable calendar to move the event to. */
+  calendar?: string;
+  /** New location, or `null` to clear it. */
+  location?: string | null;
+  /** New notes, or `null` to clear them. */
+  notes?: string | null;
+  /** New `http` or `https` URL, or `null` to clear it. */
+  url?: string | null;
+}
+
+/**
+ * The person's calendars and events, over EventKit. Every method needs the
+ * calendar permission: the first call asks (the app's prompt for this
+ * notebook, then the system's), and a refusal rejects `denied`. No
+ * recurrence, alarms or attendees.
+ */
+export interface Calendar extends Authorization {
+  /**
+   * The event calendars.
+   *
+   * @param options The call's `signal`. Cancel rejects `cancelled`.
+   * @returns The calendars, the default one marked `isDefault`.
+   * @throws {DeviceError} `denied` when the notebook or the system may not read calendars.
+   * @example
+   * ```ts
+   * for (const cal of await device.calendar.calendars()) console.log(cal.title, cal.readOnly, cal.isDefault);
+   * ```
+   */
+  calendars(options?: CallOptions): Promise<EventCalendar[]>;
+  /**
+   * Events in a date range, from one calendar or all of them, sorted by start time.
+   *
+   * @param options `start` and `end` (ISO 8601 date and time or `Date`), optional `calendar` id, `limit` (1 to 1,000, default 200), and the call's `signal`.
+   * @returns The events in the range, or `[]`.
+   * @throws {DeviceError} `denied` when the notebook or the system may not read calendars; `failed` when `start` or `end` isn't a valid ISO 8601 date, `end` is before `start`, `limit` isn't 1 to 1,000, or `calendar` isn't an event calendar.
+   * @example
+   * ```ts
+   * const start = new Date();
+   * const end = new Date(start.getTime() + 7 * 86_400_000);
+   * for (const e of await device.calendar.events({ start, end })) console.log(e.start, e.title);
+   * ```
+   */
+  events(options: ListEventsOptions): Promise<CalendarEvent[]>;
+  /**
+   * Adds an event to a calendar.
+   *
+   * @param event A `title`, `start` and `end`, and optional `allDay`, `calendar`, `location`, `notes` and `url`.
+   * @param options The call's `signal`. Cancel rejects `cancelled`; an event already saved stays.
+   * @returns The saved event, with its `id` and `calendar`.
+   * @throws {DeviceError} `denied` when the notebook or the system may not add calendar events; `failed` when `title` is empty, `start` or `end` isn't a valid ISO 8601 date, `end` is before `start`, `url` isn't a valid `http` or `https` URL, or `calendar` isn't a writable calendar.
+   * @example
+   * ```ts
+   * const event = await device.calendar.add({
+   *   title: "Team standup",
+   *   start: "2026-12-01T17:00:00Z",
+   *   end: "2026-12-01T17:30:00Z",
+   *   location: "Conference room",
+   * });
+   * console.log(event.id);
+   * ```
+   */
+  add(event: CalendarEventInput, options?: CallOptions): Promise<CalendarEvent>;
+  /**
+   * Updates fields on an existing event.
+   *
+   * @param id The event's id.
+   * @param patch The fields to change; pass `null` to clear `location`, `notes` or `url`.
+   * @param options The call's `signal`. Cancel rejects `cancelled`; a saved update stays.
+   * @returns The updated event.
+   * @throws {DeviceError} `denied` when the notebook or the system may not edit calendar events; `failed` when `id` is empty, no event has that id, any field is invalid, the resulting `end` is before `start`, or the calendar is read-only.
+   * @example
+   * ```ts
+   * const event = await device.calendar.add({
+   *   title: "Sync",
+   *   start: "2026-12-01T18:00:00Z",
+   *   end: "2026-12-01T18:30:00Z",
+   * });
+   * const updated = await device.calendar.update(event.id, { title: "Weekly sync", location: null });
+   * console.log(updated.title);
+   * ```
+   */
+  update(id: string, patch: CalendarEventPatch, options?: CallOptions): Promise<CalendarEvent>;
+  /**
+   * Deletes an event.
+   *
+   * @param id The event's id.
+   * @param options The call's `signal`. Cancel rejects `cancelled`; an event already deleted stays deleted.
+   * @returns `true`, or `false` when there is no event with that id.
+   * @throws {DeviceError} `denied` when the notebook or the system may not edit calendar events; `failed` when `id` is empty or the store refuses.
+   * @example
+   * ```ts
+   * const event = await device.calendar.add({
+   *   title: "Scratch",
+   *   start: "2026-12-01T19:00:00Z",
+   *   end: "2026-12-01T19:30:00Z",
+   * });
+   * console.log(await device.calendar.delete(event.id)); // true
    * ```
    */
   delete(id: string, options?: CallOptions): Promise<boolean>;
@@ -1474,48 +1807,65 @@ export interface Widget {
 }
 
 /**
- * Strings this notebook saved, such as an API token, kept in the
- * system keychain on this device and never synced. Each notebook sees
- * only its own names; a renamed or moved notebook keeps them. There is
- * no system permission: the first call asks the app's prompt for this
- * notebook, and Settings lists and deletes each notebook's secrets.
+ * Shared named secrets, such as API tokens, kept in the system keychain
+ * on this device and never synced. Each credential is stored once under
+ * its name (1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched
+ * without regard to case); only the person creates names, in Settings ›
+ * Device or in `get`'s prompt when a name isn't saved yet. Access is
+ * granted per notebook and per name through the app's ledger — read
+ * (`secrets:<name>`) and replace (`secrets.set:<name>`) separately,
+ * while `delete` always asks — and drops if the notebook file changes
+ * outside Ganymede.
  */
 export interface Secrets extends Authorization {
   /**
-   * Reads a secret.
+   * Reads a shared secret by name. Asks for per-name read access
+   * (`secrets:<name>`) before looking up the keychain, so a notebook
+   * learns nothing about which names exist without a yes. When the name
+   * isn't saved yet and the call comes from a window, the prompt lets
+   * the person enter and save it; in a headless run, answers only with
+   * a kept read grant (returning `null` when missing).
    *
-   * @param name The secret's name: 1 to 128 characters, no NUL.
+   * @param name The secret's name: 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched without regard to case.
    * @param options The call's `signal`. Cancel rejects `cancelled`.
-   * @returns The value, or `null` when this notebook has no secret by that name.
-   * @throws {DeviceError} `denied` when the notebook may not use secrets; `unavailable` before the device's first unlock since it started; `failed` when the name isn't valid.
+   * @returns The value, or `null` when no secret has that name.
+   * @throws {DeviceError} `denied` when read access for this name (or all secrets) is refused, or in a headless run without a kept read grant; `unavailable` before the device's first unlock since it started; `failed` when the name isn't valid.
    * @example
    * ```ts
    * const token = await device.secrets.get("github");
-   * if (!token) console.log("set it first: await device.secrets.set('github', '...')");
+   * if (!token) console.log("add 'github' in Settings > Device, or enter it when prompted");
    * ```
    */
   get(name: string, options?: CallOptions): Promise<string | null>;
   /**
-   * Saves a secret, in place of one by the same name.
+   * Replaces an existing secret's value for every notebook that reads
+   * it. Needs separate per-name change access (`secrets.set:<name>`),
+   * which may be kept with "Always Allow" so a notebook can rotate a
+   * token unattended, including in headless runs. Never creates a new
+   * secret: only the person creates names, in Settings › Device or in
+   * `get`'s prompt.
    *
-   * @param name The secret's name: 1 to 128 characters, no NUL.
-   * @param value The value: a string up to 64 KiB as UTF-8.
+   * @param name The secret's name: 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched without regard to case.
+   * @param value The new value: a string up to 64 KiB as UTF-8.
    * @param options The call's `signal`. Cancel rejects `cancelled`; a value already saved stays.
-   * @throws {DeviceError} `denied` when the notebook may not use secrets; `unavailable` before the device's first unlock since it started; `failed` when the name or value isn't valid.
+   * @throws {DeviceError} `failed` when the name or value isn't valid, or when no secret by that name exists (before any prompt); `denied` when change access for this name (or all secrets) is refused, or in a headless run without a kept change grant; `unavailable` before the device's first unlock since it started.
    * @example
    * ```ts
-   * const token = await device.ui.prompt("GitHub token");
-   * if (token) await device.secrets.set("github", token);
+   * // Replace an existing secret's value (for example, a refreshed token).
+   * await device.secrets.set("github", "refreshed-token");
    * ```
    */
   set(name: string, value: string, options?: CallOptions): Promise<void>;
   /**
-   * Deletes a secret.
+   * Deletes a shared secret for every notebook. Always asks (capability
+   * `secrets.delete:<name>`) and is never kept, so refusing a delete
+   * doesn't block later `set` calls and headless runs always fail
+   * `denied`.
    *
-   * @param name The secret's name.
+   * @param name The secret's name: 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched without regard to case.
    * @param options The call's `signal`. Cancel rejects `cancelled`; a secret already deleted stays deleted.
-   * @returns `true`, or `false` when there was no secret by that name.
-   * @throws {DeviceError} `denied` when the notebook may not use secrets; `unavailable` before the device's first unlock since it started; `failed` when the name isn't valid.
+   * @returns `true`, or `false` when no secret had that name.
+   * @throws {DeviceError} `denied` when the delete (or all secrets) is refused, or in any headless run; `unavailable` before the device's first unlock since it started; `failed` when the name isn't valid.
    * @example
    * ```ts
    * console.log(await device.secrets.delete("github"));
@@ -1523,11 +1873,14 @@ export interface Secrets extends Authorization {
    */
   delete(name: string, options?: CallOptions): Promise<boolean>;
   /**
-   * The names of this notebook's secrets, never their values.
+   * The names of existing secrets this notebook has kept read access
+   * for, never their values. Never prompts and never lists names this
+   * notebook hasn't been granted read access to; behaves the same in
+   * headless runs.
    *
    * @param options The call's `signal`. Cancel rejects `cancelled`.
    * @returns The names, sorted, or `[]`.
-   * @throws {DeviceError} `denied` when the notebook may not use secrets; `unavailable` before the device's first unlock since it started.
+   * @throws {DeviceError} `denied` when the notebook has a kept deny for `secrets` or has no notebook identity; `unavailable` before the device's first unlock since it started.
    * @example
    * ```ts
    * console.log(await device.secrets.list()); // ["github"]
@@ -1941,6 +2294,8 @@ export interface Device {
   readonly notifications: Notifications;
   /** Where the device is, and geocoding: see `DeviceLocation`. */
   readonly location: DeviceLocation;
+  /** Local place search, directions and travel time over MapKit: see `Maps`. */
+  readonly maps: Maps;
   /** The motion sensors, on iPad and iPhone: see `DeviceMotion`. */
   readonly motion: DeviceMotion;
   /** The person's contacts: see `Contacts`. */
@@ -1949,6 +2304,8 @@ export interface Device {
   readonly camera: Camera;
   /** The person's reminders: see `Reminders`. */
   readonly reminders: Reminders;
+  /** The person's calendars and events: see `Calendar`. */
+  readonly calendar: Calendar;
   /** Bluetooth LE peripherals: see `Bluetooth`. */
   readonly bluetooth: Bluetooth;
   /** Folders the person picked for this notebook: see `Folders`. */
@@ -1975,7 +2332,7 @@ export interface Device {
    * ```
    */
   output(result: RunOutput, options?: CallOptions): Promise<void>;
-  /** Strings this notebook saved in the keychain: see `Secrets`. */
+  /** Named secrets in the keychain, granted per notebook and per name: see `Secrets`. */
   readonly secrets: Secrets;
   /** The person's Shortcuts, on iPad, iPhone and Mac: see `Shortcuts`. */
   readonly shortcuts: Shortcuts;
@@ -2492,6 +2849,51 @@ export function createDevice(transport: DeviceTransport, info: DeviceInfo, devic
         return places("location.reverseGeocode", await call("location.reverseGeocode", { latitude, longitude }, options));
       },
     },
+    maps: {
+      async search(query, options = {}) {
+        if (typeof query !== "string" || query.trim() === "") {
+          throw new DeviceError("failed", "maps.search needs a query");
+        }
+        const { signal, near, limit } = options;
+        let checkedNear: { latitude: number; longitude: number; radiusMeters?: number } | undefined;
+        if (near !== undefined) {
+          if (!isRecord(near) || !isLatitude(near.latitude) || !isLongitude(near.longitude)) {
+            throw new DeviceError("failed", "maps.search: near needs a latitude (-90 to 90) and longitude (-180 to 180)");
+          }
+          if (near.radiusMeters !== undefined && (typeof near.radiusMeters !== "number" || !Number.isFinite(near.radiusMeters) || near.radiusMeters <= 0)) {
+            throw new DeviceError("failed", "maps.search: near.radiusMeters must be a positive number");
+          }
+          checkedNear = {
+            latitude: near.latitude,
+            longitude: near.longitude,
+            ...(near.radiusMeters !== undefined ? { radiusMeters: near.radiusMeters } : {}),
+          };
+        }
+        if (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > MAX_MAP_SEARCH_LIMIT)) {
+          throw new DeviceError("failed", `maps.search: limit must be a whole number from 1 to ${MAX_MAP_SEARCH_LIMIT}`);
+        }
+        return mapPlaces("maps.search", await call("maps.search", { query, ...defined({ near: checkedNear, limit }) }, { signal }));
+      },
+      async directions(from, to, options = {}) {
+        const origin = checkMapCoordinate("maps.directions", "from", from);
+        const destination = checkMapCoordinate("maps.directions", "to", to);
+        const { signal, transport, alternatives } = options;
+        checkMapTransport("maps.directions", transport);
+        if (alternatives !== undefined && typeof alternatives !== "boolean") {
+          throw new DeviceError("failed", "maps.directions: alternatives must be true or false");
+        }
+        const params = { from: origin, to: destination, ...defined({ transport, alternatives }) };
+        return mapRoutes("maps.directions", await call("maps.directions", params, { signal }));
+      },
+      async travelTime(from, to, options = {}) {
+        const origin = checkMapCoordinate("maps.travelTime", "from", from);
+        const destination = checkMapCoordinate("maps.travelTime", "to", to);
+        const { signal, transport } = options;
+        checkMapTransport("maps.travelTime", transport);
+        const params = { from: origin, to: destination, ...defined({ transport }) };
+        return mapTravelTime("maps.travelTime", await call("maps.travelTime", params, { signal }));
+      },
+    },
     motion: {
       ...permission("motion"),
       watch(options = {}) {
@@ -2595,6 +2997,43 @@ export function createDevice(transport: DeviceTransport, info: DeviceInfo, devic
       async delete(id, options = {}) {
         checkReminderID("reminders.delete", id);
         return booleanReply("reminders.delete", await call("reminders.delete", { id }, options));
+      },
+    },
+    calendar: {
+      ...permission("calendar"),
+      async calendars(options = {}) {
+        const lists = await call("calendar.calendars", {}, options);
+        if (!Array.isArray(lists)) throw new DeviceError("failed", "the host's calendar.calendars reply is malformed");
+        return lists.map((list) => eventCalendarRecord("calendar.calendars", list));
+      },
+      async events(options) {
+        if (!isRecord(options)) throw new DeviceError("failed", "calendar.events needs { start, end }");
+        const { signal, start, end, calendar, limit } = options as ListEventsOptions;
+        const from = calendarDate("calendar.events", "start", start);
+        const to = calendarDate("calendar.events", "end", end);
+        if (to.ms < from.ms) throw new DeviceError("failed", "calendar.events: end must not be before start");
+        if (calendar !== undefined && (typeof calendar !== "string" || calendar === "")) {
+          throw new DeviceError("failed", "calendar.events: calendar must be a calendar id from calendars()");
+        }
+        if (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > CALENDAR_MAX_LIMIT)) {
+          throw new DeviceError("failed", `calendar.events: limit must be a whole number from 1 to ${CALENDAR_MAX_LIMIT}`);
+        }
+        const found = await call("calendar.events", defined({ start: from.iso, end: to.iso, calendar, limit }), { signal });
+        if (!Array.isArray(found)) throw new DeviceError("failed", "the host's calendar.events reply is malformed");
+        return found.map((item) => calendarEventRecord("calendar.events", item));
+      },
+      async add(event, options = {}) {
+        const wire = calendarEventInput("calendar.add", event);
+        return calendarEventRecord("calendar.add", await call("calendar.add", { event: wire }, options));
+      },
+      async update(id, patch, options = {}) {
+        checkCalendarEventID("calendar.update", id);
+        const wire = calendarEventPatch("calendar.update", patch);
+        return calendarEventRecord("calendar.update", await call("calendar.update", { id, patch: wire }, options));
+      },
+      async delete(id, options = {}) {
+        checkCalendarEventID("calendar.delete", id);
+        return booleanReply("calendar.delete", await call("calendar.delete", { id }, options));
       },
     },
     bluetooth: {
@@ -2744,10 +3183,10 @@ const MAX_SHORTCUT_INPUT_BYTES = 64 * 1024;
 /** The longest secret value, in UTF-8 bytes. */
 const MAX_SECRET_BYTES = 64 * 1024;
 
-function checkSecretName(method: string, name: unknown): void {
-  // A lone surrogate would become U+FFFD in Swift, so two names could share one secret.
-  if (typeof name !== "string" || name.length < 1 || name.length > 128 || name.includes("\0") || /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(name)) {
-    throw new DeviceError("failed", `${method} needs a name of 1 to 128 characters, without NUL or a lone surrogate`);
+function checkSecretName(method: string, name: unknown): asserts name is string {
+  // Shared names appear in prompts, so ASCII-only avoids lookalike spoofing (docs/secrets.md).
+  if (typeof name !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(name)) {
+    throw new DeviceError("failed", `${method} needs a name of 1 to 64 ASCII letters, digits, '.', '_' or '-'`);
   }
 }
 
@@ -2807,6 +3246,170 @@ function bluetoothServices(value: unknown): BluetoothService[] {
 
 function checkReminderID(method: string, id: unknown): void {
   if (typeof id !== "string" || id === "") throw new DeviceError("failed", `${method} needs a reminder id`);
+}
+
+const CALENDAR_MAX_LIMIT = 1000;
+
+function checkCalendarEventID(method: string, id: unknown): void {
+  if (typeof id !== "string" || id === "") throw new DeviceError("failed", `${method} needs an event id`);
+}
+
+const ISO_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
+
+/** Parses a `Date` or strict ISO 8601 date-time string (with timezone), checking that the Gregorian calendar date (years 0001–9999) is real. */
+function calendarDate(method: string, field: string, value: unknown): { iso: string; ms: number } {
+  const fail = () => new DeviceError("failed", `${method}: ${field} must be an ISO 8601 date and time string (with timezone) or a valid Date`);
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    if (!Number.isFinite(ms)) throw fail();
+    const year = value.getUTCFullYear();
+    if (year < 1 || year > 9999) throw fail();
+    return { iso: value.toISOString(), ms };
+  }
+  if (typeof value !== "string") throw fail();
+  const m = ISO_DATETIME_RE.exec(value);
+  if (!m) throw fail();
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) throw fail();
+  const check = new Date(0);
+  check.setUTCFullYear(year, month - 1, day);
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) throw fail();
+  if (m[8] !== undefined) {
+    const tzHour = Number(m[9]);
+    const tzMinute = Number(m[10]);
+    if (tzHour > 23 || tzMinute > 59) throw fail();
+  }
+  const normalized = value.replace(/[tz]/g, (c) => c.toUpperCase());
+  const ms = Date.parse(normalized);
+  if (!Number.isFinite(ms)) throw fail();
+  return { iso: normalized, ms };
+}
+
+/** Validates an `http` or `https` URL string (no whitespace or control characters, explicit authority host) and returns its canonical `href`. */
+function calendarURL(method: string, value: unknown): string {
+  const fail = () => new DeviceError("failed", `${method}: url must be a valid http or https URL`);
+  if (typeof value !== "string" || value === "" || /[\s\u0000-\u001F\u007F]/.test(value) || !/^https?:\/\/[^/?#]/i.test(value)) {
+    throw fail();
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw fail();
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw fail();
+  return parsed.href;
+}
+
+/** Validates a `CalendarEventInput` and returns the wire object. */
+function calendarEventInput(method: string, event: unknown): Record<string, unknown> {
+  const fail = (why: string) => new DeviceError("failed", `${method}: ${why}`);
+  if (!isRecord(event)) throw fail("event must be an object");
+  if (typeof event.title !== "string" || event.title.trim() === "") throw fail("an event needs a non-empty title");
+  const start = calendarDate(method, "start", event.start);
+  const end = calendarDate(method, "end", event.end);
+  if (end.ms < start.ms) throw fail("end must not be before start");
+  if (event.allDay !== undefined && typeof event.allDay !== "boolean") throw fail("allDay must be true or false");
+  if (event.calendar !== undefined && (typeof event.calendar !== "string" || event.calendar === "")) {
+    throw fail("calendar must be a calendar id from calendars()");
+  }
+  for (const key of ["location", "notes"] as const) {
+    if (event[key] !== undefined && typeof event[key] !== "string") throw fail(`${key} must be a string`);
+  }
+  const url = event.url !== undefined ? calendarURL(method, event.url) : undefined;
+  return defined({
+    title: event.title,
+    start: start.iso,
+    end: end.iso,
+    allDay: event.allDay,
+    calendar: event.calendar,
+    location: event.location,
+    notes: event.notes,
+    url,
+  });
+}
+
+/** Validates a `CalendarEventPatch` and returns the wire object (preserving `null` for clearable fields). */
+function calendarEventPatch(method: string, patch: unknown): Record<string, unknown> {
+  const fail = (why: string) => new DeviceError("failed", `${method}: ${why}`);
+  if (!isRecord(patch)) throw fail("patch must be an object");
+  const out: Record<string, unknown> = {};
+  if (patch.title !== undefined) {
+    if (typeof patch.title !== "string" || patch.title.trim() === "") throw fail("title must be a non-empty string");
+    out.title = patch.title;
+  }
+  let start: { iso: string; ms: number } | undefined;
+  if (patch.start !== undefined) {
+    start = calendarDate(method, "start", patch.start);
+    out.start = start.iso;
+  }
+  let end: { iso: string; ms: number } | undefined;
+  if (patch.end !== undefined) {
+    end = calendarDate(method, "end", patch.end);
+    out.end = end.iso;
+  }
+  if (start && end && end.ms < start.ms) throw fail("end must not be before start");
+  if (patch.allDay !== undefined) {
+    if (typeof patch.allDay !== "boolean") throw fail("allDay must be true or false");
+    out.allDay = patch.allDay;
+  }
+  if (patch.calendar !== undefined) {
+    if (typeof patch.calendar !== "string" || patch.calendar === "") throw fail("calendar must be a calendar id from calendars()");
+    out.calendar = patch.calendar;
+  }
+  for (const key of ["location", "notes"] as const) {
+    if (patch[key] !== undefined) {
+      if (patch[key] !== null && typeof patch[key] !== "string") throw fail(`${key} must be a string or null`);
+      out[key] = patch[key];
+    }
+  }
+  if (patch.url !== undefined) {
+    out.url = patch.url === null ? null : calendarURL(method, patch.url);
+  }
+  return out;
+}
+
+/** A host's event calendar, checked. */
+function eventCalendarRecord(method: string, value: unknown): EventCalendar {
+  if (!isRecord(value) || typeof value.id !== "string" || typeof value.title !== "string" || typeof value.readOnly !== "boolean") {
+    throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+  }
+  const calendar: EventCalendar = { id: value.id, title: value.title, readOnly: value.readOnly, isDefault: value.isDefault === true };
+  if (typeof value.color === "string" && value.color !== "") calendar.color = value.color;
+  if (typeof value.source === "string" && value.source !== "") calendar.source = value.source;
+  return calendar;
+}
+
+/** A host's calendar event, checked. */
+function calendarEventRecord(method: string, value: unknown): CalendarEvent {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== "string" ||
+    typeof value.title !== "string" ||
+    typeof value.start !== "string" ||
+    typeof value.end !== "string" ||
+    typeof value.allDay !== "boolean" ||
+    typeof value.calendar !== "string"
+  ) {
+    throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+  }
+  const event: CalendarEvent = {
+    id: value.id,
+    title: value.title,
+    start: value.start,
+    end: value.end,
+    allDay: value.allDay,
+    calendar: value.calendar,
+  };
+  for (const key of ["location", "notes", "url"] as const) {
+    if (typeof value[key] === "string" && value[key] !== "") event[key] = value[key];
+  }
+  return event;
 }
 
 function booleanReply(method: string, value: unknown): boolean {
@@ -2922,6 +3525,91 @@ function places(method: string, value: unknown): Place[] {
     }
     return place;
   });
+}
+
+const MAX_MAP_SEARCH_LIMIT = 50;
+const MAP_TRANSPORTS: readonly MapTransport[] = ["driving", "walking", "transit"];
+
+function isMapTransport(value: unknown): value is MapTransport {
+  return typeof value === "string" && (MAP_TRANSPORTS as readonly string[]).includes(value);
+}
+
+function checkMapTransport(method: string, transport: unknown): void {
+  if (transport !== undefined && !isMapTransport(transport)) {
+    throw new DeviceError("failed", `${method}: transport must be "driving", "walking" or "transit"`);
+  }
+}
+
+function checkMapCoordinate(method: string, label: string, value: unknown): MapCoordinate {
+  if (!isRecord(value) || !isLatitude(value.latitude) || !isLongitude(value.longitude)) {
+    throw new DeviceError("failed", `${method}: ${label} needs a latitude (-90 to 90) and longitude (-180 to 180)`);
+  }
+  return { latitude: value.latitude, longitude: value.longitude };
+}
+
+function finiteNonNegative(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/** A host's `maps.search` reply, checked. */
+function mapPlaces(method: string, value: unknown): MapPlace[] {
+  if (!Array.isArray(value)) throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+  return value.map((item): MapPlace => {
+    if (!isRecord(item) || !isLatitude(item.latitude) || !isLongitude(item.longitude)) {
+      throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+    }
+    const place: MapPlace = { latitude: item.latitude, longitude: item.longitude };
+    for (const key of ["name", "address", "phone", "url", "category"] as const) {
+      if (typeof item[key] === "string" && item[key] !== "") place[key] = item[key];
+    }
+    return place;
+  });
+}
+
+/** A host's `maps.directions` reply, checked. */
+function mapRoutes(method: string, value: unknown): MapRoute[] {
+  const malformed = () => new DeviceError("failed", `the host's ${method} reply is malformed`);
+  if (!Array.isArray(value)) throw malformed();
+  return value.map((item): MapRoute => {
+    if (!isRecord(item) || typeof item.name !== "string" || !isMapTransport(item.transport)) throw malformed();
+    const distanceMeters = finiteNonNegative(item.distanceMeters);
+    const expectedTravelTimeSeconds = finiteNonNegative(item.expectedTravelTimeSeconds);
+    if (distanceMeters === undefined || expectedTravelTimeSeconds === undefined) throw malformed();
+    if (!Array.isArray(item.advisories) || !item.advisories.every((a): a is string => typeof a === "string")) throw malformed();
+    if (!Array.isArray(item.steps)) throw malformed();
+    const steps = item.steps.map((step): MapRouteStep => {
+      if (!isRecord(step) || typeof step.instructions !== "string") throw malformed();
+      const stepDistance = finiteNonNegative(step.distanceMeters);
+      if (stepDistance === undefined) throw malformed();
+      return { instructions: step.instructions, distanceMeters: stepDistance };
+    });
+    return {
+      name: item.name,
+      distanceMeters,
+      expectedTravelTimeSeconds,
+      transport: item.transport,
+      advisories: [...item.advisories],
+      steps,
+    };
+  });
+}
+
+/** A host's `maps.travelTime` reply, checked. */
+function mapTravelTime(method: string, value: unknown): MapTravelTime {
+  const malformed = () => new DeviceError("failed", `the host's ${method} reply is malformed`);
+  if (!isRecord(value) || !isMapTransport(value.transport)) throw malformed();
+  const expectedTravelTimeSeconds = finiteNonNegative(value.expectedTravelTimeSeconds);
+  const distanceMeters = finiteNonNegative(value.distanceMeters);
+  if (expectedTravelTimeSeconds === undefined || distanceMeters === undefined) throw malformed();
+  const out: MapTravelTime = {
+    expectedTravelTimeSeconds,
+    distanceMeters,
+    transport: value.transport,
+  };
+  if (typeof value.expectedArrivalDate === "string" && value.expectedArrivalDate !== "") {
+    out.expectedArrivalDate = value.expectedArrivalDate;
+  }
+  return out;
 }
 
 /** Three finite numbers under `keys`, or undefined. */
