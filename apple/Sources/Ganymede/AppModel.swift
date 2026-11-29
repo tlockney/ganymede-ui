@@ -181,6 +181,10 @@ final class AppModel {
     /// threads (#192).
     nonisolated private static let serverQueue = DispatchQueue(label: "ganymede.server", qos: .default)
     #if os(iOS)
+    /// The app's own Documents folder, shown in the Files app under On My iPad/iPhone.
+    static var documentsDirectory: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
     /// A folder from the picker, readable only while its security scope
     /// is held.
     @ObservationIgnored private var scoped: URL?
@@ -188,6 +192,20 @@ final class AppModel {
     @ObservationIgnored private var addingExamples: Task<Void, Never>?
     /// Bumped when they were, so every window's sidebar lists again.
     private(set) var examplesCopied = 0
+    /// Notebooks asked to open by `OpenNotebookIntent` or `NewNotebookIntent` (#1002).
+    private(set) var pendingIntentOpens: [URL] = []
+
+    func enqueueIntentOpen(_ url: URL) {
+        let standardized = url.standardizedFileURL
+        guard !pendingIntentOpens.contains(standardized) else { return }
+        pendingIntentOpens.append(standardized)
+    }
+
+    func takePendingIntentOpens() -> [URL] {
+        let items = pendingIntentOpens
+        pendingIntentOpens = []
+        return items
+    }
     #endif
 
     private init() {
@@ -231,7 +249,7 @@ final class AppModel {
                 root = folder
                 scoped = folder
             } else {
-                root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                root = Self.documentsDirectory
             }
         }
         #endif
@@ -793,8 +811,15 @@ final class AppModel {
     }
 
     /// The app's own server once it listens, started if it isn't, for
-    /// Shortcuts (#302), which can run before any window has started it.
+    /// Shortcuts (#302, #1002), which can run before any window has started it.
     func readyServer(timeout: Duration = .seconds(30)) async throws -> ServerEndpoint {
+        #if os(iOS)
+        // iOS may close the loopback socket while suspended: probe and
+        // restart if the existing server no longer answers (#1002).
+        if server != nil && error == nil && queued == 0 {
+            await resume()
+        }
+        #endif
         // A failed start is tried again: nothing else would, until a
         // window restarts the server.
         if error != nil && queued == 0 { start() } else { startIfNeeded() }
@@ -890,6 +915,14 @@ final class AppModel {
                 await adding.value
                 open(folder: folder)
             }
+            return
+        }
+        if AppURL.isSame(folder, Self.documentsDirectory) {
+            scoped?.stopAccessingSecurityScopedResource()
+            scoped = nil
+            defaults.removeObject(forKey: Keys.bookmark)
+            root = Self.documentsDirectory
+            start()
             return
         }
         guard folder.startAccessingSecurityScopedResource() else {

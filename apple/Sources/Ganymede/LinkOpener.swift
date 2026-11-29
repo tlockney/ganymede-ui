@@ -26,12 +26,16 @@ final class LinkOpener {
         var action: Action
     }
 
-    /// A notebook in a granted folder other than the open one.
+    /// A notebook in a granted folder (or the app's own Documents folder)
+    /// other than the open one.
     struct FolderSwitch {
-        /// The granted folder.
+        /// The target folder.
         var folder: URL
         /// The notebook's path in it, as the server rooted there takes it.
         var apiPath: String
+        /// True for the app's built-in Documents folder, which needs no
+        /// `LinkFolderStore` bookmark grant to switch back to (#1002).
+        var isBuiltIn = false
     }
 
     var notice: Notice?
@@ -86,6 +90,60 @@ final class LinkOpener {
             return
         }
         open(request, root: root, served: served, openFiles: openFiles, deferNotices: false, show: show)
+    }
+
+    /// Opens a local notebook URL requested by an App Intent (`OpenNotebookIntent`
+    /// or `NewNotebookIntent`, #1002): opens directly when inside `root`, asks to
+    /// switch when inside the app's `documents` folder (if different from `root`),
+    /// or delegates to `open(_:...)` for granted `LinkFolderStore` folders.
+    func openIntent(
+        _ fileURL: URL,
+        root: URL,
+        served: URL?,
+        documents: URL?,
+        openFiles: () -> [String],
+        show: (String) -> Void
+    ) {
+        pending = nil
+        let resolved = AppURL.resolvedURL(fileURL)
+        if let path = LinkFolders.relativePath(of: resolved, in: root) {
+            do {
+                try LinkFolders.checkNotebook(resolved, isUbiquitous: isUbiquitous, startDownload: startDownload)
+                showWhenServed(path, root: root, served: served, show: show)
+            } catch {
+                fail(error)
+            }
+            return
+        }
+        if let documents, let relative = LinkFolders.relativePath(of: resolved, in: documents) {
+            do {
+                try LinkFolders.checkNotebook(resolved, isUbiquitous: isUbiquitous, startDownload: startDownload)
+            } catch {
+                fail(error)
+                return
+            }
+            if let openFile = openFiles().first {
+                fail(LinkFolderError.openFile(URL(fileURLWithPath: openFile).lastPathComponent))
+                return
+            }
+            let name = resolved.deletingPathExtension().lastPathComponent
+            let folder = documents.lastPathComponent
+            let current = root.lastPathComponent
+            post(Notice(
+                title: "Open “\(name)” from “\(folder)”?",
+                message: "Ganymede will switch from the folder “\(current)” to “\(folder)”. Kernels running in “\(current)” stop.",
+                action: .switchFolder(FolderSwitch(folder: documents, apiPath: relative, isBuiltIn: true))
+            ), deferred: false)
+            return
+        }
+        open(
+            AppURL(command: .open(path: fileURL.standardizedFileURL.path)),
+            root: root,
+            served: served,
+            openFiles: openFiles,
+            deferNotices: false,
+            show: show
+        )
     }
 
     private func open(
@@ -177,6 +235,11 @@ final class LinkOpener {
     /// one commits, and would take the command. A folder revoked since
     /// the question isn't opened.
     func confirm(_ change: FolderSwitch, openFolder: (URL) -> Void) {
+        if change.isBuiltIn {
+            pending = change
+            openFolder(change.folder)
+            return
+        }
         // Resolved again, in case the folder was revoked since the question.
         let switched = store.withAccess { granted -> Bool in
             guard let folder = granted.first(where: { AppURL.isSame($0, change.folder) }) else { return false }

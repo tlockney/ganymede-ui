@@ -750,6 +750,15 @@ struct ContentView: View {
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             _ = SpotlightSettings.shared.open(activity, with: openFromSpotlight)
         }
+        // Notebooks asked to open by `OpenNotebookIntent` or `NewNotebookIntent` (#1002).
+        .onChange(of: model.pendingIntentOpens, initial: true) { _, pending in
+            guard !pending.isEmpty else { return }
+            DispatchQueue.main.async {
+                for url in model.takePendingIntentOpens() {
+                    openFromIntent(url)
+                }
+            }
+        }
         // A Shortcut a cell ran, calling back (ganymede-device#40), or a
         // link to open a notebook (#640).
         .onOpenURL { url in
@@ -1932,6 +1941,19 @@ struct ContentView: View {
     private func openFromSpotlight(_ url: URL) {
         guard let path = NotebookActions.apiPath(for: url, root: model.serverRootFolder) else { return }
         showNotebook(apiPath: path)
+    }
+
+    /// A notebook opened by `OpenNotebookIntent` or `NewNotebookIntent` (#1002).
+    private func openFromIntent(_ url: URL) {
+        links.openIntent(
+            url,
+            root: model.serverRootFolder,
+            served: model.servedRoot,
+            documents: AppModel.documentsDirectory,
+            openFiles: { OpenTextFiles.shared.all },
+            show: showNotebook
+        )
+        showThisDeviceForParkedLink()
     }
 
     /// Opens the notebook at `path` in the folder the server serves, and

@@ -218,7 +218,9 @@ final class AppKernels: NSObject {
             ui.addSubview(webView)
         }
         #else
-        if webView.window == nil { ui.addSubview(webView) }
+        if webView.window == nil || webView.superview is UIWindow {
+            ui.addSubview(webView)
+        }
         #endif
     }
 
@@ -344,8 +346,21 @@ final class AppKernels: NSObject {
     }
     #else
     private func keepInWindow() {
-        guard webView.window == nil, let host = frontHost() ?? liveHost(), host !== webView.superview else { return }
-        host.addSubview(webView)
+        guard webView.window == nil else { return }
+        if let host = frontHost() ?? liveHost(), host !== webView.superview {
+            host.addSubview(webView)
+        } else if let window = Self.foregroundWindow() {
+            window.addSubview(webView)
+        }
+    }
+
+    private static func foregroundWindow() -> UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
+        return scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first(where: { !$0.isHidden })
+            ?? scenes.flatMap(\.windows).first
     }
 
     private func updateActivity() {}

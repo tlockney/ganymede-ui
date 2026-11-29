@@ -274,6 +274,7 @@ final class SpotlightSettings {
         #else
         folders = (defaults.stringArray(forKey: SpotlightKeys.folders) ?? [])
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
+        recents = RecentNotebookStore.shared.urls
         #endif
     }
 
@@ -314,6 +315,9 @@ final class SpotlightSettings {
     /// Indexes `recents` and the folders' notebooks, and drops the rest.
     func sync(recents: [URL]) {
         self.recents = recents
+        #if os(iOS)
+        RecentNotebookStore.shared.replace(with: recents)
+        #endif
         sync()
     }
 
