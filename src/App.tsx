@@ -112,6 +112,7 @@ import { refreshKernelsOnReturn } from './lib/kernel-refresh';
 import { StorageNotice } from './components/StorageNotice';
 import { UpdateNotice } from './components/UpdateNotice';
 import { useServerUpdate } from './lib/update-notice';
+import { defaultWritableDir, type MountEvent, useMounts } from './lib/mounts';
 import { RunSheet } from './components/RunSheet';
 import { runAvailable, runWithParams } from './lib/run';
 import { EXPORT_FORMATS, type ExportFormat } from './lib/export';
@@ -211,6 +212,30 @@ export function App() {
   const [backend, setBackend] = useState<Backend>();
   const backendRef = useRef(backend);
   backendRef.current = backend;
+  const [lastMountEvent, setLastMountEvent] = useState<{ seq: number; event: MountEvent }>();
+  const mountSettings =
+    backend?.config.kind === 'ganymede'
+      ? (backend.services.contents?.serverSettings ?? backend.services.serverSettings)
+      : undefined;
+  const mounts = useMounts(mountSettings, event => {
+    setLastMountEvent(prev => ({ seq: (prev?.seq ?? 0) + 1, event }));
+    if (event.action === 'removed') {
+      if (within(openPathRef.current, event.name)) {
+        closeTry.current++;
+        setBlockedClose(undefined);
+        controllerRef.current?.discard();
+        setOpenPath(undefined);
+      }
+      if (within(duckFolderRef.current, event.name)) {
+        setDuckFolder(undefined);
+      }
+      setFolder(f => (within(f, event.name) ? '' : f));
+      void backendRef.current?.services.sessions.refreshRunning().catch(() => undefined);
+    }
+  });
+  const mountsRef = useRef(mounts);
+  mountsRef.current = mounts;
+  const writableFolder = defaultWritableDir(folder, mounts);
   const [error, setError] = useState<string>();
   const [connecting, setConnecting] = useState(false);
   // Never open at the start: with nothing saved, the start screen offers
@@ -568,16 +593,17 @@ export function App() {
     /** Resolves true once the new notebook opens, false if it wasn't created. */
     async (dir: string): Promise<boolean> => {
       if (!backend) return false;
+      const targetDir = defaultWritableDir(dir, mountsRef.current);
       return guardClose(async () => {
         if (backendRef.current !== backend) return false;
         setNewError(undefined);
         const { services } = backend;
         let model;
         try {
-          model = await services.contents.newUntitled({ type: 'notebook', path: dir });
+          model = await services.contents.newUntitled({ type: 'notebook', path: targetDir });
         } catch (e) {
           // Said, not dropped: a click that does nothing reads as a dead button.
-          const where = dir ? `“${dir.split('/').pop()}”` : 'this folder';
+          const where = targetDir ? `“${targetDir.split('/').pop()}”` : 'this folder';
           setNewError(
             `Couldn’t create a notebook in ${where}: ${e instanceof Error ? e.message : String(e)}`,
           );
@@ -624,7 +650,8 @@ export function App() {
         try {
           const { copyExamples } = await import('./lib/examples');
           const { contents, kernelspecs } = backend.services;
-          const path = await copyExamples(contents, dir, kernelspecs.specs);
+          const targetDir = defaultWritableDir(dir, mountsRef.current);
+          const path = await copyExamples(contents, targetDir, kernelspecs.specs);
           // Not if the backend changed while the copy ran.
           if (backendRef.current !== backend) return false;
           revealPath(path);
@@ -641,10 +668,10 @@ export function App() {
   );
 
   // A notebook dropped on the window from Finder or Files is copied into
-  // the sidebar's folder and opened (#216).
+  // the sidebar's folder (or default writable mount in multi-root mode) and opened (#216, #465).
   const drop = useFileDrop({
     contents: backend?.services.contents,
-    dir: folder,
+    dir: writableFolder,
     onCopied: paths => void openNotebook(paths[0]),
     onError: setNewError,
   });
@@ -1035,8 +1062,9 @@ export function App() {
               return Promise.reject(new Error('Not connected to the app’s server.'));
             }
             const { contents, kernelspecs } = b.services;
+            const targetDir = defaultWritableDir(clean(arg ?? ''), mountsRef.current);
             return import('./lib/examples').then(({ addExamples }) =>
-              addExamples(contents, clean(arg ?? ''), kernelspecs.specs),
+              addExamples(contents, targetDir, kernelspecs.specs),
             );
           }
           return agentCall(id, arg);
@@ -1356,6 +1384,7 @@ export function App() {
             onClose={sidebarFloats ? () => setSidebarOpen(false) : undefined}
             onConnect={openConnect}
             onSettings={openSettings}
+            mountEvent={lastMountEvent}
             actions={
               backend &&
               fileActions({
@@ -1450,8 +1479,8 @@ export function App() {
                 // asks whether this server has us signed in: otherwise the
                 // first frames show Connect…, then the welcome.
                 connecting={connecting || probing || (!!config && !backend && !error)}
-                onNew={() => void newNotebook(folder)}
-                onOpenExamples={() => void openExamples(folder)}
+                onNew={() => void newNotebook(writableFolder)}
+                onOpenExamples={() => void openExamples(writableFolder)}
                 onConnect={openConnect}
                 native={native}
                 onTry={() => {
@@ -1468,13 +1497,13 @@ export function App() {
                   pendingStart.current = { kind: 'open', file };
                   setConfig({ kind: 'browser' });
                 }}
-                folder={folder}
+                folder={writableFolder}
                 onShowFolder={native || sidebarOpen ? undefined : () => setSidebarOpen(true)}
                 onOpenSample={
                   backend &&
                   (async () => {
                     const { contents, kernelspecs } = backend.services;
-                    const path = await copySample(contents, folder, kernelspecs.specs);
+                    const path = await copySample(contents, writableFolder, kernelspecs.specs);
                     // Not if the backend changed while the copy ran.
                     if (backendRef.current === backend) revealPath(path);
                   })
@@ -1579,7 +1608,7 @@ export function App() {
         <CommandPalette
           entries={paletteEntries({
             path: shown?.path,
-            folder,
+            folder: writableFolder,
             kernels: Object.values(specs?.kernelspecs ?? {}).flatMap(k =>
               k ? [{ name: k.name, displayName: k.display_name, device: offersDevice(k) }] : [],
             ),

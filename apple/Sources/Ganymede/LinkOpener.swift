@@ -30,8 +30,13 @@ final class LinkOpener {
     struct FolderSwitch {
         /// The granted folder.
         var folder: URL
-        /// The notebook's path in it, as the server rooted there takes it.
+        /// The notebook's path in it (relative to `folder`, or full virtual
+        /// path when already parked for a mounted folder).
         var apiPath: String
+        /// True in multi-root mode when confirming adds `folder` as a live
+        /// mount without restarting the server or switching away from other
+        /// folders (#465).
+        var addsMount: Bool = false
     }
 
     var notice: Notice?
@@ -76,7 +81,10 @@ final class LinkOpener {
     /// `root` is the folder the app serves, as last asked for; `served`
     /// the folder its running server was started on (nil while none is
     /// up). They differ during a restart.
-    func handle(_ url: URL, root: URL, served: URL?, openFiles: () -> [String], show: (String) -> Void) {
+    func handle(
+        _ url: URL, root: URL, served: URL?, mounts: MountTable? = nil,
+        openFiles: () -> [String], show: (String) -> Void
+    ) {
         pending = nil
         let request: AppURL
         do {
@@ -85,11 +93,15 @@ final class LinkOpener {
             fail(error)
             return
         }
-        open(request, root: root, served: served, openFiles: openFiles, deferNotices: false, show: show)
+        open(
+            request, root: root, served: served, mounts: mounts,
+            openFiles: openFiles, deferNotices: false, show: show
+        )
     }
 
     private func open(
-        _ request: AppURL, root: URL, served: URL?, openFiles: () -> [String], deferNotices: Bool, show: (String) -> Void
+        _ request: AppURL, root: URL, served: URL?, mounts: MountTable? = nil,
+        openFiles: () -> [String], deferNotices: Bool, show: (String) -> Void
     ) {
         let target: LinkFolders.Target
         switch request.command {
@@ -97,6 +109,14 @@ final class LinkOpener {
         case .openInFolder(let folder, let file): target = .inFolder(folder: folder, file: file)
         case .new: return fail(AppURLError.macOnly("new"), deferred: deferNotices)
         case .run: return fail(AppURLError.macOnly("run"), deferred: deferNotices)
+        }
+
+        if let mounts {
+            openMultiRoot(
+                request, target: target, mounts: mounts, served: served,
+                deferNotices: deferNotices, show: show
+            )
+            return
         }
 
         // The open folder first, with no bookmark resolved: a file in it
@@ -171,6 +191,110 @@ final class LinkOpener {
         ), deferred: deferNotices)
     }
 
+    /// Multi-root resolution (#465): any notebook inside an already-mounted
+    /// folder opens directly without restarting the server; a notebook inside
+    /// an unmounted granted folder asks to add that folder to the sidebar.
+    private func openMultiRoot(
+        _ request: AppURL, target: LinkFolders.Target, mounts: MountTable, served: URL?,
+        deferNotices: Bool, show: (String) -> Void
+    ) {
+        var namedByAGrant = false
+        if case .inFolder(let name, _) = target {
+            namedByAGrant = store.folders.contains { $0.name == name }
+        }
+        var inMounted: (folder: URL, file: URL)?
+        if !namedByAGrant {
+            do {
+                inMounted = try LinkFolders.resolve(target, mounts: mounts, granted: [])
+            } catch LinkFolderError.notGranted {
+                // Check granted folders below.
+            } catch {
+                return fail(error, deferred: deferNotices)
+            }
+        }
+        if let found = inMounted {
+            do {
+                try LinkFolders.checkNotebook(found.file, isUbiquitous: isUbiquitous, startDownload: startDownload)
+                guard let apiPath = mounts.virtualPath(for: found.file) else { throw LinkFolderError.notGranted }
+                showWhenMultiRootServed(apiPath, folder: found.folder, served: served, show: show)
+            } catch {
+                fail(error, deferred: deferNotices)
+            }
+            return
+        }
+
+        let found: (folder: URL, file: URL, relative: String?)
+        do {
+            found = try store.withAccess { granted -> (folder: URL, file: URL, relative: String?) in
+                let resolved = try LinkFolders.resolve(target, mounts: mounts, granted: granted)
+                try LinkFolders.checkNotebook(resolved.file, isUbiquitous: isUbiquitous, startDownload: startDownload)
+                return (resolved.folder, resolved.file, LinkFolders.relativePath(of: resolved.file, in: resolved.folder))
+            }
+        } catch LinkFolderError.notGranted {
+            post(Notice(
+                title: "Ganymede can’t open this file",
+                message: LinkFolderError.notGranted.localizedDescription,
+                action: .grant(request)
+            ), deferred: deferNotices)
+            return
+        } catch {
+            fail(error, deferred: deferNotices)
+            return
+        }
+
+        // Inside an already-mounted folder after all (e.g. a grant inside a mount).
+        if let apiPath = mounts.virtualPath(for: found.file) {
+            showWhenMultiRootServed(apiPath, folder: found.folder, served: served, show: show)
+            return
+        }
+        guard let relative = found.relative else {
+            fail(LinkFolderError.notGranted, deferred: deferNotices)
+            return
+        }
+        if let overlap = MountedFolders.overlap(of: found.folder, with: mounts.entries) {
+            post(Notice(
+                title: "Ganymede couldn’t open the link",
+                message: overlap.message(for: found.folder.lastPathComponent),
+                action: .dismiss
+            ), deferred: deferNotices)
+            return
+        }
+        let name = found.file.deletingPathExtension().lastPathComponent
+        let folder = found.folder.lastPathComponent
+        post(Notice(
+            title: "Open “\(name)” from “\(folder)”?",
+            message: "Ganymede will add the folder “\(folder)” to your sidebar.",
+            action: .switchFolder(FolderSwitch(folder: found.folder, apiPath: relative, addsMount: true))
+        ), deferred: deferNotices)
+    }
+
+    private func showWhenMultiRootServed(_ apiPath: String, folder: URL, served: URL?, show: (String) -> Void) {
+        if served != nil {
+            show(apiPath)
+        } else {
+            pending = FolderSwitch(folder: folder, apiPath: apiPath)
+        }
+    }
+
+    /// Confirms adding a granted folder as a live multi-root mount (#465), then
+    /// opens the linked notebook under the newly assigned mount name.
+    func confirmAddMount(
+        _ change: FolderSwitch,
+        addFolder: @escaping @MainActor (URL) async -> String?,
+        show: @escaping @MainActor (String) -> Void
+    ) async {
+        let resolved: URL? = store.withAccess { granted in
+            granted.first { AppURL.isSame($0, change.folder) }
+        }
+        guard let folder = resolved else {
+            fail(LinkFolderError.notGranted, deferred: true)
+            return
+        }
+        guard let mountName = await addFolder(folder) else { return }
+        let apiPath = change.apiPath.isEmpty ? mountName : "\(mountName)/\(change.apiPath)"
+        show(apiPath)
+    }
+
     /// The person said yes to switching: `openFolder` makes the server
     /// serve the folder, and the notebook opens once its page is up
     /// (`pageReady`). Not at once: the old page stays ready until the new
@@ -205,8 +329,13 @@ final class LinkOpener {
     /// a folder switch waits for once that is its folder. A page of the
     /// old folder's server, ready after the switch was asked for (a start
     /// still queued at a cold launch), leaves it waiting.
-    func pageReady(served: URL?, show: (String) -> Void) {
-        guard let waiting = pending, let served, AppURL.isSame(waiting.folder, served) else { return }
+    func pageReady(served: URL?, mounts: MountTable? = nil, show: (String) -> Void) {
+        guard let waiting = pending, let served else { return }
+        if let mounts {
+            guard mounts.entries.contains(where: { AppURL.isSame($0.url, waiting.folder) }) else { return }
+        } else {
+            guard AppURL.isSame(waiting.folder, served) else { return }
+        }
         pending = nil
         show(waiting.apiPath)
     }
@@ -261,7 +390,10 @@ final class LinkOpener {
     /// The folder picker answered for a link: keeps the folder, and tries
     /// the link again once. Still in no granted folder, it asks again.
     /// What it says comes after the picker has gone.
-    func picked(_ result: Result<URL, Error>, root: URL, served: URL?, openFiles: () -> [String], show: (String) -> Void) {
+    func picked(
+        _ result: Result<URL, Error>, root: URL, served: URL?, mounts: MountTable? = nil,
+        openFiles: () -> [String], show: (String) -> Void
+    ) {
         let request = grantFor
         grantFor = nil
         switch store.add(picked: result) {
@@ -271,7 +403,10 @@ final class LinkOpener {
             post(Notice(title: LinkFolderStore.addFailureTitle, message: message, action: .dismiss), deferred: true)
         case .added:
             if let request {
-                open(request, root: root, served: served, openFiles: openFiles, deferNotices: true, show: show)
+                open(
+                    request, root: root, served: served, mounts: mounts,
+                    openFiles: openFiles, deferNotices: true, show: show
+                )
             }
         }
     }
@@ -387,7 +522,7 @@ struct LinkFoldersSettings: View {
                 }
                 Button("Add Folder…") { adding = true }
             } footer: {
-                Text("Links from other apps open notebooks only in these folders and the folder Ganymede has open. Swipe a folder to revoke it. That stops links into it, unless it is the folder Ganymede has open, and doesn’t close it.")
+                Text("Links from other apps open notebooks only in these folders and the folders in your sidebar. Swipe a folder to revoke it. That stops links into it, unless it is in your sidebar, and doesn’t remove it from the sidebar.")
             }
             if let problem = store.problem {
                 Section { Text(problem) }

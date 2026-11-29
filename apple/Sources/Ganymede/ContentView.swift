@@ -634,12 +634,15 @@ struct ContentView: View {
                 // back without `url` being seen to go nil (#640).
                 .task(id: "\(model.serverStart) \(page?.absoluteString ?? "") \(place.mountPath)") {
                     if let url = page {
-                        phonePage.load(url, page: pageModel, onOpenFile: openEditor)
+                        phonePage.load(url, page: pageModel, pageRoot: pageRoot, onOpenFile: openEditor)
                     } else {
-                        // Stopped, to restart (Open Folder, Try Again,
-                        // remotes, resume): load the new server's page.
+                        // Stopped, to restart (Try Again, remotes, resume):
+                        // load the new server's page.
                         phonePage.forget()
                     }
+                }
+                .onChange(of: model.mountsVersion) {
+                    phonePage.update(pageRoot: pageRoot)
                 }
             } else if drawsNativeChrome {
                 // The iPad draws the sidebar and toolbar; the page shows the
@@ -710,7 +713,10 @@ struct ContentView: View {
         }
         .focusedSceneValue(\.pageModel, pageModel)
         .focusedSceneValue(\.iPadPlace, place)
-        .focusedSceneValue(\.iPadServerFolder, place.isMachine ? sidebarScope.map { FolderEntry.serverPath($0.folder) } : "")
+        .focusedSceneValue(
+            \.iPadServerFolder,
+            place.isMachine ? sidebarScope.map { FolderEntry.serverPath($0.folder) } : MountedFolders.appFolderName
+        )
         .modifier(KeychainAlert(model: model))
         // A link's alert shows on the topmost thing presented: the window,
         // the Settings sheet, or a cover. Only one of them takes it.
@@ -732,6 +738,9 @@ struct ContentView: View {
             Color.clear.modifier(
                 SwitchSaveAlert(coordinator: model.kernelSwitchGuard, isEnabled: !settings && !coverShown)
             )
+            Color.clear.modifier(
+                SwitchSaveAlert(coordinator: model.folderRemoveGuard, isEnabled: !settings && !coverShown)
+            )
         }
         // Spotlight (#305): the page's recents are indexed, a save updates
         // its entry, and a result opens here.
@@ -744,8 +753,10 @@ struct ContentView: View {
         }
         .onChange(of: pageModel.state.dirty) { was, now in
             guard was, !now, place.indexesLocally, let path = pageModel.state.path else { return }
-            // The page's paths are from its own server's root (#883).
-            SpotlightSettings.shared.saved(pageRoot.file(path))
+            // The page's paths are from its own server's root / mounts (#883, #465).
+            if let file = pageRoot.resolveFile(path) {
+                SpotlightSettings.shared.saved(file)
+            }
         }
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             _ = SpotlightSettings.shared.open(activity, with: openFromSpotlight)
@@ -758,7 +769,10 @@ struct ContentView: View {
             } else {
                 // Nothing closes for a link: it may be from any web page,
                 // and a shell, an SSH session or an edit would be lost.
-                links.handle(url, root: model.serverRootFolder, served: model.servedRoot, openFiles: { OpenTextFiles.shared.all }, show: showNotebook)
+                links.handle(
+                    url, root: model.serverRootFolder, served: model.servedRoot, mounts: model.mountTable,
+                    openFiles: { OpenTextFiles.shared.all }, show: showNotebook
+                )
                 showThisDeviceForParkedLink()
             }
         }
@@ -768,7 +782,9 @@ struct ContentView: View {
         // restart isn't the new folder's.
         .onChange(of: pageModel.ready) { _, ready in
             // This device's page: a machine's is not the folder's server.
-            if ready, place.isThisDevice { links.pageReady(served: model.servedRoot, show: showNotebook) }
+            if ready, place.isThisDevice {
+                links.pageReady(served: model.servedRoot, mounts: model.mountTable, show: showNotebook)
+            }
         }
         // The page goes with its server, on every layout: commands and a
         // waiting notebook wait for the next page's state, not the old
@@ -833,7 +849,9 @@ struct ContentView: View {
             switch pickPurpose {
             case .openFolder:
                 if case .success(let folder) = result {
-                    model.open(folder: folder)
+                    Task { @MainActor in
+                        _ = await model.addFolder(folder)
+                    }
                 }
             case .grantForLink:
                 linkFolderPicked(result)
@@ -1525,7 +1543,20 @@ struct ContentView: View {
     ) -> some View {
         if let scope = sidebarScope {
             IPadSidebar(
-                folder: scope.folder, fileSource: scope.source, place: place, page: pageModel,
+                folder: scope.folder,
+                fileSource: scope.source,
+                mountedFolders: place.isThisDevice ? model.mountedFolders : [],
+                onAddFolder: place.isThisDevice ? {
+                    pickPurpose = .openFolder
+                    picking = true
+                } : nil,
+                onRemoveFolder: place.isThisDevice ? { mount in
+                    Task { @MainActor in
+                        _ = await model.requestRemoveFolder(mount.id)
+                    }
+                } : nil,
+                place: place,
+                page: pageModel,
                 startFolder: machineStartFolder,
                 startFolderNotice: startFolderNotice,
                 onDismissStartFolderNotice: { startFolderNotice = nil },
@@ -1722,7 +1753,7 @@ struct ContentView: View {
             metadataTitle: pageModel.state.title,
             isMachine: place.isMachine,
             machineName: machineName,
-            folderName: model.root.lastPathComponent
+            folderName: MountedFolders.appFolderName
         )
     }
 
@@ -1844,7 +1875,7 @@ struct ContentView: View {
             metadataTitle: pageModel.state.title,
             isMachine: place.isMachine,
             machineName: machineName,
-            rootName: model.root.lastPathComponent
+            rootName: MountedFolders.appFolderName
         )
     }
 
@@ -1888,7 +1919,7 @@ struct ContentView: View {
                 pickPurpose = .openFolder
                 picking = true
             } label: {
-                Label("Open Folder", systemImage: "folder")
+                Label("Add Folder…", systemImage: "folder.badge.plus")
             }
             .accessibilityIdentifier("open-folder-button")
         }
@@ -1898,7 +1929,7 @@ struct ContentView: View {
         if drawsNativeChrome, let path = pageModel.state.path {
             return URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
         }
-        return place.isMachine ? (machineName ?? "Machine") : model.root.lastPathComponent
+        return place.isMachine ? (machineName ?? "Machine") : MountedFolders.appFolderName
     }
 
     /// Shows or hides the iPad's bottom panel. Shown, it leaves a filled
@@ -1927,10 +1958,10 @@ struct ContentView: View {
         }
     }
 
-    /// A Spotlight result (#305): its notebook, when it is in the folder
-    /// the server serves, opens as one picked in the sidebar would.
+    /// A Spotlight result (#305): its notebook, when it is in any mounted
+    /// folder the server serves (#465), opens as one picked in the sidebar would.
     private func openFromSpotlight(_ url: URL) {
-        guard let path = NotebookActions.apiPath(for: url, root: model.serverRootFolder) else { return }
+        guard let path = model.mountTable.virtualPath(for: url) else { return }
         showNotebook(apiPath: path)
     }
 
@@ -1972,7 +2003,10 @@ struct ContentView: View {
 
     /// The folder picker answered for a link, wherever it was shown.
     private func linkFolderPicked(_ result: Result<URL, Error>) {
-        links.picked(result, root: model.serverRootFolder, served: model.servedRoot, openFiles: { OpenTextFiles.shared.all }, show: showNotebook)
+        links.picked(
+            result, root: model.serverRootFolder, served: model.servedRoot, mounts: model.mountTable,
+            openFiles: { OpenTextFiles.shared.all }, show: showNotebook
+        )
         showThisDeviceForParkedLink()
     }
 
@@ -1997,13 +2031,24 @@ struct ContentView: View {
         ((editing.map { [$0] } ?? []) + openFiles.stack).compactMap(\.thisDevicePath)
     }
 
-    /// The person said yes to switching folders for a link.
+    /// The person said yes to adding a granted folder (multi-root, #465) or
+    /// switching folders for a link.
     private func changeFolder(_ change: LinkOpener.FolderSwitch) {
         // The link's notebook is this device's: show this device's page, so
         // it opens in context and not in a machine's.
         Task { @MainActor in
             await switchPlace(.thisDevice, then: {
-                links.confirm(change) { model.open(folder: $0) }
+                if change.addsMount {
+                    Task { @MainActor in
+                        await links.confirmAddMount(
+                            change,
+                            addFolder: { await model.addFolder($0, reportDuplicate: false) },
+                            show: { showNotebook(apiPath: $0) }
+                        )
+                    }
+                } else {
+                    links.confirm(change) { model.open(folder: $0) }
+                }
             })
         }
     }
@@ -2132,6 +2177,19 @@ private struct KeychainAlert: ViewModifier {
         } message: {
             Text(model.machineError ?? "")
         }
+        #if os(iOS)
+        .alert(
+            "Folder",
+            isPresented: Binding(
+                get: { model.folderError != nil },
+                set: { if !$0 { model.folderError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.folderError ?? "")
+        }
+        #endif
     }
 }
 

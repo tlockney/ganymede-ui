@@ -30,11 +30,22 @@ final class KernelHost: NSObject {
     /// The permission ledger's prompt (#383); the bridge holds it weakly.
     let prompter: AppLedgerPrompter
     /// What notebook paths from the UI page are under: the app server's
-    /// root folder, so the ledger keeps each notebook by its absolute path,
-    /// which stays the same across launches. Paths are used as given
-    /// without one.
+    /// root folder (single-root mode), so the ledger keeps each notebook by its
+    /// absolute path, which stays the same across launches. Paths are used as
+    /// given without one.
     var notebookRoot: URL? {
         didSet { syncShownNotebook() }
+    }
+    /// Active named mounts when the server runs in multi-root mode (iOS, #465).
+    /// Takes precedence over `notebookRoot` when non-nil.
+    var mountTable: MountTable? {
+        didSet { syncShownNotebook() }
+    }
+
+    /// Updates both `notebookRoot` and `mountTable` from a `PageRoot`.
+    func setPageRoot(_ pageRoot: PageRoot) {
+        notebookRoot = pageRoot.url
+        mountTable = pageRoot.mounts
     }
     private var attachedToDevice = false
     private var shownNotebook: String?
@@ -246,20 +257,26 @@ final class KernelHost: NSObject {
         // a notebook's declared capabilities.
         switch m["op"] as? String {
         case "moved":
-            if let from = m["from"] as? String, let to = m["to"] as? String {
-                moved(from: resolve(from), to: resolve(to))
+            if let from = m["from"] as? String, let to = m["to"] as? String,
+               let resolvedFrom = resolve(from), let resolvedTo = resolve(to) {
+                moved(from: resolvedFrom, to: resolvedTo)
             }
         case "declared":
-            if let path = m["path"] as? String, let declared = m["capabilities"] as? [String] {
-                askAtOpen(declared, notebook: resolve(path))
+            if let path = m["path"] as? String, let declared = m["capabilities"] as? [String],
+               let resolved = resolve(path) {
+                askAtOpen(declared, notebook: resolved)
             }
         default:
             break
         }
     }
 
-    /// A server path from the UI page as the ledger keeps it.
-    private func resolve(_ path: String) -> String {
+    /// A server path from the UI page as the ledger keeps it, or `nil` in
+    /// multi-root mode when the path does not stay inside any active mount.
+    private func resolve(_ path: String) -> String? {
+        if let mountTable {
+            return mountTable.resolveNotebookPath(path)
+        }
         guard let notebookRoot else { return path }
         let relative = path.hasPrefix("/") ? String(path.dropFirst()) : path
         return notebookRoot.appendingPathComponent(relative).standardizedFileURL.path

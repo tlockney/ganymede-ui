@@ -519,4 +519,93 @@ final class LinkOpenerTests: XCTestCase {
         XCTAssertNotNil(f.opener.notice)
         if case .grant? = f.opener.notice?.action { XCTFail("a grant can't help a home path") }
     }
+
+    // MARK: Multi-root (#465)
+
+    @MainActor
+    func testMultiRootOpensFromAnyMountedFolderDirectlyEvenWithOpenTextFile() throws {
+        let f = try fixture(granting: false)
+        try file("a.ipynb", in: f.root)
+        let mounts = MountTable([
+            .init(name: "Ganymede", url: f.root),
+            .init(name: "Vault", url: f.vault),
+        ])
+        var shown: [String] = []
+        // Mountless path resolves against primary mount ("Ganymede").
+        f.opener.handle(
+            try link("open", ["path": "a.ipynb"]),
+            root: f.root, served: f.root, mounts: mounts,
+            openFiles: { ["/Documents/src/main.py"] }
+        ) { shown.append($0) }
+        // folder= naming a mounted folder opens immediately with virtual path, no switch prompt.
+        f.opener.handle(
+            try link("open", ["folder": "Vault", "file": "n/a.ipynb"]),
+            root: f.root, served: f.root, mounts: mounts,
+            openFiles: { ["/Documents/src/main.py"] }
+        ) { shown.append($0) }
+        // Virtual path with mount prefix also works directly.
+        f.opener.handle(
+            try link("open", ["path": "Vault/n/a.ipynb"]),
+            root: f.root, served: f.root, mounts: mounts,
+            openFiles: { ["/Documents/src/main.py"] }
+        ) { shown.append($0) }
+        XCTAssertEqual(shown, ["Ganymede/a.ipynb", "Vault/n/a.ipynb", "Vault/n/a.ipynb"])
+        XCTAssertNil(f.opener.notice)
+    }
+
+    @MainActor
+    func testMultiRootAsksToAddUnmountedGrantedFolderAndConfirmsIntoLiveMount() async throws {
+        let f = try fixture(granting: true)
+        let mounts = MountTable([.init(name: "Ganymede", url: f.root)])
+        var shown: [String] = []
+        f.opener.handle(
+            try link("open", ["folder": "Vault", "file": "n/a.ipynb"]),
+            root: f.root, served: f.root, mounts: mounts,
+            openFiles: { [] }
+        ) { shown.append($0) }
+        XCTAssertEqual(shown, [])
+        let change = try switchRequest(f.opener.notice)
+        XCTAssertTrue(change.addsMount)
+        XCTAssertEqual(change.apiPath, "n/a.ipynb")
+        XCTAssertEqual(f.opener.notice?.message, "Ganymede will add the folder “Vault” to your sidebar.")
+
+        var addedURLs: [URL] = []
+        await f.opener.confirmAddMount(
+            change,
+            addFolder: { url in
+                addedURLs.append(url)
+                return "Vault 2"
+            },
+            show: { shown.append($0) }
+        )
+        XCTAssertEqual(addedURLs.map(real), [real(f.vault)])
+        XCTAssertEqual(shown, ["Vault 2/n/a.ipynb"])
+    }
+
+    @MainActor
+    func testMultiRootRejectsTraversalAndOverlappingParentGrant() throws {
+        let f = try fixture(granting: false)
+        try file("secret.ipynb", in: base)
+        let mounts = MountTable([
+            .init(name: "Ganymede", url: f.root),
+            .init(name: "Vault", url: f.vault),
+        ])
+        f.opener.handle(
+            try link("open", ["folder": "Vault", "file": "../secret.ipynb"]),
+            root: f.root, served: f.root, mounts: mounts,
+            openFiles: { [] }
+        ) { _ in XCTFail("opened") }
+        XCTAssertEqual(f.opener.notice?.message, LinkFolderError.badPath("../secret.ipynb").errorDescription)
+
+        // Granting the parent of a mounted folder cannot be added as a second overlapping mount.
+        try f.store.add(base)
+        f.opener.notice = nil
+        f.opener.handle(
+            try link("open", ["path": base.appendingPathComponent("secret.ipynb").path]),
+            root: f.root, served: f.root, mounts: mounts,
+            openFiles: { [] }
+        ) { _ in XCTFail("opened") }
+        XCTAssertEqual(f.opener.notice?.title, "Ganymede couldn’t open the link")
+        guard case .dismiss? = f.opener.notice?.action else { return XCTFail("expected dismiss notice for overlap") }
+    }
 }

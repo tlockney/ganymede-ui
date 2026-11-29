@@ -4,7 +4,8 @@ import type { Backend } from '../lib/backends';
 import { useSignals } from '../lib/useSignal';
 import { parentOf } from '../lib/launch';
 import { dataKind } from '../lib/data-files';
-import { type FileActions, type FileItem, deletePrompt } from '../lib/file-actions';
+import { type FileActions, type FileItem, deletePrompt, within } from '../lib/file-actions';
+import type { MountEvent } from '../lib/mounts';
 import { useFileSearch } from '../lib/search';
 import { clearRecents, recentsKey, useRecents } from '../lib/recents';
 import { useFileDrop } from '../lib/file-drop';
@@ -53,6 +54,8 @@ type Props = {
   onOutline?(item: OutlineItem): void;
   /** Whether the sidebar shows; kernel memory is asked for only then. */
   visible?: boolean;
+  /** Latest live mount add/remove event on a multi-root server (#465). */
+  mountEvent?: { seq: number; event: MountEvent };
 };
 
 type PlaceTab = 'files' | 'journals' | 'running' | 'search';
@@ -140,6 +143,7 @@ export function Sidebar({
   outline = [],
   onOutline,
   visible = true,
+  mountEvent,
 }: Props) {
   const services = backend?.services;
   // A connected machine (#701): a place label with the machine's name
@@ -152,13 +156,19 @@ export function Sidebar({
   const [tab, setTab] = useState<PlaceTab>('files');
   const inTab = (t: PlaceTab) => !machine || tab === t;
   const [dir, setDir] = useState(root);
+  const [dirWritable, setDirWritable] = useState(true);
   const [items, setItems] = useState<Contents.IModel[]>([]);
   const [error, setError] = useState<string>();
+  const atVirtualRoot = dir === '' && !dirWritable;
 
   const refresh = useCallback(async () => {
-    if (!services) return setItems([]);
+    if (!services) {
+      setDirWritable(true);
+      return setItems([]);
+    }
     try {
       const listing = await services.contents.get(dir, { content: true });
+      setDirWritable(listing.writable !== false);
       const entries = (listing.content as Contents.IModel[])
         .filter(m => !m.name.startsWith('.'))
         .sort((a, b) =>
@@ -194,9 +204,20 @@ export function Sidebar({
     return () => void services.contents.fileChanged.disconnect(onChange);
   }, [services, refresh]);
 
+  // Refresh the virtual root or leave a detached mount when a multi-root
+  // server adds or removes a folder (#465).
+  useEffect(() => {
+    if (!mountEvent) return;
+    if (mountEvent.event.action === 'removed' && within(dir, mountEvent.event.name)) {
+      setDir('');
+    } else if (dir === '') {
+      void refresh();
+    }
+  }, [mountEvent, dir, refresh]);
+
   /** The file menu: the item, and the point or "…" button it opens at. */
   const [menu, setMenu] = useState<{
-    item: FileItem;
+    item: FileItem & { writable?: boolean };
     at: { x: number; y: number } | HTMLElement;
   }>();
   /** The item whose name is being edited. */
@@ -215,7 +236,7 @@ export function Sidebar({
   // A long press opens the menu on touch screens; the tap that ends it
   // doesn't also open the item.
   const press = useRef<{ timer: number; x: number; y: number; fired: boolean }>(undefined);
-  const longPress = (item: FileItem) =>
+  const longPress = (item: FileItem & { writable?: boolean }) =>
     actions && {
       onPointerDown(e: React.PointerEvent) {
         // A new press: a long press whose click never came (the menu opened
@@ -254,12 +275,31 @@ export function Sidebar({
       },
     };
 
-  const menuItems = (item: FileItem): MenuItem[] => {
+  const menuItems = (item: FileItem & { writable?: boolean }): MenuItem[] => {
     if (!actions) return [];
     const isDir = item.type === 'directory';
     // New things go in the folder itself, or beside the file.
     const folder = isDir ? item.path : parentOf(item.path);
     const inFolder = isDir ? ` in “${item.name}”` : '';
+    // At a multi-root virtual root (`dir === '' && !dirWritable`), each entry
+    // is a mount root that cannot be renamed or deleted through `/api/contents`;
+    // offer only create-inside actions when that mount is writable (#465).
+    if (atVirtualRoot) {
+      if (!isDir || item.writable === false) return [];
+      return [
+        { label: `New Notebook${inFolder}`, onSelect: () => onNew(folder) },
+        {
+          label: `New Folder${inFolder}`,
+          onSelect: () =>
+            void attempt('make a folder', async () => {
+              const path = await actions.newFolder(folder);
+              if (folder !== dir) setDir(folder);
+              setRenaming(path);
+            }),
+        },
+      ];
+    }
+    if (!dirWritable) return [];
     return [
       { label: 'Rename', onSelect: () => setRenaming(item.path) },
       ...(isDir
@@ -305,7 +345,12 @@ export function Sidebar({
   const searching = !!query.trim() && inTab('search');
   const recents = useRecents(backend, openPath);
   // Notebooks dropped from Finder or Files are copied into this folder (#216).
-  const drop = useFileDrop({ contents: services?.contents, dir, onError: setActionError });
+  // Disabled when viewing a read-only folder such as a multi-root virtual root (#465).
+  const drop = useFileDrop({
+    contents: dirWritable ? services?.contents : undefined,
+    dir,
+    onError: setActionError,
+  });
 
   useSignals(services?.sessions.runningChanged);
   const running = services ? [...services.sessions.running()] : [];
@@ -396,12 +441,12 @@ export function Sidebar({
               {dir.split('/').pop()}
             </button>
           ) : (
-            <span>Notebooks</span>
+            <span>{atVirtualRoot ? 'Folders' : 'Notebooks'}</span>
           )}
           <button
             className="icon-button"
-            title="New Notebook"
-            disabled={!services}
+            title={dirWritable ? 'New Notebook' : 'Open a folder to create a notebook'}
+            disabled={!services || !dirWritable}
             onClick={() => onNew(dir)}
           >
             <ComposeIcon width={16} height={16} />
@@ -441,12 +486,13 @@ export function Sidebar({
                 </li>
               );
             }
+            const hasMenu = menuItems(item).length > 0;
             return (
               <li key={item.path} className="file-item">
                 <button
                   className={`source-item ${openPath === item.path ? 'selected' : ''}`}
                   // A file that can't be opened still has its menu.
-                  disabled={!actions && !isNb && !isDir && !isFile && !isData}
+                  disabled={!hasMenu && !isNb && !isDir && !isFile && !isData}
                   aria-disabled={!isNb && !isDir && !isFile && !isData}
                   onClick={() =>
                     isDir
@@ -455,12 +501,12 @@ export function Sidebar({
                         ? onOpen(item.path)
                         : isFile && onOpenFile?.(item.path)
                   }
-                  {...longPress(item)}
+                  {...(hasMenu ? longPress(item) : {})}
                 >
                   {icon}
                   <span className="item-name">{shown}</span>
                 </button>
-                {actions && (
+                {hasMenu && (
                   <button
                     className="icon-button row-more"
                     aria-label={`Actions for ${shown}`}

@@ -644,6 +644,7 @@ targets:
       - path: Sources/Ganymede/ShortcutsPane.swift
       - path: Sources/Ganymede/KernelLog.swift
       - path: Sources/Ganymede/FolderEntry.swift
+      - path: Sources/Ganymede/MountedFolders.swift
       - path: Sources/Ganymede/SidebarKey.swift
       - path: Sources/Ganymede/FileSource.swift
       - path: Sources/Ganymede/NavigatorTab.swift
@@ -765,6 +766,7 @@ targets:
       - path: Sources/Ganymede/ShortcutsPane.swift
       - path: Sources/Ganymede/KernelLog.swift
       - path: Sources/Ganymede/FolderEntry.swift
+      - path: Sources/Ganymede/MountedFolders.swift
       - path: Sources/Ganymede/SidebarKey.swift
       - path: Sources/Ganymede/FileSource.swift
       - path: Sources/Ganymede/NavigatorTab.swift
