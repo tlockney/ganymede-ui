@@ -36,11 +36,11 @@ enum InspectorTab: String, CaseIterable, Identifiable {
 @MainActor
 @Observable
 final class InspectorController {
-    static let minWidth: Double = 220
-    static let defaultWidth: Double = 280
-    static let maxWidth: Double = 520
+    nonisolated static let minWidth: Double = 220
+    nonisolated static let defaultWidth: Double = 280
+    nonisolated static let maxWidth: Double = 520
     /// Room the notebook keeps beside the inspector.
-    static let notebookRoom: Double = 360
+    nonisolated static let notebookRoom: Double = 360
 
     /// What the person chose: kept across launches, and left alone while
     /// the tab has no notebook (`available`), so it comes back with one.
@@ -95,49 +95,123 @@ final class InspectorController {
         }
     }
 
+    /// Toggles `tab` on iPad from a page command such as the Command Palette's
+    /// `toggle-variables` (#249, #276): hides the inspector when it is already
+    /// on screen on `tab`, otherwise shows it on `tab` (clearing any notebook
+    /// or bottom-panel fill that had hidden it). Does nothing when unavailable.
+    func toggle(_ tab: InspectorTab, in workspaceLayout: inout IPadWorkspaceLayout, onScreen: Bool) {
+        guard available else { return }
+        if onScreen && self.tab == tab {
+            isShown = false
+            workspaceLayout.noteInspectorToggle(nowShown: false)
+        } else {
+            show(tab)
+            workspaceLayout.noteInspectorToggle(nowShown: true)
+        }
+    }
+
     /// Sets the width, kept between `minWidth` and `maxWidth` and leaving
     /// the notebook `notebookRoom` of a window `available` wide.
     func resize(to width: Double, available: Double) {
-        let most = max(Self.minWidth, min(Self.maxWidth, available - Self.notebookRoom))
-        self.width = min(max(width, Self.minWidth), most)
+        self.width = Self.clamp(width, available: available)
+    }
+
+    /// Clamps a proposed inspector width between `minWidth` and `maxWidth`
+    /// while leaving at least `notebookRoom` inside an area `available` wide.
+    nonisolated static func clamp(_ width: Double, available: Double) -> Double {
+        let most = max(minWidth, min(maxWidth, available - notebookRoom))
+        return min(max(width, minWidth), most)
     }
 
     /// Whether the page should read the variables for it: on screen, on
     /// Variables.
     var wantsVariables: Bool { isVisible && tab == .variables }
 
-    /// Whether the page should read variables for this inspector given
-    /// `showsNotebook` and the window's fill `layout` (#249, #276): stops
-    /// polling while another area fills the window over a folded inspector.
+    /// Whether the Mac page should read variables for this inspector given
+    /// `showsNotebook` and the window's fill `layout` (#249): stops polling
+    /// while another area fills the window over a folded inspector.
     func wantsVariables(showsNotebook: Bool, in layout: WindowLayout) -> Bool {
         showsNotebook && tab == .variables && layout.shows(.inspector, normally: isShown)
     }
+
+    /// Whether the iPad page should read variables for this inspector given the
+    /// scene's fill `workspaceLayout` (#249, #276): stops polling while the
+    /// notebook or bottom panel fills the screen over the hidden inspector.
+    func wantsVariables(in workspaceLayout: IPadWorkspaceLayout) -> Bool {
+        wantsVariables && (workspaceLayout.filled == nil || workspaceLayout.filled == .inspector)
+    }
+
+    /// Empty/status copy shown in `VariablesInspector` when no rows are ready.
+    nonisolated static func variablesMessage(for variables: PageState.Variables?) -> String {
+        switch variables?.state {
+        case "no-kernel": "Run a cell to see its variables."
+        case "unsupported": "This kernel can’t list variables."
+        case "error": "Couldn’t read the variables: \(variables?.message ?? "")"
+        case "ready": "No variables yet."
+        default: "Reading variables…"
+        }
+    }
 }
 
-/// Tracks whether a single page (such as an iPad scene's `PageModel`) has been
-/// told `inspect-variables on`, emitting `"on"` / `"off"` only on transitions
-/// and re-sending `"on"` after a reload clears `state.variables` (#276).
-struct VariablesInspectionTracker: Equatable {
+/// Synchronizes a single-page scene (iPad) with `inspect-variables on`/`off`
+/// commands (#276), avoiding duplicate sends and re-requesting variables after
+/// a page reload drops its state.
+@MainActor
+struct VariablesInspectionSync {
     private(set) var active = false
+    private var reloadedWhileActive = false
+    private var sawVariables = false
 
-    /// Syncs with `wantsVariables`, returning `"on"` or `"off"` to send to the
-    /// page, or `nil` when unchanged.
-    mutating func sync(wantsVariables: Bool) -> String? {
+    /// Sends `inspect-variables on` or `off` when `wantsVariables` changes.
+    /// Returns the argument sent, or `nil` when already in sync.
+    @discardableResult
+    mutating func sync(wantsVariables: Bool, page: PageModel) -> String? {
         guard wantsVariables != active else { return nil }
         active = wantsVariables
-        return wantsVariables ? "on" : "off"
+        reloadedWhileActive = false
+        sawVariables = false
+        let arg = wantsVariables ? "on" : "off"
+        page.run("inspect-variables", arg: arg)
+        return arg
     }
 
-    /// Returns `"on"` when a reloaded page forgot it was asked to inspect
-    /// variables (`state.variables == nil` while still active and wanted).
-    func onVariablesCleared(wantsVariables: Bool, variablesNil: Bool) -> String? {
-        guard wantsVariables, active, variablesNil else { return nil }
-        return "on"
+    /// Tracks page readiness transitions so a reload while active re-asks once
+    /// the new page becomes ready. Returns `true` when `inspect-variables on`
+    /// was re-sent.
+    @discardableResult
+    mutating func notePageReady(_ ready: Bool, wantsVariables: Bool, page: PageModel) -> Bool {
+        if !ready {
+            reloadedWhileActive = active
+            return false
+        }
+        guard reloadedWhileActive else { return false }
+        reloadedWhileActive = false
+        guard wantsVariables, active, page.state.variables == nil else { return false }
+        sawVariables = false
+        page.run("inspect-variables", arg: "on")
+        return true
     }
 
-    /// Drops tracking without sending `"off"` when the old page is discarded
-    /// (e.g. switching places on iPad).
+    /// Tracks `page.state.variables` presence so a reload that cleared
+    /// variables without flipping readiness still re-asks once. Returns `true`
+    /// when `inspect-variables on` was re-sent.
+    @discardableResult
+    mutating func noteVariablesPresence(hasVariables: Bool, wantsVariables: Bool, page: PageModel) -> Bool {
+        if hasVariables {
+            sawVariables = true
+            reloadedWhileActive = false
+            return false
+        }
+        guard sawVariables else { return false }
+        sawVariables = false
+        guard wantsVariables, active else { return false }
+        reloadedWhileActive = false
+        page.run("inspect-variables", arg: "on")
+        return true
+    }
+
+    /// Resets tracked state when the scene drops its page (e.g. place switch).
     mutating func reset() {
-        active = false
+        self = VariablesInspectionSync()
     }
 }

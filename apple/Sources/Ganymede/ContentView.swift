@@ -44,6 +44,8 @@ struct ContentView: View {
     /// The area filling the window, if any (#250). Not kept across
     /// launches: a window comes back with its usual layout.
     @State private var layout = WindowLayout()
+    /// Whether a fresh `-UITesting` window has already enforced its default split layout.
+    @State private var didEnsureUITestLayout = false
     /// Whether the bottom status bar shows, kept across launches (#882).
     @AppStorage(StatusBarContent.shownKey, store: UITestHarness.defaults) private var statusBarShown = true
     /// A newer release, once a check found it (#411).
@@ -146,22 +148,23 @@ struct ContentView: View {
     /// has none; its sidebar lists this one's (empty) terminals.
     @State private var panel = PanelController()
     @SceneStorage("panel.height") private var panelHeight = PanelController.defaultHeight
-    /// Text files over the notebook in the iPad's detail area (#251).
-    @State private var openFiles = IPadOpenFiles()
-    /// The iPad's right inspector (#276), kept per scene across launches.
+    /// The iPad's right inspector (#276): Outline and Variables, kept per scene.
     @State private var inspector = InspectorController()
     @SceneStorage("inspector.shown") private var inspectorShown = false
     @SceneStorage("inspector.tab") private var inspectorTab = InspectorTab.outline.rawValue
     @SceneStorage("inspector.width") private var inspectorWidth = InspectorController.defaultWidth
-    @State private var didRestoreIPadInspector = false
-    /// Tracks whether `inspect-variables on` has been sent to `pageModel` (#276).
-    @State private var iPadVariablesSync = VariablesInspectionTracker()
-    /// Which area (notebook, bottom panel, or inspector) fills the iPad screen (#276).
-    @State private var iPadLayout = WindowLayout()
-    /// Whether the iPad's window is portrait or narrow Split View (< 600pt).
+    /// Synchronizes `inspect-variables` commands with the iPad's page (#276).
+    @State private var variablesSync = VariablesInspectionSync()
+    /// Text files over the notebook in the iPad's detail area (#251).
+    @State private var openFiles = IPadOpenFiles()
+    /// Fill-screen state for the iPad workspace (notebook, panel, or inspector).
+    @State private var workspaceLayout = IPadWorkspaceLayout()
+    /// Whether the iPad's window is taller than wide or narrow Split View.
     @State private var portrait = false
-    /// Current iPad window size for adaptive inspector presentation (#276).
-    @State private var iPadWindowSize: CGSize = .zero
+    /// Measured window size of the iPad scene (for inspector column vs sheet).
+    @State private var windowSize: CGSize = .zero
+    /// Measured detail area width (for inspector column room).
+    @State private var detailWidth: CGFloat = 0
     /// Compact in Split View, Slide Over or a narrow window, where the
     /// split view is one stack (#762).
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -468,6 +471,14 @@ struct ContentView: View {
                 window.center()
             }
         }
+        if UITestHarness.shouldSkipTabRestore, !didEnsureUITestLayout {
+            didEnsureUITestLayout = true
+            window.isRestorable = false
+            ensureUITestSidebarOpen(in: window)
+            DispatchQueue.main.async {
+                ensureUITestSidebarOpen(in: window)
+            }
+        }
         noteWindow(window)
         // A page already running when the window arrives gets its dot.
         WorkspaceTabs.markBusy(window, activePage?.page.state.isBusy ?? false)
@@ -476,6 +487,33 @@ struct ContentView: View {
         if let front = model.openRequests.front, front == target {
             DispatchQueue.main.async { bringForward(window) }
         }
+    }
+
+    private func ensureUITestSidebarOpen(in window: NSWindow) {
+        sidebarShown = true
+        inspectorShown = false
+        panelShown = false
+        guard let rootView = window.contentView?.superview ?? window.contentView,
+              let splitView = firstSidebarSplitView(in: rootView),
+              splitView.arrangedSubviews.count >= 2,
+              let sidebarPane = splitView.arrangedSubviews.first,
+              splitView.isSubviewCollapsed(sidebarPane) || sidebarPane.frame.width < 50
+        else { return }
+        splitView.setPosition(240, ofDividerAt: 0)
+    }
+
+    private func firstSidebarSplitView(in view: NSView) -> NSSplitView? {
+        if let splitView = view as? NSSplitView,
+           splitView.identifier?.rawValue.contains("SidebarNavigationSplitView") == true
+            || splitView.isVertical {
+            return splitView
+        }
+        for subview in view.subviews {
+            if let found = firstSidebarSplitView(in: subview) {
+                return found
+            }
+        }
+        return nil
     }
 
     /// `macWindow` with the bottom panel and the keyboard kept in step.
@@ -636,7 +674,113 @@ struct ContentView: View {
                     }
                 }
             } else if drawsNativeChrome {
-                iPadScene
+                // The iPad draws the sidebar and toolbar; the page shows the
+                // notebook (#208).
+                GeometryReader { window in
+                    NavigationSplitView(columnVisibility: Binding(
+                        get: { columns.visibility },
+                        set: { visibility in
+                            let next = SidebarColumns(visibility)
+                            if next != .hidden, workspaceLayout.hidesSidebar {
+                                workspaceLayout.restore()
+                            }
+                            columns = next
+                        })
+                    ) {
+                        sidebar(
+                            opened: {
+                                openFiles.showNotebook()
+                                workspaceLayout.noteContentOpened()
+                                // In portrait the sidebar covers the notebook:
+                                // it gets out of the way once one is opened.
+                                if portrait { columns = .hidden }
+                            },
+                            tabbed: true,
+                            showTerminal: { id in
+                                panel.selection = id
+                                panel.isShown = true
+                                workspaceLayout.notePanelVisibilityChange(shown: true)
+                                if portrait { columns = .hidden }
+                            })
+                    } detail: {
+                        iPadWorkspace
+                    }
+                    .onAppear {
+                        windowSize = window.size
+                        portrait = IPadLayout.shouldAutoHideSidebar(
+                            width: window.size.width, height: window.size.height)
+                        if portrait, !workspaceLayout.hidesSidebar { columns = .hidden }
+                    }
+                    // Hide the sidebar in portrait or narrow Split View (< 600pt);
+                    // back in wide landscape, restore it unless Fill Screen is on.
+                    .onChange(of: window.size) { _, size in
+                        windowSize = size
+                        let shouldHide = IPadLayout.shouldAutoHideSidebar(
+                            width: size.width, height: size.height)
+                        guard shouldHide != portrait else { return }
+                        portrait = shouldHide
+                        if shouldHide {
+                            columns = .hidden
+                        } else if !workspaceLayout.hidesSidebar {
+                            columns = .automatic
+                        }
+                    }
+                }
+                // Keep ⌘, opening Settings even when Settings sits in More (#914).
+                .background {
+                    Button("Settings") { settings = true }
+                        .keyboardShortcut(",")
+                        .buttonStyle(.plain)
+                        .opacity(0)
+                        .accessibilityHidden(true)
+                        .frame(width: 0, height: 0)
+                }
+                // Every scene has the panel: a machine's terminals run on
+                // the machine (#858), the rest on remotes.
+                .focusedSceneValue(\.iPadPanel, IPadPanelToggle(shown: panelShown, toggle: togglePanel))
+                .focusedSceneValue(
+                    \.iPadInspector,
+                    IPadInspectorToggle(
+                        available: iPadShowsNotebook,
+                        shown: inspectorOnScreen,
+                        toggle: toggleInspector
+                    )
+                )
+                .focusedSceneValue(
+                    \.iPadFill,
+                    IPadFillToggle(filled: workspaceLayout.filled) {
+                        if workspaceLayout.filled != nil {
+                            workspaceLayout.restore()
+                        } else {
+                            workspaceLayout.toggleMainFill()
+                        }
+                    }
+                )
+                .modifier(IPadInspectorSync(
+                    inspector: inspector,
+                    page: pageModel,
+                    showsNotebook: iPadShowsNotebook,
+                    mode: inspectorMode,
+                    inspectorShown: $inspectorShown,
+                    inspectorTab: $inspectorTab,
+                    inspectorWidth: $inspectorWidth,
+                    variablesSync: $variablesSync,
+                    workspaceLayout: $workspaceLayout
+                ))
+                .onChange(of: workspaceLayout.hidesSidebar) { _, hides in
+                    if hides {
+                        columns = .hidden
+                    } else if !portrait {
+                        columns = .automatic
+                    }
+                }
+                .onAppear { panel.resize(to: panelHeight, available: .infinity) }
+                .onChange(of: panel.height) { _, new in panelHeight = new }
+                // However the last terminal closed, the next one opens
+                // under the notebook, not filling the screen.
+                .onChange(of: panel.terminals.isEmpty) { _, empty in
+                    if empty { workspaceLayout.setPanelFills(false) }
+                }
             } else {
                 NavigationStack { notebook }
             }
@@ -1524,8 +1668,8 @@ struct ContentView: View {
                 openFiles.showNotebook()
                 initialOpenPath = nil
                 phonePath = []
-                iPadLayout.restore()
-                iPadVariablesSync.reset()
+                workspaceLayout.restore()
+                variablesSync.reset()
                 if isPhone {
                     phonePage.retire()
                     phonePage = WebViewStore(
@@ -1545,272 +1689,97 @@ struct ContentView: View {
     /// The iPhone's screens over its folder list (#209).
     enum PhoneScreen: Hashable { case notebook }
 
-    /// The iPad split view (#208), split out from `iPadScene` to keep the
-    /// SwiftUI type checker well within budget.
-    private var iPadSplitView: some View {
-        GeometryReader { window in
-            NavigationSplitView(columnVisibility: Binding(
-                get: { columns.visibility }, set: { columns = SidebarColumns($0) })
-            ) {
-                sidebar(
-                    opened: {
-                        openFiles.showNotebook()
-                        if iPadLayout.filled == .panel || iPadLayout.filled == .inspector {
-                            iPadLayout.restore()
-                        }
-                        // In portrait the sidebar covers the notebook:
-                        // it gets out of the way once one is opened.
-                        if portrait { columns = .hidden }
-                    },
-                    tabbed: true,
-                    showTerminal: { id in
-                        panel.selection = id
-                        panel.isShown = true
-                        iPadLayout.noteChange(of: .panel, shown: true)
-                        if portrait { columns = .hidden }
-                    })
-            } detail: {
-                iPadWorkspace
-            }
-            .onAppear {
-                iPadWindowSize = window.size
-                portrait = IPadLayout.shouldAutoHideSidebar(
-                    width: window.size.width, height: window.size.height)
-                if portrait, iPadLayout.filled != .notebook, iPadLayout.filled != .inspector {
-                    columns = .hidden
-                }
-            }
-            // Hide the sidebar in portrait or narrow Split View (< 600pt);
-            // back in wide landscape, restore it unless Fill Screen is on.
-            .onChange(of: window.size) { _, size in
-                iPadWindowSize = size
-                let shouldHide = IPadLayout.shouldAutoHideSidebar(
-                    width: size.width, height: size.height)
-                guard shouldHide != portrait else { return }
-                portrait = shouldHide
-                if shouldHide {
-                    columns = .hidden
-                } else if iPadLayout.filled != .notebook && iPadLayout.filled != .inspector {
-                    columns = .automatic
-                }
-            }
-        }
-    }
-
-    /// The iPad scene with keyboard shortcuts, panel/inspector persistence,
-    /// 3-area fill-screen state, and Variables inspection sync (#251, #276).
-    private var iPadScene: some View {
-        iPadSplitView
-            // Keep ⌘, opening Settings even when Settings sits in More (#914).
-            .background {
-                Button("Settings") { settings = true }
-                    .keyboardShortcut(",")
-                    .buttonStyle(.plain)
-                    .opacity(0)
-                    .accessibilityHidden(true)
-                    .frame(width: 0, height: 0)
-            }
-            // Every scene has the panel: a machine's terminals run on
-            // the machine (#858), the rest on remotes.
-            .focusedSceneValue(\.iPadPanel, IPadPanelToggle(shown: panelShown, toggle: togglePanel))
-            .focusedSceneValue(\.inspectorController, inspector)
-            .modifier(InspectorAvailability(
-                inspector: inspector,
-                shows: iPadShowsNotebook,
-                fillsWindow: iPadLayout.filled == .inspector
-            ) { iPadLayout.restore() })
-            .onAppear {
-                panel.resize(to: panelHeight, available: .infinity)
-                if !didRestoreIPadInspector {
-                    didRestoreIPadInspector = true
-                    if UITestHarness.shouldSkipTabRestore {
-                        inspectorShown = false
-                        inspectorTab = InspectorTab.outline.rawValue
-                        inspectorWidth = InspectorController.defaultWidth
-                    }
-                    inspector.isShown = inspectorShown
-                    inspector.tab = InspectorTab(rawValue: inspectorTab) ?? .outline
-                    inspector.resize(to: inspectorWidth, available: .infinity)
-                }
-                syncIPadVariablesInspection()
-            }
-            .onChange(of: panel.height) { _, new in panelHeight = new }
-            // However the last terminal closed, the next one opens
-            // under the notebook, not filling the screen.
-            .onChange(of: panel.terminals.isEmpty) { _, empty in
-                if empty, iPadLayout.filled == .panel { iPadLayout.restore() }
-            }
-            .onChange(of: inspector.isShown) { _, shown in
-                inspectorShown = shown
-                iPadLayout.noteChange(of: .inspector, shown: shown)
-                syncIPadVariablesInspection()
-            }
-            .onChange(of: inspector.tab) { _, new in
-                inspectorTab = new.rawValue
-                syncIPadVariablesInspection()
-            }
-            .onChange(of: inspector.width) { _, new in inspectorWidth = new }
-            .onChange(of: iPadShowsNotebook) { _, _ in
-                syncIPadVariablesInspection()
-            }
-            .onChange(of: iPadLayout.filled) { old, new in
-                if new == .notebook || new == .inspector {
-                    columns = .hidden
-                } else if old == .notebook || old == .inspector {
-                    columns = portrait ? .hidden : .automatic
-                }
-                syncIPadVariablesInspection()
-            }
-            // A page loaded again forgets it was asked for variables.
-            .onChange(of: pageModel.state.variables == nil) { _, _ in
-                ensureIPadVariablesInspectionOnReload()
-            }
-    }
-
-    /// Whether the iPad scene currently shows a notebook (and no text editor
-    /// over it), which gates the inspector (#276).
-    private var iPadShowsNotebook: Bool {
-        IPadLayout.showsInspectorToggle(
-            hasNotebook: pageModel.state.hasNotebook,
-            hasOpenEditor: !openFiles.stack.isEmpty
-        )
-    }
-
-    /// Whether the iPad inspector wants live variable updates from the page (#276).
-    private var iPadWantsVariables: Bool {
-        inspector.wantsVariables(showsNotebook: iPadShowsNotebook, in: iPadLayout)
-    }
-
-    private func syncIPadVariablesInspection() {
-        if let arg = iPadVariablesSync.sync(wantsVariables: iPadWantsVariables) {
-            pageModel.run("inspect-variables", arg: arg)
-        }
-    }
-
-    private func ensureIPadVariablesInspectionOnReload() {
-        if let arg = iPadVariablesSync.onVariablesCleared(
-            wantsVariables: iPadWantsVariables,
-            variablesNil: pageModel.state.variables == nil
-        ) {
-            pageModel.run("inspect-variables", arg: arg)
-        }
-    }
-
-    private var iPadPanelFillBinding: Binding<Bool> {
-        Binding(
-            get: { iPadLayout.filled == .panel },
-            set: { fills in
-                if fills {
-                    if iPadLayout.filled != .panel { iPadLayout.toggle(.panel) }
-                } else if iPadLayout.filled == .panel {
-                    iPadLayout.restore()
-                }
-            }
-        )
-    }
-
-    private func iPadInspectorSheetBinding(
-        presentation: IPadLayout.InspectorPresentation
-    ) -> Binding<Bool> {
-        Binding(
-            get: {
-                presentation == .sheet
-                    && inspector.isVisible
-                    && iPadLayout.filled == nil
-            },
-            set: { shown in
-                if !shown,
-                   presentation == .sheet,
-                   iPadLayout.filled == nil,
-                   inspector.available {
-                    inspector.isShown = false
-                }
-            }
-        )
-    }
-
-    /// The iPad's detail area (#251, #276): the notebook (with trailing
-    /// inspector in wide landscape), text files pushed over it, the bottom
-    /// panel under it, and full-screen fill for any of the three areas.
-    /// The notebook and the panel's terminals stay in the view tree while
+    /// The iPad's detail area (#251, #276): the notebook, with text files opened
+    /// from the sidebar pushed over it, the bottom panel under it, and the right
+    /// inspector beside it in wide landscape (or as a sheet in portrait / compact
+    /// Split View). The notebook and panel terminals stay in the view tree while
     /// covered, hidden or filled over, so the page and shells keep running.
     private var iPadWorkspace: some View {
         GeometryReader { area in
-            let presentation = IPadLayout.inspectorPresentation(
-                width: iPadWindowSize.width,
-                height: iPadWindowSize.height,
-                isCompact: sizeClass == .compact || IPadLayout.isNarrowSplitView(width: area.size.width)
+            let fillingColumn = inspectorFillingColumn
+            let notebookWidth = IPadInspectorLayout.notebookWidth(
+                detailWidth: area.size.width,
+                inspectorWidth: inspector.width,
+                columnShown: inspectorColumnShown,
+                fills: fillingColumn
             )
-            let inspectorFills = iPadLayout.filled == .inspector && inspector.isVisible
-            let showsTrailingInspector = iPadLayout.filled == nil
-                && inspector.isVisible
-                && presentation == .trailingColumn
             ZStack {
-                VStack(spacing: 0) {
-                    NavigationStack(path: $openFiles.stack) {
-                        iPadNotebook(
-                            detailWidth: area.size.width,
-                            showsTrailingInspector: showsTrailingInspector
-                        )
-                        .navigationDestination(for: EditorRequest.self) { request in
-                            // Close asks to save; the sidebar's notebooks go
-                            // back to the notebook, saving on the way.
-                            EditorWindow(document: openFiles.document(for: request)) {
-                                openFiles.close(request)
-                            }
-                            .navigationBarBackButtonHidden(true)
-                            // The terminal, panel and fill buttons, as over
-                            // the notebook.
-                            .toolbar {
-                                ToolbarItemGroup(placement: .primaryAction) { appButtons }
-                            }
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        NavigationStack(path: $openFiles.stack) {
+                            iPadNotebook(detailWidth: notebookWidth)
+                                .navigationDestination(for: EditorRequest.self) { request in
+                                    // Close asks to save; the sidebar's notebooks go
+                                    // back to the notebook, saving on the way.
+                                    EditorWindow(document: openFiles.document(for: request)) {
+                                        openFiles.close(request)
+                                    }
+                                    .navigationBarBackButtonHidden(true)
+                                    // The terminal, panel and fill buttons, as over
+                                    // the notebook.
+                                    .toolbar {
+                                        ToolbarItemGroup(placement: .primaryAction) { appButtons }
+                                    }
+                                }
                         }
-                    }
-                    .frame(maxHeight: notebookHidden ? 0 : .infinity)
-                    .opacity(notebookHidden ? 0 : 1)
-                    .allowsHitTesting(!notebookHidden)
-                    .accessibilityHidden(notebookHidden)
-                    IPadPanel(
-                        panel: panel, newTerminal: terminalTarget,
-                        available: area.size.height, shown: panelShown, filling: iPadPanelFillBinding
-                    )
+                        .frame(maxHeight: notebookHidden ? 0 : .infinity)
+                        .opacity(notebookHidden ? 0 : 1)
+                        .allowsHitTesting(!notebookHidden)
+                        .accessibilityHidden(notebookHidden)
+                        IPadPanel(
+                            panel: panel, newTerminal: terminalTarget,
+                            available: area.size.height, shown: panelShown, filling: panelFillsBinding
+                        )
                         .frame(height: panelShown ? nil : 0, alignment: .top)
                         .clipped()
                         .opacity(panelShown ? 1 : 0)
                         .allowsHitTesting(panelShown)
                         .accessibilityHidden(!panelShown)
-                }
-                .opacity(inspectorFills ? 0 : 1)
-                .allowsHitTesting(!inspectorFills)
-                .accessibilityHidden(inspectorFills)
+                    }
+                    .opacity(fillingColumn ? 0 : 1)
+                    .allowsHitTesting(!fillingColumn)
+                    .accessibilityHidden(fillingColumn)
 
-                if inspectorFills {
-                    IPadInspector(
+                    if inspectorColumnShown, !fillingColumn {
+                        IPadInspectorColumn(
+                            inspector: inspector,
+                            page: pageModel,
+                            available: Double(area.size.width),
+                            fills: false,
+                            onToggleFill: toggleInspectorFill,
+                            onClose: closeInspector
+                        )
+                    }
+                }
+
+                if fillingColumn {
+                    IPadInspectorColumn(
                         inspector: inspector,
                         page: pageModel,
                         available: Double(area.size.width),
                         fills: true,
-                        toggleFill: { iPadLayout.toggle(.inspector) },
-                        onDismiss: { inspector.isShown = false }
+                        onToggleFill: toggleInspectorFill,
+                        onClose: closeInspector
                     )
                 }
             }
-            .sheet(isPresented: iPadInspectorSheetBinding(presentation: presentation)) {
-                IPadInspectorSheet(
-                    inspector: inspector,
-                    page: pageModel,
-                    toggleFill: { iPadLayout.toggle(.inspector) },
-                    onDismiss: { inspector.isShown = false }
-                )
-            }
+            .onAppear { detailWidth = area.size.width }
+            .onChange(of: area.size.width) { _, width in detailWidth = width }
+        }
+        .sheet(isPresented: inspectorSheetBinding) {
+            IPadInspectorSheet(
+                inspector: inspector,
+                page: pageModel,
+                onClose: closeInspector
+            )
         }
     }
 
-    /// The redesigned iPad notebook screen (#914, #276): touch tab strip above
-    /// the page, trailing inspector column in wide landscape, display title +
-    /// kernel chip, orange Run capsule, and Split View folding below 600pt
-    /// wide. Separate from `notebook` so the iPhone path stays independent.
-    private func iPadNotebook(detailWidth: CGFloat, showsTrailingInspector: Bool) -> some View {
+    /// The redesigned iPad notebook screen (#914): touch tab strip above the
+    /// page, display title + kernel chip, orange Run capsule, and Split View
+    /// folding below 600pt wide. Separate from `notebook` so the iPhone path
+    /// stays independent.
+    private func iPadNotebook(detailWidth: CGFloat) -> some View {
         VStack(spacing: 0) {
             if IPadTabStripModel.shouldShow(hasNotebook: pageModel.state.hasNotebook, place: place) {
                 IPadTabStrip(
@@ -1819,19 +1788,7 @@ struct ContentView: View {
                     onSelect: handleIPadTab
                 )
             }
-            HStack(spacing: 0) {
-                content
-                if showsTrailingInspector {
-                    IPadInspector(
-                        inspector: inspector,
-                        page: pageModel,
-                        available: Double(detailWidth),
-                        fills: false,
-                        toggleFill: { iPadLayout.toggle(.inspector) },
-                        onDismiss: { inspector.isShown = false }
-                    )
-                }
-            }
+            content
         }
         .ignoresSafeArea(.container, edges: .bottom)
         .navigationTitle(iPadDisplayTitle)
@@ -1855,19 +1812,19 @@ struct ContentView: View {
                 model: model,
                 newTerminal: terminalTarget,
                 panelShown: panelShown,
-                mainFills: mainFills,
-                inspectorShown: iPadShowsNotebook ? iPadInspectorShown : nil,
+                mainFills: workspaceLayout.mainFills,
+                inspectorShown: inspectorOnScreen,
                 onRename: {
                     newName = title
                     renaming = true
                 },
                 onOpenTerminal: { request in
                     panel.add(request.target)
-                    iPadLayout.noteChange(of: .panel, shown: true)
+                    workspaceLayout.notePanelVisibilityChange(shown: true)
                 },
                 onTogglePanel: togglePanel,
-                onToggleInspector: toggleIPadInspector,
                 onToggleMainFill: toggleMainFill,
+                onToggleInspector: toggleInspector,
                 onOpenSettings: { settings = true },
                 onOpenFolder: {
                     pickPurpose = .openFolder
@@ -1914,21 +1871,88 @@ struct ContentView: View {
         switch action {
         case .notebook(let path):
             openFiles.showNotebook()
-            if iPadLayout.filled == .panel || iPadLayout.filled == .inspector {
-                iPadLayout.restore()
-            }
+            workspaceLayout.noteContentOpened()
             pageModel.run("open", arg: path)
         case .place(let targetPlace):
             Task { @MainActor in await switchPlace(targetPlace) }
         }
     }
 
-    /// Whether the iPad's notebook fills the screen (no sidebar, panel or inspector).
-    private var mainFills: Bool { iPadLayout.filled == .notebook }
+    /// Whether the iPad currently shows a notebook (not a data file, DuckDB
+    /// console, start screen, or a text editor pushed over it).
+    private var iPadShowsNotebook: Bool {
+        pageModel.state.hasNotebook && openFiles.stack.isEmpty
+    }
+
+    private var hasMeasuredIPadGeometry: Bool {
+        IPadInspectorLayout.hasMeasuredSize(windowSize: windowSize, detailWidth: detailWidth)
+    }
+
+    private var inspectorMode: IPadInspectorMode {
+        IPadInspectorLayout.mode(
+            size: windowSize,
+            availableWidth: detailWidth,
+            horizontalSizeClass: sizeClass
+        )
+    }
+
+    private var inspectorColumnShown: Bool {
+        workspaceLayout.showsInspectorColumn(
+            inspectorVisible: inspector.isVisible,
+            mode: inspectorMode,
+            measured: hasMeasuredIPadGeometry
+        )
+    }
+
+    private var inspectorFillingColumn: Bool {
+        workspaceLayout.isInspectorFillingColumn(
+            inspectorVisible: inspector.isVisible,
+            mode: inspectorMode,
+            measured: hasMeasuredIPadGeometry
+        )
+    }
+
+    private var inspectorSheetShown: Bool {
+        workspaceLayout.showsInspectorSheet(
+            inspectorVisible: inspector.isVisible,
+            mode: inspectorMode,
+            measured: hasMeasuredIPadGeometry
+        )
+    }
+
+    private var inspectorOnScreen: Bool {
+        workspaceLayout.isInspectorOnScreen(
+            inspectorVisible: inspector.isVisible,
+            mode: inspectorMode,
+            measured: hasMeasuredIPadGeometry
+        )
+    }
+
+    private var inspectorSheetBinding: Binding<Bool> {
+        Binding(
+            get: { inspectorSheetShown },
+            set: { presented in
+                if !presented, IPadInspectorLayout.shouldHideOnSheetDismiss(
+                    mode: inspectorMode,
+                    available: inspector.available,
+                    filled: workspaceLayout.filled
+                ) {
+                    inspector.isShown = false
+                }
+            }
+        )
+    }
+
+    private var panelFillsBinding: Binding<Bool> {
+        Binding(
+            get: { workspaceLayout.panelFills },
+            set: { workspaceLayout.setPanelFills($0) }
+        )
+    }
 
     /// Whether the iPad's bottom panel is on screen. Every scene has one:
     /// a machine's terminals run on the machine (#858).
-    private var panelShown: Bool { iPadLayout.shows(.panel, normally: panel.isShown) }
+    private var panelShown: Bool { workspaceLayout.showsPanel(panelShown: panel.isShown) }
 
     /// What a new terminal on this scene's own machine runs on (#858), the
     /// place deciding from the folder of the notebook it shows, as on the
@@ -1941,11 +1965,37 @@ struct ContentView: View {
     }
 
     /// Whether the panel fills the detail area over the notebook.
-    private var notebookHidden: Bool { iPadLayout.filled == .panel && panelShown }
+    private var notebookHidden: Bool { workspaceLayout.hidesNotebookForPanel(panelShown: panel.isShown) }
 
     /// The detail area fills the screen, or goes back to how it was.
     private func toggleMainFill() {
-        iPadLayout.toggle(.notebook)
+        workspaceLayout.toggleMainFill()
+    }
+
+    /// Shows or hides the iPad's right inspector (#276).
+    private func toggleInspector() {
+        guard inspector.available else { return }
+        if inspectorOnScreen {
+            inspector.isShown = false
+            workspaceLayout.noteInspectorToggle(nowShown: false)
+        } else {
+            inspector.isShown = true
+            workspaceLayout.noteInspectorToggle(nowShown: true)
+        }
+    }
+
+    /// Fills the screen with the inspector column, or restores the layout.
+    private func toggleInspectorFill() {
+        workspaceLayout.toggleInspectorFill(
+            inspectorVisible: inspector.isVisible,
+            mode: inspectorMode
+        )
+    }
+
+    /// Closes the inspector and clears inspector fill state if active.
+    private func closeInspector() {
+        inspector.isShown = false
+        workspaceLayout.noteInspectorToggle(nowShown: false)
     }
 
     /// The page with its navigation bar: one title, the notebook's, and the
@@ -2035,7 +2085,7 @@ struct ContentView: View {
                 terminal = request
             } else {
                 panel.add(request.target)
-                iPadLayout.noteChange(of: .panel, shown: true)
+                workspaceLayout.notePanelVisibilityChange(shown: true)
             }
         }
         .accessibilityIdentifier("terminal-menu")
@@ -2046,8 +2096,8 @@ struct ContentView: View {
             .accessibilityIdentifier("panel-toggle-button")
             Button(action: toggleMainFill) {
                 Label(
-                    mainFills ? "Restore" : "Fill the Screen",
-                    systemImage: mainFills ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+                    workspaceLayout.mainFills ? "Restore" : "Fill the Screen",
+                    systemImage: workspaceLayout.mainFills ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
                 )
             }
             .accessibilityIdentifier("fill-screen-button")
@@ -2082,31 +2132,10 @@ struct ContentView: View {
     private func togglePanel() {
         if panelShown {
             panel.isShown = false
-            iPadLayout.noteChange(of: .panel, shown: false)
+            workspaceLayout.notePanelVisibilityChange(shown: false)
         } else {
             panel.isShown = true
-            iPadLayout.noteChange(of: .panel, shown: true)
-        }
-    }
-
-    /// Whether the iPad's inspector is currently shown on screen (not folded
-    /// behind a filled notebook or panel, #276).
-    private var iPadInspectorShown: Bool {
-        iPadLayout.shows(.inspector, normally: inspector.isShown && iPadShowsNotebook)
-    }
-
-    /// Shows or hides the iPad's inspector (#276). When the inspector was
-    /// folded behind a filled notebook or panel, restores the layout so the
-    /// inspector comes back onto the screen instead of toggling off unseen.
-    private func toggleIPadInspector() {
-        guard iPadShowsNotebook else { return }
-        if iPadInspectorShown {
-            inspector.isShown = false
-            iPadLayout.noteChange(of: .inspector, shown: false)
-        } else {
-            if iPadLayout.folds(.inspector) { iPadLayout.restore() }
-            inspector.isShown = true
-            iPadLayout.noteChange(of: .inspector, shown: true)
+            workspaceLayout.notePanelVisibilityChange(shown: true)
         }
     }
 
@@ -2119,9 +2148,7 @@ struct ContentView: View {
             editing = request
         } else {
             openFiles.open(request)
-            if iPadLayout.filled == .panel || iPadLayout.filled == .inspector {
-                iPadLayout.restore()
-            }
+            workspaceLayout.noteContentOpened()
             if portrait { columns = .hidden }
         }
     }
@@ -2146,9 +2173,7 @@ struct ContentView: View {
                     phonePath = [.notebook]
                 } else if drawsNativeChrome {
                     openFiles.showNotebook()
-                    if iPadLayout.filled == .panel || iPadLayout.filled == .inspector {
-                        iPadLayout.restore()
-                    }
+                    workspaceLayout.noteContentOpened()
                     if portrait { columns = .hidden }
                 }
             })
@@ -2273,7 +2298,7 @@ struct ContentView: View {
                 WebView(
                     url: url, page: pageModel, onOpenFile: openEditor,
                     onInspector: isPhone ? nil : { inspectorTab in
-                        inspector.toggle(inspectorTab, in: &iPadLayout)
+                        inspector.toggle(inspectorTab, in: &workspaceLayout, onScreen: inspectorOnScreen)
                     },
                     store: isPhone ? phonePage : nil,
                     place: place, sharesName: sharesName(for: place), usesDevice: usesDevice(for: place),
@@ -2340,26 +2365,6 @@ private struct KeychainAlert: ViewModifier {
     }
 }
 
-/// Keeps the inspector in step with whether the tab or scene shows a notebook
-/// (#729, #276): `available` follows it, and an inspector filling the window
-/// or screen that goes away gives the layout back.
-private struct InspectorAvailability: ViewModifier {
-    var inspector: InspectorController
-    var shows: Bool
-    var fillsWindow: Bool
-    var restore: () -> Void
-
-    func body(content: Content) -> some View {
-        content
-            .onChange(of: shows, initial: true) { _, shows in
-                inspector.available = shows
-            }
-            .onChange(of: inspector.isVisible) { _, visible in
-                if !visible, fillsWindow { restore() }
-            }
-    }
-}
-
 #if os(macOS)
 /// The focused window's values for the menus (#740): the place, its server
 /// folder and the terminal panel for every window, since a machine's
@@ -2378,6 +2383,26 @@ private struct WindowSceneValues: ViewModifier {
             .focusedSceneValue(\.panelController, panel)
             .focusedSceneValue(\.windowScope, scope)
             .focusedSceneValue(\.windowFolder, windowFolder)
+    }
+}
+
+/// Keeps the inspector in step with whether the tab shows a notebook
+/// (#729): `available` follows it, and an inspector filling the window
+/// that goes away gives the layout back.
+private struct InspectorAvailability: ViewModifier {
+    var inspector: InspectorController
+    var shows: Bool
+    var fillsWindow: Bool
+    var restore: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: shows, initial: true) { _, shows in
+                inspector.available = shows
+            }
+            .onChange(of: inspector.isVisible) { _, visible in
+                if !visible, fillsWindow { restore() }
+            }
     }
 }
 
@@ -2402,5 +2427,80 @@ private struct NotebookSurface: ViewModifier {
 @MainActor
 private enum NotebookSurfaces {
     static let shared = NSHashTable<NSWindow>.weakObjects()
+}
+#endif
+
+#if os(iOS)
+/// Keeps the iPad right inspector's persisted scene state, availability,
+/// fill-screen transitions, and `inspect-variables` commands in step (#276).
+private struct IPadInspectorSync: ViewModifier {
+    var inspector: InspectorController
+    var page: PageModel
+    var showsNotebook: Bool
+    var mode: IPadInspectorMode
+    @Binding var inspectorShown: Bool
+    @Binding var inspectorTab: String
+    @Binding var inspectorWidth: Double
+    @Binding var variablesSync: VariablesInspectionSync
+    @Binding var workspaceLayout: IPadWorkspaceLayout
+
+    private var wantsVariables: Bool {
+        inspector.wantsVariables(in: workspaceLayout)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                if UITestHarness.shouldSkipTabRestore {
+                    inspectorShown = false
+                }
+                inspector.isShown = inspectorShown
+                inspector.tab = InspectorTab(rawValue: inspectorTab) ?? .outline
+                inspector.resize(to: inspectorWidth, available: .infinity)
+                inspector.available = showsNotebook
+                variablesSync.sync(wantsVariables: wantsVariables, page: page)
+            }
+            .onChange(of: showsNotebook, initial: true) { _, shows in
+                inspector.available = shows
+                variablesSync.sync(wantsVariables: wantsVariables, page: page)
+            }
+            .onChange(of: inspector.isShown) { _, shown in
+                inspectorShown = shown
+                workspaceLayout.noteInspectorToggle(nowShown: shown)
+                variablesSync.sync(wantsVariables: wantsVariables, page: page)
+            }
+            .onChange(of: inspector.isVisible) { _, visible in
+                workspaceLayout.noteInspectorVisibilityChange(visible: visible)
+                variablesSync.sync(wantsVariables: wantsVariables, page: page)
+            }
+            .onChange(of: inspector.tab) { _, new in
+                inspectorTab = new.rawValue
+                variablesSync.sync(wantsVariables: wantsVariables, page: page)
+            }
+            .onChange(of: inspector.width) { _, new in
+                inspectorWidth = new
+            }
+            .onChange(of: mode) { _, newMode in
+                workspaceLayout.noteInspectorModeChange(to: newMode)
+            }
+            .onChange(of: workspaceLayout.filled) { _, _ in
+                variablesSync.sync(wantsVariables: wantsVariables, page: page)
+            }
+            .onChange(of: page.ready) { _, ready in
+                variablesSync.notePageReady(ready, wantsVariables: wantsVariables, page: page)
+            }
+            .onChange(of: page.state.variables != nil) { _, hasVariables in
+                variablesSync.noteVariablesPresence(
+                    hasVariables: hasVariables,
+                    wantsVariables: wantsVariables,
+                    page: page
+                )
+            }
+            .onChange(of: workspaceLayout.inspectorFills) { _, fills in
+                if fills {
+                    page.webView?.resignFirstResponder()
+                }
+            }
+    }
 }
 #endif

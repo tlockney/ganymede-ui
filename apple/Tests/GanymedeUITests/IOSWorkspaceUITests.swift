@@ -98,10 +98,20 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
             waitForNotebookOpen(timeout: 35)
         }
 
-        let inspector = element("ipad-inspector-panel")
+        let inspector = element("inspector-panel")
         let toggle = element("inspector-toggle")
         waitFor(toggle, timeout: 10)
         XCTAssertFalse(inspector.exists && inspector.isHittable)
+
+        // Run markdown cell (advances to code cell) then code cell before
+        // opening the inspector column so the standalone Run pill stays in the
+        // toolbar regardless of simulator width.
+        let runButton = element("run-button")
+        waitFor(runButton, timeout: 10)
+        runButton.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        runButton.tap()
+        waitForTextInWebView("ipad-vars-42", timeout: 25)
 
         // Open inspector via toolbar button; verify Outline shows headings (#276).
         toggle.tap()
@@ -112,16 +122,8 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         }
         XCTAssertTrue(sawHeading, "Expected Outline heading in iPad inspector")
 
-        // Run markdown cell (advances to code cell) then code cell.
-        let runButton = element("run-button")
-        waitFor(runButton, timeout: 10)
-        runButton.tap()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
-        runButton.tap()
-        waitForTextInWebView("ipad-vars-42", timeout: 25)
-
         // Switch to Variables tab and verify live variables (or unsupported message on local cdp-browser).
-        let tabPicker = element("ipad-inspector-tab-picker")
+        let tabPicker = element("inspector-tab-picker")
         waitFor(tabPicker, timeout: 5)
         let variablesTab = tabPicker.buttons["Variables"].firstMatch
         waitFor(variablesTab, timeout: 5)
@@ -153,13 +155,14 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
 
         // Toggle fill-screen on the iPad inspector and restore (#276).
         let columnWidth = inspector.frame.width
-        let fillButton = element("ipad-inspector-fill-button")
+        let fillButton = element("inspector-fill-button")
         waitFor(fillButton, timeout: 5)
         fillButton.tap()
         let expanded = waitUntil(timeout: 10) {
             inspector.exists && inspector.frame.width > columnWidth + 200
         }
         XCTAssertTrue(expanded, "Expected iPad inspector to expand when filling the screen")
+        waitFor(element("inspector-close-button"), timeout: 5)
 
         waitFor(fillButton, timeout: 5)
         fillButton.tap()
@@ -168,10 +171,9 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         }
         XCTAssertTrue(restored, "Expected iPad inspector to restore from fill screen")
 
-        // Close inspector.
-        let closeButton = element("ipad-inspector-close-button")
-        waitFor(closeButton, timeout: 5)
-        closeButton.tap()
+        // Close inspector via the trailing toolbar toggle.
+        waitFor(toggle, timeout: 5)
+        toggle.tap()
         let closed = waitUntil(timeout: 5) { !inspector.exists || !inspector.isHittable }
         XCTAssertTrue(closed, "Expected iPad inspector to hide when closed")
     }

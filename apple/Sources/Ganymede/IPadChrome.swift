@@ -1426,6 +1426,7 @@ struct IPadCommands: Commands {
         CommandGroup(after: .sidebar) {
             IPadPanelButton()
             IPadInspectorButton()
+            IPadFillButton()
             IPadJournalButton()
             CodeFontSizeCommands()
         }
@@ -1488,16 +1489,65 @@ private struct IPadPanelButton: View {
     }
 }
 
-/// View › Show/Hide Inspector (⌥⌘0), for the front iPad notebook scene (#276).
+/// The front iPad scene's right inspector (#276): whether a notebook is open
+/// (available), whether it currently shows on screen, and how to toggle it.
+struct IPadInspectorToggle {
+    var available: Bool
+    var shown: Bool
+    var toggle: () -> Void
+}
+
+private struct IPadInspectorKey: FocusedValueKey {
+    typealias Value = IPadInspectorToggle
+}
+
+/// The front iPad scene's fill-screen state (#276), for View › Fill Screen /
+/// Restore Layout in the iPadOS 26 menu bar.
+struct IPadFillToggle {
+    var filled: WindowArea?
+    var toggle: () -> Void
+}
+
+private struct IPadFillKey: FocusedValueKey {
+    typealias Value = IPadFillToggle
+}
+
+extension FocusedValues {
+    var iPadInspector: IPadInspectorToggle? {
+        get { self[IPadInspectorKey.self] }
+        set { self[IPadInspectorKey.self] = newValue }
+    }
+
+    var iPadFill: IPadFillToggle? {
+        get { self[IPadFillKey.self] }
+        set { self[IPadFillKey.self] = newValue }
+    }
+}
+
+/// View › Show/Hide Inspector (⌥⌘0), matching the Mac (#276). Disabled when
+/// no notebook is open (or on iPhone, which sets no `iPadInspector`).
 private struct IPadInspectorButton: View {
-    @FocusedValue(\.inspectorController) private var inspector
+    @FocusedValue(\.iPadInspector) private var inspector
 
     var body: some View {
-        Button(inspector?.isVisible == true ? "Hide Inspector" : "Show Inspector") {
+        Button(inspector?.shown == true ? "Hide Inspector" : "Show Inspector") {
             inspector?.toggle()
         }
         .keyboardShortcut("0", modifiers: [.command, .option])
         .disabled(inspector?.available != true)
+    }
+}
+
+/// View › Fill Screen / Restore Layout for the front iPad scene (#276).
+/// Leaves `⇧⌘↩` to Cell › Run All Cells on iPadOS.
+private struct IPadFillButton: View {
+    @FocusedValue(\.iPadFill) private var fill
+
+    var body: some View {
+        Button(fill?.filled == nil ? "Fill Screen" : "Restore Layout") {
+            fill?.toggle()
+        }
+        .disabled(fill == nil)
     }
 }
 
