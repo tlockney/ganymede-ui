@@ -566,6 +566,9 @@ struct ContentView: View {
         .onChange(of: activePage?.page.state.variables == nil) { _, _ in
             tabController.ensureVariablesInspectionOnReload(wantsVariables: wantsVariables)
         }
+        .onChange(of: activePage?.page.agent.snapshot == nil) { _, _ in
+            tabController.ensureAgentInspectionOnReload(wantsAgent: wantsAgent)
+        }
         #else
         Group {
             if isPhone {
@@ -851,8 +854,13 @@ struct ContentView: View {
         inspector.isShown && showsNotebook && inspector.tab == .variables
     }
 
+    private var wantsAgent: Bool {
+        inspector.isShown && showsNotebook && inspector.tab == .agent
+    }
+
     private func syncVariablesInspection() {
         tabController.syncVariablesInspection(wantsVariables: wantsVariables)
+        tabController.syncAgentInspection(wantsAgent: wantsAgent)
     }
 
     private var isBlankWindow: Bool {

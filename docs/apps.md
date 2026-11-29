@@ -305,6 +305,17 @@ value; objects expand a level at a time), read again after each run from
 a kernel that speaks the debugger protocol. Drag its left edge to resize
 it. The window keeps whether it shows, its tab and its width.
 
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not the
+> latest release. A third **Agent** tab joins Outline and Variables in the
+> Mac inspector. When the optional built-in agent is turned on in
+> Settings > Agent (off by default, with zero agent runtime code loaded
+> until enabled), the Agent tab lets you chat about the open notebook,
+> inspect workspace files, review inline **Accept / Reject** proposals for
+> cell edits, and approve kernel or server shell execution (**Allow once**,
+> **Allow for session**, or **Decline**). Cells authored or edited by the
+> built-in agent carry a subtle attribution mark in the cell gutter.
+
 On the Mac the inspector is only for a tab that shows a notebook. A DuckDB
 console, a data file and the start screen have no Outline or Variables, so
 they show no inspector, no toolbar button, and a disabled View > Show

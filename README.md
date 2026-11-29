@@ -454,6 +454,23 @@ covers tokens, cookies and cross-origin access on the server side.
   file opened from the notebook folder doesn't count, since Ganymede
   sandboxes `/files`. The key is sent only to the provider you picked,
   straight from the page.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not the
+> latest release. **Built-in Agent panel:** open **Show Agent** from the
+> toolbar's `⋯` menu or the command palette (`Show or Hide Agent`), or
+> switch to the **Agent** tab in the right inspector (browser and Mac
+> app). The Pi Durable runtime and panel load strictly as lazy chunks only
+> after you turn the agent on in Settings and open it (excluded from the
+> main bundle and PWA precache while off). Tools include notebook reading
+> and proposed cell editing (inline **Accept / Reject** diff banners on
+> cells plus a subtle gutter mark on agent-edited cells), workspace file
+> listing/reading/writing, kernel code execution, and server shell
+> execution over `/api/terminals` (when connected to a server with
+> terminals). Code and shell execution pause for inline approval
+> (**Allow once**, **Allow for this session**, or **Decline**), and
+> conversations persist per notebook in IndexedDB.
+
 - **DuckDB:** once SQL, the DuckDB console, a Parquet file or Settings >
   Offline SQL has fetched it, DuckDB's wasm and worker stay in the
   browser's Cache Storage (`duckdb-wasm-<version>`) until you clear the

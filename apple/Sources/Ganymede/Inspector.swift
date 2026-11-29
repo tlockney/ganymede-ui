@@ -2,9 +2,9 @@
 import AppKit
 import SwiftUI
 
-/// A notebook window's right inspector (#249): the notebook's Outline and
-/// its kernel's Variables, picked with a segmented control, resized from
-/// its leading edge. The built-in agent's panel joins them later (#123).
+/// A notebook window's right inspector (#249, #123): the notebook's Outline,
+/// its kernel's Variables, and the optional built-in Agent, picked with a
+/// segmented control and resized from its leading edge.
 struct Inspector: View {
     @Bindable var inspector: InspectorController
     var page: PageModel
@@ -40,6 +40,8 @@ struct Inspector: View {
                     OutlineNavigator(page: page)
                 case .variables:
                     VariablesInspector(page: page)
+                case .agent:
+                    AgentInspectorView(page: page, agent: page.agent)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

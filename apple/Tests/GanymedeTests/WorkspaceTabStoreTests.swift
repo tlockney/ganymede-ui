@@ -330,6 +330,24 @@ final class WorkspaceTabStoreTests: XCTestCase {
         controller.refreshKernels()
         XCTAssertEqual(tab0.page.pendingCount, 3)
         XCTAssertEqual(tab1.page.pendingCount, 3)
+
+        // Built-in agent inspection tracks the active page tab the same way (#123).
+        controller.syncAgentInspection(wantsAgent: true)
+        XCTAssertTrue(controller.inspectedAgentPage === tab1.page)
+        XCTAssertEqual(tab1.page.pendingCount, 4)
+
+        controller.select(controller.sessions[0].id)
+        controller.syncAgentInspection(wantsAgent: true)
+        XCTAssertTrue(controller.inspectedAgentPage === tab0.page)
+        XCTAssertEqual(tab1.page.pendingCount, 5)
+        XCTAssertEqual(tab0.page.pendingCount, 4)
+
+        controller.ensureAgentInspectionOnReload(wantsAgent: true)
+        XCTAssertEqual(tab0.page.pendingCount, 5)
+
+        controller.syncAgentInspection(wantsAgent: false)
+        XCTAssertNil(controller.inspectedAgentPage)
+        XCTAssertEqual(tab0.page.pendingCount, 6)
     }
 
     func testCustomStripFocusesExistingInWindowTabAndFallsBackWhenNoPageActive() throws {

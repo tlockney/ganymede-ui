@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type SetStateAction,
+} from 'react';
 import {
   type Backend,
   type BackendConfig,
@@ -45,7 +54,15 @@ import {
   saveHostGrant,
 } from './lib/host-grants';
 import { SettingsSheet } from './components/SettingsSheet';
-import { SHOW_SETTINGS_EVENT } from '@ganymede-ui/agent/settings';
+import {
+  loadAgentSettings,
+  onAgentSettingsChange,
+  providerInfo,
+  SHOW_SETTINGS_EVENT,
+  type AgentSettings,
+} from '@ganymede-ui/agent/settings';
+import type { AgentSnapshot, ApprovalDecision, EditDecision } from '@ganymede-ui/agent/types';
+import type { AgentSessionHandle } from './lib/agent-runtime';
 import { SHOW_SHORTCUTS_EVENT, matches } from './lib/shortcuts';
 import {
   LAUNCH_PARAMS,
@@ -58,12 +75,15 @@ import {
   withOpen,
 } from './lib/launch';
 import {
+  agentApprovalArg,
+  agentEditArg,
   canOpenFiles,
   canOpenTabs,
   exposeHooks,
   nativeChrome,
   openFile,
   openTab,
+  postAgent,
   postDocument,
   postState,
   fileMove,
@@ -115,6 +135,27 @@ import { useServerUpdate } from './lib/update-notice';
 import { RunSheet } from './components/RunSheet';
 import { runAvailable, runWithParams } from './lib/run';
 import { EXPORT_FORMATS, type ExportFormat } from './lib/export';
+
+type InspectorTab = 'variables' | 'agent';
+
+/** Loaded strictly on demand once the built-in agent is enabled and opened (#123). */
+const LazyAgentPanel = lazy(() =>
+  import('./components/AgentPanel').then(m => ({ default: m.AgentPanel })),
+);
+
+function emptyAgentSnapshot(settings: AgentSettings): AgentSnapshot {
+  return {
+    enabled: settings.enabled,
+    status: 'idle',
+    messages: [],
+    pendingApproval: null,
+    pendingEdits: [],
+    sessionAllowed: false,
+    modelLabel: settings.enabled
+      ? `${providerInfo(settings.provider).name} · ${settings.model}`
+      : '',
+  };
+}
 
 /** Keeps the token out of history and the referrer. `open` is kept in step instead. */
 function stripLaunchParams(): void {
@@ -381,12 +422,29 @@ export function App() {
   );
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  /** The Variables view beside the notebook (#242). */
-  const [variablesOpen, setVariablesOpen] = useState(false);
+  /** The right-hand inspector beside the notebook: Variables (#242) or built-in Agent (#123). */
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('variables');
+  const inspectorTabRef = useRef(inspectorTab);
+  inspectorTabRef.current = inspectorTab;
+  const toggleInspectorTab = useCallback((tab: InspectorTab) => {
+    setInspectorOpen(open => {
+      if (open && inspectorTabRef.current === tab) return false;
+      setInspectorTab(tab);
+      return true;
+    });
+  }, []);
   /** The app's Running list shows (#241): the page asks for each kernel's memory for it. */
   const [watchMemory, setWatchMemory] = useState(false);
   /** The app's inspector shows its Variables view (#249): the page reads them for it. */
   const [appVariables, setAppVariables] = useState(false);
+  /** The app's inspector shows its Agent tab (#123, #249): the page posts snapshots to `agent`. */
+  const [appAgent, setAppAgent] = useState(false);
+  /** Built-in agent settings (off by default: zero Pi code loaded until enabled). */
+  const [agentSettings, setAgentSettings] = useState<AgentSettings>(() => loadAgentSettings());
+  useEffect(() => onAgentSettingsChange(() => setAgentSettings(loadAgentSettings())), []);
+  const agentSessionRef = useRef<AgentSessionHandle | null>(null);
+  const agentReadyRef = useRef<Promise<AgentSessionHandle | null> | null>(null);
   const otherSheetShown = useRef(false);
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -897,7 +955,10 @@ export function App() {
         if (!otherSheetShown.current) setPaletteOpen(true);
         return true;
       case 'toggle-variables':
-        setVariablesOpen(o => !o);
+        toggleInspectorTab('variables');
+        return true;
+      case 'toggle-agent':
+        toggleInspectorTab('agent');
         return true;
       case 'toggle-journal':
         if (!c) return false;
@@ -932,6 +993,40 @@ export function App() {
           path && vars.state.kind === 'ready' ? nodeAt(vars.state.variables, path) : undefined;
         if (!node) return false;
         await vars.toggle(node);
+        return true;
+      }
+      case 'agent-open':
+        if (arg !== 'on' && arg !== 'off') return false;
+        setAppAgent(arg === 'on');
+        return true;
+      case 'agent-send': {
+        const prompt = arg?.trim();
+        if (!prompt || !agentSettings.enabled) return false;
+        const session = agentSessionRef.current ?? (await agentReadyRef.current);
+        if (!session) return false;
+        await session.send(prompt);
+        return true;
+      }
+      case 'agent-stop': {
+        const session = agentSessionRef.current;
+        if (!session) return false;
+        await session.stop();
+        return true;
+      }
+      case 'agent-approve': {
+        const parsed = agentApprovalArg(arg);
+        if (!parsed || !agentSessionRef.current) return false;
+        return agentSessionRef.current.resolveApproval(parsed.id, parsed.decision);
+      }
+      case 'agent-edit': {
+        const parsed = agentEditArg(arg);
+        if (!parsed || !agentSessionRef.current) return false;
+        return agentSessionRef.current.resolveEdit(parsed.id, parsed.decision);
+      }
+      case 'agent-reset': {
+        const session = agentSessionRef.current;
+        if (!session) return false;
+        await session.reset();
         return true;
       }
       case 'connect':
@@ -1141,7 +1236,107 @@ export function App() {
     };
   }, [shownPath, backend, wantsKey, accessChecked, machine]);
   const accessKey = JSON.stringify(accessMissing);
-  const showVariables = variablesOpen && !!shown;
+  const showInspector = inspectorOpen && !!shown;
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
+  const agentViewing = (showInspector && inspectorTab === 'agent') || appAgent;
+  const agentKey = backend && shownPath ? `${recentsKey(backend.config)}:${shownPath}` : undefined;
+  const [loadedAgentKey, setLoadedAgentKey] = useState<string>();
+  useEffect(() => {
+    if (!agentSettings.enabled || !agentKey) {
+      setLoadedAgentKey(undefined);
+      return;
+    }
+    if (agentViewing) {
+      setLoadedAgentKey(agentKey);
+    } else {
+      setLoadedAgentKey(prev => (prev === agentKey ? prev : undefined));
+    }
+  }, [agentSettings.enabled, agentKey, agentViewing]);
+  const [agentSnapshot, setAgentSnapshot] = useState<AgentSnapshot>(() =>
+    emptyAgentSnapshot(agentSettings),
+  );
+  useEffect(() => {
+    if (loadedAgentKey) return;
+    setAgentSnapshot(emptyAgentSnapshot(agentSettings));
+  }, [loadedAgentKey, agentSettings]);
+  // Lazily load Pi Durable only once the agent is enabled in Settings AND opened (#123).
+  useEffect(() => {
+    if (!loadedAgentKey || !backend || !shownPath) {
+      agentReadyRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    let session: AgentSessionHandle | undefined;
+    let unsubscribe: (() => void) | undefined;
+    const notebookDir = shownPath.includes('/')
+      ? shownPath.slice(0, shownPath.lastIndexOf('/'))
+      : '';
+    const ready = import('./lib/agent-runtime')
+      .then(({ createAgentSession }) => {
+        if (cancelled) return null;
+        session = createAgentSession({
+          storageKey: loadedAgentKey,
+          target: {
+            notebook: () => shownRef.current?.sharedModel,
+            kernel: () => shownRef.current?.kernel,
+            contents: () => backendRef.current?.services.contents,
+            terminals: () => {
+              const b = backendRef.current;
+              if (!b || b.config.kind === 'browser') return undefined;
+              return b.services.terminals;
+            },
+            cwd: () => notebookDir,
+          },
+        });
+        agentSessionRef.current = session;
+        setAgentSnapshot(session.snapshot);
+        unsubscribe = session.subscribe(next => {
+          if (!cancelled) setAgentSnapshot(next);
+        });
+        return session;
+      })
+      .catch(err => {
+        if (!cancelled) {
+          setAgentSnapshot({
+            ...emptyAgentSnapshot(loadAgentSettings()),
+            status: 'error',
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return null;
+      });
+    agentReadyRef.current = ready;
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+      if (agentReadyRef.current === ready) agentReadyRef.current = null;
+      if (agentSessionRef.current === session) agentSessionRef.current = null;
+      if (session) void session.dispose();
+    };
+  }, [loadedAgentKey, backend, shownPath]);
+  // Post agent snapshots to the native app's dedicated `agent` handler while its Agent tab shows.
+  useEffect(() => {
+    if (!appAgent) return;
+    postAgent(agentSnapshot);
+  }, [appAgent, agentSnapshot]);
+  const handleAgentSend = useCallback((prompt: string) => {
+    void (agentSessionRef.current
+      ? agentSessionRef.current.send(prompt)
+      : agentReadyRef.current?.then(s => s?.send(prompt)));
+  }, []);
+  const handleAgentStop = useCallback(() => {
+    void agentSessionRef.current?.stop();
+  }, []);
+  const handleAgentApprove = useCallback((id: string, decision: ApprovalDecision) => {
+    agentSessionRef.current?.resolveApproval(id, decision);
+  }, []);
+  const handleAgentResolveEdit = useCallback((id: string, decision: EditDecision) => {
+    agentSessionRef.current?.resolveEdit(id, decision);
+  }, []);
+  const handleAgentReset = useCallback(() => {
+    void agentSessionRef.current?.reset();
+  }, []);
   // The app's inspector's Variables view (#249), for the notebook shown.
   const inspected = useVariables(shown?.kernel, shown?.status, appVariables);
   const appVariablesRef = useRef(inspected);
@@ -1386,8 +1581,10 @@ export function App() {
               onShowShortcuts={openShortcuts}
               onShowPalette={() => setPaletteOpen(true)}
               onToggleJournal={() => void runCommand.current('toggle-journal')}
-              onToggleVariables={() => setVariablesOpen(o => !o)}
-              variablesOpen={variablesOpen}
+              onToggleVariables={() => toggleInspectorTab('variables')}
+              variablesOpen={inspectorOpen && inspectorTab === 'variables'}
+              onToggleAgent={() => toggleInspectorTab('agent')}
+              agentOpen={inspectorOpen && inspectorTab === 'agent'}
               specs={specs}
               places={places}
               machine={machineName}
@@ -1408,7 +1605,7 @@ export function App() {
             />
           )}
           <div
-            className={`content${drop.active ? ' drop-active' : ''}${showVariables ? ' with-inspector' : ''}`}
+            className={`content${drop.active ? ' drop-active' : ''}${showInspector ? ' with-inspector' : ''}`}
             {...drop.handlers}
           >
             {backend && openPath && dataKind(openPath) ? (
@@ -1439,6 +1636,8 @@ export function App() {
                 places={places}
                 native={native}
                 findQuery={findQuery}
+                pendingEdits={agentSnapshot.pendingEdits}
+                onResolveEdit={handleAgentResolveEdit}
                 onController={setController}
                 onLoadError={onLoadError}
                 onRenamed={followRename}
@@ -1481,12 +1680,77 @@ export function App() {
                 }
               />
             )}
-            {showVariables && (
-              <VariablesPanel
-                kernel={shown?.kernel}
-                status={shown?.status}
-                onClose={() => setVariablesOpen(false)}
-              />
+            {showInspector && (
+              <aside
+                className="inspector"
+                aria-label={inspectorTab === 'agent' ? 'Agent' : 'Variables'}
+              >
+                <header className="inspector-header">
+                  <div className="inspector-tabs" role="tablist" aria-label="Inspector">
+                    <button
+                      type="button"
+                      role="tab"
+                      className="inspector-tab"
+                      aria-selected={inspectorTab === 'variables'}
+                      onClick={() => setInspectorTab('variables')}
+                    >
+                      Variables
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      className="inspector-tab"
+                      aria-selected={inspectorTab === 'agent'}
+                      onClick={() => setInspectorTab('agent')}
+                    >
+                      Agent
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    title={inspectorTab === 'agent' ? 'Close Agent' : 'Close Variables'}
+                    aria-label={inspectorTab === 'agent' ? 'Close Agent' : 'Close Variables'}
+                    onClick={() => setInspectorOpen(false)}
+                  >
+                    ×
+                  </button>
+                </header>
+                {inspectorTab === 'variables' ? (
+                  <VariablesPanel
+                    embedded
+                    kernel={shown?.kernel}
+                    status={shown?.status}
+                    onClose={() => setInspectorOpen(false)}
+                  />
+                ) : !agentSettings.enabled ? (
+                  <div className="inspector-body agent-disabled">
+                    <p className="agent-disabled-title">Built-in Agent is off</p>
+                    <p className="agent-disabled-copy">
+                      Enable the optional built-in agent in Settings to read cells, propose notebook
+                      edits, inspect workspace files, and run approved code or shell commands.
+                    </p>
+                    <button type="button" className="push-button primary" onClick={openSettings}>
+                      Turn On in Settings…
+                    </button>
+                  </div>
+                ) : (
+                  <Suspense fallback={<p className="inspector-empty">Loading Agent…</p>}>
+                    <LazyAgentPanel
+                      snapshot={agentSnapshot}
+                      onSend={handleAgentSend}
+                      onStop={handleAgentStop}
+                      onApprove={handleAgentApprove}
+                      onResolveEdit={handleAgentResolveEdit}
+                      onJumpToCell={index => {
+                        shown?.goToCell(index);
+                      }}
+                      onReset={handleAgentReset}
+                      onOpenSettings={openSettings}
+                    />
+                  </Suspense>
+                )}
+              </aside>
             )}
             {
               // Where browser work is kept, before the first edit (#815): for

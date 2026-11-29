@@ -1,0 +1,611 @@
+import Foundation
+import Observation
+import SwiftUI
+
+/// User decision for a pending code or shell execution approval (`agent-approve`, #123).
+enum AgentApprovalDecision: String, Codable, Equatable, Sendable {
+    case allowOnce = "allow_once"
+    case allowSession = "allow_session"
+    case deny = "deny"
+}
+
+/// User decision for a pending notebook cell edit proposal (`agent-edit`, #249).
+enum AgentEditDecision: String, Codable, Equatable, Sendable {
+    case accept
+    case reject
+}
+
+/// Lossless JSON value for tool arguments passed over the `agent` message handler.
+enum AgentJSONValue: Codable, Equatable, Sendable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case array([AgentJSONValue])
+    case object([String: AgentJSONValue])
+    case null
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let bool = try? container.decode(Bool.self) {
+            self = .bool(bool)
+        } else if let number = try? container.decode(Double.self) {
+            self = .number(number)
+        } else if let string = try? container.decode(String.self) {
+            self = .string(string)
+        } else if let array = try? container.decode([AgentJSONValue].self) {
+            self = .array(array)
+        } else if let object = try? container.decode([String: AgentJSONValue].self) {
+            self = .object(object)
+        } else {
+            self = .null
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .string(let s): try container.encode(s)
+        case .number(let n): try container.encode(n)
+        case .bool(let b): try container.encode(b)
+        case .array(let a): try container.encode(a)
+        case .object(let o): try container.encode(o)
+        case .null: try container.encodeNil()
+        }
+    }
+
+    var stringValue: String? {
+        if case .string(let value) = self { return value }
+        return nil
+    }
+}
+
+/// Pending approval request for `kernel_execute` or `shell_run`.
+struct AgentPendingApproval: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let toolName: String
+    let summary: String
+    let arguments: [String: AgentJSONValue]
+}
+
+/// Pending proposed cell edit awaiting Accept / Reject (#249).
+struct AgentPendingEdit: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let op: String
+    let index: Int
+    let cellId: String?
+    let cellType: String
+    let originalSource: String?
+    let proposedSource: String?
+
+    var title: String {
+        let kind = cellType == "markdown" ? "Markdown" : "code"
+        switch op {
+        case "insert": return "Insert \(kind) cell at \(index)"
+        case "delete": return "Delete \(kind) cell \(index)"
+        default: return "Edit \(kind) cell \(index)"
+        }
+    }
+
+    var previewSource: String? {
+        op == "delete" ? originalSource : (proposedSource ?? originalSource)
+    }
+}
+
+/// One tool invocation nested inside an assistant turn.
+struct AgentToolCall: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let arguments: [String: AgentJSONValue]
+    let status: String
+    let output: String?
+    let isError: Bool?
+
+    var displayName: String {
+        switch name {
+        case "notebook_read": return "Read notebook"
+        case "notebook_edit": return "Edit notebook"
+        case "kernel_execute": return "Run in kernel"
+        case "shell_run": return "Run shell command"
+        case "file_list": return "List files"
+        case "file_read": return "Read file"
+        case "file_write": return "Write file"
+        default: return name
+        }
+    }
+
+    var formattedArguments: String {
+        if let code = arguments["code"]?.stringValue { return code }
+        if let command = arguments["command"]?.stringValue { return command }
+        guard !arguments.isEmpty else { return "" }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(arguments) else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+/// One user or assistant message in the agent transcript.
+struct AgentMessage: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let role: String
+    let text: String
+    let streaming: Bool?
+    let toolCalls: [AgentToolCall]?
+    let timestamp: Double?
+}
+
+/// Serializable built-in agent state posted by the page to `webkit.messageHandlers.agent` (#123).
+struct AgentSnapshot: Codable, Equatable, Sendable {
+    let enabled: Bool
+    let status: String
+    let messages: [AgentMessage]
+    let pendingApproval: AgentPendingApproval?
+    let pendingEdits: [AgentPendingEdit]
+    let sessionAllowed: Bool
+    let modelLabel: String
+    let error: String?
+
+    var isRunning: Bool { status == "running" }
+
+    /// Decodes from a `WKScriptMessage.body`; returns nil for malformed payloads.
+    init?(body: Any) {
+        guard JSONSerialization.isValidJSONObject(body),
+              let data = try? JSONSerialization.data(withJSONObject: body),
+              let snapshot = try? JSONDecoder().decode(AgentSnapshot.self, from: data)
+        else { return nil }
+        self = snapshot
+    }
+
+    init(
+        enabled: Bool = false,
+        status: String = "idle",
+        messages: [AgentMessage] = [],
+        pendingApproval: AgentPendingApproval? = nil,
+        pendingEdits: [AgentPendingEdit] = [],
+        sessionAllowed: Bool = false,
+        modelLabel: String = "",
+        error: String? = nil
+    ) {
+        self.enabled = enabled
+        self.status = status
+        self.messages = messages
+        self.pendingApproval = pendingApproval
+        self.pendingEdits = pendingEdits
+        self.sessionAllowed = sessionAllowed
+        self.modelLabel = modelLabel
+        self.error = error
+    }
+}
+
+/// Native-to-page commands for the built-in agent (`PAGE_COMMANDS` in `src/lib/native.ts`).
+enum AgentCommand: Equatable, Sendable {
+    case open(Bool)
+    case send(String)
+    case stop
+    case approve(id: String, decision: AgentApprovalDecision)
+    case edit(id: String, decision: AgentEditDecision)
+    case reset
+
+    private struct DecisionPayload: Encodable {
+        let decision: String
+        let id: String
+    }
+
+    var id: String {
+        switch self {
+        case .open: return "agent-open"
+        case .send: return "agent-send"
+        case .stop: return "agent-stop"
+        case .approve: return "agent-approve"
+        case .edit: return "agent-edit"
+        case .reset: return "agent-reset"
+        }
+    }
+
+    var arg: String? {
+        switch self {
+        case .open(let on):
+            return on ? "on" : "off"
+        case .send(let prompt):
+            return prompt
+        case .stop, .reset:
+            return nil
+        case .approve(let id, let decision):
+            return Self.encode(DecisionPayload(decision: decision.rawValue, id: id))
+        case .edit(let id, let decision):
+            return Self.encode(DecisionPayload(decision: decision.rawValue, id: id))
+        }
+    }
+
+    private static func encode(_ payload: DecisionPayload) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(payload) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+/// Observable holder for one `PageModel`'s built-in agent snapshots (#123, #249).
+/// Kept off `PageState` so large transcripts never bloat toolbar/menu state updates.
+@MainActor
+@Observable
+final class AgentInspectorModel {
+    private(set) var snapshot: AgentSnapshot?
+
+    func update(_ snapshot: AgentSnapshot) {
+        if self.snapshot != snapshot {
+            self.snapshot = snapshot
+        }
+    }
+
+    func resetState() {
+        snapshot = nil
+    }
+}
+
+/// Cross-platform SwiftUI built-in Agent inspector panel (#123, #249).
+/// Used in the Mac right inspector now and ready for the iPad inspector.
+struct AgentInspectorView: View {
+    var page: PageModel
+    var agent: AgentInspectorModel
+
+    @State private var draft = ""
+
+    var body: some View {
+        Group {
+            if !page.state.hasNotebook {
+                centeredNote("No notebook open")
+            } else if let snapshot = agent.snapshot {
+                if !snapshot.enabled {
+                    disabledView
+                } else {
+                    activeView(snapshot)
+                }
+            } else {
+                centeredNote("Loading Agent…")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("agent-inspector")
+    }
+
+    private var disabledView: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "sparkles")
+                .font(.title2)
+                .foregroundStyle(.secondary)
+            Text("Built-in Agent is off")
+                .font(.headline)
+            Text(
+                "Enable the optional built-in agent in Settings to read cells, propose notebook edits, inspect workspace files, and run approved code or shell commands."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            Button("Turn On in Settings…") {
+                openAgentSettings()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func activeView(_ snapshot: AgentSnapshot) -> some View {
+        VStack(spacing: 0) {
+            metaBar(snapshot)
+            Divider()
+            transcript(snapshot)
+            Divider()
+            composer(isRunning: snapshot.isRunning)
+        }
+    }
+
+    private func metaBar(_ snapshot: AgentSnapshot) -> some View {
+        HStack(spacing: 6) {
+            Text(snapshot.modelLabel.isEmpty ? "Agent" : snapshot.modelLabel)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 4)
+            if snapshot.sessionAllowed {
+                Text("Auto-run")
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.16), in: Capsule())
+                    .foregroundStyle(Color.accentColor)
+                    .help("Code and shell commands run without asking for the rest of this conversation")
+            }
+            Button("New") {
+                send(.reset)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .help("Start a new agent conversation")
+            Button {
+                openAgentSettings()
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .help("Agent Settings")
+            .accessibilityLabel("Agent Settings")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+    }
+
+    private func transcript(_ snapshot: AgentSnapshot) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if snapshot.messages.isEmpty {
+                        Text("Ask the agent to read, edit, or run cells in this notebook.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 24)
+                    } else {
+                        ForEach(snapshot.messages) { message in
+                            AgentMessageRow(message: message)
+                        }
+                    }
+
+                    if let approval = snapshot.pendingApproval {
+                        approvalCard(approval)
+                    }
+
+                    ForEach(snapshot.pendingEdits) { edit in
+                        editCard(edit)
+                    }
+
+                    if let error = snapshot.error, !error.isEmpty {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7)
+                                    .stroke(Color.red.opacity(0.4), lineWidth: 0.5)
+                            )
+                    }
+
+                    Color.clear
+                        .frame(height: 1)
+                        .id("agent-transcript-bottom")
+                }
+                .padding(10)
+            }
+            .onChange(of: snapshot.messages.count) { _, _ in
+                proxy.scrollTo("agent-transcript-bottom", anchor: .bottom)
+            }
+            .onChange(of: snapshot.pendingApproval?.id) { _, _ in
+                proxy.scrollTo("agent-transcript-bottom", anchor: .bottom)
+            }
+            .onChange(of: snapshot.pendingEdits.count) { _, _ in
+                proxy.scrollTo("agent-transcript-bottom", anchor: .bottom)
+            }
+        }
+    }
+
+    private func approvalCard(_ approval: AgentPendingApproval) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(approval.toolName == "shell_run" ? "Run shell command?" : "Run code in kernel?")
+                .font(.caption.weight(.semibold))
+            Text(approval.summary)
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(6)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
+            HStack(spacing: 6) {
+                Button("Allow once") {
+                    send(.approve(id: approval.id, decision: .allowOnce))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                Button("Allow for session") {
+                    send(.approve(id: approval.id, decision: .allowSession))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Button("Decline") {
+                    send(.approve(id: approval.id, decision: .deny))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.accentColor.opacity(0.4), lineWidth: 1)
+        )
+    }
+
+    private func editCard(_ edit: AgentPendingEdit) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(edit.title)
+                    .font(.caption.weight(.semibold))
+                Spacer(minLength: 4)
+                Button("Jump") {
+                    page.run("go-to-cell", arg: String(edit.index))
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .font(.caption)
+            }
+            if let source = edit.previewSource, !source.isEmpty {
+                Text(source)
+                    .font(.system(.caption, design: .monospaced))
+                    .lineLimit(8)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(6)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
+            }
+            HStack(spacing: 6) {
+                Button("Accept") {
+                    send(.edit(id: edit.id, decision: .accept))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                Button("Reject") {
+                    send(.edit(id: edit.id, decision: .reject))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.accentColor.opacity(0.35), lineWidth: 1)
+        )
+    }
+
+    private func composer(isRunning: Bool) -> some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            TextField("Ask about this notebook…", text: $draft, axis: .vertical)
+                .lineLimit(2...6)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    if !isRunning { sendDraft() }
+                }
+            HStack {
+                Spacer(minLength: 0)
+                if isRunning {
+                    Button("Stop") {
+                        send(.stop)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                } else {
+                    Button("Send") {
+                        sendDraft()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .padding(8)
+    }
+
+    private func sendDraft() {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        draft = ""
+        send(.send(trimmed))
+    }
+
+    private func send(_ command: AgentCommand) {
+        page.run(command.id, arg: command.arg)
+    }
+
+    private func openAgentSettings() {
+        NotificationCenter.default.post(
+            name: .showAppSettings,
+            object: page,
+            userInfo: ["tab": SettingsTab.agent]
+        )
+    }
+
+    private func centeredNote(_ text: String) -> some View {
+        Text(text)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .padding()
+    }
+}
+
+private struct AgentMessageRow: View {
+    let message: AgentMessage
+
+    var body: some View {
+        let isUser = message.role == "user"
+        VStack(alignment: .leading, spacing: 6) {
+            if !message.text.isEmpty {
+                Text(message.text)
+                    .font(.callout)
+                    .textSelection(.enabled)
+            } else if message.streaming == true {
+                Text("Thinking…")
+                    .font(.callout)
+                    .italic()
+                    .foregroundStyle(.secondary)
+            }
+            if let calls = message.toolCalls, !calls.isEmpty {
+                ForEach(calls) { call in
+                    AgentToolCallRow(call: call)
+                }
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            isUser ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05),
+            in: RoundedRectangle(cornerRadius: 8)
+        )
+    }
+}
+
+private struct AgentToolCallRow: View {
+    let call: AgentToolCall
+
+    var body: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 4) {
+                let args = call.formattedArguments
+                if !args.isEmpty {
+                    Text(args)
+                        .font(.system(.caption2, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 4))
+                }
+                if let output = call.output, !output.isEmpty {
+                    Text(output)
+                        .font(.system(.caption2, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                        .background(
+                            (call.isError == true ? Color.red.opacity(0.1) : Color.primary.opacity(0.04)),
+                            in: RoundedRectangle(cornerRadius: 4)
+                        )
+                }
+            }
+            .padding(.top, 4)
+        } label: {
+            HStack(spacing: 6) {
+                Text(call.displayName)
+                    .font(.caption.weight(.medium))
+                Spacer(minLength: 4)
+                Text(call.status)
+                    .font(.caption2)
+                    .foregroundStyle(call.isError == true ? Color.red : Color.secondary)
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+    }
+}

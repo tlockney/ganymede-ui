@@ -584,6 +584,103 @@
   font-size: 10px;
 }
 
+/* Subtle attribution mark on cells written or edited by an agent (#123, #249). */
+:root:not(.touch-ui) .notebook-page .gn-agent-mark {
+  font-size: 10px;
+  line-height: 1;
+  color: var(--accent-text);
+}
+
+:root:not(.touch-ui) .notebook-page .gn-agent-mark[hidden] {
+  display: none;
+}
+
+.notebook-page .jp-Cell.gn-agent-cell {
+  box-shadow: inset 2px 0 0 var(--accent-soft);
+}
+
+/* Inline Accept / Reject banner for proposed agent cell edits (#123, #249). */
+.notebook-page .gn-agent-proposal {
+  margin: 0 0 8px;
+  border: 1px solid var(--cell-selected-border);
+  border-radius: 7px;
+  background: var(--cell-output-bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  overflow: hidden;
+}
+
+.notebook-page .gn-proposal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 0.5px solid var(--separator);
+  background: var(--accent-soft);
+}
+
+.notebook-page .gn-proposal-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.notebook-page .gn-proposal-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.notebook-page .gn-proposal-accept,
+.notebook-page .gn-proposal-reject {
+  padding: 3px 10px;
+  border-radius: 5px;
+  font: 12px/1.3 var(--font-ui);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.notebook-page .gn-proposal-accept {
+  border: 0;
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.notebook-page .gn-proposal-reject {
+  border: 0.5px solid var(--separator);
+  background: var(--cell-bg);
+  color: var(--text);
+}
+
+.notebook-page .gn-proposal-diff {
+  margin: 0;
+  padding: 6px 0;
+  font: 11.5px/1.45 var(--font-mono);
+  overflow-x: auto;
+  max-height: 220px;
+}
+
+.notebook-page .gn-diff-line {
+  display: block;
+  padding: 0 10px;
+  white-space: pre;
+}
+
+.notebook-page .gn-diff-add {
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+}
+
+.notebook-page .gn-diff-remove {
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+}
+
+.notebook-page .gn-diff-context {
+  color: var(--meta-color);
+}
+
 /* ---------- Cell controls (#200) ---------- */
 
 /* A "…" button on each cell and an add-cell bar after it, on touch screens

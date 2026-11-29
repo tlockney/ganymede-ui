@@ -391,3 +391,11 @@ export const credentials: KeyStore = pageKeyStore();
  * menu item sends it (ganymede-ui#166).
  */
 export const SHOW_SETTINGS_EVENT = 'ganymede:show-settings';
+
+/**
+ * Cell metadata key marking cells inserted or edited by the built-in agent
+ * (#123, #249). Distinct from `metadata.ganymede.agent` (used by MCP journals)
+ * so editing a regular notebook with the built-in agent does not switch its
+ * default view to Journal.
+ */
+export const AGENT_CELL_METADATA_KEY = 'ganymede_agent';

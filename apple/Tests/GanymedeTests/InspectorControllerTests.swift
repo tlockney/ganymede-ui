@@ -29,6 +29,19 @@ final class InspectorControllerTests: XCTestCase {
         XCTAssertFalse(inspector.wantsVariables, "on the Outline")
     }
 
+    func testAsksForAgentOnlyWhileShowingIt() {
+        let inspector = InspectorController()
+        inspector.tab = .agent
+        XCTAssertFalse(inspector.wantsAgent, "hidden")
+        inspector.isShown = true
+        XCTAssertTrue(inspector.wantsAgent)
+        inspector.available = false
+        XCTAssertFalse(inspector.wantsAgent, "unavailable on non-notebook tab")
+        inspector.available = true
+        inspector.tab = .variables
+        XCTAssertFalse(inspector.wantsAgent, "on Variables")
+    }
+
     func testKeepsItsWidthWithinLimits() {
         let inspector = InspectorController()
         XCTAssertEqual(inspector.width, InspectorController.defaultWidth)
@@ -50,7 +63,8 @@ final class InspectorControllerTests: XCTestCase {
         // `@SceneStorage("inspector.tab")` keeps the raw value.
         XCTAssertEqual(InspectorTab(rawValue: "variables"), .variables)
         XCTAssertEqual(InspectorTab(rawValue: "outline"), .outline)
-        XCTAssertNil(InspectorTab(rawValue: "agent"))
+        XCTAssertEqual(InspectorTab(rawValue: "agent"), .agent)
+        XCTAssertNil(InspectorTab(rawValue: "unknown"))
     }
 
     // MARK: Only on a notebook tab (#729)

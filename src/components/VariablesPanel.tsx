@@ -7,6 +7,8 @@ type Props = {
   /** The kernel's state: the list is read again when it goes idle. */
   status?: string;
   onClose(): void;
+  /** When true, renders only the panel body inside a shared inspector header. */
+  embedded?: boolean;
 };
 
 /**
@@ -14,7 +16,7 @@ type Props = {
  * variable the cells defined, read again after each run. Objects expand
  * one level at a time.
  */
-export function VariablesPanel({ kernel, status, onClose }: Props) {
+export function VariablesPanel({ kernel, status, onClose, embedded = false }: Props) {
   const { state, expanded, toggle } = useVariables(kernel, status, true);
 
   const rows = (nodes: VariableNode[], depth: number): React.ReactNode[] =>
@@ -81,6 +83,10 @@ export function VariablesPanel({ kernel, status, onClose }: Props) {
       ) : (
         <p className="inspector-empty">No variables yet.</p>
       );
+  }
+
+  if (embedded) {
+    return <div className="inspector-body">{body}</div>;
   }
 
   return (

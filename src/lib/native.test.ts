@@ -1,6 +1,8 @@
 import type { Session } from '@jupyterlab/services';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  agentApprovalArg,
+  agentEditArg,
   canOpenFiles,
   canOpenTabs,
   exposeHooks,
@@ -8,6 +10,7 @@ import {
   nativeChrome,
   openFile,
   openTab,
+  postAgent,
   postDocument,
   fileMove,
   pageSearch,
@@ -202,6 +205,7 @@ describe('native', () => {
       'settings',
       'openFile',
       'openTab',
+      'agent',
       'agentKeys',
       'kernelRelay',
       'deviceRemote',
@@ -316,5 +320,49 @@ describe('native', () => {
     expect(variablePath('"a"')).toBeNull();
     expect(variablePath('a')).toBeNull();
     expect(variablePath(undefined)).toBeNull();
+  });
+
+  it('parses agent-approve and agent-edit arguments and posts to the agent handler (#123)', () => {
+    expect(agentApprovalArg(JSON.stringify({ id: 'a1', decision: 'allow_once' }))).toEqual({
+      id: 'a1',
+      decision: 'allow_once',
+    });
+    expect(agentApprovalArg(JSON.stringify({ id: 'a2', decision: 'allow_session' }))).toEqual({
+      id: 'a2',
+      decision: 'allow_session',
+    });
+    expect(agentApprovalArg(JSON.stringify({ id: 'a3', decision: 'deny' }))).toEqual({
+      id: 'a3',
+      decision: 'deny',
+    });
+    expect(agentApprovalArg(JSON.stringify({ id: '', decision: 'deny' }))).toBeNull();
+    expect(agentApprovalArg(JSON.stringify({ id: 'a1', decision: 'maybe' }))).toBeNull();
+    expect(agentApprovalArg('not-json')).toBeNull();
+    expect(agentApprovalArg(undefined)).toBeNull();
+
+    expect(agentEditArg(JSON.stringify({ id: 'e1', decision: 'accept' }))).toEqual({
+      id: 'e1',
+      decision: 'accept',
+    });
+    expect(agentEditArg(JSON.stringify({ id: 'e2', decision: 'reject' }))).toEqual({
+      id: 'e2',
+      decision: 'reject',
+    });
+    expect(agentEditArg(JSON.stringify({ id: 'e1', decision: 'ignore' }))).toBeNull();
+    expect(agentEditArg(undefined)).toBeNull();
+
+    const postMessage = vi.fn();
+    vi.stubGlobal('webkit', { messageHandlers: { agent: { postMessage } } });
+    const snapshot = {
+      enabled: true,
+      status: 'idle' as const,
+      messages: [],
+      pendingApproval: null,
+      pendingEdits: [],
+      sessionAllowed: false,
+      modelLabel: 'Anthropic · claude-sonnet-5-5',
+    };
+    postAgent(snapshot);
+    expect(postMessage).toHaveBeenCalledWith(snapshot);
   });
 });

@@ -1,0 +1,19 @@
+## 2026-11-29, Built-in agent tools and panel (#123)
+
+Wired the optional built-in agent into the web UI and the Mac inspector (#123, #249), keeping the Pi Durable runtime strictly behind a dynamic import boundary so zero agent runtime code enters the main entry bundle or Workbox precache while the agent is off.
+
+### What changed
+
+- **Expanded `packages/agent/` (`tools.ts`, `controller.ts`, `types.ts`, `index.ts`):**
+  - Added workspace file tools over `@jupyterlab/services` `Contents.IManager`: `file_list` (replay-safe, rejects path traversal), `file_read` (replay-safe, 64 KB cap with explicit `outputLimits` so Pi Durable preserves the truncation notice), and `file_write` (workspace-confined text and notebook writes).
+  - Added `shell_run` (`executionMode: 'sequential'`) over `@jupyterlab/services` `Terminal.IManager`, using an ephemeral server terminal session with split-quote start/exit markers, ANSI stripping, timeout and abort handling, and clean shutdown + disposal; gracefully reports unavailability on browser-only backends without terminals.
+  - Added per-session approval (`'allow_once' | 'allow_session' | 'deny'`) gating both `kernel_execute` and `shell_run`.
+  - Added a `proposeEdit` hook on `NotebookTarget` so `notebook_edit` stages inline cell edit proposals awaiting user Accept/Reject (preserving direct-apply fallback when omitted) and marks accepted cells with `metadata.ganymede_agent = true` (distinct from MCP `metadata.ganymede.agent`, so regular notebooks stay in Notebook view on reopen).
+  - Added headless `AgentSessionController` wrapping `openAgent()`, `watch()`, and per-notebook `IndexedDbStorage` (`ganymede-agent:<hash>`), producing serializable `AgentSnapshot` objects and reacting to `onAgentSettingsChange`.
+- **Lazy web UI, gutter attribution, and inline cell proposals (`src/`):**
+  - Updated `isAgentModule` in `vite.config.ts` so all of `packages/agent/src/` (except `settings.ts`), `src/components/AgentPanel.tsx`, and `src/lib/agent-runtime.ts` stay in `assets/agent-*.js` chunks and out of the main entry and Workbox precache.
+  - Exposed `sharedModel` on `NotebookController`, added subtle `✦` gutter attribution in `src/lib/cell-gutter.ts` for cells with `ganymede_agent === true` (and MCP agent cells), and added `src/lib/cell-proposals.ts` to mount inline Accept/Reject diff banners directly on target cells without perturbing JupyterLab's `WindowedList`.
+  - Added lazy-loaded `src/components/AgentPanel.tsx` inside a unified `Variables | Agent` right inspector in `src/App.tsx`, wired `Show Agent` / `Hide Agent` in `Toolbar.tsx`'s `⋯` menu and `"Show or Hide Agent"` in `palette.ts`, and rendered a lightweight disabled empty state when the agent is off without loading Pi.
+- **Native Mac inspector `.agent` tab bridge (`apple/` & `src/lib/native.ts`):**
+  - Added a dedicated `webkit.messageHandlers.agent` message channel (so transcripts never bloat `PageState`) plus `agent-open`, `agent-send`, `agent-stop`, `agent-approve`, `agent-edit`, and `agent-reset` commands.
+  - Added `.agent` to `InspectorTab`, created cross-platform SwiftUI `AgentInspectorView` + `AgentInspectorModel` + `AgentSnapshot` + `AgentCommand` in `apple/Sources/Ganymede/AgentInspector.swift` (registered in both `GanymedeTests` and `GanymedeTests-iOS`), and wired it into `Inspector.swift`, `WebView.swift`, `PageModel.swift`, `WorkspaceTabStore.swift`, and `ContentView.swift`.

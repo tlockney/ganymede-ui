@@ -1,9 +1,9 @@
 import Foundation
 import Observation
 
-/// What the Mac window's right inspector shows (#249).
+/// What the Mac window's right inspector shows (#249, #123).
 enum InspectorTab: String, CaseIterable, Identifiable {
-    case outline, variables
+    case outline, variables, agent
 
     var id: String { rawValue }
 
@@ -11,6 +11,7 @@ enum InspectorTab: String, CaseIterable, Identifiable {
         switch self {
         case .outline: "Outline"
         case .variables: "Variables"
+        case .agent: "Agent"
         }
     }
 
@@ -18,6 +19,7 @@ enum InspectorTab: String, CaseIterable, Identifiable {
         switch self {
         case .outline: "list.bullet.indent"
         case .variables: "x.squareroot"
+        case .agent: "sparkles"
         }
     }
 }
@@ -81,4 +83,8 @@ final class InspectorController {
     /// Whether the page should read the variables for it: on screen, on
     /// Variables.
     var wantsVariables: Bool { isVisible && tab == .variables }
+
+    /// Whether the page should post built-in agent snapshots for it: on
+    /// screen, on Agent (#123, #249).
+    var wantsAgent: Bool { isVisible && tab == .agent }
 }
