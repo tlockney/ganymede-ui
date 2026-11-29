@@ -1,5 +1,5 @@
 import '../test/notebook-env';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IYText } from '@jupyter/ydoc';
 import { ensureSyntaxTree } from '@codemirror/language';
 import { Compartment, EditorSelection, EditorState } from '@codemirror/state';
@@ -117,6 +117,19 @@ describe('sharedModelBinding (#940)', () => {
     expect(pressKey(view, { key: 'z', keyCode: 90, ctrlKey: true }).defaultPrevented).toBe(true);
     expect(shared.getSource()).toBe(initial);
 
+    // Linux Chromium dispatches lowercase 'z' when Control+Shift+z is pressed.
+    const redoLowerShiftZ = pressKey(view, {
+      key: 'z',
+      keyCode: 90,
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    expect(redoLowerShiftZ.defaultPrevented).toBe(true);
+    expect(shared.getSource()).toBe(`${initial} extra`);
+
+    expect(pressKey(view, { key: 'z', keyCode: 90, ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(shared.getSource()).toBe(initial);
+
     const redoCtrlY = pressKey(view, { key: 'y', keyCode: 89, ctrlKey: true });
     expect(redoCtrlY.defaultPrevented).toBe(true);
     expect(shared.getSource()).toBe(`${initial} extra`);
@@ -161,10 +174,53 @@ describe('sharedModelBinding (#940)', () => {
     dynamic.view.dispatch({ changes: { from: 0, insert: 'draft' } });
     dynamic.view.dispatch({ effects: readOnlyComp.reconfigure(EditorState.readOnly.of(true)) });
 
-    expect(pressKey(dynamic.view, { key: 'z', keyCode: 90, ctrlKey: true }).defaultPrevented).toBe(
-      true,
-    );
+    expect(pressKey(dynamic.view, { key: 'z', ctrlKey: true }).defaultPrevented).toBe(true);
     expect(dispatchBeforeInput(dynamic.view, 'historyUndo').defaultPrevented).toBe(true);
     expect(dynamic.shared.getSource()).toBe('draft');
+  });
+
+  it('uses Meta on Mac and leaves Cmd+y unbound', async () => {
+    const platformSpy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    vi.resetModules();
+    try {
+      const { sharedModelBinding: macBinding } = await import('./editor-setup');
+      const model = new NotebookModel({ disableDocumentWideUndoRedo: true });
+      model.fromJSON({
+        nbformat: 4,
+        nbformat_minor: 5,
+        metadata: {},
+        cells: [{ cell_type: 'markdown', id: 'm2', source: '', metadata: {} }],
+      });
+      const shared = model.cells.get(0)!.sharedModel as unknown as IYText;
+      shared.clearUndoHistory();
+      const host = document.createElement('div');
+      document.body.append(host);
+      const view = new EditorView({
+        parent: host,
+        state: EditorState.create({ doc: '', extensions: [macBinding(shared)] }),
+      });
+      cleanups.push(() => {
+        view.destroy();
+        host.remove();
+        model.dispose();
+      });
+
+      view.dispatch({ changes: { from: 0, insert: 'one' } });
+      view.contentDOM.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      view.dispatch({ changes: { from: 3, insert: ' two' } });
+
+      expect(pressKey(view, { key: 'z', metaKey: true }).defaultPrevented).toBe(true);
+      expect(shared.getSource()).toBe('one');
+
+      expect(pressKey(view, { key: 'z', metaKey: true, shiftKey: true }).defaultPrevented).toBe(
+        true,
+      );
+      expect(shared.getSource()).toBe('one two');
+
+      expect(pressKey(view, { key: 'y', metaKey: true }).defaultPrevented).toBe(false);
+    } finally {
+      platformSpy.mockRestore();
+      vi.resetModules();
+    }
   });
 });
