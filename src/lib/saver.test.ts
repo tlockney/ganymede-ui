@@ -543,6 +543,19 @@ describe('NotebookSaver', () => {
       );
       expect(isSaveUnconfirmed(Object.assign(new Error('t'), { name: 'TimeoutError' }))).toBe(true);
       expect(isSaveUnconfirmed(Object.assign(new Error('a'), { name: 'AbortError' }))).toBe(true);
+      expect(
+        isSaveUnconfirmed(
+          new Error('wrapped', { cause: Object.assign(new Error('t'), { name: 'TimeoutError' }) }),
+        ),
+      ).toBe(true);
+      expect(
+        isSaveUnconfirmed(
+          new Error('wrapped', { cause: Object.assign(new Error('a'), { name: 'AbortError' }) }),
+        ),
+      ).toBe(true);
+      expect(isSaveUnconfirmed(new Error('wrapped', { cause: new Error('disk full') }))).toBe(
+        false,
+      );
       expect(isSaveUnconfirmed(Object.assign(new Error('r'), { response: { status: 408 } }))).toBe(
         true,
       );
@@ -550,6 +563,127 @@ describe('NotebookSaver', () => {
       expect(isSaveUnconfirmed(Object.assign(new Error('s'), { response: { status: 500 } }))).toBe(
         false,
       );
+    });
+
+    it('retries a queued explicit save on a clean model after a preceding SaveUnconfirmed failure', async () => {
+      const { model, contents, saver } = setup();
+      expect(model.dirty).toBe(false);
+
+      const firstWrite = deferred<Contents.IModel>();
+      const secondWrite = deferred<Contents.IModel>();
+      contents.save
+        .mockReturnValueOnce(firstWrite.promise)
+        .mockReturnValueOnce(secondWrite.promise);
+
+      const first = saver.save();
+      await vi.waitFor(() => expect(contents.save).toHaveBeenCalledTimes(1));
+      // Queue an explicit save (e.g., guardClose / guardReload) while the first save is in flight.
+      const second = saver.save();
+
+      // First save fails with an unconfirmed error while the model is still clean.
+      firstWrite.reject(new TypeError('Failed to fetch'));
+      await expect(first).rejects.toThrow('Failed to fetch');
+      expect(saver.unconfirmed).toBe(true);
+
+      // The queued explicit save MUST NOT skip on `!model.dirty`: it retries the write.
+      await vi.waitFor(() => expect(contents.save).toHaveBeenCalledTimes(2));
+      secondWrite.resolve({ last_modified: LOADED } as Contents.IModel);
+      await second;
+      expect(saver.unconfirmed).toBe(false);
+      expect(saver.saving).toBe(false);
+    });
+
+    it('marks unconfirmed when checkDisk times out before writing', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const { contents, saver, edit } = setup(LOADED, { timeoutMs: 1_000 });
+        contents.get.mockReturnValueOnce(new Promise(() => {}) as never);
+
+        edit('2');
+        const outcome = saver.save().catch(e => e);
+        await vi.waitFor(() => expect(contents.get).toHaveBeenCalledOnce());
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        expect(await outcome).toBeInstanceOf(SaveUnconfirmed);
+        expect(contents.save).not.toHaveBeenCalled();
+        expect(saver.unconfirmed).toBe(true);
+        expect(saver.saving).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('preserves dirty when a timed-out write confirms late after a subsequent edit', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const { model, contents, saver, edit } = setup(LOADED, { timeoutMs: 1_000 });
+        const slow = deferred<Contents.IModel>();
+        contents.save.mockReturnValueOnce(slow.promise);
+
+        edit('2');
+        const first = saver.save().catch(e => e);
+        await vi.waitFor(() => expect(contents.save).toHaveBeenCalledOnce());
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(await first).toBeInstanceOf(SaveUnconfirmed);
+        expect(saver.unconfirmed).toBe(true);
+
+        // User makes another edit before the slow response arrives.
+        edit('3');
+        const serverMtime = '2026-10-20T10:02:00.000000Z';
+        slow.resolve({ last_modified: serverMtime } as Contents.IModel);
+        await vi.waitFor(() => expect(saver.unconfirmed).toBe(false));
+        // The earlier save confirmed, but the newer edit is still unsaved.
+        expect(model.dirty).toBe(true);
+
+        // Next save sends the late confirmation's mtime and does not falsely conflict.
+        contents.get.mockResolvedValueOnce({ last_modified: serverMtime });
+        await saver.save();
+        expect(contents.save.mock.calls[1]![1]).toMatchObject({ last_modified: serverMtime });
+        expect(model.dirty).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('clears active timeout timers on dispose so no timeout fires or leaks after dispose', async () => {
+      vi.useFakeTimers();
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+      const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+      try {
+        const onSaving = vi.fn();
+        const onUnconfirmed = vi.fn();
+        const { contents, saver, edit } = setup(LOADED, { onSaving, onUnconfirmed });
+        const hung = deferred<Contents.IModel>();
+        contents.save.mockReturnValueOnce(hung.promise);
+
+        edit('2');
+        setTimeoutSpy.mockClear();
+        clearTimeoutSpy.mockClear();
+        const rejected = vi.fn();
+        void saver.save().catch(rejected);
+        await vi.waitFor(() => expect(contents.save).toHaveBeenCalledOnce());
+        const saveTimerIndices = setTimeoutSpy.mock.calls
+          .map((c, i) => (c[1] === SAVE_TIMEOUT_MS ? i : -1))
+          .filter(i => i >= 0);
+        expect(saveTimerIndices.length).toBeGreaterThanOrEqual(2);
+        const activeSaveTimer = setTimeoutSpy.mock.results[saveTimerIndices.at(-1)!]!.value;
+        expect(clearTimeoutSpy).not.toHaveBeenCalledWith(activeSaveTimer);
+        onSaving.mockClear();
+        clearTimeoutSpy.mockClear();
+
+        saver.dispose();
+        expect(clearTimeoutSpy).toHaveBeenCalledWith(activeSaveTimer);
+
+        await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS + 1_000);
+        expect(rejected).not.toHaveBeenCalled();
+        expect(onSaving).not.toHaveBeenCalled();
+        expect(onUnconfirmed).not.toHaveBeenCalled();
+        expect(saver.unconfirmed).toBe(false);
+      } finally {
+        setTimeoutSpy.mockRestore();
+        clearTimeoutSpy.mockRestore();
+        vi.useRealTimers();
+      }
     });
 
     it('stops notifying saving and unconfirmed callbacks after dispose', async () => {

@@ -529,6 +529,8 @@ export function NotebookPane({
   useSignals(services.kernelspecs.specsChanged);
   const host = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<Open>();
+  const openRef = useRef<Open>(undefined);
+  openRef.current = open;
   /** Why the file couldn't be opened. */
   const [error, setError] = useState<unknown>();
   useEffect(() => {
@@ -1123,6 +1125,7 @@ export function NotebookPane({
     });
     return () => {
       cancelled = true;
+      if (openRef.current === current) openRef.current = undefined;
       const done = current;
       if (!done) {
         joinedRoom?.dispose();
@@ -1570,9 +1573,12 @@ export function NotebookPane({
   useEffect(() => {
     if (!open) return;
     const { model, saver } = open;
+    let active = true;
+    const stale = () => !active || openRef.current !== open || model.isDisposed;
     const autosave = () => {
-      if (!model.dirty || locked.current || readOnlyRef.current || gone.current) return;
+      if (stale() || !model.dirty || locked.current || readOnlyRef.current || gone.current) return;
       saver.save({ ifDirty: true }).catch(e => {
+        if (stale()) return;
         localSnapshotApiRef.current?.captureNow('save_failed', messageOf(e));
         if (e instanceof SaveConflict) {
           lock(open, e.lastModified);
@@ -1591,12 +1597,13 @@ export function NotebookPane({
     // A reload the page starts saves first: the Apple apps' web view
     // doesn't ask on beforeunload (#375).
     const unguard = guardReload(async () => {
-      if ((!model.dirty && !saver.unconfirmed) || readOnlyRef.current) return true;
+      if (stale() || (!model.dirty && !saver.unconfirmed) || readOnlyRef.current) return true;
       if (locked.current || gone.current) return false;
       try {
         await saver.save(saver.unconfirmed ? {} : { ifDirty: true });
         return true;
       } catch (e) {
+        if (stale()) return false;
         localSnapshotApiRef.current?.captureNow('save_failed', messageOf(e));
         // As autosave: lock on a change on disk, else say why, so a No
         // to the question leaves the reason on the pane.
@@ -1610,6 +1617,7 @@ export function NotebookPane({
     document.addEventListener('visibilitychange', onHidden);
     window.addEventListener('beforeunload', onUnload);
     return () => {
+      active = false;
       unguard();
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onHidden);
@@ -1695,21 +1703,24 @@ export function NotebookPane({
     }
     const stopSaveState = watchRoomSaveState(room.notebook, setSaveState);
     // A subsequent room autosave confirming persistence clears any earlier
-    // unconfirmed save (#808).
-    const onRoomSaved = (_: unknown, change: NotebookChange) => {
-      if (!change.stateChange?.length) return;
-      const confirmedSave = change.stateChange.some(
-        c => c.name === 'save' && c.newValue === 'saved',
-      );
+    // unconfirmed save (#808). Restrict `dirty -> false` to remote Yjs
+    // transactions (`!tr.local`) so local metadata writes that restore
+    // `wasDirty = false` (syncLanguage, trust, download) cannot clear it.
+    const ystate = room.notebook.ystate;
+    const onRoomSaved = (event: { keysChanged: Set<string> }, tr: { local: boolean }) => {
+      if (room.notebook.isDisposed) return;
+      const confirmedSave = event.keysChanged.has('save') && ystate.get('save') === 'saved';
       const becameClean =
-        change.stateChange.some(c => c.name === 'dirty' && c.newValue === false) &&
+        !tr.local &&
+        event.keysChanged.has('dirty') &&
+        ystate.get('dirty') === false &&
         readRoomSaveState(room.notebook).save !== 'failed';
       if (confirmedSave || becameClean) open.saver.clearUnconfirmed();
     };
-    open.model.sharedModel.changed.connect(onRoomSaved);
+    ystate?.observe(onRoomSaved);
     return () => {
       stopSaveState();
-      open.model.sharedModel.changed.disconnect(onRoomSaved);
+      ystate?.unobserve(onRoomSaved);
     };
   }, [open]);
 
@@ -2288,8 +2299,9 @@ export function NotebookPane({
       saveUnconfirmed,
       reviewRecovery: canReviewRecovery ? openRecovery : undefined,
       save: async () => {
+        const stale = () => openRef.current !== open || model.isDisposed;
         // Deleted or owned by another server: nothing saves here.
-        if (gone.current || readOnlyRef.current) return false;
+        if (stale() || gone.current || readOnlyRef.current) return false;
         // Changed on disk: say so again, with what unlocks it.
         if (locked.current) {
           locked.current = changedOnDisk(basename(saver.path), model.dirty);
@@ -2299,6 +2311,7 @@ export function NotebookPane({
         try {
           await saver.save();
         } catch (e) {
+          if (stale()) return false;
           localSnapshotApiRef.current?.captureNow('save_failed', messageOf(e));
           if (e instanceof SaveConflict) {
             lock(open, e.lastModified);
@@ -2307,6 +2320,7 @@ export function NotebookPane({
           setNotice(saveFailed(fileName, e), () => void controller.save());
           return false;
         }
+        if (stale()) return true;
         if (!model.dirty) localSnapshotApiRef.current?.clearNow();
         clearNotice('save-conflict', 'save-failed');
         return true;
@@ -2323,6 +2337,7 @@ export function NotebookPane({
         if (model.dirty) localSnapshotApiRef.current?.clearNow();
         // The teardown lets the edits go; the load rejoins the kernel.
         reloading.current = true;
+        openRef.current = undefined;
         setOpen(undefined);
         setAttempt(a => a + 1);
         return true;

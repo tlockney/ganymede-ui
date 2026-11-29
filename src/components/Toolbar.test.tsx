@@ -785,6 +785,28 @@ describe('Toolbar', () => {
     const retryingBtn = screen.getByRole('button', { name: 'Saving · Runs here · Python 3' });
     expect(retryingBtn).toBeVisible();
     expect(retryingBtn).not.toHaveClass('locked');
+
+    // Locked takes precedence over saveUnconfirmed in the status menu (no Retry Save offered while locked).
+    rerender(
+      bar({
+        controller: controller({
+          dirty: true,
+          locked: true,
+          saveUnconfirmed: true,
+          save,
+        }),
+      }),
+    );
+    const lockedBtn = screen.getByRole('button', {
+      name: 'Edited · Locked: changed on disk · Runs here · Python 3',
+    });
+    expect(lockedBtn).toBeVisible();
+    await userEvent.click(lockedBtn);
+    expect(
+      screen.getByText('Locked: the file changed on disk since it was opened or last saved'),
+    ).toBeVisible();
+    expect(screen.queryByText(/Save unconfirmed/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Retry Save' })).not.toBeInTheDocument();
   });
 
   it('portals toolbar menus to document.body outside .toolbar (#927)', async () => {

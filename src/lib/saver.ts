@@ -64,14 +64,6 @@ export function isSaveUnconfirmed(e: unknown): boolean {
   return false;
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new SaveUnconfirmed(message)), ms);
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
-}
-
 type Options = {
   contents: Contents.IManager;
   path: string;
@@ -135,7 +127,9 @@ export class NotebookSaver implements Saver {
   private activeWrites = 0;
   private savingState = false;
   private unconfirmedState = false;
+  private lastWriteSucceeded = true;
   private disposed = false;
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
 
   constructor(options: Options) {
     this.o = options;
@@ -157,15 +151,16 @@ export class NotebookSaver implements Saver {
 
   /**
    * Save after any save in flight. A save that had to wait skips the write
-   * when the one before it left nothing unsaved. Rejects with
-   * {@link SaveConflict} when the file changed on disk, unless `overwrite`,
-   * and {@link SaveUnconfirmed} if the server doesn't answer in time.
+   * only when the one before it succeeded and left nothing unsaved or
+   * unconfirmed. Rejects with {@link SaveConflict} when the file changed on
+   * disk, unless `overwrite`, and {@link SaveUnconfirmed} if the server
+   * doesn't answer in time.
    */
   save(options: SaveOptions = {}): Promise<void> {
     const queued = this.pending > 0;
     this.pending++;
     const run = this.queue
-      .then(() => this.write({ ...options, ifDirty: options.ifDirty || queued }))
+      .then(() => this.write({ ...options, queued }))
       .finally(() => {
         this.pending--;
         if (this.pending === 0 && this.activeWrites === 0) this.setSaving(false);
@@ -274,6 +269,8 @@ export class NotebookSaver implements Saver {
 
   dispose() {
     this.disposed = true;
+    for (const timer of this.timers) clearTimeout(timer);
+    this.timers.clear();
     this.o.model.contentChanged.disconnect(this.bump, this);
   }
 
@@ -293,9 +290,31 @@ export class NotebookSaver implements Saver {
     if (!this.disposed) this.o.onUnconfirmed?.(next);
   }
 
-  private async write({ overwrite, ifDirty }: SaveOptions) {
+  private raceTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+    if (this.disposed) return promise;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        if (timer !== undefined) this.timers.delete(timer);
+        if (!this.disposed) reject(new SaveUnconfirmed(message));
+      }, ms);
+      this.timers.add(timer);
+    });
+    return Promise.race([promise, timeout]).finally(() => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        this.timers.delete(timer);
+      }
+    });
+  }
+
+  private async write({ overwrite, ifDirty, queued }: SaveOptions & { queued?: boolean }) {
     const { contents, path, model } = this.o;
+    if (this.disposed || model.isDisposed) return;
     if (ifDirty && !model.dirty) return;
+    // Skip a redundant queued explicit save only if the preceding write
+    // succeeded and nothing remains dirty or unconfirmed.
+    if (queued && !model.dirty && !this.unconfirmedState && this.lastWriteSucceeded) return;
     const seq = ++this.writeSeq;
     const timeoutMs = this.o.timeoutMs ?? SAVE_TIMEOUT_MS;
     this.activeWrites++;
@@ -305,10 +324,12 @@ export class NotebookSaver implements Saver {
         try {
           await this.checkDisk(timeoutMs);
         } catch (e) {
+          this.lastWriteSucceeded = false;
           if (isSaveUnconfirmed(e)) this.setUnconfirmed(true);
           throw e;
         }
       }
+      if (this.disposed || model.isDisposed) return;
       this.o.beforeSave?.();
       const generation = this.generation;
       const savePromise = contents.save(path, {
@@ -329,22 +350,26 @@ export class NotebookSaver implements Saver {
           if (!timedOut || this.disposed || model.isDisposed || this.writeSeq !== seq) return;
           this.lastModified = lateSaved.last_modified || this.lastModified;
           if (this.generation === generation) model.dirty = false;
+          this.lastWriteSucceeded = true;
           this.setUnconfirmed(false);
         },
         () => {},
       );
       let saved: Contents.IModel;
       try {
-        saved = await withTimeout(savePromise, timeoutMs, 'The server didn’t answer the save');
+        saved = await this.raceTimeout(savePromise, timeoutMs, 'The server didn’t answer the save');
       } catch (e) {
+        this.lastWriteSucceeded = false;
         if (e instanceof SaveUnconfirmed) timedOut = true;
         if (status(e) === 409) throw new SaveConflict(path);
         if (isSaveUnconfirmed(e)) this.setUnconfirmed(true);
         throw e;
       }
+      if (this.disposed || model.isDisposed) return;
       this.lastModified = saved.last_modified || this.lastModified;
       // An edit made while the save was in flight is not in the file.
       if (this.generation === generation) model.dirty = false;
+      this.lastWriteSucceeded = true;
       this.setUnconfirmed(false);
     } finally {
       this.activeWrites--;
@@ -363,7 +388,7 @@ export class NotebookSaver implements Saver {
       req.catch(() => {});
       disk =
         timeoutMs !== undefined
-          ? await withTimeout(req, timeoutMs, 'The server didn’t answer the save')
+          ? await this.raceTimeout(req, timeoutMs, 'The server didn’t answer the save')
           : await req;
     } catch (e) {
       if (e instanceof SaveUnconfirmed) throw e;

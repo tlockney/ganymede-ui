@@ -144,6 +144,11 @@ mid-save drop, cleared on the next confirmed save) states to
 surface `Saving`, `Offline edits`, and `Save unconfirmed` in
 `header-status.ts`, `Toolbar`, and `PageState`.
 
+> [!NOTE]
+> **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
+> document states are available only from a build of `main` (HEAD), not in
+> the latest release.
+
 Switching backends disposes the old `ServiceManager`, once the last
 saves of the panes that closed on it (`pendingHandoffs` in
 `src/lib/rename.ts`) are done, or after `SERVER_TIMEOUT_MS`: they save

@@ -154,34 +154,40 @@ export function Toolbar({
           ? [
               { heading: 'File' },
               { note: c.path },
-              ...(c.saveAttention
+              ...(c.locked
                 ? [
                     {
-                      note: c.saveAttentionDetail
-                        ? `Save needs attention: ${c.saveAttentionDetail}`
-                        : 'Save needs attention',
+                      note: 'Locked: the file changed on disk since it was opened or last saved',
                     },
-                    ...(c.reviewRecovery
-                      ? [{ label: 'Review Recovery Copies…', onSelect: c.reviewRecovery }]
-                      : []),
                   ]
-                : c.offlineEdits
+                : c.saveAttention
                   ? [
-                      { note: 'Offline edits: changes are not yet synced to the server' },
+                      {
+                        note: c.saveAttentionDetail
+                          ? `Save needs attention: ${c.saveAttentionDetail}`
+                          : 'Save needs attention',
+                      },
                       ...(c.reviewRecovery
                         ? [{ label: 'Review Recovery Copies…', onSelect: c.reviewRecovery }]
                         : []),
                     ]
-                  : c.saveUnconfirmed
+                  : c.offlineEdits
                     ? [
-                        { note: 'Save unconfirmed: the server did not confirm the last save' },
-                        {
-                          label: 'Retry Save',
-                          disabled: readOnly || !!c.saving,
-                          onSelect: () => void c.save(),
-                        },
+                        { note: 'Offline edits: changes are not yet synced to the server' },
+                        ...(c.reviewRecovery
+                          ? [{ label: 'Review Recovery Copies…', onSelect: c.reviewRecovery }]
+                          : []),
                       ]
-                    : []),
+                    : c.saveUnconfirmed
+                      ? [
+                          { note: 'Save unconfirmed: the server did not confirm the last save' },
+                          {
+                            label: 'Retry Save',
+                            disabled: readOnly || !!c.saving,
+                            onSelect: () => void c.save(),
+                          },
+                        ]
+                      : []),
             ]
           : []),
         ...(c && specs
