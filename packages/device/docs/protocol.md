@@ -136,6 +136,9 @@ standard base64 string with padding: `{ "base64": "iVBORw0KGgo=" }`.
 | `location.watch` | `{ accuracy? }` | a stream ("Streams" below) of fixes as `location.current` answers them; the queue keeps 16. Needs the location permission |
 | `location.geocode` | `{ address }` | `[{ name?, street?, city?, region?, postalCode?, country?, countryCode?, latitude?, longitude? }]`, best match first, `[]` when none |
 | `location.reverseGeocode` | `{ latitude, longitude }` | places as `location.geocode` answers them |
+| `maps.search` | `{ query, near?: { latitude, longitude, radiusMeters? }, limit? }`: `radiusMeters` > 0 (default 10,000, capped at 500,000); `limit` integer 1 to 50 (default 25) | `[{ name?, latitude, longitude, address?, phone?, url?, category? }]`, relevance order, `[]` when none match |
+| `maps.directions` | `{ from: { latitude, longitude }, to: { latitude, longitude }, transport?, alternatives? }`: `transport` `driving` (default), `walking` or `transit`; `alternatives` boolean (default `false`) | `[{ name, distanceMeters, expectedTravelTimeSeconds, transport, advisories: string[], steps: [{ instructions, distanceMeters }] }]` |
+| `maps.travelTime` | `{ from: { latitude, longitude }, to: { latitude, longitude }, transport? }`: `transport` `driving` (default), `walking` or `transit` | `{ expectedTravelTimeSeconds, distanceMeters, expectedArrivalDate?, transport }`; `expectedArrivalDate` as ISO 8601 when known |
 | `motion.watch` | `{ interval? }`, seconds, 0.01 to 1, 0.1 by default | a stream ("Streams" below) of samples as `motion.latest` answers them. Needs the motion permission |
 | `motion.latest` | `{}` | `{ attitude: { roll, pitch, yaw }, rotationRate, gravity, userAcceleration, timestamp }`: radians, radians per second and g (each `{ x, y, z }`), milliseconds since 1970. Needs the motion permission |
 | `contacts.search` | `{ query }` | contacts (below) whose name matches; by email or phone number when the query is one. Needs the contacts permission |
@@ -185,6 +188,20 @@ network but no permission. The app turns the namespace on with
 with the hardened runtime, the `com.apple.security.personal-information.location`
 entitlement. With Location Services off, `current` and `watch` reject
 `denied`; a fix that can't be had (no signal) rejects `failed`.
+
+Maps (`device.maps`) runs stateless queries over Apple MapKit
+(`MKLocalSearch`, `MKDirections`, `MKDirections.calculateETA`) using
+non-deprecated macOS/iOS 26 APIs (`MKMapItem(location:address:)`,
+`MKMapItem.location`, `MKMapItem.address`). It needs the network, not
+location permission or a ledger prompt, never reads the device's own
+location unless the cell passes coordinates explicitly, and works in
+headless runs too. The app turns the namespace on with
+`DeviceBridge.addMaps()`. For `maps.search`, `MKError.placemarkNotFound`
+answers `[]`; for `maps.directions` and `maps.travelTime`,
+`MKError.directionsNotFound` fails `failed` (note that MapKit generally
+supports `transit` only for `maps.travelTime`). Network, throttling, and
+server errors fail `failed`. On-device only: none of `maps.*` is in the
+remote subset.
 
 Motion is iPad and iPhone only: `DeviceBridge.addMotion()` does
 nothing where Core Motion has no device motion, so a Mac never lists it.
@@ -523,7 +540,12 @@ until the Swift follow-up PRs replace it with `SharedSecrets`; see
   `notebookMoved` without touching the keychain (no pending-rename
   machinery is needed).
 - **Keychain layout and index.** `KeychainSecretStore` stores one
-  generic password per name:
+  generic password per name; all `SecItem*` calls run off the main actor
+  on a shared serial background queue (`SecretStore` and
+  `NotebookSecrets`'s store methods are asynchronous, and
+  `NotebookSecrets` serializes operations per `pendingKey` across
+  instances — including separate `UserDefaults(suiteName:)` handles to
+  the same suite — so renames and concurrent calls don't interleave):
   - `kSecAttrService`: `ganymede.device.secrets`; `kSecAttrAccount`:
     the lowercase name; `kSecAttrLabel`: `Ganymede secret “<label>”`
     using the spelling first saved (set on `SecItemAdd`, left unchanged

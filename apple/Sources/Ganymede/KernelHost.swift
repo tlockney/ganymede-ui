@@ -98,6 +98,7 @@ final class KernelHost: NSObject {
             bridge.addNotifications(notifications)
         }
         bridge.addLocation()
+        bridge.addMaps()
         bridge.addMotion()
         bridge.addPhotoSaving()
         bridge.addCameraCapture()

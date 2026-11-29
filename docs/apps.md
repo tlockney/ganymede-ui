@@ -427,23 +427,29 @@ file, so it needs the cell ids of a nbformat 4.5 notebook.
 The actions use the app's own server, and start it if no window has.
 Runs go through the server, as an agent's do: a window showing the
 notebook sees the outputs arrive, and they are saved with it. They use
-the notebook's kernel from its kernelspec, on this Mac or the remote
-kernels run on, never the in-app TypeScript kernel, which only a window
-reaches. Run Notebook with Parameters is the exception: it runs the
-notebook in a new kernel of its own, so a window shows nothing of it and
-nothing is saved. That kernel can be the in-app TypeScript kernel, whose
-cells read the parameters as `jupyter.params`, even when no Ganymede
-notebook window is open (via the offscreen host window). The actions are
-on the Mac only for now.
+the notebook's kernel from its kernelspec — an installed kernel on this
+Mac, a kernel on the remote server kernels run on, or the in-app
+TypeScript kernel, which the app registers with its server (kept alive
+via an offscreen host window on the Mac, or in the foreground on iPad
+and iPhone). Run Notebook with Parameters runs the notebook in a new
+kernel of its own, so a window shows nothing of it and nothing is saved,
+and its cells read the parameters as `jupyter.params`.
+
+> [!NOTE]
+> **Unreleased.** On `main` (HEAD), the same notebook actions also work
+> on iPad and iPhone (with kept permissions listed under Settings ›
+> Shortcuts Permissions); the latest release ships them on the Mac only.
 
 Run Notebook, Run Notebook with Parameters and Run Cell ask the first
 time they run a notebook, as [links](#links) do, with "Always allow"
-kept per notebook and listed under Settings › General › Links. A run
-with parameters asks on its own. The question is a dialog on the Mac, so a
-Shortcut run by an automation waits for an answer the first time: run it
-once by hand and choose "Always allow" before automating it. If the
-notebook is changed outside the app after that (git, iCloud from another
-Mac), the next automated run asks again.
+kept per notebook and listed under Settings › General › Links on the
+Mac (and Settings › Shortcuts Permissions on iPad and iPhone). A run
+with parameters asks on its own. The question is a dialog on the Mac (and
+a Shortcuts choice prompt on iPad and iPhone), so a Shortcut run by an
+automation waits for an answer the first time: run it once by hand and
+choose "Always allow" before automating it. If the notebook is changed
+outside the app after that (git, iCloud from another device), the next
+automated run asks again.
 
 ### Links
 
@@ -1036,6 +1042,36 @@ Terminals and text files cover the screen.
   keyboard attached, the notebook's keyboard shortcuts, listed and rebound
   in place. The API key goes to the Keychain. The page's own Settings,
   Keyboard Shortcuts and Connect open this screen.
+- **Shortcuts**:
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
+
+  The Shortcuts app, Spotlight and Siri expose Ganymede's full set of
+  notebook actions (`Open Notebook`, `New Notebook`, `Run Notebook`,
+  `Run Notebook with Parameters`, `Run Cell`, `Get Notebook Outputs`,
+  `Control Notebook Kernel` and `List Notebooks`), matching the
+  [Mac's Shortcuts actions](#shortcuts). The Notebook picker lists
+  recently opened notebooks (persisted across launches) plus notebooks
+  in the currently open folder, the app's Documents folder, and any
+  folder granted in Settings › Link Folders. `Open Notebook` opens
+  Ganymede in the foreground (asking to switch folders if the notebook
+  is in Documents or another granted folder, and triggering downloads
+  for evicted iCloud Drive files). All server-backed actions — `New
+Notebook`, `Run Notebook`, `Run Notebook with Parameters`, `Run Cell`,
+  `Get Notebook Outputs`, `Control Notebook Kernel` and `List Notebooks`
+  — operate only on files inside the folder Ganymede currently serves.
+  Because iOS stops an in-app kernel shortly after suspending the app,
+  `Run Notebook`, `Run Notebook with Parameters`, `Run Cell` and
+  `Control Notebook Kernel` bring Ganymede to the foreground when
+  running on this device (or targeting the in-app TypeScript kernel),
+  and run in the background without switching apps when kernels run on
+  a configured remote server (Settings › Remotes). First-run
+  confirmations use a native Shortcuts choice prompt (**Run Once**,
+  **Always Allow**, **Cancel**), and kept permissions can be reviewed or
+  revoked under Settings › Shortcuts Permissions.
+
 - **Links**: other apps can open a notebook with a `ganymede://open`
   link, in the folder Ganymede has open or one you granted in
   Settings › Link Folders; see [Links](#links).
@@ -1096,18 +1132,27 @@ Terminals and text files cover the screen.
 - **Run a Notebook** (the share sheet, Mac too; experimental, off until
   Settings › Device › Run Notebooks from the Share Sheet): runs one of the
   notebooks added under that switch on what you share, with no window:
-  the first text and link, and files up to 16 MiB together, as
+  the first text and link, and files and images up to 16 MiB together, as
   `device.input`. It shows what the notebook hands to `device.output()`
   (or its `return` value) and hands that back to the app you shared from.
-  It runs a copy taken when the notebook was added; add it again to
+  It runs a copy that Ganymede refreshes when you save the notebook in the
+  app, and whose path follows renames and folder moves in the app so kept
+  answers carry over; if you edit the file outside the app, add it again to
   update it. As with Run Script on Device, it can't show a prompt, so a
   permissioned call works only if the notebook was allowed with Always;
-  location, motion, contacts, reminders and calendar are the namespaces it has. The
-  time limit is 20 seconds.
+  location, motion, contacts, reminders and calendar are the namespaces it
+  has. The time limit is 20 seconds, and on iPhone and iPad a run stops
+  waiting early if the extension runs low on memory (as with the time limit,
+  JavaScriptCore has no public API to interrupt a tight loop on its worker
+  thread).
 
   > [!NOTE]
-  > **Unreleased.** `device.calendar` in the share sheet is available only
-  > from a build of `main` (HEAD), not in the latest release.
+  > **Unreleased.** `device.calendar` in the share sheet, automatic copy
+  > refresh on save, path tracking across renames and moves,
+  > `UIImage`/`NSImage` encoding, size-checked temporary file loading, and
+  > the iOS low-memory guard are available only from a build of `main`
+  > (HEAD), not in the latest release (in the latest release, add a notebook
+  > again to update its copy).
 
 - **Notebook widgets** (home screen, iPhone/iPad lock screen, and desktop on
   Mac; experimental, off until Settings › Device › Notebook Widgets): a cell

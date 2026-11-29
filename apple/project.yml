@@ -723,6 +723,8 @@ targets:
       - path: Sources/Ganymede/WidgetCleanup.swift
       - path: Sources/Share/ShareNotebooks.swift
       - path: Sources/Share/ShareInput.swift
+      - path: Sources/Share/ShareMemoryGuard.swift
+      - path: Sources/Share/ShareViewController.swift
       - path: Sources/Share/ShareBridge.swift
       - path: Sources/Share/AppGroup.swift
       - path: Sources/Widgets/WidgetState.swift
@@ -832,6 +834,7 @@ targets:
       - path: Sources/Ganymede/LinkFolders.swift
       - path: Sources/Ganymede/LinkOpener.swift
       - path: Sources/Ganymede/AppMCP.swift
+      - path: Sources/Ganymede/NotebookIntents.swift
       - path: Sources/Ganymede/AppTailnet.swift
       - path: Sources/Ganymede/HelpLinks.swift
       - path: Sources/Ganymede/Runner/ScriptRunner.swift
@@ -839,6 +842,8 @@ targets:
       - path: Sources/Ganymede/WidgetCleanup.swift
       - path: Sources/Share/ShareNotebooks.swift
       - path: Sources/Share/ShareInput.swift
+      - path: Sources/Share/ShareMemoryGuard.swift
+      - path: Sources/Share/ShareViewController.swift
       - path: Sources/Share/ShareBridge.swift
       - path: Sources/Share/AppGroup.swift
       - path: Sources/Widgets/WidgetState.swift
@@ -855,6 +860,7 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) GANYMEDE_TESTS
   GanymedeUITests:
     type: bundle.ui-testing
     platform: macOS

@@ -509,6 +509,21 @@ final class URLRunPermissions {
         for key in paths { _ = holds(key) }
     }
 
+    /// Prunes stale entries while holding security-scoped access to granted
+    /// `LinkFolderStore` folders so externally modified notebooks in non-open
+    /// granted folders can be stat'd and pruned (#1002).
+    func pruneStale(accessing store: LinkFolderStore) {
+        pruneStale(withScope: { store.acquireAccess().scope })
+    }
+
+    /// Prunes stale entries while holding the scope returned by `acquire` and
+    /// releases it on return.
+    func pruneStale(withScope acquire: () -> ScopedAccess) {
+        let scope = acquire()
+        defer { scope.end() }
+        pruneStale()
+    }
+
     /// Whether `key` is kept and its file is the one it was kept for:
     /// - a stamp that differs from the file's now: the key is revoked,
     ///   unless the server's reported writes lead from it to the file's
@@ -600,23 +615,27 @@ enum KeptAnswers {
     }
 
     /// The server wrote the file at `path` (canonical): each kept answer
-    /// for it moves to the file's new stamp. Local files only: the server
-    /// reports files under its own root, never a machine's.
+    /// for it moves to the file's new stamp, and any share-sheet copy of it
+    /// is refreshed (#476). Local files only: the server reports files under
+    /// its own root, never a machine's.
     @MainActor
     static func serverWrote(path: String, before: String?, after: String?) {
         serverWrote(
             path: path, before: before, after: after,
-            links: .shared, ledger: PermissionLedger(store: AppGroup.ledgerStore()), folders: FolderGrants())
+            links: .shared, ledger: PermissionLedger(store: AppGroup.ledgerStore()), folders: FolderGrants(),
+            shareNotebooks: ShareNotebooks.shared())
     }
 
     /// As above, on the stores given: tests pass their own.
     @MainActor
     static func serverWrote(
         path: String, before: String?, after: String?,
-        links: URLRunPermissions, ledger: PermissionLedger, folders: FolderGrants
+        links: URLRunPermissions, ledger: PermissionLedger, folders: FolderGrants,
+        shareNotebooks: ShareNotebooks? = nil
     ) {
         links.serverWrote(path: path, before: before, after: after)
         ledger.serverWrote(path: path, before: before, after: after)
         folders.serverWrote(path: path, before: before, after: after)
+        _ = try? shareNotebooks?.refresh(at: URL(fileURLWithPath: path))
     }
 }
