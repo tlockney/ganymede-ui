@@ -179,9 +179,9 @@ Settings > Remotes.
   Run All is only in Run's menu, so the two can't be mistaken for
   each other. New Notebook isn't a toolbar button: File > New Notebook
   (⌘N) makes one in the window's folder, as the sidebar's menu does; the
-  tab strip's `+` button opens a menu (`New Notebook Tab`, `New DuckDB
-Console`, `New Terminal Tab`, and connected machines) where `New
-Notebook Tab` opens a new tab on the folder's start screen.
+  tab strip's `+` button opens a menu (`New Notebook Tab`,
+  `New DuckDB Console`, `New Terminal Tab`, and connected machines) where
+  `New Notebook Tab` opens a new tab on the folder's start screen.
   Everything in these menus is also in the menu bar.
 
 - The Cell menu runs, runs with parameters, inserts, moves and deletes
