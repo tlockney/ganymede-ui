@@ -1072,8 +1072,12 @@ final class KernelHostTests: XCTestCase {
         let folderStore = MemoryFolderStore()
         let folders = FolderGrants(store: folderStore)
         device.addFolders(folders)
+        let kernelPrompts = RecordingPresenter()
         let kernelLedger = PermissionLedger(store: MemoryLedgerStore())
-        let kernels = AppKernels(device: DeviceBridge(presenter: SilentPresenter(), ledger: kernelLedger))
+        let kernels = AppKernels(
+            device: DeviceBridge(presenter: kernelPrompts, ledger: kernelLedger),
+            prompts: kernelPrompts
+        )
         kernels.notebookRoot = nil
         kernels.mountTable = table
 
@@ -1086,16 +1090,34 @@ final class KernelHostTests: XCTestCase {
         ui.load(URLRequest(url: server.url))
         try await waitFor(ui, "document.title === 'ui' && document.readyState === 'complete'")
 
-        // 1. AppKernels resolves canonical JPY_SESSION_NAME inside mount B (and rejects outside paths).
+        // 1. AppKernels rejects out-of-mount absolute and traversal JPY_SESSION_NAME paths,
+        //    then resolves canonical JPY_SESSION_NAME inside mount B onto mount B's given path.
         try kernels.serve(server)
         let registered = RegisteredKernels()
+        let outsideLaunch = String(
+            decoding: try JSONSerialization.data(withJSONObject: ["env": ["JPY_SESSION_NAME": outsideFile.path]]),
+            as: UTF8.self
+        )
+        kernels.handle(.start(kernel: "k-outside", run: 1, launch: outsideLaunch), from: registered)
+        try await waitFor(kernels.webView, "document.readyState === 'complete' && !!window.ganymedeKernelHost && window.log.includes('start:k-outside')")
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertNil(kernelLedger.notebook(for: 7), "out-of-mount absolute path must not register in ledger")
+
+        let traversalLaunch = String(
+            decoding: try JSONSerialization.data(withJSONObject: ["env": ["JPY_SESSION_NAME": "Notes/../Outside/Secret.ipynb"]]),
+            as: UTF8.self
+        )
+        kernels.handle(.start(kernel: "k-traversal", run: 1, launch: traversalLaunch), from: registered)
+        try await waitFor(kernels.webView, "window.log.includes('start:k-traversal')")
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertNil(kernelLedger.notebook(for: 7), "traversal virtual path must not register in ledger")
+
         let canonicalTrip = FileStamp.canonical(tripFile)
         let tripLaunch = String(
             decoding: try JSONSerialization.data(withJSONObject: ["env": ["JPY_SESSION_NAME": canonicalTrip]]),
             as: UTF8.self
         )
         kernels.handle(.start(kernel: "k1", run: 1, launch: tripLaunch), from: registered)
-        try await waitFor(kernels.webView, "document.readyState === 'complete' && !!window.ganymedeKernelHost")
         try await eventually("the multi-root kernel's notebook") { kernelLedger.notebook(for: 7) != nil }
         XCTAssertEqual(kernelLedger.notebook(for: 7), tripFile.standardizedFileURL.path)
 
@@ -1131,6 +1153,45 @@ final class KernelHostTests: XCTestCase {
         XCTAssertEqual(ledger.answer(notebook: newFile.standardizedFileURL.path, capability: "location"), .deny)
         XCTAssertNil(ledger.answer(notebook: outsideFile.standardizedFileURL.path, capability: "location"))
         XCTAssertEqual(kernelLedger.notebook(for: 7), movedFile.standardizedFileURL.path, "traversal move ignored")
+
+        // 4. Multi-root `KernelHost.showing(notebook:)` and `syncShownNotebook()` (triggered
+        //    when `setPageRoot` arrives after `showing`) route permission prompts to the
+        //    matching window and drop out-of-mount shown paths.
+        let uiA = uiView()
+        let wA = tabbedWindow(title: "MountA", webView: uiA)
+        let hostA = KernelHost(device: DeviceBridge(presenter: SilentPresenter(), ledger: ledger), kernels: kernels)
+        hostA.setPageRoot(PageRoot(url: mountA, mounts: table))
+        wA.orderFront(nil)
+        hostA.attach(to: uiA)
+        hostA.showing(notebook: "Ganymede/New.ipynb")
+
+        let uiB = uiView()
+        let wB = tabbedWindow(title: "MountB", webView: uiB)
+        let hostB = KernelHost(device: DeviceBridge(presenter: SilentPresenter(), ledger: ledger), kernels: kernels)
+        wA.addTabbedWindow(wB, ordered: .above)
+        wB.makeKeyAndOrderFront(nil)
+        defer {
+            wB.close()
+            wA.close()
+        }
+        hostB.attach(to: uiB)
+        // Set shown notebook BEFORE `setPageRoot` to exercise `syncShownNotebook()`.
+        hostB.showing(notebook: "Notes/travel/Trip.ipynb")
+        hostB.setPageRoot(PageRoot(url: mountA, mounts: table))
+
+        kernels.prompter.askPermission("location", notebook: newFile.standardizedFileURL.path, id: 10) { _ in }
+        XCTAssertTrue(kernelPrompts.hosts.last as AnyObject? === uiA, "mount A notebook routes to uiA")
+        kernelPrompts.answer(.option(0))
+
+        kernels.prompter.askPermission("location", notebook: movedFile.standardizedFileURL.path, id: 11) { _ in }
+        XCTAssertTrue(kernelPrompts.hosts.last as AnyObject? === uiB, "mount B notebook routes to uiB via syncShownNotebook")
+        kernelPrompts.answer(.option(0))
+
+        // Out-of-mount shown path on uiA is dropped rather than matching `outsideFile`.
+        hostA.showing(notebook: "Notes/../Outside/Secret.ipynb")
+        kernels.prompter.askPermission("location", notebook: outsideFile.standardizedFileURL.path, id: 12) { _ in }
+        XCTAssertTrue(kernelPrompts.hosts.last as AnyObject? === uiB, "traversal shown path must not route to uiA")
+        kernelPrompts.answer(.option(0))
     }
 }
 

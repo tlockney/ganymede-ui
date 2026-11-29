@@ -212,6 +212,27 @@ export function App() {
   const [backend, setBackend] = useState<Backend>();
   const backendRef = useRef(backend);
   backendRef.current = backend;
+  /**
+   * A move of the console's folder, or one it is in, keeps the console and
+   * moves it along; a delete closes it, as it closes an open data file.
+   */
+  const followFolder = useCallback((from: string, to: string | null) => {
+    // The view chosen for a notebook goes with it.
+    const b = backendRef.current;
+    if (b) {
+      const scope = recentsKey(b.config);
+      moveChosenViews(scope, from, to);
+      movePositions(scope, from, to);
+      // The recent consoles in it follow, as the one shown does (#735).
+      moveConsoleFolders(scope, from, to);
+      const localRecovery = getLocalRecoveryStore();
+      if (to === null) void localRecovery.removeUnder(scope, from);
+      else void localRecovery.moveUnder(scope, from, to);
+    }
+    setDuckFolder(f =>
+      f === undefined || !within(f, from) ? f : to === null ? undefined : to + f.slice(from.length),
+    );
+  }, []);
   const [lastMountEvent, setLastMountEvent] = useState<{ seq: number; event: MountEvent }>();
   const mountSettings =
     backend?.config.kind === 'ganymede'
@@ -226,10 +247,9 @@ export function App() {
         controllerRef.current?.discard();
         setOpenPath(undefined);
       }
-      if (within(duckFolderRef.current, event.name)) {
-        setDuckFolder(undefined);
-      }
+      followFolder(event.name, null);
       setFolder(f => (within(f, event.name) ? '' : f));
+      setSidebarRoot(r => (within(r, event.name) ? '' : r));
       setRunFor(r => (r && within(r.path, event.name) ? undefined : r));
       setPublishFor(p => (p && within(p.path, event.name) ? undefined : p));
       setAccessFor(a => (a && within(a.path, event.name) ? undefined : a));
@@ -294,27 +314,6 @@ export function App() {
     },
     [setOpenPath],
   );
-  /**
-   * A move of the console's folder, or one it is in, keeps the console and
-   * moves it along; a delete closes it, as it closes an open data file.
-   */
-  const followFolder = useCallback((from: string, to: string | null) => {
-    // The view chosen for a notebook goes with it.
-    const b = backendRef.current;
-    if (b) {
-      const scope = recentsKey(b.config);
-      moveChosenViews(scope, from, to);
-      movePositions(scope, from, to);
-      // The recent consoles in it follow, as the one shown does (#735).
-      moveConsoleFolders(scope, from, to);
-      const localRecovery = getLocalRecoveryStore();
-      if (to === null) void localRecovery.removeUnder(scope, from);
-      else void localRecovery.moveUnder(scope, from, to);
-    }
-    setDuckFolder(f =>
-      f === undefined || !within(f, from) ? f : to === null ? undefined : to + f.slice(from.length),
-    );
-  }, []);
   // Not if another notebook was opened while it renamed.
   // A run going on keeps going through a rename or move (of the notebook
   // or a folder it's in): its sheet and parameters follow the name.

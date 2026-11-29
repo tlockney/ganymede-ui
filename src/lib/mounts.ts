@@ -41,14 +41,20 @@ export function parseMountEvent(raw: string): MountEvent | undefined {
   };
 }
 
-/** Fetches active mounts from `GET /api/mounts`; returns `[]` in single-root mode or when unsupported. */
-export async function fetchMounts(settings: ServerConnection.ISettings): Promise<MountInfo[]> {
+/**
+ * Fetches active mounts from `GET /api/mounts`; returns `undefined` on network
+ * error, non-2xx HTTP status, or malformed JSON so reconnect reconciliation
+ * never mistakes a transient failure for every mount being removed (#465).
+ */
+export async function fetchMountsStrict(
+  settings: ServerConnection.ISettings,
+): Promise<MountInfo[] | undefined> {
   try {
     const url = URLExt.join(settings.baseUrl, 'api/mounts');
     const res = await ServerConnection.makeRequest(url, {}, settings);
-    if (!res.ok) return [];
+    if (!res.ok) return undefined;
     const data: unknown = await res.json();
-    if (!Array.isArray(data)) return [];
+    if (!Array.isArray(data)) return undefined;
     return data
       .filter(
         (m): m is MountInfo =>
@@ -59,8 +65,13 @@ export async function fetchMounts(settings: ServerConnection.ISettings): Promise
       )
       .map(m => ({ name: m.name, writable: m.writable }));
   } catch {
-    return [];
+    return undefined;
   }
+}
+
+/** Fetches active mounts from `GET /api/mounts`; returns `[]` in single-root mode or when unsupported. */
+export async function fetchMounts(settings: ServerConnection.ISettings): Promise<MountInfo[]> {
+  return (await fetchMountsStrict(settings)) ?? [];
 }
 
 /** Applies a live mount event to a sorted mount list. */
@@ -162,9 +173,12 @@ export function useMounts(
 
     let cancelled = false;
     let ws: WebSocket | undefined;
+    let wsCleanup: (() => void) | undefined;
     let reconnectTimer: number | undefined;
+    let reconcileTimer: number | undefined;
     let attempt = 0;
-    let connectedOnce = false;
+    let reconcileAttempt = 0;
+    let needsReconcile = false;
 
     const clearTimer = () => {
       if (reconnectTimer !== undefined) {
@@ -173,34 +187,41 @@ export function useMounts(
       }
     };
 
-    const reconcile = async () => {
-      const fresh = await fetchMounts(settings);
-      if (cancelled) return;
+    const clearReconcileTimer = () => {
+      if (reconcileTimer !== undefined) {
+        window.clearTimeout(reconcileTimer);
+        reconcileTimer = undefined;
+      }
+    };
+
+    const detachCurrentSocket = () => {
+      const cleanup = wsCleanup;
+      wsCleanup = undefined;
+      ws = undefined;
+      cleanup?.();
+    };
+
+    const reconcile = async (socket: WebSocket) => {
+      clearReconcileTimer();
+      const fresh = await fetchMountsStrict(settings);
+      if (cancelled || socket !== ws) return;
+      if (fresh === undefined) {
+        // Transient network / 5xx error: keep current mounts intact and retry on backoff.
+        const delay = Math.min(RECONNECT_INITIAL_MS * 2 ** reconcileAttempt, RECONNECT_MAX_MS);
+        reconcileAttempt += 1;
+        reconcileTimer = window.setTimeout(() => {
+          reconcileTimer = undefined;
+          if (!cancelled && socket === ws) void reconcile(socket);
+        }, delay);
+        return;
+      }
+      reconcileAttempt = 0;
       const changes = diffMounts(mountsRef.current, fresh);
       mountsRef.current = fresh;
       setMounts(fresh);
       for (const change of changes) {
         onEventRef.current?.(change);
       }
-    };
-
-    const handleOpen = () => {
-      attempt = 0;
-      const reconnecting = connectedOnce;
-      connectedOnce = true;
-      if (reconnecting) {
-        void reconcile();
-      }
-    };
-
-    const handleMessage = (ev: MessageEvent) => {
-      if (typeof ev.data !== 'string') return;
-      const event = parseMountEvent(ev.data);
-      if (!event) return;
-      const next = applyMountEvent(mountsRef.current, event);
-      mountsRef.current = next;
-      setMounts(next);
-      onEventRef.current?.(event);
     };
 
     const scheduleReconnect = () => {
@@ -213,21 +234,59 @@ export function useMounts(
       }, delay);
     };
 
-    const handleClose = () => {
-      if (cancelled) return;
-      scheduleReconnect();
-    };
-
     const connect = () => {
       if (cancelled) return;
       clearTimer();
+      clearReconcileTimer();
+      detachCurrentSocket();
       try {
         const socket = new WS(eventsSubscribeUrl(settings));
         ws = socket;
+
+        const handleOpen = () => {
+          if (cancelled || socket !== ws) return;
+          attempt = 0;
+          if (needsReconcile) {
+            needsReconcile = false;
+            reconcileAttempt = 0;
+            void reconcile(socket);
+          }
+        };
+
+        const handleMessage = (ev: MessageEvent) => {
+          if (cancelled || socket !== ws) return;
+          if (typeof ev.data !== 'string') return;
+          const event = parseMountEvent(ev.data);
+          if (!event) return;
+          const next = applyMountEvent(mountsRef.current, event);
+          mountsRef.current = next;
+          setMounts(next);
+          onEventRef.current?.(event);
+        };
+
+        const handleClose = () => {
+          if (cancelled || socket !== ws) return;
+          detachCurrentSocket();
+          clearReconcileTimer();
+          needsReconcile = true;
+          scheduleReconnect();
+        };
+
         socket.addEventListener('open', handleOpen);
         socket.addEventListener('message', handleMessage);
         socket.addEventListener('close', handleClose);
+        wsCleanup = () => {
+          socket.removeEventListener('open', handleOpen);
+          socket.removeEventListener('message', handleMessage);
+          socket.removeEventListener('close', handleClose);
+          try {
+            socket.close();
+          } catch {
+            // Ignore close errors on already-closed sockets.
+          }
+        };
       } catch {
+        needsReconcile = true;
         scheduleReconnect();
       }
     };
@@ -237,6 +296,7 @@ export function useMounts(
       if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
         return;
       }
+      needsReconcile = true;
       attempt = 0;
       connect();
     };
@@ -252,18 +312,10 @@ export function useMounts(
     return () => {
       cancelled = true;
       clearTimer();
+      clearReconcileTimer();
       window.removeEventListener('online', reconnectNow);
       document.removeEventListener('visibilitychange', onVisibility);
-      if (ws) {
-        ws.removeEventListener('open', handleOpen);
-        ws.removeEventListener('message', handleMessage);
-        ws.removeEventListener('close', handleClose);
-        try {
-          ws.close();
-        } catch {
-          // Ignore close errors on already-closed sockets.
-        }
-      }
+      detachCurrentSocket();
     };
   }, [settings, multiRoot]);
 

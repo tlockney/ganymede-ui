@@ -469,6 +469,11 @@ enum MultiRootLifecycle {
         var value: CriticalOutcome = .done(false)
     }
 
+    private struct ApprovedDiscardKey: Hashable {
+        let id: ObjectIdentifier
+        let path: String?
+    }
+
     @MainActor
     static func removeFolder(
         mountName: String,
@@ -481,7 +486,12 @@ enum MultiRootLifecycle {
         finishCleanup: @escaping @MainActor ([RemovalPage]) -> Void,
         onError: @MainActor (String) -> Void
     ) async -> Bool {
-        var approvedDirtyIDs: Set<ObjectIdentifier> = []
+        // Only pages that remain dirty after `guardDirty` returned `true`
+        // (i.e. the person explicitly chose Remove Without Saving) are
+        // recorded here, keyed by both page identity and notebook path so a
+        // cleanly saved page that receives new edits — or opens a different
+        // dirty notebook — is guarded again (#465).
+        var approvedDiscards: Set<ApprovedDiscardKey> = []
 
         func blockingOpenFile() -> String? {
             openTextFiles().first { FolderEntry.path($0, isAt: mountName) }
@@ -489,9 +499,10 @@ enum MultiRootLifecycle {
 
         func unapprovedDirtyPages() -> [RemovalPage] {
             openPages().filter { page in
-                FolderEntry.path(page.path(), isAt: mountName)
+                let currentPath = page.path()
+                return FolderEntry.path(currentPath, isAt: mountName)
                     && page.isDirty()
-                    && !approvedDirtyIDs.contains(page.id)
+                    && !approvedDiscards.contains(ApprovedDiscardKey(id: page.id, path: currentPath))
             }
         }
 
@@ -504,6 +515,7 @@ enum MultiRootLifecycle {
 
             let dirtyPages = unapprovedDirtyPages()
             if !dirtyPages.isEmpty {
+                let snapshots = dirtyPages.map { (page: $0, path: $0.path()) }
                 let targets = dirtyPages.map { page in
                     SwitchSaveTarget(
                         name: page.displayName,
@@ -513,15 +525,15 @@ enum MultiRootLifecycle {
                 }
                 let proceeded = await guardDirty(targets)
                 guard proceeded else { return false }
-                for page in dirtyPages {
-                    approvedDirtyIDs.insert(page.id)
+                for item in snapshots where item.page.isDirty() && item.page.path() == item.path {
+                    approvedDiscards.insert(ApprovedDiscardKey(id: item.page.id, path: item.path))
                 }
                 // Re-check open text files and any newly opened/dirtied pages
                 // after awaiting the save/prompt.
                 continue
             }
 
-            let approvedSnapshot = approvedDirtyIDs
+            let approvedSnapshot = approvedDiscards
             let box = OutcomeBox()
             _ = await serialize {
                 guard isStillMounted() else {
@@ -533,9 +545,10 @@ enum MultiRootLifecycle {
                     return false
                 }
                 let newlyDirty = openPages().contains { page in
-                    FolderEntry.path(page.path(), isAt: mountName)
+                    let currentPath = page.path()
+                    return FolderEntry.path(currentPath, isAt: mountName)
                         && page.isDirty()
-                        && !approvedSnapshot.contains(page.id)
+                        && !approvedSnapshot.contains(ApprovedDiscardKey(id: page.id, path: currentPath))
                 }
                 if newlyDirty {
                     box.value = .needsDirtyGuard

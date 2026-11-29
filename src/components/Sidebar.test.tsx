@@ -770,13 +770,24 @@ describe('Sidebar multi-root (#465)', () => {
     const files = await screen.findByRole('list', { name: 'Files' });
     expect(await within(files).findByText('Archive')).toBeInTheDocument();
 
-    // Virtual root (`writable: false`) ignores file drops (fails if drop guard is reverted).
+    // Virtual root (`writable: false`) ignores file drops: uses dragEnter (which
+    // toggles `.drop-active` when enabled) and a valid nbformat 4 notebook so
+    // reverting `dirWritable ? services?.contents : undefined` fails both assertions.
     const sidebar = container.querySelector('aside.sidebar')!;
-    const nb = new File([JSON.stringify({ cells: [] })], 'Dropped.ipynb', {
+    const validNb = JSON.stringify({
+      nbformat: 4,
+      nbformat_minor: 5,
+      metadata: {},
+      cells: [],
+    });
+    const nb = new File([validNb], 'Dropped.ipynb', {
       type: 'application/json',
     });
+    if (typeof nb.text !== 'function') {
+      Object.defineProperty(nb, 'text', { value: async () => validNb });
+    }
     const dataTransfer = { types: ['Files'], files: [nb] };
-    fireEvent.dragOver(sidebar, { dataTransfer });
+    fireEvent.dragEnter(sidebar, { dataTransfer });
     expect(sidebar).not.toHaveClass('drop-active');
     fireEvent.drop(sidebar, { dataTransfer });
     await act(async () => {

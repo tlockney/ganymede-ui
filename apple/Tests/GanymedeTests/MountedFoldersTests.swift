@@ -445,6 +445,116 @@ final class MountedFoldersTests: XCTestCase {
             "close:Notes/2.ipynb",
             "stopScope",
         ])
+
+        // 5. Approved-discard scoping (#465): a cleanly saved page that gets new
+        //    edits (or a discarded page that opens a different dirty notebook) is
+        //    guarded again instead of silently discarded.
+        let win1 = FakePage(path: "Notes/a.ipynb", dirty: true)
+        let win2 = FakePage(path: "Notes/b.ipynb", dirty: true)
+        var scopedGuardCalls = 0
+        var scopedRemoved = false
+        let scopedResult = await MultiRootLifecycle.removeFolder(
+            mountName: "Notes",
+            openTextFiles: { [] },
+            openPages: {
+                [win1, win2].map { page in
+                    MultiRootLifecycle.RemovalPage(
+                        id: ObjectIdentifier(page),
+                        path: { page.path },
+                        isDirty: { page.dirty },
+                        displayName: { page.path ?? "" },
+                        save: { .saved },
+                        download: {},
+                        close: { page.closed = true }
+                    )
+                }
+            },
+            guardDirty: { targets in
+                scopedGuardCalls += 1
+                if scopedGuardCalls == 1 {
+                    // win1 saved cleanly (dirty -> false); user chose Remove Without Saving for win2 (still dirty).
+                    XCTAssertEqual(targets.count, 2)
+                    win1.dirty = false
+                    return true
+                }
+                if scopedGuardCalls == 2 {
+                    // win1 was edited again while waiting in serialize -> must be guarded!
+                    XCTAssertEqual(targets.count, 1)
+                    XCTAssertEqual(targets[0].name(), "Notes/a.ipynb")
+                    win1.dirty = false
+                    // Meanwhile win2 (approved only for Notes/b.ipynb) opens a different dirty notebook!
+                    win2.path = "Notes/c.ipynb"
+                    win2.dirty = true
+                    return true
+                }
+                // Guard call 3 catches win2's NEW path Notes/c.ipynb!
+                XCTAssertEqual(targets.count, 1)
+                XCTAssertEqual(targets[0].name(), "Notes/c.ipynb")
+                win2.dirty = false
+                return true
+            },
+            serialize: { work in
+                // Mutate win1 to dirty while waiting in serialize on the first entry ->
+                // exercises the inside-serialize `.needsDirtyGuard` branch!
+                if scopedGuardCalls == 1 {
+                    win1.dirty = true
+                }
+                return await work()
+            },
+            isStillMounted: { true },
+            removeFromServer: {
+                scopedRemoved = true
+                return .success(())
+            },
+            finishCleanup: { pages in
+                for p in pages { p.close() }
+            },
+            onError: { XCTFail("unexpected error: \($0)") }
+        )
+        XCTAssertTrue(scopedResult)
+        XCTAssertTrue(scopedRemoved)
+        XCTAssertEqual(scopedGuardCalls, 3, "re-edited saved page and new path on discarded page were both guarded")
+
+        // 6. Inside-serialize critical-section re-checks: `isStillMounted == false`
+        //    and a text file opened while waiting to enter `serialize` both abort before removeFromServer.
+        var criticalRemoveCalls = 0
+        var stillMounted = true
+        let goneInQueue = await MultiRootLifecycle.removeFolder(
+            mountName: "Notes",
+            openTextFiles: { [] },
+            openPages: { [] },
+            guardDirty: { _ in true },
+            serialize: { work in
+                stillMounted = false
+                return await work()
+            },
+            isStillMounted: { stillMounted },
+            removeFromServer: { criticalRemoveCalls += 1; return .success(()) },
+            finishCleanup: { _ in XCTFail("must not clean up when already unmounted") },
+            onError: { XCTFail("unexpected error: \($0)") }
+        )
+        XCTAssertFalse(goneInQueue)
+        XCTAssertEqual(criticalRemoveCalls, 0)
+
+        var queuedFiles: [String] = []
+        var queuedErrors: [String] = []
+        let fileOpenedInQueue = await MultiRootLifecycle.removeFolder(
+            mountName: "Notes",
+            openTextFiles: { queuedFiles },
+            openPages: { [] },
+            guardDirty: { _ in true },
+            serialize: { work in
+                queuedFiles = ["Notes/queued.txt"]
+                return await work()
+            },
+            isStillMounted: { true },
+            removeFromServer: { criticalRemoveCalls += 1; return .success(()) },
+            finishCleanup: { _ in XCTFail("must not clean up when text file opened in queue") },
+            onError: { queuedErrors.append($0) }
+        )
+        XCTAssertFalse(fileOpenedInQueue)
+        XCTAssertEqual(criticalRemoveCalls, 0)
+        XCTAssertEqual(queuedErrors, ["Close “queued.txt” before removing “Notes”."])
     }
 
     // MARK: - Multi-Root Adapters

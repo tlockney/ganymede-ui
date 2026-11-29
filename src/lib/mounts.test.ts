@@ -8,6 +8,7 @@ import {
   diffMounts,
   eventsSubscribeUrl,
   fetchMounts,
+  fetchMountsStrict,
   parseMountEvent,
   useMounts,
   type MountEvent,
@@ -298,6 +299,155 @@ describe('mounts helpers', () => {
       { action: 'removed', name: 'Notes', writable: true },
       { action: 'added', name: 'Work', writable: true },
     ]);
+    unmount();
+  });
+
+  it('fetchMountsStrict returns undefined on network errors, non-2xx statuses, and malformed JSON', async () => {
+    const err500 = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:8888/',
+      fetch: vi.fn(async () => new Response('err', { status: 500 })) as typeof fetch,
+    });
+    expect(await fetchMountsStrict(err500)).toBeUndefined();
+
+    const netErr = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:8888/',
+      fetch: vi.fn(async () => {
+        throw new TypeError('offline');
+      }) as typeof fetch,
+    });
+    expect(await fetchMountsStrict(netErr)).toBeUndefined();
+
+    const badJson = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:8888/',
+      fetch: vi.fn(async () => new Response('{"not":"array"}', { status: 200 })) as typeof fetch,
+    });
+    expect(await fetchMountsStrict(badJson)).toBeUndefined();
+  });
+
+  it('reconcile leaves mounts untouched and emits zero removed events on transient 500 or network error', async () => {
+    FakeEventSocket.instances = [];
+    const seen: MountEvent[] = [];
+    let call = 0;
+    const settings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:8888/',
+      wsUrl: 'ws://127.0.0.1:8888/',
+      fetch: vi.fn(async () => {
+        call += 1;
+        if (call === 1) {
+          return new Response(
+            JSON.stringify([
+              { name: 'Ganymede', writable: true },
+              { name: 'Notes', writable: true },
+            ]),
+            { status: 200 },
+          );
+        }
+        if (call === 2) {
+          throw new TypeError('network hiccup');
+        }
+        if (call === 3) {
+          return new Response('unavailable', { status: 503 });
+        }
+        return new Response(
+          JSON.stringify([
+            { name: 'Ganymede', writable: true },
+            { name: 'Notes', writable: true },
+            { name: 'Work', writable: true },
+          ]),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+      WebSocket: FakeEventSocket as unknown as typeof WebSocket,
+    });
+
+    const { result, unmount } = renderHook(() => useMounts(settings, ev => seen.push(ev)));
+    await waitFor(() => expect(FakeEventSocket.instances).toHaveLength(1));
+    act(() => FakeEventSocket.instances[0]!.emitOpen());
+
+    // Disconnect and reconnect while GET /api/mounts throws (call 2).
+    act(() => FakeEventSocket.instances[0]!.emitClose());
+    await waitFor(() => expect(FakeEventSocket.instances).toHaveLength(2), { timeout: 3000 });
+    act(() => FakeEventSocket.instances[1]!.emitOpen());
+
+    await waitFor(() => expect(call).toBeGreaterThanOrEqual(2));
+    // Mounts remain intact and ZERO removed events were emitted.
+    expect(result.current).toEqual([
+      { name: 'Ganymede', writable: true },
+      { name: 'Notes', writable: true },
+    ]);
+    expect(seen).toEqual([]);
+
+    // Next retry hits 503 (call 3): still intact, zero removed events;
+    // then succeeds (call 4) and reconciles Work cleanly.
+    await waitFor(() => expect(call).toBeGreaterThanOrEqual(4), { timeout: 5000 });
+    await waitFor(() =>
+      expect(result.current).toEqual([
+        { name: 'Ganymede', writable: true },
+        { name: 'Notes', writable: true },
+        { name: 'Work', writable: true },
+      ]),
+    );
+    expect(seen).toEqual([{ action: 'added', name: 'Work', writable: true }]);
+    unmount();
+  });
+
+  it('ignores stale CLOSING socket events on reconnectNow and reconciles after initial connect failure', async () => {
+    FakeEventSocket.instances = [];
+    const seen: MountEvent[] = [];
+    let serverMounts = [
+      { name: 'Ganymede', writable: true },
+      { name: 'Notes', writable: true },
+    ];
+    const settings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:8888/',
+      wsUrl: 'ws://127.0.0.1:8888/',
+      fetch: vi.fn(
+        async () => new Response(JSON.stringify(serverMounts), { status: 200 }),
+      ) as typeof fetch,
+      WebSocket: FakeEventSocket as unknown as typeof WebSocket,
+    });
+
+    const { result, unmount } = renderHook(() => useMounts(settings, ev => seen.push(ev)));
+    await waitFor(() => expect(FakeEventSocket.instances).toHaveLength(1));
+
+    // Scenario A: initial socket ws1 closes BEFORE ever opening, while server removes Notes.
+    const ws1 = FakeEventSocket.instances[0]!;
+    serverMounts = [{ name: 'Ganymede', writable: true }];
+    act(() => ws1.emitClose());
+
+    // Retry ws2 opens -> MUST reconcile even though ws1 never opened!
+    await waitFor(() => expect(FakeEventSocket.instances).toHaveLength(2), { timeout: 3000 });
+    const ws2 = FakeEventSocket.instances[1]!;
+    act(() => ws2.emitOpen());
+    await waitFor(() => expect(result.current).toEqual([{ name: 'Ganymede', writable: true }]));
+    expect(seen).toEqual([{ action: 'removed', name: 'Notes', writable: true }]);
+
+    // Scenario B: ws2 enters CLOSING while online triggers reconnectNow -> ws3 opens.
+    // Late close/message from ws2 must NOT open a duplicate ws4 or emit duplicate events.
+    ws2.readyState = WebSocket.CLOSING;
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(FakeEventSocket.instances).toHaveLength(3);
+    const ws3 = FakeEventSocket.instances[2]!;
+    act(() => ws3.emitOpen());
+
+    act(() => {
+      ws2.emitMessage(
+        JSON.stringify({
+          __schema__: MOUNTS_EVENT_SCHEMA,
+          action: 'added',
+          name: 'Stale',
+          writable: true,
+        }),
+      );
+      ws2.emitClose();
+    });
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 1200));
+    });
+    expect(FakeEventSocket.instances).toHaveLength(3);
+    expect(result.current).toEqual([{ name: 'Ganymede', writable: true }]);
     unmount();
   });
 });

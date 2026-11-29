@@ -51,6 +51,11 @@ const mocks = vi.hoisted(() => ({
   findQuery: undefined as string | undefined,
   /** Stands in for the examples' copy when a test sets it. */
   copyExamples: undefined as undefined | ((contents: unknown, dir: string) => Promise<string>),
+  /** Stands in for `addExamples` when a test sets it. */
+  addExamples: undefined as
+    undefined | ((contents: unknown, dir: string) => Promise<string | null>),
+  /** Last `folder` passed to `paletteEntries` (#465). */
+  paletteFolder: undefined as string | undefined,
 }));
 
 vi.mock('./lib/examples', async importOriginal => {
@@ -61,6 +66,21 @@ vi.mock('./lib/examples', async importOriginal => {
       mocks.copyExamples
         ? mocks.copyExamples(args[0], args[1])
         : real.copyExamples(...args)) as typeof real.copyExamples,
+    addExamples: ((...args: Parameters<typeof real.addExamples>) =>
+      mocks.addExamples
+        ? mocks.addExamples(args[0], args[1])
+        : real.addExamples(...args)) as typeof real.addExamples,
+  };
+});
+
+vi.mock('./lib/palette', async importOriginal => {
+  const real = await importOriginal<typeof import('./lib/palette')>();
+  return {
+    ...real,
+    paletteEntries: ((ctx: Parameters<typeof real.paletteEntries>[0]) => {
+      mocks.paletteFolder = ctx.folder;
+      return real.paletteEntries(ctx);
+    }) as typeof real.paletteEntries,
   };
 });
 
@@ -178,6 +198,8 @@ beforeEach(() => {
   mocks.loadError = false;
   mocks.findQuery = undefined;
   mocks.copyExamples = undefined;
+  mocks.addExamples = undefined;
+  mocks.paletteFolder = undefined;
   mocks.signedInHere.mockReset().mockResolvedValue(false);
   localStorage.clear();
   resetOnboardingForTests();
@@ -3489,33 +3511,84 @@ describe('multi-root mounts (#465)', () => {
     return { fake, backend, tree, newUntitled };
   }
 
-  it('routes EmptyState New Notebook, new-duckdb-console, and open-examples to Ganymede when at virtual root', async () => {
-    const { newUntitled } = setupMultiRootApp('/?kernels=server&chrome=native');
+  it('routes EmptyState, new-notebook, new-duckdb-console, open-examples, add-examples, sample, file drop, and CommandPalette to Ganymede when at virtual root', async () => {
+    const { fake, newUntitled } = setupMultiRootApp('/?kernels=server&chrome=native');
     let copiedDir: string | undefined;
+    let addedExamplesDir: string | undefined;
     mocks.copyExamples = vi.fn(async (_contents, dir) => {
       copiedDir = dir;
       return `${dir}/Examples/01-welcome.ipynb`;
     });
-    render(<App />);
+    mocks.addExamples = vi.fn(async (_contents, dir) => {
+      addedExamplesDir = dir;
+      return `${dir}/Examples`;
+    });
+    const { container } = render(<App />);
 
     await screen.findByRole('button', { name: 'New Notebook' });
     await waitFor(() => expect(MultiRootEventSocket.instances).toHaveLength(1));
 
-    // EmptyState New Notebook targets writable mount 'Ganymede', not virtual root ''.
-    await userEvent.click(screen.getByRole('button', { name: 'New Notebook' }));
+    // EmptyState receives folder={writableFolder} ('Ganymede'), not virtual root ''.
+    await waitFor(() =>
+      expect(screen.getByText(/Notebooks are files in the folder “Ganymede”/)).toBeInTheDocument(),
+    );
+
+    // EmptyState Open Sample Notebook copies sample into writableFolder ('Ganymede').
+    await userEvent.click(screen.getByRole('button', { name: /Open Sample Notebook/ }));
+    await waitFor(() =>
+      expect(fake.contents.save).toHaveBeenCalledWith(
+        expect.stringMatching(/^Ganymede\/.*\.ipynb$/),
+        expect.anything(),
+      ),
+    );
+    expect(await window.ganymede!.command('close')).toBe(true);
+    await screen.findByRole('button', { name: 'New Notebook' });
+
+    // Window-level file drop (useFileDrop dir: writableFolder) saves under 'Ganymede/'.
+    const validNb = JSON.stringify({
+      nbformat: 4,
+      nbformat_minor: 5,
+      metadata: {},
+      cells: [],
+    });
+    const dropped = new File([validNb], 'Dropped.ipynb', { type: 'application/json' });
+    if (typeof dropped.text !== 'function') {
+      Object.defineProperty(dropped, 'text', { value: async () => validNb });
+    }
+    const contentEl = container.querySelector('.content')!;
+    const dt = { types: ['Files'], files: [dropped] };
+    fireEvent.dragEnter(contentEl, { dataTransfer: dt });
+    expect(contentEl).toHaveClass('drop-active');
+    fireEvent.drop(contentEl, { dataTransfer: dt });
+    await waitFor(() =>
+      expect(fake.contents.save).toHaveBeenCalledWith('Ganymede/Dropped.ipynb', expect.anything()),
+    );
+    expect(await window.ganymede!.command('close')).toBe(true);
+
+    // new-notebook with explicit empty arg '' resolves through newNotebook's defaultWritableDir.
+    expect(await window.ganymede!.command('new-notebook', '')).toBe(true);
     await waitFor(() =>
       expect(newUntitled).toHaveBeenCalledWith({ type: 'notebook', path: 'Ganymede' }),
     );
+    expect(await window.ganymede!.command('close')).toBe(true);
+
+    // CommandPalette receives folder: writableFolder ('Ganymede').
+    expect(await window.ganymede!.command('command-palette')).toBe(true);
+    await waitFor(() => expect(mocks.paletteFolder).toBe('Ganymede'));
+    fireEvent.keyDown(window, { key: 'Escape' });
 
     // new-duckdb-console at virtual root '' targets 'Ganymede', not read-only ''.
     expect(await window.ganymede!.command('new-duckdb-console')).toBe(true);
     const consoleEl = await screen.findByTestId('duck-console');
     expect(consoleEl).toHaveAttribute('data-folder', 'Ganymede');
 
-    // open-examples at virtual root '' targets 'Ganymede'.
-    expect(await window.ganymede!.command('open-examples')).toBe(true);
+    // open-examples with explicit empty arg '' targets 'Ganymede'.
+    expect(await window.ganymede!.command('open-examples', '')).toBe(true);
     expect(copiedDir).toBe('Ganymede');
-    mocks.copyExamples = undefined;
+
+    // add-examples call with empty arg targets 'Ganymede'.
+    expect(await window.ganymede!.call('add-examples', '')).toBe('Ganymede/Examples');
+    expect(addedExamplesDir).toBe('Ganymede');
 
     // Opening a DuckDB console inside Notes closes it when Notes is removed.
     expect(await window.ganymede!.command('new-duckdb-console', 'Notes')).toBe(true);
@@ -3530,6 +3603,84 @@ describe('multi-root mounts (#465)', () => {
       });
     });
     await waitFor(() => expect(screen.queryByTestId('duck-console')).toBeNull());
+  });
+
+  it('forwards mountEvent to web Sidebar, resets folder/sidebarRoot, and prunes consoles, recovery, views, and positions on removed mount', async () => {
+    const prevRecovery = getLocalRecoveryStore();
+    const recovery = createMemoryLocalRecoveryStore();
+    setLocalRecoveryStoreForTests(recovery);
+    try {
+      const { backend, tree } = setupMultiRootApp('/?kernels=server&dir=Notes');
+      const scope = recentsKey(backend.config);
+      saveConsole(scope, {
+        id: 'c-notes',
+        name: 'Notes DB',
+        folder: 'Notes',
+        statements: ['select 1'],
+        used: 1,
+      });
+      saveConsole(scope, {
+        id: 'c-app',
+        name: 'App DB',
+        folder: 'Ganymede',
+        statements: ['select 2'],
+        used: 2,
+      });
+      chooseView(scope, 'Notes/Plan.ipynb', false);
+      savePosition(scope, 'Notes/Plan.ipynb', { cell: 'c1', offset: 2, cells: 1 });
+      await recovery.save({
+        scope,
+        path: 'Notes/Plan.ipynb',
+        content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [] },
+        reason: 'unsaved_edits',
+      });
+
+      render(<App />);
+      const files = await screen.findByRole('list', { name: 'Files' });
+      expect(await within(files).findByText('Plan')).toBeInTheDocument();
+      await waitFor(() => expect(MultiRootEventSocket.instances).toHaveLength(1));
+      expect(window.location.search).toContain('dir=Notes');
+
+      // Server removes Notes: web Sidebar receives mountEvent and navigates back to virtual root,
+      // URL drops dir=Notes (setFolder + setSidebarRoot), and per-mount metadata is pruned.
+      tree[''] = tree[''].filter(i => i.name !== 'Notes');
+      delete tree.Notes;
+      act(() => {
+        MultiRootEventSocket.instances[0]!.emit({
+          __schema__: MOUNTS_EVENT_SCHEMA,
+          action: 'removed',
+          name: 'Notes',
+        });
+      });
+
+      await waitFor(() => expect(screen.getByText('Folders')).toBeInTheDocument());
+      expect(within(files).queryByText('Notes')).toBeNull();
+      expect(within(files).getByText('Ganymede')).toBeInTheDocument();
+      await waitFor(() => expect(window.location.search).not.toContain('dir=Notes'));
+      expect(loadConsoles(scope).map(c => c.id)).toEqual(['c-app']);
+      expect(chosenView(scope, 'Notes/Plan.ipynb')).toBeUndefined();
+      expect(readPosition(scope, 'Notes/Plan.ipynb')).toBeUndefined();
+      await waitFor(async () => {
+        expect(await recovery.get(scope, 'Notes/Plan.ipynb')).toBeUndefined();
+      });
+
+      // Server adds Projects: web Sidebar receives mountEvent and lists Projects.
+      tree[''].push({ name: 'Projects', type: 'directory' });
+      tree.Projects = [];
+      act(() => {
+        MultiRootEventSocket.instances[0]!.emit({
+          __schema__: MOUNTS_EVENT_SCHEMA,
+          action: 'added',
+          name: 'Projects',
+          writable: true,
+        });
+      });
+      expect(await within(files).findByText('Projects')).toBeInTheDocument();
+    } finally {
+      forgetChosenViews();
+      forgetPositions();
+      setLocalRecoveryStoreForTests(prevRecovery);
+    }
   });
 
   it('prunes Recents, dismisses open sheets, closes notebook/console, refreshes sessions, and invalidates native search on removed mount', async () => {
