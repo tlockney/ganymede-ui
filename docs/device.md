@@ -14,7 +14,7 @@ the TypeScript package, the app's Swift side, and the
 [design and phases](https://github.com/tlockney/ganymede-ui/blob/main/packages/device/docs/plan.md).
 Today it covers device details, the clipboard (text and images), haptics,
 opening URLs, dialogs, share, Quick Look, file and photo pickers, saving
-files and photos, sounds, notifications, location, motion, contacts,
+files and photos, sounds, notifications, location, maps, motion, contacts,
 camera, reminders, Bluetooth LE, persistent folders, widgets, Shortcuts,
 and host events (`device.on`).
 
@@ -187,6 +187,9 @@ browser yet.
 | `device.location.watch({ accuracy })`                                     | a stream of `LocationFix`                                  | yes          | location      | no            | no            |
 | `device.location.geocode(address)`                                        | `Place[]`                                                  | yes          | none          | no            | no            |
 | `device.location.reverseGeocode({ latitude, longitude })`                 | `Place[]`                                                  | yes          | none          | no            | no            |
+| `device.maps.search(query, { near, limit })`                              | `MapPlace[]`                                               | yes          | none          | no            | no            |
+| `device.maps.directions(from, to, { transport, alternatives })`           | `MapRoute[]`                                               | yes          | none          | no            | no            |
+| `device.maps.travelTime(from, to, { transport })`                         | a `MapTravelTime`                                          | yes          | none          | no            | no            |
 | `device.motion.watch({ interval })`                                       | a stream of `MotionSample`                                 | iPad, iPhone | motion        | no            | no            |
 | `device.motion.latest()`                                                  | the newest `MotionSample`                                  | iPad, iPhone | motion        | no            | no            |
 | `device.contacts.search(query)`                                           | `Contact[]`                                                | yes          | contacts      | no            | no            |
@@ -241,6 +244,9 @@ browser yet.
 - `device.location.watch({ accuracy })`: Until the loop ends or the cell is interrupted; keeps the newest 16.
 - `device.location.geocode(address)`: Needs the network, not the location permission.
 - `device.location.reverseGeocode({ latitude, longitude })`: Needs the network, not the location permission.
+- `device.maps.search(query, { near, limit })`: MapKit local search. Needs the network, not location permission; never reads the device's location unless coordinates are passed.
+- `device.maps.directions(from, to, { transport, alternatives })`: MapKit route calculation. Needs the network, not location permission; transit is generally supported only by `travelTime()`.
+- `device.maps.travelTime(from, to, { transport })`: MapKit ETA calculation. Needs the network, not location permission.
 - `device.motion.watch({ interval })`: Attitude, rotation rate, gravity and acceleration every `interval` seconds (0.01 to 1); keeps the newest 64. A Mac has no motion sensors.
 - `device.motion.latest()`: Starts the sensors and keeps them running while calls keep coming; they stop about 10 seconds after the last.
 - `device.contacts.search(query)`: By name, or by email or phone number when the query is one. With limited access, only the contacts shared with the app.
@@ -344,6 +350,34 @@ work only in kernels in the app:
   delete reminders.
 - `device.bluetooth`: scan for Bluetooth LE peripherals, connect to
   one, and read, write and subscribe to its characteristics.
+
+### Maps
+
+> [!NOTE]
+> **Unreleased.** `device.maps` is available only from a build of `main`
+> (HEAD), not in the latest release.
+
+`device.maps` runs local place search (`search`), route calculation
+(`directions`), and travel-time estimates (`travelTime`) over Apple
+MapKit on Mac, iPad and iPhone. Queries need the network but need no
+location permission and no notebook permission prompt: MapKit never reads
+the device's own position unless the cell passes coordinates explicitly.
+It works in kernels in the app and in headless runs (Shortcuts and the
+share sheet), not from a remote kernel or browser. Note that MapKit
+generally supports `"transit"` only for `travelTime()`.
+
+```ts
+const [cafe] = await device.maps.search('coffee', {
+  near: { latitude: 45.5231, longitude: -122.6765, radiusMeters: 2000 },
+  limit: 5,
+});
+if (cafe) {
+  const eta = await device.maps.travelTime({ latitude: 45.5231, longitude: -122.6765 }, cafe, {
+    transport: 'walking',
+  });
+  console.log(cafe.name, Math.round(eta.expectedTravelTimeSeconds / 60), 'min walk');
+}
+```
 
 ### Host events
 
