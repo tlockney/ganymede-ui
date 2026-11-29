@@ -249,6 +249,59 @@ describe('reference-docs', () => {
     expect(invoke('/other/path.png').calledNext).toBe(true);
   });
 
+  it('preserves empty and dot-relative bases and serves bundled PNG/SVG images in dev', () => {
+    const root = makeTempRoot();
+    const svgText = '<svg xmlns="http://www.w3.org/2000/svg"></svg>';
+    writePkgFile(
+      root,
+      '@tlockney/cdp-kernel',
+      'docs/widgets-reference.md',
+      '# Widgets\n\n![Diagram](images/widgets/diagram.svg)\n',
+    );
+    writePkgFile(root, '@tlockney/cdp-kernel', 'docs/images/widgets/diagram.svg', svgText);
+
+    const emptyBase = loadReferenceDocs({ rootDir: root, base: '' });
+    expect(emptyBase.pages[0].markdown).toContain(`![Diagram](${IMAGES_DIR}/widgets/diagram.svg)`);
+    expect(emptyBase.pages[0].markdown).not.toContain(`/${IMAGES_DIR}/widgets/diagram.svg`);
+
+    const dotBase = loadReferenceDocs({ rootDir: root, base: './' });
+    expect(dotBase.pages[0].markdown).toContain(`![Diagram](./${IMAGES_DIR}/widgets/diagram.svg)`);
+
+    for (const relBase of ['', './']) {
+      const plugin = referenceDocs({ rootDir: root });
+      plugin.configResolved({ base: relBase });
+      let middleware;
+      plugin.configureServer({
+        middlewares: {
+          use: fn => {
+            middleware = fn;
+          },
+        },
+      });
+      const headers = {};
+      let body;
+      let calledNext = false;
+      middleware(
+        { url: `/${IMAGES_DIR}/widgets/diagram.svg` },
+        {
+          setHeader: (k, v) => {
+            headers[k] = v;
+          },
+          end: data => {
+            body = data;
+          },
+        },
+        () => {
+          calledNext = true;
+        },
+      );
+      expect(calledNext).toBe(false);
+      expect(headers['Content-Type']).toBe('image/svg+xml');
+      expect(headers['X-Content-Type-Options']).toBe('nosniff');
+      expect(body.toString('utf8')).toBe(svgText);
+    }
+  });
+
   it('ships docs/reference.md in packages/device/package.json files and exports', () => {
     const pkg = JSON.parse(
       readFileSync(join(process.cwd(), 'packages/device/package.json'), 'utf8'),

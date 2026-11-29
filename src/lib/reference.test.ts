@@ -2,6 +2,7 @@ import '../test/notebook-env';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EditorLanguageRegistry } from '@jupyterlab/codemirror';
 import bundledPages from 'virtual:reference-docs';
 import {
   classifyReferenceHref,
@@ -10,6 +11,7 @@ import {
   isSafeReferenceImageSrc,
   mountReferenceApp,
   parseReferenceLocation,
+  renderReferenceFragment,
   renderReferenceMarkdown,
   resolveReferenceTheme,
   slugify,
@@ -128,7 +130,8 @@ describe('renderReferenceMarkdown', () => {
     expect(code!.querySelectorAll('span').length).toBeGreaterThan(0);
   });
 
-  it('strips dangerous HTML, scripts, event handlers, and unsafe URLs', async () => {
+  it('strips dangerous HTML, media/form elements, scripts, event handlers, and unsafe URLs via an inert template', async () => {
+    const createElementSpy = vi.spyOn(document, 'createElement');
     const host = document.createElement('div');
     document.body.append(host);
 
@@ -137,22 +140,34 @@ describe('renderReferenceMarkdown', () => {
       '',
       '<script>window.__xss = true;</script>',
       '<iframe src="https://evil.example"></iframe>',
-      '<img src="x" onerror="window.__xss = true">',
+      '<video src="https://evil.example/x.mp4" poster="https://evil.example/p.png"></video>',
+      '<audio src="https://evil.example/x.mp3"></audio>',
+      '<map name="m"><area href="https://evil.example" alt="a"></map>',
+      '<img src="x" srcset="https://evil.example/2x.png 2x" onerror="window.__xss = true">',
       '<img src="data:image/svg+xml,<svg onload=alert(1)>">',
       '<img src="//evil.example/pixel.png">',
+      '<img src="/\\evil.example/pixel.png">',
+      '<img src="\\/evil.example/pixel.png">',
+      '<img src="\\\\evil.example/pixel.png">',
       '<img src="/reference-images/widgets/counter.png" alt="ok">',
       '<a href="javascript:alert(1)">js link</a>',
       '<a href="data:text/html,<script>alert(1)</script>">data link</a>',
+      '<a href="/\\evil.example/a">bs1</a>',
+      '<a href="\\/evil.example/a">bs2</a>',
+      '<a href="\\\\evil.example/a">bs3</a>',
       '<div onclick="alert(1)" id="clobber">safe text</div>',
-      '<form action="https://evil.example"><input name="x"></form>',
+      '<form action="https://evil.example"><input name="x"><button>go</button></form>',
     ].join('\n');
 
     await renderReferenceMarkdown(host, malicious);
 
+    // Parsed through an inert <template> before moving nodes into the live DOM.
+    expect(createElementSpy).toHaveBeenCalledWith('template');
+
     expect(host.querySelector('script')).toBeNull();
     expect(host.querySelector('iframe')).toBeNull();
-    expect(host.querySelector('form')).toBeNull();
-    expect(host.querySelector('[onerror], [onclick]')).toBeNull();
+    expect(host.querySelector('video, audio, source, input, button, area, map, form')).toBeNull();
+    expect(host.querySelector('[onerror], [onclick], [srcset]')).toBeNull();
     // Arbitrary non-heading `id` is stripped by Sanitizer (preventing DOM clobbering).
     expect(host.querySelector('#clobber')).toBeNull();
 
@@ -161,6 +176,7 @@ describe('renderReferenceMarkdown', () => {
       const href = a.getAttribute('href') ?? '';
       expect(href.toLowerCase()).not.toContain('javascript:');
       expect(href.toLowerCase()).not.toContain('data:');
+      expect(href).not.toContain('evil.example');
     }
 
     const imgs = Array.from(host.querySelectorAll('img'));
@@ -169,7 +185,7 @@ describe('renderReferenceMarkdown', () => {
     expect((window as { __xss?: boolean }).__xss).toBeUndefined();
   });
 
-  it('validates hrefs and image sources strictly', () => {
+  it('validates hrefs and image sources strictly, including backslash protocol-relative URLs', () => {
     expect(classifyReferenceHref('#device-info-options')).toEqual({
       kind: 'hash',
       hash: 'device-info-options',
@@ -185,13 +201,56 @@ describe('renderReferenceMarkdown', () => {
     });
     expect(classifyReferenceHref('javascript:alert(1)')).toBeNull();
     expect(classifyReferenceHref('//evil.example/a')).toBeNull();
+    expect(classifyReferenceHref('/\\evil.example/a')).toBeNull();
+    expect(classifyReferenceHref('\\/evil.example/a')).toBeNull();
+    expect(classifyReferenceHref('\\\\evil.example/a')).toBeNull();
     expect(classifyReferenceHref('https://ok.test/\nboom')).toBeNull();
 
     expect(isSafeReferenceImageSrc('/reference-images/widgets/counter.png')).toBe(true);
+    expect(isSafeReferenceImageSrc('reference-images/widgets/counter.png')).toBe(true);
     expect(isSafeReferenceImageSrc('data:image/png;base64,iVBORw0KGgo=')).toBe(true);
     expect(isSafeReferenceImageSrc('data:image/svg+xml;base64,PHN2Zz4=')).toBe(false);
     expect(isSafeReferenceImageSrc('javascript:alert(1)')).toBe(false);
     expect(isSafeReferenceImageSrc('//evil.example/x.png')).toBe(false);
+    expect(isSafeReferenceImageSrc('/\\evil.example/x.png')).toBe(false);
+    expect(isSafeReferenceImageSrc('\\/evil.example/x.png')).toBe(false);
+    expect(isSafeReferenceImageSrc('\\\\evil.example/x.png')).toBe(false);
+  });
+
+  it('keeps plain sanitized code instead of failing when a syntax grammar fails to load', async () => {
+    const orig = EditorLanguageRegistry.prototype.getLanguage;
+    vi.spyOn(EditorLanguageRegistry.prototype, 'getLanguage').mockImplementation(function (
+      this: EditorLanguageRegistry,
+      spec,
+    ) {
+      const name = typeof spec === 'string' ? spec : spec.name;
+      if (name.toLowerCase() === 'python') {
+        return Promise.reject(new Error('grammar load failed'));
+      }
+      return orig.call(this, spec);
+    });
+    const host = document.createElement('div');
+    document.body.append(host);
+
+    await renderReferenceMarkdown(
+      host,
+      '# Heading\n\n```python\nprint("hello")\n```\n\n```ts\nconst x = 1;\n```\n',
+    );
+
+    expect(host.querySelector('h1')?.textContent).toBe('Heading');
+    expect(host.querySelector('pre > code.language-python')?.textContent?.trim()).toBe(
+      'print("hello")',
+    );
+    expect(host.querySelectorAll('pre > code.language-ts span').length).toBeGreaterThan(0);
+  });
+
+  it('round-trips percent-encoded fragment links without double-decoding', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+
+    await renderReferenceMarkdown(host, '[percent](#a%2520b)\n');
+    const link = host.querySelector<HTMLAnchorElement>('a');
+    expect(link?.getAttribute('href')).toBe('#a%2520b');
   });
 });
 
@@ -376,5 +435,91 @@ describe('mountReferenceApp navigation and filtering', () => {
     search.focus();
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(search.value).toBe('');
+  });
+
+  it('prevents a slow earlier page render from overwriting a faster subsequent switch', async () => {
+    window.history.replaceState(null, '', '/reference.html?page=jupyter');
+    const root = document.createElement('div');
+    document.body.append(root);
+
+    const gates = new Map<string, () => void>();
+    const controlledRender = async (doc: Document, markdown: string) => {
+      const rendered = await renderReferenceFragment(doc, markdown);
+      const key = rendered.headings[0]?.id ?? markdown;
+      await new Promise<void>(resolve => {
+        gates.set(key, resolve);
+      });
+      return rendered;
+    };
+
+    const app = mountReferenceApp(root, samplePages, { renderMarkdown: controlledRender });
+    cleanups.push(() => app.dispose());
+
+    // Wait for initial jupyter render to reach its gate, then switch immediately to device.
+    await expect.poll(() => gates.has('jupyter-reference')).toBe(true);
+    const deviceDone = app.selectPage('device', 'device-info-options', { pushHistory: true });
+    await expect.poll(() => gates.has('device-reference')).toBe(true);
+
+    // Resolve the faster device render first so it commits to the article.
+    gates.get('device-reference')!();
+    await deviceDone;
+    expect(root.querySelector('h3#device-info-options')).not.toBeNull();
+    expect(root.querySelector('h3#jupyter-display-obj-options')).toBeNull();
+
+    // Now resolve the slow earlier jupyter render: it must NOT overwrite device!
+    gates.get('jupyter-reference')!();
+    await app.ready;
+    expect(root.querySelector('h3#device-info-options')).not.toBeNull();
+    expect(root.querySelector('h3#jupyter-display-obj-options')).toBeNull();
+  });
+
+  it('coalesces back-to-back popstate and hashchange during cross-page navigation and scrolls to the hash', async () => {
+    window.history.replaceState(null, '', '/reference.html?page=device');
+    const root = document.createElement('div');
+    document.body.append(root);
+
+    let renderCount = 0;
+    let releaseWidgets: (() => void) | undefined;
+    const controlledRender = async (doc: Document, markdown: string) => {
+      renderCount++;
+      const rendered = await renderReferenceFragment(doc, markdown);
+      if (rendered.headings[0]?.id === 'widgets-and-comms-reference') {
+        await new Promise<void>(resolve => {
+          releaseWidgets = resolve;
+        });
+      }
+      return rendered;
+    };
+
+    const app = mountReferenceApp(root, samplePages, { renderMarkdown: controlledRender });
+    cleanups.push(() => app.dispose());
+    await app.ready;
+    expect(root.querySelector('h3#device-info-options')).not.toBeNull();
+    expect(renderCount).toBe(1);
+
+    const scrolled: string[] = [];
+    const origScroll = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      scrolled.push(this.id);
+    };
+    cleanups.push(() => {
+      HTMLElement.prototype.scrollIntoView = origScroll;
+    });
+
+    // Simulate Back/Forward navigating to widgets#widget-model with popstate + hashchange firing back-to-back.
+    window.history.replaceState(null, '', '/reference.html?page=widgets#widget-model');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await expect.poll(() => releaseWidgets).toBeDefined();
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+
+    // hashchange coalesced onto the in-flight render (did not cancel or trigger a second render).
+    expect(renderCount).toBe(2);
+
+    releaseWidgets!();
+    await expect.poll(() => root.querySelector('h2#widget-model')).not.toBeNull();
+    expect(scrolled).toContain('widget-model');
+    expect(root.querySelector('a.ref-toc-link.active')?.getAttribute('data-toc-hash')).toBe(
+      'widget-model',
+    );
   });
 });

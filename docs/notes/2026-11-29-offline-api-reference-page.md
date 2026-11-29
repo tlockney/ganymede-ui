@@ -38,6 +38,17 @@ the offline cell API reference (`reference.html`):
   and highlighting fenced code blocks post-sanitization with CodeMirror's
   `EditorLanguageRegistry` + `@lezer/highlight` fixes every block and avoids
   running thousands of highlight `<span>` tags through `sanitize-html`.
+- **Hardening & offline PWA review fixes**: Added Workbox
+  `ignoreURLParametersMatching` for `page` and `theme` (keeping `token`
+  unignored) and `{icons/*.svg,reference-images/**/*.svg}` in
+  [`vite.config.ts`](../../vite.config.ts) so `/reference.html?page=…&theme=…`
+  and SVG widget images precache offline with zero Workbox warnings; parsed
+  sanitized HTML inside an inert `<template>`, stripped media/form elements and
+  backslash protocol-relative URLs, used `Promise.allSettled` for syntax
+  grammar loads, rendered detached fragments with `renderedPageId` tracking and
+  same-page `hashchange` coalescing, preserved empty/dot-relative Vite `base`
+  paths, and updated [`scripts/ci-changes.sh`](../../scripts/ci-changes.sh) so
+  edits to `packages/device/docs/reference.md` run `e2e` and `macos` jobs.
 - **Follow-up**: Native Apple `Help > API Reference` menu / iPad & iPhone
   Settings wiring and the `**Unreleased.**` entry in
   [`docs/apps.md`](../apps.md) remain for the Apple follow-up PR on `#423`.

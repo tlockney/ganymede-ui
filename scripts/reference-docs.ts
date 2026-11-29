@@ -160,7 +160,16 @@ export function relinkReferenceMarkdown(
 }
 
 function normalizeBase(base: string): string {
+  if (base === '') return '';
   return base.endsWith('/') ? base : `${base}/`;
+}
+
+function serverImagesPrefix(base: string): string {
+  const norm = normalizeBase(base);
+  if (norm === '' || norm === './') return `/${IMAGES_DIR}/`;
+  if (norm.startsWith('/')) return `${norm}${IMAGES_DIR}/`;
+  const cleaned = norm.replace(/^(?:\.\/)+/, '');
+  return `/${cleaned}${IMAGES_DIR}/`;
 }
 
 function relinkProse(
@@ -199,7 +208,7 @@ function relinkSegment(
     /\]\(([^)\s]+)((?:\s+"[^"]*"|\s+'[^']*')?)\)/g,
     (link, href: string, title: string) => {
       // Explicit scheme (https:, http:, mailto:, etc.), in-page anchor, or protocol-relative URL.
-      if (/^[a-z][a-z0-9+.-]*:|^#|^\/\//i.test(href)) return link;
+      if (/^[a-z][a-z0-9+.-]*:|^#|^[/\\]{2}/i.test(href)) return link;
 
       // Root-relative links such as `/docs/...`: rewrite to an absolute URL so they never 404 offline.
       if (href.startsWith('/')) {
@@ -386,7 +395,7 @@ export function referenceDocs(options: { rootDir?: string } = {}): Plugin {
         } catch {
           return next();
         }
-        const prefix = `${normalizeBase(base)}${IMAGES_DIR}/`;
+        const prefix = serverImagesPrefix(base);
         if (!path.startsWith(prefix)) return next();
         const key = path.slice(prefix.length);
         const docs = loaded ?? loadAll();

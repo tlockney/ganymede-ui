@@ -45,6 +45,8 @@ const FRONTMATTER_RE = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
 const NOTEBOOK_MARKER_RE = /^<!--\s*notebook:\s*\S+\.ipynb\s*-->[ \t]*\r?\n?/gm;
 const FENCE_OPEN_RE = /^( *)(`{3,}|~{3,})(\S*)(.*)$/;
 const EXPLICIT_SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+.-]*:/;
+const PROTOCOL_RELATIVE_RE = /^[/\\]{2}/;
+const SENTINEL_ORIGIN = 'https://reference.invalid';
 // eslint-disable-next-line no-control-regex -- intentionally rejects ASCII control bytes
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
@@ -59,7 +61,17 @@ const CALLOUT_LABELS: Readonly<Record<string, string>> = {
 
 const CALLOUT_RE = /^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]*\r?\n|[ \t]*$)/i;
 
-const FORBIDDEN_ELEMENTS = 'script, iframe, object, embed, form, style, link, meta, base';
+const FORBIDDEN_ELEMENTS =
+  'script, iframe, object, embed, form, style, link, meta, base, audio, video, source, track, input, button, select, textarea, area, map, canvas';
+
+const FORBIDDEN_ATTRS = new Set([
+  'data-jupyter-id',
+  'srcset',
+  'poster',
+  'formaction',
+  'xlink:href',
+  'ping',
+]);
 
 const THEME_STORAGE_KEY = 'ganymede-theme';
 
@@ -178,11 +190,20 @@ export function extractMarkdownHeadings(markdown: string): ReferenceHeading[] {
   return headings;
 }
 
+function isSameOriginRelative(trimmed: string): boolean {
+  if (PROTOCOL_RELATIVE_RE.test(trimmed) || trimmed.includes('\\')) return false;
+  try {
+    return new URL(trimmed, `${SENTINEL_ORIGIN}/`).origin === SENTINEL_ORIGIN;
+  } catch {
+    return false;
+  }
+}
+
 /** Classifies and validates an `<a href>` inside rendered reference Markdown. */
 export function classifyReferenceHref(raw: string): ClassifiedHref | null {
   const trimmed = raw.trim();
   if (!trimmed || CONTROL_CHARS_RE.test(trimmed)) return null;
-  if (trimmed.startsWith('//')) return null;
+  if (PROTOCOL_RELATIVE_RE.test(trimmed)) return null;
 
   if (trimmed.startsWith('#')) {
     return { kind: 'hash', hash: decodeHash(trimmed.slice(1)) };
@@ -196,7 +217,7 @@ export function classifyReferenceHref(raw: string): ClassifiedHref | null {
     if (pageId) {
       return { kind: 'page', pageId, hash };
     }
-    return { kind: 'relative', url: trimmed };
+    return isSameOriginRelative(trimmed) ? { kind: 'relative', url: trimmed } : null;
   }
 
   if (EXPLICIT_SCHEME_RE.test(trimmed)) {
@@ -214,13 +235,15 @@ export function classifyReferenceHref(raw: string): ClassifiedHref | null {
     }
   }
 
-  return { kind: 'relative', url: trimmed };
+  return isSameOriginRelative(trimmed) ? { kind: 'relative', url: trimmed } : null;
 }
 
 /** Validates an `<img src>` inside rendered reference Markdown. */
 export function isSafeReferenceImageSrc(raw: string): boolean {
   const trimmed = raw.trim();
-  if (!trimmed || CONTROL_CHARS_RE.test(trimmed) || trimmed.startsWith('//')) return false;
+  if (!trimmed || CONTROL_CHARS_RE.test(trimmed) || PROTOCOL_RELATIVE_RE.test(trimmed)) {
+    return false;
+  }
   if (/^data:/i.test(trimmed)) {
     return SAFE_DATA_IMAGE_RE.test(trimmed);
   }
@@ -232,7 +255,7 @@ export function isSafeReferenceImageSrc(raw: string): boolean {
       return false;
     }
   }
-  return true;
+  return isSameOriginRelative(trimmed);
 }
 
 function decodeHash(raw: string): string {
@@ -248,12 +271,18 @@ let cachedParser: ReturnType<typeof createMarkdownParser> | undefined;
 let cachedLanguages: EditorLanguageRegistry | undefined;
 let cachedSanitizer: Sanitizer | undefined;
 
+class NoHighlightLanguageRegistry extends EditorLanguageRegistry {
+  override findBest(): null {
+    return null;
+  }
+}
+
 function getMarkdownParser() {
-  // Pass an empty language registry so markedparser-extension doesn't populate
-  // its 128-entry LRU highlight cache (which evicts earlier blocks in long
-  // reference docs like device/docs/reference.md) or feed thousands of highlight
-  // spans through Sanitizer. Code blocks are highlighted post-sanitization below.
-  cachedParser ??= createMarkdownParser(new EditorLanguageRegistry());
+  // Disable markedparser-extension's built-in highlighter so it doesn't populate
+  // its 128-entry LRU cache (which evicts earlier blocks in long reference docs)
+  // or feed thousands of highlight spans through Sanitizer. Code blocks are
+  // highlighted post-sanitization in `highlightCodeBlocks`.
+  cachedParser ??= createMarkdownParser(new NoHighlightLanguageRegistry());
   return cachedParser;
 }
 
@@ -273,9 +302,8 @@ function getSanitizer(): Sanitizer {
   return cachedSanitizer;
 }
 
-async function highlightCodeBlocks(container: HTMLElement): Promise<void> {
+async function highlightCodeBlocks(container: ParentNode, doc: Document): Promise<void> {
   const languages = getHighlightLanguages();
-  const doc = container.ownerDocument;
   const blocks = Array.from(container.querySelectorAll<HTMLElement>('pre > code'));
   const specsByName = new Map<string, IEditorLanguage | null>();
   const pending: Array<{ el: HTMLElement; spec: IEditorLanguage; source: string }> = [];
@@ -297,29 +325,32 @@ async function highlightCodeBlocks(container: HTMLElement): Promise<void> {
   }
 
   if (uniqueSpecs.size === 0) return;
-  await Promise.all(Array.from(uniqueSpecs, spec => languages.getLanguage(spec)));
+  await Promise.allSettled(Array.from(uniqueSpecs, spec => languages.getLanguage(spec)));
 
   for (const { el, spec, source } of pending) {
     const parser = spec.support?.language.parser;
     if (!parser) continue;
-    const tree = parser.parse(source);
-    const frag = doc.createDocumentFragment();
-    let pos = 0;
-    highlightTree(tree, jupyterHighlightStyle, (from, to, classes) => {
-      if (from > pos) frag.append(doc.createTextNode(source.slice(pos, from)));
-      const span = doc.createElement('span');
-      span.className = classes;
-      span.textContent = source.slice(from, to);
-      frag.append(span);
-      pos = to;
-    });
-    if (pos < source.length) frag.append(doc.createTextNode(source.slice(pos)));
-    el.replaceChildren(frag);
+    try {
+      const tree = parser.parse(source);
+      const frag = doc.createDocumentFragment();
+      let pos = 0;
+      highlightTree(tree, jupyterHighlightStyle, (from, to, classes) => {
+        if (from > pos) frag.append(doc.createTextNode(source.slice(pos, from)));
+        const span = doc.createElement('span');
+        span.className = classes;
+        span.textContent = source.slice(from, to);
+        frag.append(span);
+        pos = to;
+      });
+      if (pos < source.length) frag.append(doc.createTextNode(source.slice(pos)));
+      el.replaceChildren(frag);
+    } catch {
+      // Keep plain sanitized code if a grammar fails to parse.
+    }
   }
 }
 
-function decorateCallouts(root: HTMLElement): void {
-  const doc = root.ownerDocument;
+function decorateCallouts(root: ParentNode, doc: Document): void {
   for (const quote of Array.from(root.querySelectorAll('blockquote'))) {
     const first = quote.firstElementChild;
     if (!first || first.tagName !== 'P') continue;
@@ -350,16 +381,18 @@ function decorateCallouts(root: HTMLElement): void {
   }
 }
 
-function hardenRenderedDom(container: HTMLElement): ReferenceHeading[] {
-  const doc = container.ownerDocument;
-
-  // Defense in depth on top of JupyterLab's Sanitizer.
+function hardenRenderedDom(container: DocumentFragment, doc: Document): ReferenceHeading[] {
+  // Defense in depth on top of JupyterLab's Sanitizer, operating on an inert
+  // <template> fragment before any node enters the live document.
   for (const bad of Array.from(container.querySelectorAll(FORBIDDEN_ELEMENTS))) {
     bad.remove();
   }
-  for (const el of Array.from(container.getElementsByTagName('*'))) {
+  const walker = doc.createTreeWalker(container, NodeFilter.SHOW_ELEMENT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const el = node as Element;
     for (const attr of Array.from(el.attributes)) {
-      if (/^on/i.test(attr.name) || attr.name === 'data-jupyter-id') {
+      const lower = attr.name.toLowerCase();
+      if (lower.startsWith('on') || FORBIDDEN_ATTRS.has(lower)) {
         el.removeAttribute(attr.name);
       }
     }
@@ -379,14 +412,14 @@ function hardenRenderedDom(container: HTMLElement): ReferenceHeading[] {
     if (level >= 2) {
       const anchor = doc.createElement('a');
       anchor.className = 'ref-heading-anchor';
-      anchor.href = `#${id}`;
+      anchor.href = `#${encodeURIComponent(id)}`;
       anchor.setAttribute('aria-label', `Link to ${text}`);
       anchor.textContent = '#';
       heading.append(' ', anchor);
     }
   }
 
-  decorateCallouts(container);
+  decorateCallouts(container, doc);
 
   // Harden all links.
   for (const link of Array.from(container.querySelectorAll('a'))) {
@@ -413,7 +446,7 @@ function hardenRenderedDom(container: HTMLElement): ReferenceHeading[] {
       link.removeAttribute('target');
       link.removeAttribute('rel');
     } else if (classified.kind === 'hash') {
-      link.setAttribute('href', `#${classified.hash}`);
+      link.setAttribute('href', `#${encodeURIComponent(classified.hash)}`);
       link.removeAttribute('target');
       link.removeAttribute('rel');
     } else {
@@ -446,6 +479,33 @@ function hardenRenderedDom(container: HTMLElement): ReferenceHeading[] {
   return headings;
 }
 
+export interface RenderedReferenceFragment {
+  readonly fragment: DocumentFragment;
+  readonly headings: ReferenceHeading[];
+}
+
+/**
+ * Renders reference Markdown into an inert, detached `DocumentFragment` using
+ * JupyterLab's marked parser, `Sanitizer`, DOM hardening, and CodeMirror syntax
+ * highlighting, without mutating the live DOM.
+ */
+export async function renderReferenceFragment(
+  doc: Document,
+  markdown: string,
+): Promise<RenderedReferenceFragment> {
+  const preprocessed = preprocessReferenceMarkdown(markdown);
+  const rawHtml = await getMarkdownParser().render(preprocessed);
+  const sanitized = getSanitizer().sanitize(rawHtml);
+
+  const tpl = doc.createElement('template');
+  tpl.innerHTML = sanitized;
+  const fragDoc = tpl.content.ownerDocument;
+  const headings = hardenRenderedDom(tpl.content, fragDoc);
+  await highlightCodeBlocks(tpl.content, fragDoc);
+
+  return { fragment: tpl.content, headings };
+}
+
 /**
  * Renders reference Markdown into `host` using JupyterLab's marked parser,
  * CodeMirror syntax highlighter, and `Sanitizer`, then applies VitePress heading
@@ -455,17 +515,8 @@ export async function renderReferenceMarkdown(
   host: HTMLElement,
   markdown: string,
 ): Promise<{ headings: ReferenceHeading[] }> {
-  const preprocessed = preprocessReferenceMarkdown(markdown);
-  const rawHtml = await getMarkdownParser().render(preprocessed);
-  const sanitized = getSanitizer().sanitize(rawHtml);
-
-  const doc = host.ownerDocument;
-  const scratch = doc.createElement('div');
-  scratch.innerHTML = sanitized;
-  const headings = hardenRenderedDom(scratch);
-  await highlightCodeBlocks(scratch);
-
-  host.replaceChildren(...Array.from(scratch.childNodes));
+  const { fragment, headings } = await renderReferenceFragment(host.ownerDocument, markdown);
+  host.replaceChildren(fragment);
   return { headings };
 }
 
@@ -655,14 +706,21 @@ export interface MountedReferenceApp {
   dispose(): void;
 }
 
+export interface MountReferenceAppOptions {
+  readonly win?: Window;
+  readonly doc?: Document;
+  readonly renderMarkdown?: (doc: Document, markdown: string) => Promise<RenderedReferenceFragment>;
+}
+
 /** Mounts the interactive offline API reference page inside `root`. */
 export function mountReferenceApp(
   root: HTMLElement,
   pages: readonly ReferencePage[],
-  options: { readonly win?: Window; readonly doc?: Document } = {},
+  options: MountReferenceAppOptions = {},
 ): MountedReferenceApp {
   const doc = options.doc ?? root.ownerDocument;
   const win = options.win ?? doc.defaultView ?? window;
+  const renderMarkdown = options.renderMarkdown ?? renderReferenceFragment;
   const cleanupHighlight = mountSyntaxHighlightStyles(doc);
 
   // Pre-index headings from Markdown so bare `#anchor` links and cross-page search work immediately.
@@ -672,10 +730,17 @@ export function mountReferenceApp(
   const pagesById = new Map(pages.map(p => [p.id, p]));
 
   let activePageId = '';
+  let renderedPageId = '';
   let activeHash = '';
+  let pendingHash = '';
   let filterQuery = '';
   let sidebarOpen = false;
   let renderSeq = 0;
+  let inFlight: {
+    readonly seq: number;
+    readonly pageId: string;
+    readonly promise: Promise<void>;
+  } | null = null;
   let disposed = false;
 
   // Shell DOM (built with createElement/textContent, never raw innerHTML).
@@ -835,7 +900,7 @@ export function mountReferenceApp(
         li.className = `ref-toc-item ref-toc-depth-${h.level}`;
         const a = doc.createElement('a');
         a.className = 'ref-toc-link';
-        a.href = `#${h.id}`;
+        a.href = `#${encodeURIComponent(h.id)}`;
         a.dataset.tocPage = activePageId;
         a.dataset.tocHash = h.id;
         a.textContent = h.text;
@@ -876,7 +941,9 @@ export function mountReferenceApp(
         const a = doc.createElement('a');
         a.className = 'ref-toc-link';
         a.href =
-          page.id === activePageId ? `#${h.id}` : buildLocationUrl(win, pages, page.id, h.id);
+          page.id === activePageId
+            ? `#${encodeURIComponent(h.id)}`
+            : buildLocationUrl(win, pages, page.id, h.id);
         a.dataset.tocPage = page.id;
         a.dataset.tocHash = h.id;
         a.textContent = h.text;
@@ -910,8 +977,6 @@ export function mountReferenceApp(
     }
 
     const page = pagesById.get(pageId) ?? pages[0]!;
-    const pageChanged = page.id !== activePageId || article.childNodes.length === 0;
-    const seq = ++renderSeq;
 
     for (const [id, link] of pageLinks) {
       const current = id === page.id;
@@ -924,21 +989,47 @@ export function mountReferenceApp(
       updateUrl(page.id, hash, navOptions.pushHistory);
     }
 
-    if (!pageChanged) {
+    // Coalesce same-page navigations (such as popstate followed immediately by
+    // hashchange during Back/Forward) onto the in-flight render instead of cancelling it.
+    if (inFlight && inFlight.pageId === page.id) {
+      pendingHash = hash;
+      return inFlight.promise;
+    }
+
+    // Already rendered and committed on this page: cancel any other in-flight
+    // render and scroll directly to the requested anchor.
+    if (page.id === renderedPageId && article.childNodes.length > 0) {
+      renderSeq++;
+      inFlight = null;
+      activePageId = page.id;
+      pendingHash = hash;
+      doc.title = `${page.title} — Ganymede`;
+      renderToc();
       scrollToAnchor(hash);
       return;
     }
 
+    const seq = ++renderSeq;
     activePageId = page.id;
+    pendingHash = hash;
     doc.title = `${page.title} — Ganymede`;
     renderToc();
 
-    const { headings } = await renderReferenceMarkdown(article, page.markdown);
-    if (disposed || seq !== renderSeq) return;
-
-    headingsByPage.set(page.id, headings);
-    renderToc();
-    scrollToAnchor(hash);
+    const promise = (async () => {
+      try {
+        const { fragment, headings } = await renderMarkdown(doc, page.markdown);
+        if (disposed || seq !== renderSeq) return;
+        renderedPageId = page.id;
+        article.replaceChildren(fragment);
+        headingsByPage.set(page.id, headings);
+        renderToc();
+        scrollToAnchor(pendingHash);
+      } finally {
+        if (inFlight?.seq === seq) inFlight = null;
+      }
+    })();
+    inFlight = { seq, pageId: page.id, promise };
+    return promise;
   };
 
   // Event listeners.
@@ -1059,6 +1150,7 @@ export function mountReferenceApp(
     dispose() {
       disposed = true;
       renderSeq++;
+      inFlight = null;
       menuButton.removeEventListener('click', onMenuClick);
       backdrop.removeEventListener('click', onBackdropClick);
       searchInput.removeEventListener('input', onSearchInput);

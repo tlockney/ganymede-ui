@@ -143,8 +143,11 @@ const config: UserConfig = {
       workbox: {
         // JupyterLab and MathJax make large chunks.
         maximumFileSizeToCacheInBytes: 30 * 1024 * 1024,
-        // SVGs only from icons/: the others are legacy font fallbacks.
-        globPatterns: ['**/*.{js,css,html,png,jpg,jpeg,gif,webp,woff2,wasm}', 'icons/*.svg'],
+        // SVGs only from icons/ and bundled reference-images/: the others are legacy font fallbacks.
+        globPatterns: [
+          '**/*.{js,css,html,png,jpg,jpeg,gif,webp,woff2,wasm}',
+          '{icons/*.svg,reference-images/**/*.svg}',
+        ],
         // Font Awesome (ipywidgets' icons, src/styles/fontawesome.css): only
         // notebooks with icon widgets need it, so cache each font on first
         // use instead of precaching 170 kB for everyone.
@@ -180,9 +183,13 @@ const config: UserConfig = {
             options: { cacheName: 'agent', expiration: { maxEntries: 40 } },
           },
         ],
+        // Offline reference.html links carry `?page=` and `?theme=`; ignore them
+        // when matching precached entries (#423). Keep `?token=` unignored so the
+        // server's login cookie exchange on `/?token=…` still hits the network.
+        ignoreURLParametersMatching: [/^utm_/, /^fbclid$/, /^page$/, /^theme$/],
         // The server API is never cached. The other pages (kernel.html,
-        // when a browser opens it under this worker): with a query they
-        // miss the precache, and the fallback would load
+        // reference.html, when a browser opens them under this worker): with a
+        // non-ignored query they miss the precache, and the fallback would load
         // the notebook app in their place (#518).
         navigateFallbackDenylist: [/^\/api\//, ...OTHER_PAGES],
         // JupyterLite's service-worker relay (kernel file access and
