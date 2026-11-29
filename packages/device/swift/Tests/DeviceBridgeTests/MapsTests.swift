@@ -807,14 +807,16 @@ final class MapsTests: XCTestCase {
 
     func testSystemMapsProviderTravelTimeLifecycleAndCancellation() throws {
         var requests: [MKDirections.Request] = []
+        var transports: [MapTransport] = []
         var completions: [@MainActor (Result<MapTravelTime, DeviceCallError>) -> Void] = []
         var cancels = 0
 
         var provider: SystemMapsProvider? = SystemMapsProvider(
             runSearch: { _, _, _ in {} },
             runDirections: { _, _, _ in {} },
-            runTravelTime: { request, _, finish in
+            runTravelTime: { request, transport, finish in
                 requests.append(request)
+                transports.append(transport)
                 completions.append(finish)
                 return { cancels += 1 }
             }
@@ -873,6 +875,7 @@ final class MapsTests: XCTestCase {
         XCTAssertEqual(cancels, 1)
         completions[2](.success(expected))
         XCTAssertTrue(got3.isEmpty)
+        XCTAssertEqual(transports, [.transit, .walking, .driving])
     }
 }
 
