@@ -66,7 +66,14 @@ import {
   watchWritable,
   type WritableWatcher,
 } from '../lib/room-readonly';
-import { NotebookRoom, RoomSaver, trustFromFile, watchRemoteOutputs } from '../lib/room';
+import {
+  isRoomUnsupported,
+  NotebookRoom,
+  RoomSaver,
+  trustFromFile,
+  watchRemoteOutputs,
+} from '../lib/room';
+import type { ServerCapabilities } from '../lib/server-capabilities';
 import {
   type Problem,
   changedOnDisk,
@@ -322,6 +329,8 @@ export type NotebookController = {
 type Props = {
   backend: Backend;
   path: string;
+  /** Detected server capabilities (#706). */
+  capabilities?: ServerCapabilities;
   /** Where the server runs kernels, when that is a remote (#832). */
   places?: KernelPlaces;
   /**
@@ -377,6 +386,8 @@ type Open = {
   saver: Saver;
   /** The notebook's document room, when it lives in one (#183). */
   room?: NotebookRoom;
+  /** Opened via the contents API because the server has no document rooms (#706). */
+  nonLive: boolean;
   /**
    * Before a run of the selected cells (or `all`): starts the kernel when
    * none is running and they include a code cell. False when there is none
@@ -516,6 +527,7 @@ class FileLocked extends Error {}
 export function NotebookPane({
   backend,
   path,
+  capabilities,
   places,
   native,
   findQuery,
@@ -553,9 +565,12 @@ export function NotebookPane({
   /** The running kernel's implementation and version (#693), once it has replied. */
   const [kernelVersion, setKernelVersion] = useState<string>();
   // The kernel's memory while the notebook is shown, so a death can say
-  // it ran out (#241): not from a backend whose kernels run in the page.
+  // it ran out (#241): not from a backend whose kernels run in the page, or
+  // a server confirmed to lack jupyter-resource-usage (#706).
   const memory = useLastKernelReading(
-    backend.config.kind === 'ganymede' && backend.config.kernels !== 'page'
+    backend.config.kind === 'ganymede' &&
+      backend.config.kernels !== 'page' &&
+      capabilities?.resourceUsage !== false
       ? services.serverSettings
       : undefined,
     kernelId,
@@ -724,12 +739,19 @@ export function NotebookPane({
   const openExpandedSourceRef = useRef<(cell: Cell, opener?: HTMLElement) => void>(() => {});
   const openExpandedTableRef = useRef<(target: OutputExpandTarget) => void>(() => {});
 
+  /** Dismissed the quiet non-live editing note for this open notebook (#706). */
+  const [nonLiveDismissed, setNonLiveDismissed] = useState(false);
+  useEffect(() => {
+    setNonLiveDismissed(false);
+  }, [services, path]);
+
   // Load the file, build the notebook, and join its session.
   useEffect(() => {
     let cancelled = false;
     let current: Open | undefined;
     /** The room joined for this open, until `current` holds it. */
     let joinedRoom: NotebookRoom | undefined;
+    let roomUnsupported = false;
     setJoined(false);
     setError(undefined);
     // A fresh copy of the file: nothing to lock against yet.
@@ -789,6 +811,10 @@ export function NotebookPane({
                 setNotice(roomClosed(basename(path), why));
               },
             }).catch((e: unknown) => {
+              if (isRoomUnsupported(e)) {
+                roomUnsupported = true;
+                return undefined;
+              }
               console.warn(`Couldn’t join the room for ${path}; using the contents API:`, e);
               return undefined;
             })
@@ -1075,6 +1101,7 @@ export function NotebookPane({
         widgets: notebookWidgets,
         saver,
         room,
+        nonLive: roomUnsupported,
         ensureKernel,
         runActive,
         commands,
@@ -2880,12 +2907,29 @@ export function NotebookPane({
           readOnly={readOnly}
           name={basename(path)}
           path={path}
-          roomSettings={rooms ? services.serverSettings : undefined}
+          roomSettings={open.room ? services.serverSettings : undefined}
           positionKey={{ server: recentsKey(backend.config), path }}
           startAt={startAtRef.current}
           onActiveCellChange={setJournalCell}
           onOpenAsNotebook={() => controllerRef.current?.toggleJournal()}
         />
+      )}
+      {open.nonLive && !nonLiveDismissed && !journal && (
+        <div className="nonlive-notice" role="note" aria-label="Live editing unavailable">
+          <span className="nonlive-notice-text">
+            Live editing isn’t available on this server (<code>jupyter-collaboration</code> is not
+            installed); edits save directly to the server.
+          </span>
+          <button
+            type="button"
+            className="nonlive-notice-dismiss"
+            aria-label="Dismiss"
+            title="Dismiss"
+            onClick={() => setNonLiveDismissed(true)}
+          >
+            ×
+          </button>
+        </div>
       )}
       {!journal && !cantEdit && <KeyboardBar notebook={open.notebook} commands={open.commands} />}
       {menu && (
