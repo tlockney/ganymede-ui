@@ -211,7 +211,8 @@ function buildMessages(
       const tc = toolById.get(slot.callId);
       if (!tc) continue;
       if (tc.status !== 'done' && tc.status !== 'error') {
-        tc.status = slot.status;
+        tc.status =
+          slot.status === 'done' ? 'done' : slot.status === 'pending' ? 'pending' : 'running';
         if (slot.output) tc.output = slot.output;
       }
     }

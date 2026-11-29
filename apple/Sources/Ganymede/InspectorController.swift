@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// What the Mac window's right inspector shows (#249, #123).
+/// What the Mac and iPad right inspector shows (#249, #276, #123).
 enum InspectorTab: String, CaseIterable, Identifiable {
     case outline, variables, agent
 
@@ -24,16 +24,16 @@ enum InspectorTab: String, CaseIterable, Identifiable {
     }
 }
 
-/// One window's right inspector (#249): whether it shows, which tab, and
+/// One window's right inspector (#249, #276): whether it shows, which tab, and
 /// how wide it is. The window keeps all three across launches.
 @MainActor
 @Observable
 final class InspectorController {
-    static let minWidth: Double = 220
-    static let defaultWidth: Double = 280
-    static let maxWidth: Double = 520
+    nonisolated static let minWidth: Double = 220
+    nonisolated static let defaultWidth: Double = 280
+    nonisolated static let maxWidth: Double = 520
     /// Room the notebook keeps beside the inspector.
-    static let notebookRoom: Double = 360
+    nonisolated static let notebookRoom: Double = 360
 
     /// What the person chose: kept across launches, and left alone while
     /// the tab has no notebook (`available`), so it comes back with one.
@@ -76,8 +76,14 @@ final class InspectorController {
     /// Sets the width, kept between `minWidth` and `maxWidth` and leaving
     /// the notebook `notebookRoom` of a window `available` wide.
     func resize(to width: Double, available: Double) {
-        let most = max(Self.minWidth, min(Self.maxWidth, available - Self.notebookRoom))
-        self.width = min(max(width, Self.minWidth), most)
+        self.width = Self.clamp(width, available: available)
+    }
+
+    /// Clamps a proposed inspector width between `minWidth` and `maxWidth`
+    /// while leaving at least `notebookRoom` inside an area `available` wide.
+    nonisolated static func clamp(_ width: Double, available: Double) -> Double {
+        let most = max(minWidth, min(maxWidth, available - notebookRoom))
+        return min(max(width, minWidth), most)
     }
 
     /// Whether the page should read the variables for it: on screen, on
@@ -85,6 +91,143 @@ final class InspectorController {
     var wantsVariables: Bool { isVisible && tab == .variables }
 
     /// Whether the page should post built-in agent snapshots for it: on
-    /// screen, on Agent (#123, #249).
+    /// screen, on Agent (#123, #249, #276).
     var wantsAgent: Bool { isVisible && tab == .agent }
+
+    /// Empty/status copy shown in `VariablesInspector` when no rows are ready.
+    nonisolated static func variablesMessage(for variables: PageState.Variables?) -> String {
+        switch variables?.state {
+        case "no-kernel": "Run a cell to see its variables."
+        case "unsupported": "This kernel can’t list variables."
+        case "error": "Couldn’t read the variables: \(variables?.message ?? "")"
+        case "ready": "No variables yet."
+        default: "Reading variables…"
+        }
+    }
+}
+
+/// Synchronizes a single-page scene (iPad) with `inspect-variables on`/`off`
+/// commands (#276), avoiding duplicate sends and re-requesting variables after
+/// a page reload drops its state.
+@MainActor
+struct VariablesInspectionSync {
+    private(set) var active = false
+    private var reloadedWhileActive = false
+    private var sawVariables = false
+
+    /// Sends `inspect-variables on` or `off` when `wantsVariables` changes.
+    /// Returns the argument sent, or `nil` when already in sync.
+    @discardableResult
+    mutating func sync(wantsVariables: Bool, page: PageModel) -> String? {
+        guard wantsVariables != active else { return nil }
+        active = wantsVariables
+        reloadedWhileActive = false
+        sawVariables = false
+        let arg = wantsVariables ? "on" : "off"
+        page.run("inspect-variables", arg: arg)
+        return arg
+    }
+
+    /// Tracks page readiness transitions so a reload while active re-asks once
+    /// the new page becomes ready. Returns `true` when `inspect-variables on`
+    /// was re-sent.
+    @discardableResult
+    mutating func notePageReady(_ ready: Bool, wantsVariables: Bool, page: PageModel) -> Bool {
+        if !ready {
+            reloadedWhileActive = active
+            return false
+        }
+        guard reloadedWhileActive else { return false }
+        reloadedWhileActive = false
+        guard wantsVariables, active, page.state.variables == nil else { return false }
+        sawVariables = false
+        page.run("inspect-variables", arg: "on")
+        return true
+    }
+
+    /// Tracks `page.state.variables` presence so a reload that cleared
+    /// variables without flipping readiness still re-asks once. Returns `true`
+    /// when `inspect-variables on` was re-sent.
+    @discardableResult
+    mutating func noteVariablesPresence(hasVariables: Bool, wantsVariables: Bool, page: PageModel) -> Bool {
+        if hasVariables {
+            sawVariables = true
+            reloadedWhileActive = false
+            return false
+        }
+        guard sawVariables else { return false }
+        sawVariables = false
+        guard wantsVariables, active else { return false }
+        reloadedWhileActive = false
+        page.run("inspect-variables", arg: "on")
+        return true
+    }
+
+    /// Resets tracked state when the scene drops its page (e.g. place switch).
+    mutating func reset() {
+        self = VariablesInspectionSync()
+    }
+}
+
+/// Synchronizes a single-page scene (iPad) with `agent-open on`/`off` commands
+/// (#123, #276), avoiding duplicate sends and re-requesting agent snapshots
+/// after a page reload drops `page.agent.snapshot`.
+@MainActor
+struct AgentInspectionSync {
+    private(set) var active = false
+    private var reloadedWhileActive = false
+    private var sawSnapshot = false
+
+    /// Sends `agent-open on` or `off` when `wantsAgent` changes.
+    /// Returns the argument sent, or `nil` when already in sync.
+    @discardableResult
+    mutating func sync(wantsAgent: Bool, page: PageModel) -> String? {
+        guard wantsAgent != active else { return nil }
+        active = wantsAgent
+        reloadedWhileActive = false
+        sawSnapshot = false
+        let arg = wantsAgent ? "on" : "off"
+        page.run("agent-open", arg: arg)
+        return arg
+    }
+
+    /// Tracks page readiness transitions so a reload while active re-asks once
+    /// the new page becomes ready. Returns `true` when `agent-open on` was
+    /// re-sent.
+    @discardableResult
+    mutating func notePageReady(_ ready: Bool, wantsAgent: Bool, page: PageModel) -> Bool {
+        if !ready {
+            reloadedWhileActive = active
+            return false
+        }
+        guard reloadedWhileActive else { return false }
+        reloadedWhileActive = false
+        guard wantsAgent, active, page.agent.snapshot == nil else { return false }
+        sawSnapshot = false
+        page.run("agent-open", arg: "on")
+        return true
+    }
+
+    /// Tracks `page.agent.snapshot` presence so a reload that cleared the
+    /// snapshot without flipping readiness still re-asks once. Returns `true`
+    /// when `agent-open on` was re-sent.
+    @discardableResult
+    mutating func noteSnapshotPresence(hasSnapshot: Bool, wantsAgent: Bool, page: PageModel) -> Bool {
+        if hasSnapshot {
+            sawSnapshot = true
+            reloadedWhileActive = false
+            return false
+        }
+        guard sawSnapshot else { return false }
+        sawSnapshot = false
+        guard wantsAgent, active else { return false }
+        reloadedWhileActive = false
+        page.run("agent-open", arg: "on")
+        return true
+    }
+
+    /// Resets tracked state when the scene drops its page (e.g. place switch).
+    mutating func reset() {
+        self = AgentInspectionSync()
+    }
 }

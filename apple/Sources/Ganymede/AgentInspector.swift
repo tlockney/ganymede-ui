@@ -245,11 +245,13 @@ final class AgentInspectorModel {
     }
 }
 
-/// Cross-platform SwiftUI built-in Agent inspector panel (#123, #249).
-/// Used in the Mac right inspector now and ready for the iPad inspector.
+/// Cross-platform SwiftUI built-in Agent inspector panel (#123, #249, #276).
+/// Used in both the Mac and iPad right inspectors.
 struct AgentInspectorView: View {
     var page: PageModel
     var agent: AgentInspectorModel
+    /// Called after jumping to a proposed cell edit (e.g. to dismiss an iPad sheet or exit fill mode).
+    var onJump: () -> Void = {}
 
     @State private var draft = ""
 
@@ -443,6 +445,7 @@ struct AgentInspectorView: View {
                 Spacer(minLength: 4)
                 Button("Jump") {
                     page.run("go-to-cell", arg: String(edit.index))
+                    onJump()
                 }
                 .buttonStyle(.borderless)
                 .controlSize(.small)

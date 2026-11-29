@@ -129,8 +129,8 @@ export const SUPPORT = {
     onDevice: "yes",
     headless: "no",
     remote: "yes",
-    browser: "planned",
-    note: "A sheet on the Mac, an alert on iPhone and iPad; a browser will show it in the cell's output.",
+    browser: "yes",
+    note: "A sheet on the Mac, an alert on iPhone and iPad; a browser shows a modal dialog over the notebook.",
   },
   "ui.confirm": {
     call: "ui.confirm(message, { title, destructive, okLabel })",
@@ -138,7 +138,7 @@ export const SUPPORT = {
     onDevice: "yes",
     headless: "no",
     remote: "yes",
-    browser: "planned",
+    browser: "yes",
   },
   "ui.prompt": {
     call: "ui.prompt(message, { title, placeholder, defaultValue, secure })",
@@ -146,7 +146,7 @@ export const SUPPORT = {
     onDevice: "yes",
     headless: "no",
     remote: "yes",
-    browser: "planned",
+    browser: "yes",
   },
   "ui.actionSheet": {
     call: "ui.actionSheet(title, options, { message, cancel, destructive })",
@@ -154,7 +154,7 @@ export const SUPPORT = {
     onDevice: "yes",
     headless: "no",
     remote: "yes",
-    browser: "planned",
+    browser: "yes",
   },
   "ui.pickDate": {
     call: "ui.pickDate({ mode, title, value, min, max })",
@@ -162,7 +162,7 @@ export const SUPPORT = {
     onDevice: "yes",
     headless: "no",
     remote: "yes",
-    browser: "planned",
+    browser: "yes",
   },
   share: {
     call: "share({ text, url, files })",
@@ -428,6 +428,48 @@ export const SUPPORT = {
     browser: "no",
     permission: "reminders",
   },
+  "calendar.calendars": {
+    call: "calendar.calendars()",
+    returns: "`EventCalendar[]`",
+    onDevice: "yes",
+    remote: "no",
+    browser: "no",
+    permission: "calendar",
+  },
+  "calendar.events": {
+    call: "calendar.events({ start, end, calendar, limit })",
+    returns: "`CalendarEvent[]`",
+    onDevice: "yes",
+    remote: "no",
+    browser: "no",
+    permission: "calendar",
+    note: "ISO 8601 date range; EventKit returns at most four years per query. At most 1,000 events (200 by default).",
+  },
+  "calendar.add": {
+    call: "calendar.add(event)",
+    returns: "the new `CalendarEvent`",
+    onDevice: "yes",
+    remote: "no",
+    browser: "no",
+    permission: "calendar",
+    note: "No recurrence, alarms or attendees.",
+  },
+  "calendar.update": {
+    call: "calendar.update(id, patch)",
+    returns: "the updated `CalendarEvent`",
+    onDevice: "yes",
+    remote: "no",
+    browser: "no",
+    permission: "calendar",
+  },
+  "calendar.delete": {
+    call: "calendar.delete(id)",
+    returns: "`true`, or `false` when there was none",
+    onDevice: "yes",
+    remote: "no",
+    browser: "no",
+    permission: "calendar",
+  },
   "bluetooth.scan": {
     call: "bluetooth.scan({ services, allowDuplicates })",
     returns: "a stream of `Advertisement`s",
@@ -505,7 +547,7 @@ export const SUPPORT = {
     remote: "no",
     browser: "no",
     permission: "secrets",
-    note: "The keychain, this device only. A notebook sees only its own secrets; the app's prompt is the only consent.",
+    note: "Shared named secrets in the keychain, this device only and never synced. Read access is granted per notebook and per name (`secrets:<name>`); names are 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched case-insensitively. Headless runs answer only with a kept read grant.",
   },
   "secrets.set": {
     call: "secrets.set(name, value)",
@@ -514,7 +556,7 @@ export const SUPPORT = {
     remote: "no",
     browser: "no",
     permission: "secrets",
-    note: "Values up to 64 KiB; names 1 to 128 characters.",
+    note: "Replaces an existing secret for every notebook that reads it; never creates a new name (only the person creates names, in Settings or `get`'s prompt). Needs separate per-name change access (`secrets.set:<name>`), which may be kept for unattended token refreshes, including headless runs. Values up to 64 KiB as UTF-8.",
   },
   "secrets.delete": {
     call: "secrets.delete(name)",
@@ -523,6 +565,7 @@ export const SUPPORT = {
     remote: "no",
     browser: "no",
     permission: "secrets",
+    note: "Deletes the shared secret for every notebook. Always asks (`secrets.delete:<name>`) and is never kept, so headless runs always fail `denied`.",
   },
   "secrets.list": {
     call: "secrets.list()",
@@ -531,6 +574,7 @@ export const SUPPORT = {
     remote: "no",
     browser: "no",
     permission: "secrets",
+    note: "Sorted names of existing secrets this notebook has a kept read grant for; never prompts and never lists other names. Works the same in headless runs.",
   },
   on: {
     call: "on(event, handler)",
@@ -549,23 +593,34 @@ export function cell(support: Support, detail?: string): string {
   return detail && support === "planned" ? `planned, ${detail}` : support;
 }
 
+export interface SupportTableOptions {
+  /**
+   * URL for a method's entry in the API reference, given its `SUPPORT` key
+   * (such as `"clipboard.readText"`). When omitted or returning `undefined`,
+   * the method is rendered without a link.
+   */
+  link?: (method: string) => string | undefined;
+}
+
 /**
  * SUPPORT as Markdown: a table with one row per method, then a list of the
  * notes. A list, not footnotes, so it renders where footnotes don't
  * (VitePress without a plugin). Unpadded: run Prettier on the page that
  * embeds it.
  */
-export function supportTable(support: Record<string, SupportRow> = SUPPORT): string {
+export function supportTable(support: Record<string, SupportRow> = SUPPORT, options: SupportTableOptions = {}): string {
   const rows: string[] = [];
   const notes: string[] = [];
   // The Permission column shows once a method needs one.
   const permissions = Object.values(support).some((row) => row.permission);
-  for (const row of Object.values(support)) {
-    const method = `\`device.${row.call}\``;
+  for (const [key, row] of Object.entries(support)) {
+    const code = `\`device.${row.call}\``;
+    const href = options.link?.(key);
+    const method = href ? `[${code}](${href})` : code;
     const browser = cell(row.browser, row.browserClick ? "after a click" : undefined);
     const permission = permissions ? ` ${row.permission ?? "none"} |` : "";
     rows.push(`| ${method} | ${row.returns} | ${cell(row.onDevice, row.devices)} |${permission} ${cell(row.remote)} | ${browser} |`);
-    if (row.note) notes.push(`- ${method}: ${row.note}`);
+    if (row.note) notes.push(`- ${code}: ${row.note}`);
   }
   return [
     `| Method | Returns | In the app |${permissions ? " Permission |" : ""} Remote kernel | Browser |`,

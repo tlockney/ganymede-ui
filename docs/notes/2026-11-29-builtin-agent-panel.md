@@ -1,6 +1,6 @@
 ## 2026-11-29, Built-in agent tools and panel (#123)
 
-Wired the optional built-in agent into the web UI and the Mac inspector (#123, #249), keeping the Pi Durable runtime strictly behind a dynamic import boundary so zero agent runtime code enters the main entry bundle or Workbox precache while the agent is off.
+Wired the optional built-in agent into the web UI and the Mac and iPad right inspectors (#123, #249, #276), keeping the Pi Durable runtime strictly behind a dynamic import boundary so zero agent runtime code enters the main entry bundle or Workbox precache while the agent is off.
 
 ### What changed
 
@@ -14,6 +14,6 @@ Wired the optional built-in agent into the web UI and the Mac inspector (#123, #
   - Updated `isAgentModule` in `vite.config.ts` so all of `packages/agent/src/` (except `settings.ts`), `src/components/AgentPanel.tsx`, and `src/lib/agent-runtime.ts` stay in `assets/agent-*.js` chunks and out of the main entry and Workbox precache.
   - Exposed `sharedModel` on `NotebookController`, added subtle `✦` gutter attribution in `src/lib/cell-gutter.ts` for cells with `ganymede_agent === true` (using a `::before` hairline rather than `.jp-Cell` `box-shadow` so `#897` quiet selection stays intact), and added `src/lib/cell-proposals.ts` to mount inline Accept/Reject diff banners directly on target cells without perturbing JupyterLab's `WindowedList`.
   - Added lazy-loaded `src/components/AgentPanel.tsx` inside a unified `Variables | Agent` right inspector in `src/App.tsx`, wired `Show Agent` / `Hide Agent` in `Toolbar.tsx`'s `⋯` menu and `"Show or Hide Agent"` in `palette.ts`, and rendered a lightweight disabled empty state when the agent is off without loading Pi.
-- **Native Mac inspector `.agent` tab bridge (`apple/` & `src/lib/native.ts`):**
+- **Native Mac and iPad inspector `.agent` tab bridge (`apple/` & `src/lib/native.ts`):**
   - Added a dedicated `webkit.messageHandlers.agent` message channel (so transcripts never bloat `PageState`) plus `agent-open`, `agent-send`, `agent-stop`, `agent-approve`, `agent-edit`, and `agent-reset` commands.
-  - Added `.agent` to `InspectorTab`, created cross-platform SwiftUI `AgentInspectorView` + `AgentInspectorModel` + `AgentSnapshot` + `AgentCommand` in `apple/Sources/Ganymede/AgentInspector.swift` (registered in both `GanymedeTests` and `GanymedeTests-iOS`), and wired it into `Inspector.swift`, `WebView.swift`, `PageModel.swift`, `WorkspaceTabStore.swift`, and `ContentView.swift`.
+  - Added `.agent` to `InspectorTab`, created cross-platform SwiftUI `AgentInspectorView` + `AgentInspectorModel` + `AgentSnapshot` + `AgentCommand` in `apple/Sources/Ganymede/AgentInspector.swift` (registered in both `GanymedeTests` and `GanymedeTests-iOS`), and wired it into Mac (`Inspector.swift`, `WorkspaceTabStore.swift`) and iPad (`Touch/IPadInspector.swift`, `AgentInspectionSync`, `IPadInspectorSync`) via `WebView.swift`, `PageModel.swift`, and `ContentView.swift`.
