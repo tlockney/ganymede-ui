@@ -182,6 +182,10 @@ final class AppModel {
     /// threads (#192).
     nonisolated private static let serverQueue = DispatchQueue(label: "ganymede.server", qos: .default)
     #if os(iOS)
+    /// The app's own Documents folder, shown in the Files app under On My iPad/iPhone.
+    static var documentsDirectory: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
     /// All folders listed in the iPad/iPhone sidebar (#465): the app's own
     /// `Ganymede` folder first, followed by every persisted picked folder.
     private(set) var mountedFolders: [FolderMount] = []
@@ -201,6 +205,23 @@ final class AppModel {
     @ObservationIgnored private var addingExamples: Task<Void, Never>?
     /// Bumped when they were, so every window's sidebar lists again.
     private(set) var examplesCopied = 0
+    /// Coalesces concurrent iOS server-liveness probes across `readyServer()`
+    /// and `scenePhase == .active` (#1002).
+    @ObservationIgnored private let resumeGate = ServerResumeGate()
+    /// Notebooks asked to open by `OpenNotebookIntent` or `NewNotebookIntent` (#1002).
+    private(set) var pendingIntentOpens: [URL] = []
+
+    func enqueueIntentOpen(_ url: URL) {
+        let standardized = url.standardizedFileURL
+        guard !pendingIntentOpens.contains(standardized) else { return }
+        pendingIntentOpens.append(standardized)
+    }
+
+    func takePendingIntentOpens() -> [URL] {
+        let items = pendingIntentOpens
+        pendingIntentOpens = []
+        return items
+    }
     #endif
 
     private init() {
@@ -235,7 +256,7 @@ final class AppModel {
         if let uitestRoot = UITestHarness.active?.root {
             appFolder = uitestRoot
         } else {
-            appFolder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            appFolder = Self.documentsDirectory
         }
         try? FileManager.default.createDirectory(at: appFolder, withIntermediateDirectories: true)
         root = appFolder
@@ -868,8 +889,15 @@ final class AppModel {
     }
 
     /// The app's own server once it listens, started if it isn't, for
-    /// Shortcuts (#302), which can run before any window has started it.
+    /// Shortcuts (#302, #1002), which can run before any window has started it.
     func readyServer(timeout: Duration = .seconds(30)) async throws -> ServerEndpoint {
+        #if os(iOS)
+        // iOS may close the loopback socket while suspended: probe and
+        // restart if the existing server no longer answers (#1002).
+        if server != nil && error == nil && queued == 0 {
+            await resume()
+        }
+        #endif
         // A failed start is tried again: nothing else would, until a
         // window restarts the server.
         if error != nil && queued == 0 { start() } else { startIfNeeded() }
@@ -964,6 +992,7 @@ final class AppModel {
         defaults.set(folder.path, forKey: Keys.root)
         root = folder
         #else
+        if AppURL.isSame(folder, root) { return }
         Task { @MainActor [weak self] in
             _ = await self?.addFolder(folder)
         }
@@ -1629,13 +1658,20 @@ final class AppModel {
     /// iOS may close the server's socket while the app is suspended.
     /// Back in the foreground, restart the server if it no longer answers;
     /// the port stays the same when it is free, so the page reconnects.
+    /// Coalesces concurrent calls and ignores stale probes if another start
+    /// ran meanwhile (#1002).
     func resume() async {
-        guard let url = server?.url, error == nil else { return }
-        var request = URLRequest(url: url.appendingPathComponent("api/status"))
-        request.timeoutInterval = 2
-        if (try? await URLSession.shared.data(for: request)) == nil {
-            start()
-        }
+        await resumeGate.resumeIfNeeded(
+            serverURL: { [self] in server?.url },
+            startsRequested: { [self] in startsRequested },
+            isIdle: { [self] in error == nil && queued == 0 },
+            probe: { url in
+                var request = URLRequest(url: url.appendingPathComponent("api/status"))
+                request.timeoutInterval = 2
+                return (try? await URLSession.shared.data(for: request)) != nil
+            },
+            restart: { [self] in start() }
+        )
     }
     #endif
 
