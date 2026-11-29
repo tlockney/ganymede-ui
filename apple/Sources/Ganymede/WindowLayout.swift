@@ -99,7 +99,9 @@ enum InspectorFocus {
     /// window.
     @MainActor
     static func hasKeyboard(in window: NSWindow) -> Bool {
-        guard let responderView = window.firstResponder as? NSView else { return false }
+        guard let responderView = window.firstResponder as? NSView,
+              !responderView.isHiddenOrHasHiddenAncestor
+        else { return false }
         var current: NSView? = responderView
         while let view = current {
             if view.identifier == viewIdentifier { return true }
@@ -108,9 +110,12 @@ enum InspectorFocus {
         guard responderView !== window.contentView,
               let region = visibleRegion(in: window.contentView)
         else { return false }
-        let visible = responderView.visibleRect
-        guard !visible.isEmpty, !region.bounds.isEmpty else { return false }
-        let responderInWindow = responderView.convert(visible, to: nil).standardized
+        // Off-screen windows (such as headless unit-test NSWindows) report an
+        // empty visibleRect even for laid-out, non-hidden views; fall back to
+        // bounds so geometric containment works in both live and test windows.
+        let rect = responderView.visibleRect.isEmpty ? responderView.bounds : responderView.visibleRect
+        guard !rect.isEmpty, !region.bounds.isEmpty else { return false }
+        let responderInWindow = responderView.convert(rect, to: nil).standardized
         let regionInWindow = region.convert(region.bounds, to: nil).standardized
         return regionInWindow.insetBy(dx: -1, dy: -1).contains(responderInWindow)
     }
