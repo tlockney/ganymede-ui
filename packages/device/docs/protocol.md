@@ -459,7 +459,10 @@ Settings screen lists names (never values) and deletes them with its own
 - `KeychainSecretStore`: generic passwords under service
   `ganymede.device.secrets`, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`,
   never synced; on the Mac in the data protection keychain, which needs
-  a signed app. So a headless run can read them while the device is
+  a signed app. All `SecItem*` calls run off the main actor on a serial
+  background queue (`SecretStore` and `NotebookSecrets`'s store methods are
+  asynchronous and serialized per pending-move store so renames and
+  concurrent calls don't interleave). So a headless run can read them while the device is
   locked, once it has been unlocked since it started; before that a call
   fails `unavailable`. `KeychainSecretStore(accessGroup:)` shares them
   with the app's extensions (phase-4.md, part 2), which needs
