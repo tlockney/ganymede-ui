@@ -100,6 +100,7 @@ final class KernelHost: NSObject {
         bridge.addCameraCapture()
         bridge.addContacts()
         bridge.addReminders()
+        bridge.addCalendar()
         bridge.addBluetooth()
         bridge.addFolders(folders)
         bridge.addHostEvents()
