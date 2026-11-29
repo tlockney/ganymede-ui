@@ -5,6 +5,10 @@ export {
   type ActionSheetOptions,
   type Attitude,
   type AlertOptions,
+  type Calendar,
+  type CalendarEvent,
+  type CalendarEventInput,
+  type CalendarEventPatch,
   type CallOptions,
   type Camera,
   type Clipboard,
@@ -19,15 +23,27 @@ export {
   type DeviceLocation,
   type DeviceMotion,
   type DeviceTransport,
+  type EventCalendar,
   type ExportFileOptions,
   type Files,
   hello,
   type LabeledValue,
+  type ListEventsOptions,
   type ListRemindersOptions,
   type NewReminder,
   type LocationAccuracy,
   type LocationFix,
   type LocationOptions,
+  type MapCoordinate,
+  type MapDirectionsOptions,
+  type MapPlace,
+  type MapRoute,
+  type MapRouteStep,
+  type Maps,
+  type MapSearchOptions,
+  type MapTransport,
+  type MapTravelTime,
+  type MapTravelTimeOptions,
   type MotionSample,
   type MotionWatchOptions,
   type NamedBytes,
@@ -74,4 +90,5 @@ export { AUTHORIZATION_STATUSES, type Authorization, type AuthorizationStatus, a
 export { type DeviceStream, openStream, type StreamOptions } from "./stream.ts";
 export { type Bytes, MAX_BINARY_BYTES } from "./binary.ts";
 export { DeviceError, type DeviceErrorCode } from "./errors.ts";
-export { type Method, SUPPORT, type Support, type SupportRow, supportTable } from "./support.ts";
+export { type Method, SUPPORT, type Support, type SupportRow, supportTable, type SupportTableOptions } from "./support.ts";
+export { type DialogHandler, type DialogRequest, type DialogResult } from "./browser.ts";

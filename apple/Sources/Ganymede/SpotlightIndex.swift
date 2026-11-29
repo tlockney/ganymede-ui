@@ -274,6 +274,7 @@ final class SpotlightSettings {
         #else
         folders = (defaults.stringArray(forKey: SpotlightKeys.folders) ?? [])
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
+        recents = RecentNotebookStore.shared.urls
         #endif
     }
 
@@ -314,6 +315,10 @@ final class SpotlightSettings {
     /// Indexes `recents` and the folders' notebooks, and drops the rest.
     func sync(recents: [URL]) {
         self.recents = recents
+        #if os(iOS)
+        RecentNotebookStore.shared.replace(with: recents)
+        ScriptNotebooks.save(recents, defaults: defaults)
+        #endif
         sync()
     }
 
@@ -403,6 +408,7 @@ final class Recents {
             let clean = url.standardizedFileURL
             urls.removeAll { $0.standardizedFileURL == clean }
             urls.insert(clean, at: 0)
+            ScriptNotebooks.save(urls, defaults: UITestHarness.defaults)
             return
         }
         NSDocumentController.shared.noteNewRecentDocumentURL(url)
@@ -412,7 +418,9 @@ final class Recents {
     }
 
     func clear() {
-        if !UITestHarness.isActive {
+        if UITestHarness.isActive {
+            ScriptNotebooks.save([], defaults: UITestHarness.defaults)
+        } else {
             NSDocumentController.shared.clearRecentDocuments(nil)
         }
         urls = []
