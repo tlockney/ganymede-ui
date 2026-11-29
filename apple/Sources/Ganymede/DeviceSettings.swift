@@ -37,7 +37,6 @@ enum NotebookFileStatus: Equatable {
         let placeholder = parent.appendingPathComponent(".\(url.lastPathComponent).icloud").path
         if lstat(placeholder, &st) == 0 { return .present }
         let placeholderErr = errno
-        if placeholderErr == EACCES || placeholderErr == EPERM { return .notFound }
 
         guard pathErr == ENOENT, placeholderErr == ENOENT else { return .notFound }
         var parentStat = stat()
