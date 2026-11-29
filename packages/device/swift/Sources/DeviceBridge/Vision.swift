@@ -178,7 +178,7 @@ public final class SystemVisionProvider: VisionProvider {
 
     /// Canonical wire names for every Vision barcode symbology available on
     /// macOS 26 / iOS 26.
-    public static let symbologyByName: [String: VNBarcodeSymbology] = [
+    public nonisolated static let symbologyByName: [String: VNBarcodeSymbology] = [
         "aztec": .aztec,
         "codabar": .codabar,
         "code39": .code39,
@@ -205,7 +205,7 @@ public final class SystemVisionProvider: VisionProvider {
         "upce": .upce,
     ]
 
-    private static let nameBySymbology: [VNBarcodeSymbology: String] = Dictionary(
+    private nonisolated static let nameBySymbology: [VNBarcodeSymbology: String] = Dictionary(
         uniqueKeysWithValues: symbologyByName.map { ($0.value, $0.key) }
     )
 
@@ -270,7 +270,7 @@ public final class SystemVisionProvider: VisionProvider {
 
     /// Decodes image bytes via ImageIO without AppKit/UIKit and extracts EXIF
     /// orientation so Vision bounding boxes match upright display coordinates.
-    private nonisolated static func decodeImage(_ data: Data, method: String) throws -> (CGImage, CGImagePropertyOrientation) {
+    nonisolated static func decodeImage(_ data: Data, method: String) throws -> (CGImage, CGImagePropertyOrientation) {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(source) > 0,
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
@@ -283,6 +283,19 @@ public final class SystemVisionProvider: VisionProvider {
         return (cgImage, orientation)
     }
 
+    nonisolated static func makeTextRequest(_ options: VisionTextOptions) -> VNRecognizeTextRequest {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = options.accurate ? .accurate : .fast
+        request.usesLanguageCorrection = options.languageCorrection
+        if let languages = options.languages, !languages.isEmpty {
+            request.recognitionLanguages = languages
+            request.automaticallyDetectsLanguage = false
+        } else {
+            request.automaticallyDetectsLanguage = true
+        }
+        return request
+    }
+
     private nonisolated static func performTextRecognition(
         image: Data,
         options: VisionTextOptions,
@@ -290,15 +303,7 @@ public final class SystemVisionProvider: VisionProvider {
     ) -> Result<VisionTextResult, DeviceCallError> {
         do {
             let (cgImage, orientation) = try decodeImage(image, method: "vision.recognizeText")
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = options.accurate ? .accurate : .fast
-            request.usesLanguageCorrection = options.languageCorrection
-            if let languages = options.languages, !languages.isEmpty {
-                request.recognitionLanguages = languages
-                request.automaticallyDetectsLanguage = false
-            } else {
-                request.automaticallyDetectsLanguage = true
-            }
+            let request = makeTextRequest(options)
             guard job.attach(request) else {
                 return .failure(DeviceCallError("cancelled", "vision.recognizeText was cancelled"))
             }
@@ -374,7 +379,7 @@ public final class SystemVisionProvider: VisionProvider {
 }
 
 /// Thread-safe cancellation and single-delivery guard for one Vision call.
-private final class VisionJob: @unchecked Sendable {
+final class VisionJob: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
     private var finished = false
@@ -430,7 +435,7 @@ extension DeviceBridge {
     /// too. Never exposed on `deviceRemote`.
     public func addVision(_ provider: VisionProvider? = nil) {
         let provider = provider ?? SystemVisionProvider()
-        addMethod("vision.recognizeText", check: { _ = try Self.visionTextRequest($0) }) { params, reply in
+        addMethod("vision.recognizeText") { params, reply in
             do {
                 let (image, options) = try Self.visionTextRequest(params)
                 return provider.recognizeText(image, options: options) { result in
@@ -441,7 +446,7 @@ extension DeviceBridge {
                 return nil
             }
         }
-        addMethod("vision.barcodes", check: { _ = try Self.visionBarcodeRequest($0) }) { params, reply in
+        addMethod("vision.barcodes") { params, reply in
             do {
                 let (image, options) = try Self.visionBarcodeRequest(params)
                 return provider.barcodes(image, options: options) { result in

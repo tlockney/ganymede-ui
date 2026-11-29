@@ -110,6 +110,7 @@ test("invalid inputs fail before reaching the transport", async () => {
   await assert.rejects(device.vision.recognizeText(new Uint8Array([1]), { languages: "en" as unknown as string[] }), isCode("failed"));
   await assert.rejects(device.vision.recognizeText(new Uint8Array([1]), { languages: [""] }), isCode("failed"));
   await assert.rejects(device.vision.recognizeText(new Uint8Array([1]), { languages: ["  "] }), isCode("failed"));
+  await assert.rejects(device.vision.recognizeText(new Uint8Array([1]), { languages: [123 as unknown as string] }), isCode("failed"));
   await assert.rejects(device.vision.recognizeText(new Uint8Array([1]), { accurate: "yes" as unknown as boolean }), isCode("failed"));
   await assert.rejects(
     device.vision.recognizeText(new Uint8Array([1]), { languageCorrection: 1 as unknown as boolean }),
@@ -117,6 +118,7 @@ test("invalid inputs fail before reaching the transport", async () => {
   );
   await assert.rejects(device.vision.barcodes(new Uint8Array([1]), { symbologies: "qr" as unknown as string[] }), isCode("failed"));
   await assert.rejects(device.vision.barcodes(new Uint8Array([1]), { symbologies: [""] }), isCode("failed"));
+  await assert.rejects(device.vision.barcodes(new Uint8Array([1]), { symbologies: ["  "] }), isCode("failed"));
   await assert.rejects(device.vision.barcodes(new Uint8Array([1]), { symbologies: [123 as unknown as string] }), isCode("failed"));
   assert.equal(sent.length, 0);
 });
@@ -132,34 +134,44 @@ test("a host without vision rejects unavailable before reading a Blob", async ()
 });
 
 test("malformed host replies reject failed", async () => {
-  await assert.rejects(
-    host({ "vision.recognizeText": () => null }).device.vision.recognizeText(new Uint8Array([1])),
-    isCode("failed"),
-  );
-  await assert.rejects(
-    host({ "vision.recognizeText": () => ({ text: "hi", blocks: [{ text: "hi", confidence: 1, box: { x: 0 } }] }) })
-      .device.vision.recognizeText(new Uint8Array([1])),
-    isCode("failed"),
-  );
-  await assert.rejects(
-    host({ "vision.recognizeText": () => ({ text: "hi", blocks: [{ text: "hi", confidence: Number.NaN, box: { x: 0, y: 0, width: 1, height: 1 } }] }) })
-      .device.vision.recognizeText(new Uint8Array([1])),
-    isCode("failed"),
-  );
-  await assert.rejects(
-    host({ "vision.barcodes": () => ({}) }).device.vision.barcodes(new Uint8Array([1])),
-    isCode("failed"),
-  );
-  await assert.rejects(
-    host({ "vision.barcodes": () => [{ payload: "x", symbology: "qr", confidence: 1, box: null }] })
-      .device.vision.barcodes(new Uint8Array([1])),
-    isCode("failed"),
-  );
+  const box = { x: 0, y: 0, width: 1, height: 1 };
+  for (const bad of [
+    null,
+    { text: 123, blocks: [] },
+    { text: "hi", blocks: "not-array" },
+    { text: "hi", blocks: [null] },
+    { text: "hi", blocks: [{ text: 42, confidence: 1, box }] },
+    { text: "hi", blocks: [{ text: "hi", confidence: Number.NaN, box }] },
+    { text: "hi", blocks: [{ text: "hi", confidence: 1, box: null }] },
+    { text: "hi", blocks: [{ text: "hi", confidence: 1, box: { x: "0", y: 0, width: 1, height: 1 } }] },
+    { text: "hi", blocks: [{ text: "hi", confidence: 1, box: { x: 0, y: Number.POSITIVE_INFINITY, width: 1, height: 1 } }] },
+    { text: "hi", blocks: [{ text: "hi", confidence: 1, box: { x: 0, y: 0, width: Number.NaN, height: 1 } }] },
+    { text: "hi", blocks: [{ text: "hi", confidence: 1, box: { x: 0, y: 0, width: 1 } }] },
+  ]) {
+    await assert.rejects(
+      host({ "vision.recognizeText": () => bad }).device.vision.recognizeText(new Uint8Array([1])),
+      isCode("failed"),
+    );
+  }
+  for (const bad of [
+    {},
+    [null],
+    [{ payload: 123, symbology: "qr", confidence: 1, box }],
+    [{ payload: "x", symbology: 456, confidence: 1, box }],
+    [{ payload: "x", symbology: "qr", confidence: Number.NaN, box }],
+    [{ payload: "x", symbology: "qr", confidence: 1, box: null }],
+    [{ payload: "x", symbology: "qr", confidence: 1, box: { x: 0, y: 0 } }],
+  ]) {
+    await assert.rejects(
+      host({ "vision.barcodes": () => bad }).device.vision.barcodes(new Uint8Array([1])),
+      isCode("failed"),
+    );
+  }
 });
 
-test("webkitHost encodes image bytes as { base64 } and sends cancel on abort", async () => {
+test("webkitHost encodes image bytes as { base64 } and sends cancel on abort for recognizeText and barcodes", async () => {
   const received: Record<string, unknown>[] = [];
-  let releasePending!: (value: unknown) => void;
+  const pendingReplies: ((value: unknown) => void)[] = [];
   const previousWebkit = globalThis.webkit;
   globalThis.webkit = {
     messageHandlers: {
@@ -167,9 +179,9 @@ test("webkitHost encodes image bytes as { base64 } and sends cancel on abort", a
         postMessage(message: unknown) {
           const msg = message as Record<string, unknown>;
           received.push(msg);
-          if (msg.method === "vision.recognizeText") {
+          if (msg.method === "vision.recognizeText" || msg.method === "vision.barcodes") {
             return new Promise((resolve) => {
-              releasePending = resolve;
+              pendingReplies.push(resolve);
             });
           }
           return Promise.resolve({ result: null });
@@ -183,17 +195,33 @@ test("webkitHost encodes image bytes as { base64 } and sends cancel on abort", a
       call: (method, params, options) => handler({ method, params }, options?.signal ?? new AbortController().signal),
     };
     const device = createDevice(transport, { platform: "macos", appVersion: "", capabilities: METHODS });
-    const controller = new AbortController();
-    const pending = device.vision.recognizeText(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), { signal: controller.signal });
+
+    // recognizeText abort
+    const textController = new AbortController();
+    const textPending = device.vision.recognizeText(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), { signal: textController.signal });
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(received.length, 1);
     assert.equal(received[0].method, "vision.recognizeText");
     assert.deepEqual((received[0].params as Record<string, unknown>).image, { base64: "iVBORw==" });
-    controller.abort();
-    // webkitHost sends `{ id, cancel: true }` immediately; Swift answers `cancelled`.
+    textController.abort();
     assert.deepEqual(received.at(-1), { id: received[0].id, cancel: true });
-    releasePending({ error: { code: "cancelled", message: "the call was cancelled" } });
-    await assert.rejects(pending, isCode("cancelled"));
+    pendingReplies[0]({ error: { code: "cancelled", message: "the call was cancelled" } });
+    await assert.rejects(textPending, isCode("cancelled"));
+
+    // barcodes abort
+    const barcodeController = new AbortController();
+    const barcodePending = device.vision.barcodes(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+      symbologies: ["qr"],
+      signal: barcodeController.signal,
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    const barcodeMsg = received.find((m) => m.method === "vision.barcodes")!;
+    assert.deepEqual((barcodeMsg.params as Record<string, unknown>).image, { base64: "iVBORw==" });
+    assert.deepEqual((barcodeMsg.params as Record<string, unknown>).symbologies, ["qr"]);
+    barcodeController.abort();
+    assert.deepEqual(received.at(-1), { id: barcodeMsg.id, cancel: true });
+    pendingReplies[1]({ error: { code: "cancelled", message: "the call was cancelled" } });
+    await assert.rejects(barcodePending, isCode("cancelled"));
   } finally {
     globalThis.webkit = previousWebkit;
   }

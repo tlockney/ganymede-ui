@@ -701,6 +701,7 @@ targets:
       - path: Sources/Share/ShareNotebooks.swift
       - path: Sources/Share/ShareInput.swift
       - path: Sources/Share/AppGroup.swift
+      - path: Sources/Share/ShareViewController.swift
       - path: Sources/Widgets/WidgetState.swift
       - path: build/runner
         type: folder
@@ -813,6 +814,7 @@ targets:
       - path: Sources/Share/ShareNotebooks.swift
       - path: Sources/Share/ShareInput.swift
       - path: Sources/Share/AppGroup.swift
+      - path: Sources/Share/ShareViewController.swift
       - path: Sources/Widgets/WidgetState.swift
       - path: build/runner
         type: folder

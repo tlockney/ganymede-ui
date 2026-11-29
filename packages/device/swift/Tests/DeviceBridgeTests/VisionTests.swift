@@ -4,6 +4,7 @@ import CoreText
 @testable import DeviceBridge
 import ImageIO
 import UniformTypeIdentifiers
+import Vision
 import XCTest
 
 /// Records calls and lets tests reply or cancel on demand.
@@ -85,9 +86,29 @@ final class VisionTests: XCTestCase {
         return data as Data
     }
 
-    /// Renders crisp black text on white at specified `(text, cgBaselineY)` positions
-    /// in CoreGraphics coordinates (origin at bottom-left: larger `cgBaselineY` is higher on screen).
-    private func renderTextPNG(width: Int, height: Int, lines: [(text: String, cgY: CGFloat, fontSize: CGFloat)]) throws -> Data {
+    private func encodeJPEG(_ image: CGImage, orientation: CGImagePropertyOrientation) throws -> Data {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
+            throw XCTSkip("JPEG destination unavailable")
+        }
+        let properties: [CFString: Any] = [
+            kCGImagePropertyOrientation: orientation.rawValue,
+        ]
+        CGImageDestinationAddImage(dest, image, properties as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else {
+            throw XCTSkip("JPEG finalization failed")
+        }
+        return data as Data
+    }
+
+    /// Renders crisp black text on white into a `CGImage`, optionally rotated 180°
+    /// in the pixel buffer (for EXIF `.down` orientation tests).
+    private func renderTextCGImage(
+        width: Int,
+        height: Int,
+        lines: [(text: String, cgY: CGFloat, fontSize: CGFloat)],
+        rotate180: Bool = false
+    ) throws -> CGImage {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
             data: nil,
@@ -102,6 +123,11 @@ final class VisionTests: XCTestCase {
         }
         ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+        if rotate180 {
+            ctx.translateBy(x: CGFloat(width), y: CGFloat(height))
+            ctx.rotate(by: .pi)
+        }
 
         let black = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
         for line in lines {
@@ -118,7 +144,13 @@ final class VisionTests: XCTestCase {
         guard let cgImage = ctx.makeImage() else {
             throw XCTSkip("CGContext makeImage failed")
         }
-        return try encodePNG(cgImage)
+        return cgImage
+    }
+
+    /// Renders crisp black text on white at specified `(text, cgBaselineY)` positions
+    /// in CoreGraphics coordinates (origin at bottom-left: larger `cgBaselineY` is higher on screen).
+    private func renderTextPNG(width: Int, height: Int, lines: [(text: String, cgY: CGFloat, fontSize: CGFloat)]) throws -> Data {
+        try encodePNG(try renderTextCGImage(width: width, height: height, lines: lines))
     }
 
     /// Generates a real QR code PNG via CoreImage `CIQRCodeGenerator` with a white quiet zone.
@@ -462,6 +494,27 @@ final class VisionTests: XCTestCase {
         XCTAssertEqual(replies.count, 1)
     }
 
+    func testCancelBarcodesStopsInFlightCallAndIgnoresLateReply() {
+        let provider = FakeVisionProvider()
+        let b = bridge(provider)
+
+        var replies: [[String: Any]] = []
+        b.respond(to: ["id": 100, "owner": 1, "method": "vision.barcodes", "params": imageParams(tinyPNG)]) { reply in
+            replies.append(reply)
+        }
+        XCTAssertEqual(provider.barcodeCalls.count, 1)
+        XCTAssertTrue(replies.isEmpty)
+
+        _ = b.handle(["id": 100, "cancel": true])
+        XCTAssertEqual(provider.cancelled, 1)
+        XCTAssertEqual(replies.count, 1)
+        XCTAssertEqual(errorCode(replies.first), "cancelled")
+
+        // A late reply from the provider must NOT fire reply a second time.
+        provider.barcodeCalls[0].done(.success([]))
+        XCTAssertEqual(replies.count, 1)
+    }
+
     func testSystemVisionCancelNeverDeliversReply() async throws {
         let png = try renderTextPNG(width: 900, height: 260, lines: [(text: "CANCEL ME", cgY: 95, fontSize: 80)])
         let provider = SystemVisionProvider()
@@ -473,6 +526,221 @@ final class VisionTests: XCTestCase {
         cancel()
         try await Task.sleep(nanoseconds: 250_000_000)
         XCTAssertEqual(delivered, 0, "cancelled SystemVisionProvider call must not deliver reply")
+    }
+
+    /// Cancels AFTER `workQueue` has already entered `onWork` (past the initial
+    /// `guard !job.isCancelled` check), proving `job.claimFinish()` suppresses
+    /// delivery for both `recognizeText` and `barcodes`.
+    func testSystemVisionInFlightCancelSuppressesReplyForTextAndBarcodes() async throws {
+        let textPNG = try renderTextPNG(width: 400, height: 140, lines: [(text: "INFLIGHT", cgY: 40, fontSize: 48)])
+        let qrPNG = try renderQRCodePNG(payload: "inflight-cancel")
+
+        // 1. recognizeText in-flight cancel
+        let textGate = DispatchSemaphore(value: 0)
+        let textEntered = DispatchSemaphore(value: 0)
+        let textProvider = SystemVisionProvider(onWork: {
+            textEntered.signal()
+            textGate.wait()
+        })
+        var textDelivered = 0
+        let cancelText = textProvider.recognizeText(textPNG, options: VisionTextOptions()) { _ in
+            textDelivered += 1
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                textEntered.wait()
+                continuation.resume()
+            }
+        }
+        cancelText()
+        textGate.signal()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(textDelivered, 0, "in-flight cancelled recognizeText must not deliver reply")
+
+        // 2. barcodes in-flight cancel
+        let barcodeGate = DispatchSemaphore(value: 0)
+        let barcodeEntered = DispatchSemaphore(value: 0)
+        let barcodeProvider = SystemVisionProvider(onWork: {
+            barcodeEntered.signal()
+            barcodeGate.wait()
+        })
+        var barcodeDelivered = 0
+        let cancelBarcodes = barcodeProvider.barcodes(qrPNG, options: VisionBarcodeOptions()) { _ in
+            barcodeDelivered += 1
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                barcodeEntered.wait()
+                continuation.resume()
+            }
+        }
+        cancelBarcodes()
+        barcodeGate.signal()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(barcodeDelivered, 0, "in-flight cancelled barcodes must not deliver reply")
+    }
+
+    func testVisionJobCancelCallsVNRequestCancelAndBlocksFinish() {
+        final class SpyVNRequest: VNRequest, @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0
+            var cancelCount: Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return count
+            }
+            override func cancel() {
+                lock.lock()
+                count += 1
+                lock.unlock()
+                super.cancel()
+            }
+        }
+
+        let job = VisionJob()
+        let spy = SpyVNRequest()
+        XCTAssertTrue(job.attach(spy))
+        XCTAssertFalse(job.isCancelled)
+
+        job.cancel()
+        XCTAssertTrue(job.isCancelled)
+        XCTAssertEqual(spy.cancelCount, 1, "VisionJob.cancel() must invoke VNRequest.cancel()")
+        XCTAssertFalse(job.claimFinish(), "cancelled VisionJob must refuse delivery")
+        XCTAssertFalse(job.attach(SpyVNRequest()), "cancelled VisionJob must refuse new attachments")
+
+        // Normal completion claims finish exactly once.
+        let okJob = VisionJob()
+        XCTAssertTrue(okJob.claimFinish())
+        XCTAssertFalse(okJob.claimFinish())
+    }
+
+    // MARK: EXIF orientation, option forwarding, and JSON NSNumber boolean checks
+
+    func testSystemVisionRespectsEXIFOrientation() async throws {
+        // Draw TOP 111 at top and BOTTOM 222 at bottom, then rotate raw pixels 180°
+        // and store EXIF orientation .down (3) in the JPEG metadata.
+        let rotatedPixels = try renderTextCGImage(
+            width: 900,
+            height: 600,
+            lines: [
+                (text: "TOP 111", cgY: 460, fontSize: 72),
+                (text: "BOTTOM 222", cgY: 70, fontSize: 72),
+            ],
+            rotate180: true
+        )
+        let jpegDown = try encodeJPEG(rotatedPixels, orientation: .down)
+        let (_, decodedDown) = try SystemVisionProvider.decodeImage(jpegDown, method: "vision.recognizeText")
+        XCTAssertEqual(decodedDown, .down)
+
+        let jpegRight = try encodeJPEG(rotatedPixels, orientation: .right)
+        let (_, decodedRight) = try SystemVisionProvider.decodeImage(jpegRight, method: "vision.recognizeText")
+        XCTAssertEqual(decodedRight, .right)
+
+        // End-to-end OCR on the EXIF-.down JPEG: if `.up` were passed instead of `.down`,
+        // TOP 111 would land in the bottom half (y > 0.6) and BOTTOM 222 in the top half (y < 0.4).
+        let reply = await callAsync(bridge(), "vision.recognizeText", imageParams(jpegDown, extra: [
+            "languages": ["en-US"],
+            "accurate": true,
+            "languageCorrection": true,
+        ]))
+        XCTAssertNil(reply["error"], "unexpected error: \(String(describing: reply["error"]))")
+        let result = try XCTUnwrap(reply["result"] as? [String: Any])
+        let blocks = try XCTUnwrap(result["blocks"] as? [[String: Any]])
+        let topBlock = blocks.first { (($0["text"] as? String) ?? "").contains("111") }
+        let bottomBlock = blocks.first { (($0["text"] as? String) ?? "").contains("222") }
+        let topBox = try XCTUnwrap(topBlock?["box"] as? [String: Any], "blocks were: \(blocks)")
+        let bottomBox = try XCTUnwrap(bottomBlock?["box"] as? [String: Any], "blocks were: \(blocks)")
+        let topY = try XCTUnwrap(topBox["y"] as? Double)
+        let bottomY = try XCTUnwrap(bottomBox["y"] as? Double)
+        XCTAssertLessThan(topY, 0.4, "EXIF .down TOP 111 should be in top half: \(topY)")
+        XCTAssertGreaterThan(bottomY, 0.6, "EXIF .down BOTTOM 222 should be in bottom half: \(bottomY)")
+        XCTAssertLessThan(topY, bottomY)
+    }
+
+    func testBridgeForwardsParsedTextAndBarcodeOptionsToProvider() {
+        let provider = FakeVisionProvider()
+        let b = bridge(provider)
+
+        b.respond(to: ["id": 201, "owner": 1, "method": "vision.recognizeText", "params": imageParams(tinyPNG)]) { _ in }
+        b.respond(to: [
+            "id": 202,
+            "owner": 1,
+            "method": "vision.recognizeText",
+            "params": imageParams(tinyPNG, extra: [
+                "languages": ["en-US", "fr-FR"],
+                "accurate": false,
+                "languageCorrection": false,
+            ]),
+        ]) { _ in }
+        b.respond(to: ["id": 203, "owner": 1, "method": "vision.barcodes", "params": imageParams(tinyPNG)]) { _ in }
+        b.respond(to: [
+            "id": 204,
+            "owner": 1,
+            "method": "vision.barcodes",
+            "params": imageParams(tinyPNG, extra: ["symbologies": ["qr", "ean13"]]),
+        ]) { _ in }
+
+        XCTAssertEqual(provider.textCalls.count, 2)
+        XCTAssertEqual(provider.textCalls[0].options, VisionTextOptions(languages: nil, accurate: true, languageCorrection: true))
+        XCTAssertEqual(
+            provider.textCalls[1].options,
+            VisionTextOptions(languages: ["en-US", "fr-FR"], accurate: false, languageCorrection: false)
+        )
+        XCTAssertEqual(provider.barcodeCalls.count, 2)
+        XCTAssertEqual(provider.barcodeCalls[0].options, VisionBarcodeOptions(symbologies: nil))
+        XCTAssertEqual(provider.barcodeCalls[1].options, VisionBarcodeOptions(symbologies: ["qr", "ean13"]))
+    }
+
+    func testMakeTextRequestConfiguresVNRecognizeTextRequest() {
+        let explicit = SystemVisionProvider.makeTextRequest(
+            VisionTextOptions(languages: ["en-US", "de-DE"], accurate: false, languageCorrection: false)
+        )
+        XCTAssertEqual(explicit.recognitionLevel, .fast)
+        XCTAssertFalse(explicit.usesLanguageCorrection)
+        XCTAssertEqual(explicit.recognitionLanguages, ["en-US", "de-DE"])
+        XCTAssertFalse(explicit.automaticallyDetectsLanguage)
+
+        let defaults = SystemVisionProvider.makeTextRequest(VisionTextOptions())
+        XCTAssertEqual(defaults.recognitionLevel, .accurate)
+        XCTAssertTrue(defaults.usesLanguageCorrection)
+        XCTAssertTrue(defaults.automaticallyDetectsLanguage)
+
+        let emptyLanguages = SystemVisionProvider.makeTextRequest(VisionTextOptions(languages: []))
+        XCTAssertTrue(emptyLanguages.automaticallyDetectsLanguage)
+    }
+
+    func testBooleanOptionsRejectNSNumberIntegersFromJSON() throws {
+        let provider = FakeVisionProvider()
+        let b = bridge(provider)
+        let encoded = tinyPNG.base64EncodedString()
+
+        func jsonParams(_ extraJSON: String) throws -> [String: Any] {
+            let raw = "{\"image\":{\"base64\":\"\(encoded)\"},\(extraJSON)}"
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
+        }
+
+        // JSON numbers 1/0 deserialize as NSNumber, where `as? Bool` would wrongly bridge to true/false.
+        for bad in [
+            try jsonParams("\"accurate\":1"),
+            try jsonParams("\"accurate\":0"),
+            try jsonParams("\"languageCorrection\":1"),
+            try jsonParams("\"languageCorrection\":0"),
+            imageParams(tinyPNG, extra: ["accurate": NSNumber(value: 1)]),
+            imageParams(tinyPNG, extra: ["languageCorrection": NSNumber(value: 0)]),
+        ] {
+            var reply: [String: Any]?
+            nextID += 1
+            b.respond(to: ["id": nextID, "owner": 1, "method": "vision.recognizeText", "params": bad]) { reply = $0 }
+            XCTAssertEqual(errorCode(reply), "failed", "numeric NSNumber must be rejected: \(bad)")
+        }
+        XCTAssertTrue(provider.textCalls.isEmpty)
+
+        // Real JSON booleans deserialize as CFBoolean-backed NSNumber and succeed.
+        let validJSON = try jsonParams("\"accurate\":false,\"languageCorrection\":true")
+        nextID += 1
+        b.respond(to: ["id": nextID, "owner": 1, "method": "vision.recognizeText", "params": validJSON]) { _ in }
+        XCTAssertEqual(provider.textCalls.count, 1)
+        XCTAssertEqual(provider.textCalls[0].options, VisionTextOptions(languages: nil, accurate: false, languageCorrection: true))
     }
 
     func testHeadlessEngineExecutesVisionWithoutNotebook() async throws {

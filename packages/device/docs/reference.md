@@ -2656,7 +2656,7 @@ Vision framework. Runs locally on image bytes the cell already holds, so
 it needs no permission and works in headless runs too. Bounding boxes are
 normalized to `[0, 1]` with their origin at the top-left of the image.
 
-On-device text recognition (OCR) and barcode/QR detection over Apple's Vision framework, on the Mac, iPad and iPhone. No permission; works in headless runs too.
+Available on the Mac, iPad and iPhone, including headless runs (Share Sheet and Shortcuts). See `docs/protocol.md` for the full list of 24 canonical barcode symbology names.
 
 ### `device.vision.recognizeText(image, options?)`
 

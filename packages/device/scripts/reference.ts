@@ -127,7 +127,7 @@ const sections: Section[] = [
     prefix: "device.vision.",
     heading: "device.vision",
     support: "vision.",
-    intro: "On-device text recognition (OCR) and barcode/QR detection over Apple's Vision framework, on the Mac, iPad and iPhone. No permission; works in headless runs too.",
+    intro: "Available on the Mac, iPad and iPhone, including headless runs (Share Sheet and Shortcuts). See `docs/protocol.md` for the full list of 24 canonical barcode symbology names.",
   },
   {
     iface: "SoundPlayer",
