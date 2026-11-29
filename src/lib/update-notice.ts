@@ -45,39 +45,42 @@ export type UpdateCheckResult =
   | { kind: 'up-to-date' }
   | { kind: 'unavailable' };
 
-/** Dismissed target version kept in memory when localStorage is unavailable. */
+/** Dismissed target version kept in memory only when localStorage is unavailable. */
 let dismissedHere: string | null = null;
 
-function readStoredDismissedVersion(): string | null {
+function readStoredDismissedVersion(): { ok: true; value: string | null } | { ok: false } {
   try {
     const value = localStorage.getItem(UPDATE_NOTICE_KEY);
-    return value && value.trim().length > 0 ? value.trim() : null;
+    return { ok: true, value: value && value.trim().length > 0 ? value.trim() : null };
   } catch {
-    return null;
+    return { ok: false };
   }
 }
 
 /** The version most recently dismissed, or null. */
 export function dismissedUpdateVersion(): string | null {
-  return dismissedHere ?? readStoredDismissedVersion();
+  const stored = readStoredDismissedVersion();
+  if (stored.ok) return stored.value ?? dismissedHere;
+  return dismissedHere;
 }
 
 /** Whether the notice for `version` was already dismissed. */
 export function isUpdateDismissed(version: string): boolean {
   const target = version.trim();
   if (!target) return false;
-  return dismissedHere === target || readStoredDismissedVersion() === target;
+  return dismissedUpdateVersion() === target;
 }
 
-/** Remembers dismissal for `version` in this page and local storage. */
+/** Remembers dismissal for `version` in local storage, falling back to this page in private mode. */
 export function dismissUpdateVersion(version: string): void {
   const target = version.trim();
   if (!target) return;
-  dismissedHere = target;
   try {
     localStorage.setItem(UPDATE_NOTICE_KEY, target);
+    dismissedHere = null;
   } catch {
     // Private mode: dismissed for this page only.
+    dismissedHere = target;
   }
 }
 
@@ -176,6 +179,7 @@ export function useServerUpdate(backend: Backend | undefined): {
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === null || e.key === UPDATE_NOTICE_KEY) {
+        dismissedHere = null;
         setDismissed(dismissedUpdateVersion());
       }
     };
@@ -196,9 +200,11 @@ export function useServerUpdate(backend: Backend | undefined): {
 
     const ask = async () => {
       controller.abort();
-      controller = new AbortController();
-      const result = await fetchServerUpdate(settings, controller.signal);
-      if (stopped) return;
+      const current = new AbortController();
+      controller = current;
+      lastCheckedAt = Date.now();
+      const result = await fetchServerUpdate(settings, current.signal);
+      if (stopped || current.signal.aborted) return;
       lastCheckedAt = Date.now();
 
       if (result.kind === 'available') {

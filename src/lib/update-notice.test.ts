@@ -10,6 +10,7 @@ import {
   isUpdateDismissed,
   parseUpdateResponse,
   PENDING_RETRY_MS,
+  RECHECK_AFTER_MS,
   resetUpdateNoticeForTests,
   shouldCheckServerUpdate,
   UPDATE_NOTICE_KEY,
@@ -413,5 +414,118 @@ describe('useServerUpdate (#826)', () => {
       window.dispatchEvent(new StorageEvent('storage', { key: UPDATE_NOTICE_KEY }));
     });
     expect(result.current.update).toBeNull();
+  });
+
+  it('syncs cross-tab dismissal of a newer version after an earlier dismissal in this tab', async () => {
+    vi.useFakeTimers();
+    let latest = '0.19.0';
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ ...UPDATE_AVAILABLE_BODY, latest }), { status: 200 }),
+    );
+    const backend = backendWithUpdateFetch(fetchMock as unknown as typeof fetch);
+    const { result, unmount } = renderHook(() => useServerUpdate(backend));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.update).toEqual({ running: '0.18.0', latest: '0.19.0' });
+
+    // Dismiss 0.19.0 in this tab.
+    act(() => result.current.dismiss());
+    expect(result.current.update).toBeNull();
+
+    // Later, 0.20.0 arrives on a visibility recheck.
+    latest = '0.20.0';
+    vi.advanceTimersByTime(RECHECK_AFTER_MS);
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(result.current.update).toEqual({ running: '0.18.0', latest: '0.20.0' });
+
+    // Another tab dismisses 0.20.0: this tab must pick up the new value rather than stale 0.19.0.
+    localStorage.setItem(UPDATE_NOTICE_KEY, '0.20.0');
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: UPDATE_NOTICE_KEY }));
+    });
+    expect(result.current.update).toBeNull();
+
+    // Clearing storage in another tab restores the notice for 0.20.0.
+    localStorage.clear();
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    });
+    expect(result.current.update).toEqual({ running: '0.18.0', latest: '0.20.0' });
+    unmount();
+  });
+
+  it('ignores an aborted in-flight check when a visibility recheck overlaps it', async () => {
+    vi.useFakeTimers();
+    let call = 0;
+    const abortResolvers: Array<() => void> = [];
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      call += 1;
+      if (call === 1) {
+        return Promise.resolve(
+          new Response(JSON.stringify(UPDATE_AVAILABLE_BODY), { status: 200 }),
+        );
+      }
+      if (call === 2) {
+        // Stalled second request that gets aborted when a later visibility recheck starts.
+        const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+        return new Promise<Response>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            abortResolvers.push(() => reject(new DOMException('Aborted', 'AbortError')));
+          });
+        });
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ ...UPDATE_AVAILABLE_BODY, latest: '0.20.0' }), {
+          status: 200,
+        }),
+      );
+    });
+
+    const backend = backendWithUpdateFetch(fetchMock as unknown as typeof fetch);
+    const { result, unmount } = renderHook(() => useServerUpdate(backend));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.update).toEqual({ running: '0.18.0', latest: '0.19.0' });
+
+    // First visibility recheck starts (call 2, stays in flight).
+    vi.advanceTimersByTime(RECHECK_AFTER_MS);
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Another immediate visibilitychange does not double-fire while within RECHECK_AFTER_MS.
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // After RECHECK_AFTER_MS elapses while call 2 is still in flight, call 3 aborts call 2.
+    vi.advanceTimersByTime(RECHECK_AFTER_MS);
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(result.current.update).toEqual({ running: '0.18.0', latest: '0.20.0' });
+
+    // Letting the aborted call 2 finish late must not clear candidate or break rechecks.
+    expect(abortResolvers).toHaveLength(1);
+    await act(async () => {
+      abortResolvers[0]();
+      await Promise.resolve();
+    });
+    expect(result.current.update).toEqual({ running: '0.18.0', latest: '0.20.0' });
+    unmount();
   });
 });
