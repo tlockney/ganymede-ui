@@ -1070,7 +1070,9 @@ Terminals and text files cover the screen.
   widget opens that notebook; tapping a widget while Notebook Widgets are off
   opens Settings › Device (`ganymede://settings?tab=device`). Deleting or
   trashing a notebook (or a folder holding it) removes its published widget
-  entries, renaming moves them, and missing notebooks are pruned when
+  entries and background-refresh copy, renaming moves them to the new path
+  in the Edit Widget picker (already-placed widgets show the missing state
+  until re-picked at the new path), and missing notebooks are pruned when
   Ganymede returns to the foreground or Settings › Device opens.
 
   > [!NOTE]

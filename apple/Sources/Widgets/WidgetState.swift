@@ -110,7 +110,9 @@ enum WidgetState: Equatable {
     /// optional unit.
     static func formatValue(_ value: Double, unit: String?) -> String {
         let number = value.formatted(.number.precision(.fractionLength(0...2)))
-        if let unit, !unit.isEmpty { return "\(number) \(unit)" }
+        if let unit = unit?.trimmingCharacters(in: .whitespacesAndNewlines), !unit.isEmpty {
+            return "\(number) \(unit)"
+        }
         return number
     }
 

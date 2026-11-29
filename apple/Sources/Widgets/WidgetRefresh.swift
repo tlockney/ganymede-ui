@@ -65,14 +65,20 @@ enum WidgetRefresher {
         defaults: UserDefaults,
         ledgerStore: LedgerStore? = nil,
         widgetsKey: String = AppGroup.widgetsKey,
-        enabled: (@MainActor () -> Bool)? = nil
+        enabled: (@MainActor () -> Bool)? = nil,
+        widgetReloader: (@MainActor () -> Void)? = nil
     ) -> DeviceBridge {
         let bridge = DeviceBridge(ledger: PermissionLedger(store: ledgerStore ?? AppGroup.ledgerStore()))
         bridge.addLocation()
         bridge.addMotion()
         bridge.addContacts()
         bridge.addReminders()
-        let store = UserDefaultsWidgetStore(defaults: defaults, widgetKind: nil, reloadsTimelines: false)
+        let store = UserDefaultsWidgetStore(
+            defaults: defaults,
+            widgetKind: nil,
+            reloadsTimelines: false,
+            reloader: widgetReloader
+        )
         let isEnabled = enabled ?? { defaults.bool(forKey: widgetsKey) }
         bridge.addWidgets(PublishedWidgets(store: store), enabled: isEnabled)
         return bridge
@@ -109,8 +115,10 @@ enum WidgetRefresher {
     /// - When `refreshInBackground == false` (the default), never runs code
     ///   and returns `.never`.
     /// - When `refreshInBackground == true` and the notebook has an App Group
-    ///   copy in `notebooks`, executes the copy headless, re-reads the updated
-    ///   published widgets from `defaults`, and returns `.after(now + interval)`.
+    ///   copy in `notebooks`, executes the copy headless under `notebookPath`
+    ///   (matching `selection`, `PublishedWidgets`, and `PermissionLedger`),
+    ///   re-reads the switch and published widgets from `defaults`, and
+    ///   returns `.after(now + interval)`.
     static func resolveTimeline(
         enabled: Bool? = nil,
         defaults: UserDefaults?,
@@ -121,6 +129,7 @@ enum WidgetRefresher {
         ledgerStore: LedgerStore? = nil,
         now: Date = Date(),
         timeLimit: TimeInterval = timeLimit,
+        widgetReloader: (@MainActor () -> Void)? = nil,
         engine: (@MainActor () -> String?)? = nil,
         run: ((_ data: Data, _ notebookPath: String, _ defaults: UserDefaults) async -> ScriptResult)? = nil
     ) async -> WidgetTimelineOutcome {
@@ -144,7 +153,7 @@ enum WidgetRefresher {
         {
             if let customRun = run {
                 ran = true
-                let result = await customRun(data, entry.path, defaults)
+                let result = await customRun(data, notebookPath, defaults)
                 refreshError = result.error
                 policy = .after(now.addingTimeInterval(interval.seconds))
             } else if let engineSource = (engine ?? { ScriptRunner.bundledEngine() })() {
@@ -152,11 +161,12 @@ enum WidgetRefresher {
                 let bridge = makeBridge(
                     defaults: defaults,
                     ledgerStore: ledgerStore ?? AppGroup.ledgerStore(),
-                    enabled: { enabled ?? defaults.bool(forKey: AppGroup.widgetsKey) }
+                    enabled: { enabled ?? defaults.bool(forKey: AppGroup.widgetsKey) },
+                    widgetReloader: widgetReloader
                 )
                 let result = await runNotebook(
                     data: data,
-                    notebookPath: entry.path,
+                    notebookPath: notebookPath,
                     bridge: bridge,
                     engine: engineSource,
                     timeLimit: timeLimit
@@ -168,14 +178,17 @@ enum WidgetRefresher {
             }
         }
 
+        // Re-read the switch after the async run in case the user turned
+        // Notebook Widgets off while the refresh was executing.
+        let stillEnabled = enabled ?? (defaults?.bool(forKey: AppGroup.widgetsKey) ?? false)
         let state = WidgetState.resolve(
-            enabled: widgetsEnabled,
+            enabled: stillEnabled,
             published: WidgetState.published(in: defaults),
             selection: selection
         )
         return WidgetTimelineOutcome(
             state: state,
-            policy: policy,
+            policy: stillEnabled ? policy : .never,
             ranBackgroundRefresh: ran,
             refreshError: refreshError
         )

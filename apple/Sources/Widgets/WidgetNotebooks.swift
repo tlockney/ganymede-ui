@@ -32,28 +32,69 @@ struct WidgetNotebooks: Sendable {
 
     private var index: URL { folder.appendingPathComponent("notebooks.json") }
 
+    /// Strips a leading `/private` from Darwin's standard symlinked roots
+    /// (`/private/var`, `/private/tmp`, `/private/etc`) so `/private/var/...`
+    /// (from iOS `.fileImporter` or `realpath`) and `/var/...` (from
+    /// `AppModel.serverRootFolder` / `AppKernels.resolve`) compare equal
+    /// purely lexically inside the sandboxed widget extension (#494).
+    static func normalizedDarwinPath(_ path: String) -> String {
+        guard !path.isEmpty else { return "" }
+        let std = path.hasPrefix("/") ? URL(fileURLWithPath: path).standardizedFileURL.path : path
+        for prefix in ["/private/var", "/private/tmp", "/private/etc"] {
+            if std == prefix { return String(std.dropFirst("/private".count)) }
+            if std.hasPrefix(prefix + "/") { return String(std.dropFirst("/private".count)) }
+        }
+        return std
+    }
+
+    /// Returns all lexical spellings of `path` across Darwin `/var` ↔
+    /// `/private/var` (plus `/tmp` and `/etc`), deduplicated in order.
+    static func darwinPathSpellings(_ path: String) -> [String] {
+        guard !path.isEmpty else { return [] }
+        let std = path.hasPrefix("/") ? URL(fileURLWithPath: path).standardizedFileURL.path : path
+        let stripped = normalizedDarwinPath(std)
+        var result = [std]
+        if stripped != std { result.append(stripped) }
+        for root in ["/var", "/tmp", "/etc"] {
+            if stripped == root || stripped.hasPrefix(root + "/") {
+                let priv = "/private" + stripped
+                if !result.contains(priv) { result.append(priv) }
+            }
+        }
+        return result
+    }
+
     func list() -> [WidgetNotebook] {
         guard let data = try? Data(contentsOf: index) else { return [] }
         return (try? JSONDecoder().decode([WidgetNotebook].self, from: data)) ?? []
     }
 
-    /// The copy matching `path`, if one has been added.
+    /// The copy matching `path` (symmetrically across Darwin `/private/var` ↔
+    /// `/var` spellings), if one has been added.
     func entry(for path: String) -> WidgetNotebook? {
-        let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
-        return list().first { $0.path == path || $0.path == normalized }
+        let target = Self.normalizedDarwinPath(path)
+        return list().first { Self.normalizedDarwinPath($0.path) == target }
     }
 
-    /// Adds or refreshes the copy for `url`.
+    /// Adds or refreshes the copy for `url`. Normalizes Darwin `/private/var`
+    /// paths so entries picked via `.fileImporter` on iOS match `AppKernels`
+    /// paths consistently without creating duplicates.
     @discardableResult
     func add(_ url: URL, name: String? = nil) throws -> WidgetNotebook {
-        let path = url.standardizedFileURL.path
+        let path = Self.normalizedDarwinPath(url.standardizedFileURL.path)
         var notebooks = list()
-        let entry = notebooks.first { $0.path == path }
-            ?? WidgetNotebook(
+        let entry: WidgetNotebook
+        if var existing = notebooks.first(where: { Self.normalizedDarwinPath($0.path) == path }) {
+            existing.path = path
+            if let name { existing.name = name }
+            entry = existing
+        } else {
+            entry = WidgetNotebook(
                 id: "\(UUID().uuidString).ipynb",
                 name: name ?? url.deletingPathExtension().lastPathComponent,
                 path: path
             )
+        }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data(contentsOf: url).write(to: folder.appendingPathComponent(entry.id), options: .atomic)
         notebooks.removeAll { $0.id == entry.id }
@@ -69,14 +110,16 @@ struct WidgetNotebooks: Sendable {
     }
 
     /// Removes every copy for `notebook` (exact path or any notebook strictly
-    /// inside a deleted folder with `/` boundary). Returns how many were removed.
+    /// inside a deleted folder with `/` boundary, matching across Darwin
+    /// `/private/var` ↔ `/var` spellings). Returns how many were removed.
     @discardableResult
     func remove(notebook path: String) throws -> Int {
+        let target = Self.normalizedDarwinPath(path)
         let current = list()
         var kept: [WidgetNotebook] = []
         var removed: [WidgetNotebook] = []
         for entry in current {
-            if PublishedWidgets.path(entry.path, isAtOrUnder: path) {
+            if PublishedWidgets.path(Self.normalizedDarwinPath(entry.path), isAtOrUnder: target) {
                 removed.append(entry)
             } else {
                 kept.append(entry)
@@ -91,13 +134,17 @@ struct WidgetNotebooks: Sendable {
     }
 
     /// Moves every copy whose original path is `old` or strictly inside `old`
-    /// as a folder to `new`. Returns how many entries moved.
+    /// as a folder to `new` (matching across Darwin `/private/var` ↔ `/var`
+    /// spellings). Returns how many entries moved.
     @discardableResult
     func move(from old: String, to new: String) throws -> Int {
+        let oldNorm = Self.normalizedDarwinPath(old)
+        let newNorm = Self.normalizedDarwinPath(new)
         let current = list()
         var moved = 0
         let updated = current.map { entry -> WidgetNotebook in
-            guard let target = PublishedWidgets.movedPath(entry.path, from: old, to: new) else { return entry }
+            let entryNorm = Self.normalizedDarwinPath(entry.path)
+            guard let target = PublishedWidgets.movedPath(entryNorm, from: oldNorm, to: newNorm) else { return entry }
             moved += 1
             let name = URL(fileURLWithPath: target).deletingPathExtension().lastPathComponent
             return WidgetNotebook(id: entry.id, name: name, path: target)

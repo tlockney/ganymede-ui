@@ -116,6 +116,8 @@ final class WidgetStateTests: XCTestCase {
         XCTAssertEqual(WidgetState.displayTitle(for: widgets[1]), "Weather")
         XCTAssertEqual(WidgetState.displayTitle(for: widgets[2]), "Weather")
         XCTAssertEqual(WidgetState.formatValue(21, unit: "°C"), "21 °C")
+        XCTAssertEqual(WidgetState.formatValue(21, unit: "  °C  "), "21 °C")
+        XCTAssertEqual(WidgetState.formatValue(21, unit: "   "), "21")
         XCTAssertEqual(WidgetState.formatValue(21, unit: ""), "21")
         XCTAssertEqual(WidgetState.formatValue(21, unit: nil), "21")
     }

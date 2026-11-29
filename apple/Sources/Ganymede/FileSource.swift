@@ -246,7 +246,7 @@ struct LocalFileSource: FileSource {
     func rename(_ url: URL, to name: String) async throws -> URL {
         guard FileSourceError.isValidName(name) else { throw FileSourceError.badName(name) }
         let target = url.deletingLastPathComponent().appendingPathComponent(name)
-        let oldResolved = WidgetCleanup.parentResolvedPath(for: url)
+        let oldResolved = WidgetCleanup.parentCanonicalPath(for: url)
         try FileManager.default.moveItem(at: url, to: target)
         await onMoved(url, target, oldResolved)
         return target
@@ -261,7 +261,7 @@ struct LocalFileSource: FileSource {
 
     @discardableResult
     func delete(_ url: URL) async throws -> URL? {
-        let resolved = WidgetCleanup.parentResolvedPath(for: url)
+        let resolved = WidgetCleanup.parentCanonicalPath(for: url)
         if deletesForGood {
             try FileManager.default.removeItem(at: url)
             await onDeleted(url, resolved)
@@ -299,16 +299,54 @@ struct LocalFileSource: FileSource {
 /// `FolderEntry.machineURL`s.
 struct MachineFileSource: FileSource {
     typealias Send = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+    typealias DeletedHandler = @Sendable (URL, String) async -> Void
+    typealias MovedHandler = @Sendable (URL, URL, String) async -> Void
 
     let id: String
     /// The app's server with its token in the query.
     let server: URL
+    /// This Mac's local root folder when `place.indexesLocally` is true
+    /// (`.thisMac` background or verified local server, #494), so sidebar
+    /// renames and deletes keep local widget entries and refresh copies in
+    /// sync. Always nil for remote machines.
+    let localRoot: URL?
     private let send: Send
+    private let onDeleted: DeletedHandler
+    private let onMoved: MovedHandler
 
-    init(id: String, server: URL, send: Send? = nil) {
+    init(
+        id: String,
+        server: URL,
+        localRoot: URL? = nil,
+        send: Send? = nil,
+        onDeleted: @escaping DeletedHandler = { url, resolved in
+            await WidgetCleanup.notebookDeleted(at: url, resolvedPath: resolved)
+        },
+        onMoved: @escaping MovedHandler = { oldURL, newURL, oldResolved in
+            await WidgetCleanup.notebookMoved(from: oldURL, to: newURL, oldResolvedPath: oldResolved)
+        }
+    ) {
         self.id = id
         self.server = server
+        self.localRoot = localRoot
         self.send = send ?? { try await URLSession.shared.data(for: $0) }
+        self.onDeleted = onDeleted
+        self.onMoved = onMoved
+    }
+
+    /// Resolves the local root to hand to `MachineFileSource` for `place`:
+    /// non-nil only when `place.indexesLocally` is true (`.thisMac`).
+    static func localRoot(for place: Place, thisMacRoot: URL?) -> URL? {
+        place.indexesLocally ? thisMacRoot : nil
+    }
+
+    /// Maps a machine-relative contents path to its local file URL under
+    /// `localRoot`, or nil for remote machines or empty/root paths.
+    func localFileURL(for machinePath: String) -> URL? {
+        guard let localRoot else { return nil }
+        let trimmed = machinePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmed.isEmpty else { return nil }
+        return localRoot.appendingPathComponent(trimmed).standardizedFileURL
     }
 
     func list(_ folder: URL) async throws -> [FolderEntry] {
@@ -351,9 +389,18 @@ struct MachineFileSource: FileSource {
         guard FileSourceError.isValidName(name) else { throw FileSourceError.badName(name) }
         let path = try machinePath(of: url)
         let target = Self.join(FolderEntry.parentPath(path), name)
+        let oldLocal = localFileURL(for: path)
+        let oldResolved = oldLocal.map { WidgetCleanup.parentCanonicalPath(for: $0) }
         let moved = try await json(request(path, method: "PATCH", body: ["path": target]))
         // The server's own spelling of the path when it sends one.
-        return try (try? location(of: moved, "the moved item")) ?? machineURL(target)
+        let destination = try (try? location(of: moved, "the moved item")) ?? machineURL(target)
+        if let oldLocal, let oldResolved,
+           let newPath = try? machinePath(of: destination),
+           let newLocal = localFileURL(for: newPath)
+        {
+            await onMoved(oldLocal, newLocal, oldResolved)
+        }
+        return destination
     }
 
     func duplicate(_ url: URL) async throws -> URL {
@@ -367,7 +414,13 @@ struct MachineFileSource: FileSource {
 
     @discardableResult
     func delete(_ url: URL) async throws -> URL? {
-        _ = try await json(request(machinePath(of: url), method: "DELETE"))
+        let path = try machinePath(of: url)
+        let local = localFileURL(for: path)
+        let resolved = local.map { WidgetCleanup.parentCanonicalPath(for: $0) }
+        _ = try await json(request(path, method: "DELETE"))
+        if let local, let resolved {
+            await onDeleted(local, resolved)
+        }
         return nil
     }
 

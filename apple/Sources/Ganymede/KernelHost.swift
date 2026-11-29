@@ -25,6 +25,9 @@ final class KernelHost: NSObject {
     private let folders: FolderGrants
     /// The kernels the page's notebooks run on: told of renames.
     private let kernels: AppKernels
+    /// Optional App Group widget refresh copies store override for tests; nil
+    /// uses `WidgetNotebooks.shared()`.
+    private let widgetCopies: WidgetNotebooks?
     private weak var ui: WKWebView?
     private var pageURL: URL?
     /// The permission ledger's prompt (#383); the bridge holds it weakly.
@@ -52,7 +55,7 @@ final class KernelHost: NSObject {
     /// bridge was given, and `kernels`, the app's kernels.
     init(
         device: DeviceBridge? = nil, prompts: DialogPresenter? = nil, folders: FolderGrants? = nil,
-        kernels: AppKernels? = nil
+        kernels: AppKernels? = nil, widgetCopies: WidgetNotebooks? = nil
     ) {
         // Every window's bridge keeps its answers in one store, which
         // Settings reads too (ganymede-device#86).
@@ -60,6 +63,7 @@ final class KernelHost: NSObject {
         self.folders = folders
         self.device = device ?? Self.systemBridge(folders: folders)
         self.kernels = kernels ?? AppKernels.shared
+        self.widgetCopies = widgetCopies
         prompter = AppLedgerPrompter(presenter: prompts, host: { nil })
         super.init()
         prompter.host = { [weak self] in self?.ui }
@@ -251,7 +255,7 @@ final class KernelHost: NSObject {
             }
         case "deleted":
             if let path = m["path"] as? String {
-                deleted(resolve(path))
+                deleted(path)
             }
         case "declared":
             if let path = m["path"] as? String, let declared = m["capabilities"] as? [String] {
@@ -285,16 +289,36 @@ final class KernelHost: NSObject {
         for path in paths.sorted() {
             if let to = rename(path) { device.notebookMoved(from: path, to: to) }
         }
-        WidgetCleanup.copiesMoved(from: old, to: new)
+        WidgetCleanup.copiesMoved(from: old, to: new, copies: widgetCopies)
         kernels.moved(from: old, to: new)
     }
 
     /// A file or folder was deleted: drop its published widgets and any
-    /// background-refresh copy (#494).
-    private func deleted(_ path: String) {
-        device.notebookDeleted(path)
-        WidgetCleanup.copiesDeleted(path: path)
-        kernels.deleted(path)
+    /// background-refresh copy (#494). Refuses empty paths, `"/"`, and
+    /// `notebookRoot` itself (or paths climbing outside `notebookRoot`) so a
+    /// malformed message can never wipe every widget.
+    private func deleted(_ rawPath: String) {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let resolved = resolve(trimmed)
+        guard Self.isDeletablePath(resolved, notebookRoot: notebookRoot) else { return }
+        device.notebookDeleted(resolved)
+        WidgetCleanup.copiesDeleted(path: resolved, copies: widgetCopies)
+        kernels.deleted(resolved)
+    }
+
+    static func isDeletablePath(_ resolved: String, notebookRoot: URL?) -> Bool {
+        guard !resolved.isEmpty else { return false }
+        let normalized = WidgetNotebooks.normalizedDarwinPath(resolved)
+        if normalized == "/" { return false }
+        if let root = notebookRoot {
+            let rootNorm = WidgetNotebooks.normalizedDarwinPath(root.standardizedFileURL.path)
+            if normalized == rootNorm { return false }
+            if rootNorm != "/", !PublishedWidgets.path(normalized, isAtOrUnder: rootNorm) {
+                return false
+            }
+        }
+        return true
     }
 
     /// Asks, one at a time, about each declared capability this app has

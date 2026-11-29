@@ -983,7 +983,8 @@ struct ContentView: View {
     /// app's mount. Nil for a machine until the server listens.
     private var fileSource: (any FileSource)? {
         guard let id = activePlace.machineID else { return LocalFileSource() }
-        return model.serverURL.map { MachineFileSource(id: id, server: $0) }
+        let localRoot = MachineFileSource.localRoot(for: activePlace, thisMacRoot: model.thisMacRoot(for: activePlace))
+        return model.serverURL.map { MachineFileSource(id: id, server: $0, localRoot: localRoot) }
     }
 
     private var sidebar: some View {

@@ -229,7 +229,13 @@ final class RunTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let store = UserDefaultsWidgetStore(defaults: defaults, widgetKind: "NotebookWidget", reloadsTimelines: false)
+        var suppressedReloads = 0
+        let store = UserDefaultsWidgetStore(
+            defaults: defaults,
+            widgetKind: "NotebookWidget",
+            reloadsTimelines: false,
+            reloader: { suppressedReloads += 1 }
+        )
         XCTAssertFalse(store.reloadsTimelines)
         let published = PublishedWidgets(store: store)
         published.publish(try WidgetContent(["title": "A"]), notebook: "/dir/a.ipynb", kind: "k")
@@ -248,6 +254,25 @@ final class RunTests: XCTestCase {
         published.publish(try WidgetContent(["title": "Real"]), notebook: tempFile.path, kind: "k")
         XCTAssertEqual(store.pruneMissing(), 1, "/dir2/b.ipynb does not exist; tempFile and pseudo-path stay")
         XCTAssertEqual(Set(store.load().map(\.notebook)), [tempFile.path, "shortcuts/s.ipynb"])
+        XCTAssertEqual(suppressedReloads, 0, "reloadsTimelines: false must suppress every reload()")
+
+        // With reloadsTimelines: true, each real mutation reloads once and no-ops reload zero times.
+        var activeReloads = 0
+        let activeStore = UserDefaultsWidgetStore(
+            defaults: defaults,
+            widgetKind: "NotebookWidget",
+            reloadsTimelines: true,
+            reloader: { activeReloads += 1 }
+        )
+        XCTAssertEqual(activeStore.move(from: "/missing", to: "/nowhere"), 0)
+        XCTAssertEqual(activeStore.remove(notebook: "/missing"), 0)
+        XCTAssertEqual(activeStore.pruneMissing(), 0)
+        XCTAssertEqual(activeReloads, 0, "no-op mutations must not reload")
+
+        XCTAssertEqual(activeStore.move(from: tempFile.path, to: "/moved/real.ipynb"), 1)
+        XCTAssertEqual(activeReloads, 1)
+        XCTAssertEqual(activeStore.remove(notebook: "/moved"), 1)
+        XCTAssertEqual(activeReloads, 2)
     }
 
     func testDeviceBridgeNotebookDeletedAndPublishedNotebooks() throws {

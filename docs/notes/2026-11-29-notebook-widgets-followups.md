@@ -26,19 +26,28 @@ decision on #494:
   `stat()`-based `ENOENT`/`ENOTDIR` pruning (avoiding false drops on iOS
   security-scoped folders returning `EPERM`/`EACCES`), skipping redundant
   WidgetKit reloads when nothing changed. Wired `WidgetCleanup` into
-  `LocalFileSource` (covering macOS, iPad, and iPhone sidebar trash/delete and
-  rename), `KernelHost` + `AppKernels` (`kernelRelay` `moved` now includes
-  `publishedWidgetNotebooks`, and `deleted` handles page-driven deletes),
-  `WidgetSettings`, and app foreground/launch pruning.
+  `LocalFileSource` (macOS, iPad, and iPhone sidebars), `.thisMac`
+  `MachineFileSource` (via `localRoot` when `place.indexesLocally` is true so
+  background-server and verified local-server sidebars stay in sync without
+  touching remote machines), `KernelHost` + `AppKernels` (`kernelRelay` `moved`
+  now includes `publishedWidgetNotebooks`, and `deleted` handles page-driven
+  deletes while rejecting empty, `"/"`, root, and escaping paths),
+  `WidgetSettings`, and app foreground/launch pruning. Because WidgetKit stores
+  placed widget selections by `(kind, notebook path)`, renaming moves the entry
+  in the Edit Widget picker and refresh copy store, while an already-placed
+  widget needs to be re-picked in Edit Widget.
 - **Opt-in headless background refresh**: Added `WidgetNotebooks` App Group
   copy store (`AppGroup.container()/Widgets/`), managed in `WidgetSettings`
-  alongside `ShareSheetSettings`. Shared `ScriptRunner.swift` and `build/runner`
-  into `GanymedeWidgets` and `GanymedeWidgets-iOS` with matching entitlements
-  and Info.plist usage descriptions. Added `SelectPublishedWidget` parameters
-  `refreshInBackground` (off by default) and `refreshInterval`, backed by a
-  testable `WidgetRefresher.resolveTimeline` with a 10s time budget, "always
-  only" permission ledger, and `UserDefaultsWidgetStore(..., reloadsTimelines:
-false)` so a timeline refresh never triggers a recursive WidgetKit reload.
+  alongside `ShareSheetSettings`, normalizing Darwin `/private/var` ↔ `/var`
+  spellings lexically so iOS `.fileImporter` copies match `AppKernels.resolve`
+  paths inside the sandboxed widget extension. Shared `ScriptRunner.swift` and
+  `build/runner` into `GanymedeWidgets` and `GanymedeWidgets-iOS` with matching
+  entitlements and Info.plist usage descriptions. Added `SelectPublishedWidget`
+  parameters `refreshInBackground` (off by default) and `refreshInterval`,
+  backed by a testable `WidgetRefresher.resolveTimeline` with a 10s time
+  budget, "always only" permission ledger, `notebookPath` from `selection` as
+  runner identity, and `UserDefaultsWidgetStore(..., reloadsTimelines: false)`
+  so a timeline refresh never triggers a recursive WidgetKit reload.
 
 What this taught us:
 
@@ -46,6 +55,12 @@ What this taught us:
   `@available(macOS, unavailable)` in the macOS SDK, so they must stay gated
   behind `#if os(iOS)` in `NotebookWidget.swift` while keeping formatting logic
   platform-independent in `WidgetState.swift`.
+- Foundation's `URL.resolvingSymlinksInPath()` strips `/private` on Darwin
+  rather than expanding `/var` → `/private/var`; using POSIX `realpath`
+  (`FileStamp.canonical`) on the parent directory in `WidgetCleanup` alongside
+  lexical `/private/var` ↔ `/var` matching in `WidgetNotebooks` keeps paths
+  consistent across iOS `.fileImporter`, `AppKernels`, and macOS symlinks
+  without following leaf symlinks.
 - Running `device.widget.update` inside a WidgetKit `timeline(for:in:)` call
   must suppress `WidgetCenter.shared.reloadTimelines` (`reloadsTimelines:
 false`) to prevent a recursive reload loop that would exhaust WidgetKit's

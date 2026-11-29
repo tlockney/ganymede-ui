@@ -93,17 +93,20 @@ public struct UserDefaultsWidgetStore: WidgetStore {
     public let defaults: UserDefaults
     public let widgetKind: String?
     public let reloadsTimelines: Bool
+    private let reloader: (@MainActor () -> Void)?
 
     public init(
         key: String = "ganymede.device.widgets",
         defaults: UserDefaults = .standard,
         widgetKind: String? = nil,
-        reloadsTimelines: Bool = true
+        reloadsTimelines: Bool = true,
+        reloader: (@MainActor () -> Void)? = nil
     ) {
         self.key = key
         self.defaults = defaults
         self.widgetKind = widgetKind
         self.reloadsTimelines = reloadsTimelines
+        self.reloader = reloader
     }
 
     public func load() -> [PublishedWidget] {
@@ -123,6 +126,10 @@ public struct UserDefaultsWidgetStore: WidgetStore {
 
     public func reload() {
         guard reloadsTimelines else { return }
+        if let reloader {
+            reloader()
+            return
+        }
         #if canImport(WidgetKit)
         if let widgetKind {
             WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)

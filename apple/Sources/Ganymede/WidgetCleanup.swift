@@ -7,9 +7,9 @@ import Foundation
 @MainActor
 enum WidgetCleanup {
     /// Removes published widgets and background-refresh copies for a deleted
-    /// or trashed local file or folder URL. Also checks `resolvedPath` (the
-    /// parent-symlink-resolved spelling captured before deletion, e.g.
-    /// `/private/var/...` vs `/var/...`).
+    /// or trashed local file or folder URL. Checks both standardized, Darwin
+    /// `/private/var` ↔ `/var`, and POSIX `realpath`-canonicalized parent
+    /// spellings (`resolvedPath`, captured before deletion).
     @discardableResult
     static func notebookDeleted(
         at url: URL,
@@ -18,7 +18,7 @@ enum WidgetCleanup {
         copies: WidgetNotebooks? = nil
     ) -> Int {
         guard url.isFileURL else { return 0 }
-        let paths = pathSpellings(url: url, resolvedPath: resolvedPath)
+        let paths = pathSpellings(for: url, canonicalPath: resolvedPath)
         var removed = 0
         if let resolvedStore = store ?? defaultStore() {
             let published = PublishedWidgets(store: resolvedStore)
@@ -34,27 +34,10 @@ enum WidgetCleanup {
         return removed
     }
 
-    /// Removes published widgets and background-refresh copies for a path
-    /// string (e.g. from `kernelRelay`).
-    @discardableResult
-    static func notebookDeleted(
-        path: String,
-        store: WidgetStore? = nil,
-        copies: WidgetNotebooks? = nil
-    ) -> Int {
-        guard !path.isEmpty else { return 0 }
-        var removed = 0
-        if let resolvedStore = store ?? defaultStore() {
-            removed += PublishedWidgets(store: resolvedStore).remove(notebook: path)
-        }
-        if let resolvedCopies = copies ?? WidgetNotebooks.shared() {
-            _ = try? resolvedCopies.remove(notebook: path)
-        }
-        return removed
-    }
-
     /// Moves published widgets and background-refresh copies when a local
-    /// notebook or folder is renamed or moved.
+    /// notebook or folder is renamed or moved. Maps across standardized,
+    /// Darwin `/private/var` ↔ `/var`, and POSIX `realpath`-canonicalized
+    /// parent spellings so entries stored under any spelling follow the move.
     @discardableResult
     static func notebookMoved(
         from oldURL: URL,
@@ -64,13 +47,7 @@ enum WidgetCleanup {
         copies: WidgetNotebooks? = nil
     ) -> Int {
         guard oldURL.isFileURL, newURL.isFileURL else { return 0 }
-        let oldStd = oldURL.standardizedFileURL.path
-        let newStd = newURL.standardizedFileURL.path
-        let newResolved = Self.parentResolvedPath(for: newURL)
-        var pairs: [(String, String)] = [(oldStd, newStd)]
-        if let oldResolved = oldResolvedPath, oldResolved != oldStd {
-            pairs.append((oldResolved, newResolved))
-        }
+        let pairs = movedSpellingPairs(from: oldURL, to: newURL, oldCanonical: oldResolvedPath)
         var moved = 0
         if let resolvedStore = store ?? defaultStore() {
             let published = PublishedWidgets(store: resolvedStore)
@@ -135,21 +112,78 @@ enum WidgetCleanup {
         return UserDefaultsWidgetStore(defaults: group, widgetKind: AppGroup.widgetKind)
     }
 
-    /// Resolves symlinks on the parent directory (e.g. `/var` -> `/private/var`)
-    /// without following a leaf symlink onto its target file.
-    nonisolated static func parentResolvedPath(for url: URL) -> String {
+    /// Resolves symlinks on the parent directory using POSIX `realpath`
+    /// (`FileStamp.canonical`, which preserves `/private/var/...` on Darwin
+    /// unlike Foundation's `resolvingSymlinksInPath()`), without following a
+    /// leaf symlink onto its target file.
+    nonisolated static func parentCanonicalPath(for url: URL) -> String {
         let std = url.standardizedFileURL
         guard std.path != "/" else { return "/" }
-        return std.deletingLastPathComponent()
-            .resolvingSymlinksInPath()
-            .appendingPathComponent(std.lastPathComponent)
-            .standardizedFileURL
-            .path
+        let parent = FileStamp.canonical(std.deletingLastPathComponent())
+        let prefix = parent == "/" ? "" : parent
+        return prefix + "/" + std.lastPathComponent
     }
 
-    private static func pathSpellings(url: URL, resolvedPath: String?) -> [String] {
+    private static func pathSpellings(for url: URL, canonicalPath: String?) -> [String] {
+        var result: [String] = []
+        func appendUnique(_ candidates: [String]) {
+            for candidate in candidates where !candidate.isEmpty && !result.contains(candidate) {
+                result.append(candidate)
+            }
+        }
         let std = url.standardizedFileURL.path
-        let resolved = resolvedPath ?? Self.parentResolvedPath(for: url)
-        return resolved == std ? [std] : [std, resolved]
+        appendUnique(WidgetNotebooks.darwinPathSpellings(std))
+        let canonical = canonicalPath ?? Self.parentCanonicalPath(for: url)
+        appendUnique(WidgetNotebooks.darwinPathSpellings(canonical))
+        let foundationParent = url.standardizedFileURL.deletingLastPathComponent()
+            .resolvingSymlinksInPath()
+            .appendingPathComponent(url.lastPathComponent)
+            .standardizedFileURL
+            .path
+        appendUnique(WidgetNotebooks.darwinPathSpellings(foundationParent))
+        return result
+    }
+
+    private static func movedSpellingPairs(from oldURL: URL, to newURL: URL, oldCanonical: String?) -> [(String, String)] {
+        var pairs: [(String, String)] = []
+        func add(_ old: String, _ new: String) {
+            guard !old.isEmpty, !new.isEmpty, old != new else { return }
+            if !pairs.contains(where: { $0.0 == old && $0.1 == new }) {
+                pairs.append((old, new))
+            }
+        }
+        func addDarwinVariants(_ old: String, _ new: String) {
+            add(old, new)
+            let oldNorm = WidgetNotebooks.normalizedDarwinPath(old)
+            let newNorm = WidgetNotebooks.normalizedDarwinPath(new)
+            add(oldNorm, newNorm)
+            for root in ["/var", "/tmp", "/etc"] {
+                let oldPriv = (oldNorm == root || oldNorm.hasPrefix(root + "/")) ? "/private" + oldNorm : oldNorm
+                let newPriv = (newNorm == root || newNorm.hasPrefix(root + "/")) ? "/private" + newNorm : newNorm
+                add(oldPriv, newPriv)
+            }
+        }
+
+        let oldStd = oldURL.standardizedFileURL.path
+        let newStd = newURL.standardizedFileURL.path
+        addDarwinVariants(oldStd, newStd)
+
+        let oldCanon = oldCanonical ?? Self.parentCanonicalPath(for: oldURL)
+        let newCanon = Self.parentCanonicalPath(for: newURL)
+        addDarwinVariants(oldCanon, newCanon)
+
+        let oldFoundation = oldURL.standardizedFileURL.deletingLastPathComponent()
+            .resolvingSymlinksInPath()
+            .appendingPathComponent(oldURL.lastPathComponent)
+            .standardizedFileURL
+            .path
+        let newFoundation = newURL.standardizedFileURL.deletingLastPathComponent()
+            .resolvingSymlinksInPath()
+            .appendingPathComponent(newURL.lastPathComponent)
+            .standardizedFileURL
+            .path
+        addDarwinVariants(oldFoundation, newFoundation)
+
+        return pairs
     }
 }

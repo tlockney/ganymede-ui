@@ -1,8 +1,8 @@
 import DeviceBridge
 import XCTest
 
-// Opt-in widget background refresh, App Group copy store, and deleted/renamed
-// notebook cleanup (#494).
+// Opt-in widget background refresh, App Group copy store, Darwin canonical
+// path normalization, and deleted/renamed notebook cleanup (#494).
 @MainActor
 final class WidgetRefreshTests: XCTestCase {
     private var folder: URL!
@@ -56,9 +56,16 @@ final class WidgetRefreshTests: XCTestCase {
         XCTAssertTrue(reply?["result"] is NSNull)
     }
 
+    /// The real POSIX `realpath` spelling for `url`'s parent + leaf name
+    /// (preserves `/private/var/...` on macOS/iOS).
+    private func realParentPath(for url: URL) -> String {
+        let parent = FileStamp.canonical(url.deletingLastPathComponent())
+        return (parent == "/" ? "" : parent) + "/" + url.lastPathComponent
+    }
+
     // MARK: WidgetNotebooks
 
-    func testWidgetNotebooksAddRefreshMoveRemoveAndPrune() throws {
+    func testWidgetNotebooksAddRefreshRemoveByIDMoveRemoveAndPrune() throws {
         let copies = WidgetNotebooks(folder: folder.appendingPathComponent("Widgets", isDirectory: true))
         let a = try writeNotebook("dir/Alpha.ipynb", code: "return 1")
         let b = try writeNotebook("dir/sub/Beta.ipynb", code: "return 2")
@@ -66,11 +73,11 @@ final class WidgetRefreshTests: XCTestCase {
         let flat = try writeNotebook("dir.ipynb", code: "return 4")
 
         let entryA = try copies.add(a)
-        _ = try copies.add(b)
-        _ = try copies.add(sibling)
+        let entryB = try copies.add(b)
+        let entrySibling = try copies.add(sibling)
         _ = try copies.add(flat)
         XCTAssertEqual(entryA.name, "Alpha")
-        XCTAssertEqual(entryA.path, a.standardizedFileURL.path)
+        XCTAssertEqual(entryA.path, WidgetNotebooks.normalizedDarwinPath(a.standardizedFileURL.path))
         XCTAssertEqual(copies.list().count, 4)
 
         // Adding the same notebook again refreshes its copy without duplicating.
@@ -79,29 +86,72 @@ final class WidgetRefreshTests: XCTestCase {
         XCTAssertEqual(copies.list().count, 4)
         XCTAssertEqual(try copies.data(forPath: a.path), Data("updated".utf8))
 
+        // Direct removal by copy ID (Settings › Device › Remove button) drops only that copy.
+        try copies.remove(entrySibling.id)
+        XCTAssertEqual(copies.list().count, 3)
+        XCTAssertThrowsError(try copies.data(for: entrySibling))
+        XCTAssertNotNil(try copies.data(for: entryB))
+
+        // Re-add sibling for folder boundary checks.
+        _ = try copies.add(sibling)
+
         // Folder move uses strict `/` boundary: dir2 and dir.ipynb stay untouched.
-        let dirPath = folder.appendingPathComponent("dir").standardizedFileURL.path
-        let movedDirPath = folder.appendingPathComponent("moved").standardizedFileURL.path
+        let dirPath = WidgetNotebooks.normalizedDarwinPath(folder.appendingPathComponent("dir").standardizedFileURL.path)
+        let movedDirPath = WidgetNotebooks.normalizedDarwinPath(folder.appendingPathComponent("moved").standardizedFileURL.path)
+        let siblingNorm = WidgetNotebooks.normalizedDarwinPath(sibling.standardizedFileURL.path)
+        let flatNorm = WidgetNotebooks.normalizedDarwinPath(flat.standardizedFileURL.path)
         XCTAssertEqual(try copies.move(from: dirPath, to: movedDirPath), 2)
         XCTAssertEqual(
             Set(copies.list().map(\.path)),
             [
                 movedDirPath + "/Alpha.ipynb",
                 movedDirPath + "/sub/Beta.ipynb",
-                sibling.standardizedFileURL.path,
-                flat.standardizedFileURL.path,
+                siblingNorm,
+                flatNorm,
             ]
         )
 
         // Folder remove uses strict `/` boundary.
         XCTAssertEqual(try copies.remove(notebook: movedDirPath), 2)
-        XCTAssertEqual(Set(copies.list().map(\.path)), [sibling.standardizedFileURL.path, flat.standardizedFileURL.path])
+        XCTAssertEqual(Set(copies.list().map(\.path)), [siblingNorm, flatNorm])
         XCTAssertThrowsError(try copies.data(for: entryA), "copy file deleted from disk")
 
         // Prune missing removes only copies whose original path no longer exists.
         try FileManager.default.removeItem(at: flat)
         XCTAssertEqual(try copies.pruneMissing(), 1)
-        XCTAssertEqual(copies.list().map(\.path), [sibling.standardizedFileURL.path])
+        XCTAssertEqual(copies.list().map(\.path), [siblingNorm])
+    }
+
+    func testWidgetNotebooksMatchesDarwinPrivateVarSpellingsSymmetrically() throws {
+        let widgetsDir = folder.appendingPathComponent("Widgets", isDirectory: true)
+        try FileManager.default.createDirectory(at: widgetsDir, withIntermediateDirectories: true)
+        let copies = WidgetNotebooks(folder: widgetsDir)
+
+        // Simulate a legacy or `.fileImporter` index entry stored under `/private/var/mobile/...`.
+        let copyID = "ios-copy.ipynb"
+        let payload = Data("{\"cells\":[]}".utf8)
+        try payload.write(to: widgetsDir.appendingPathComponent(copyID))
+        let legacyEntry = WidgetNotebook(
+            id: copyID,
+            name: "Weather",
+            path: "/private/var/mobile/Containers/Data/Application/UUID/Documents/Weather.ipynb"
+        )
+        try JSONEncoder().encode([legacyEntry]).write(to: widgetsDir.appendingPathComponent("notebooks.json"))
+
+        // Lookup by `/var/mobile/...` (as AppKernels/PublishedWidgets keys it on iOS) finds the copy.
+        let varPath = "/var/mobile/Containers/Data/Application/UUID/Documents/Weather.ipynb"
+        let foundFromVar = try XCTUnwrap(copies.entry(for: varPath))
+        XCTAssertEqual(foundFromVar.id, copyID)
+        XCTAssertEqual(try copies.data(forPath: varPath), payload)
+
+        // Adding a real `/private/var/...` URL normalizes to `/var/...` and deduplicates against `/var/...`.
+        let nb = try writeNotebook("Weather.ipynb", code: "return 1")
+        let privURL = URL(fileURLWithPath: realParentPath(for: nb))
+        let addedFromPriv = try copies.add(privURL)
+        let addedFromStd = try copies.add(nb)
+        XCTAssertEqual(addedFromPriv.id, addedFromStd.id, "must not duplicate across /private/var and /var")
+        XCTAssertEqual(copies.entry(for: privURL.path)?.id, addedFromPriv.id)
+        XCTAssertEqual(copies.entry(for: nb.standardizedFileURL.path)?.id, addedFromPriv.id)
     }
 
     // MARK: WidgetCleanup & LocalFileSource wiring
@@ -113,7 +163,9 @@ final class WidgetRefreshTests: XCTestCase {
 
         let a = try writeNotebook("proj/A.ipynb", code: "return 1")
         let sibling = try writeNotebook("proj2/B.ipynb", code: "return 2")
-        try publish(store, notebook: a.standardizedFileURL.path, kind: "k", title: "A")
+        let aCanonical = realParentPath(for: a)
+        let siblingNorm = WidgetNotebooks.normalizedDarwinPath(sibling.standardizedFileURL.path)
+        try publish(store, notebook: aCanonical, kind: "k", title: "A")
         try publish(store, notebook: sibling.standardizedFileURL.path, kind: "k", title: "B")
         try publish(store, notebook: "shortcuts/pseudo.ipynb", kind: "k", title: "S")
         _ = try copies.add(a)
@@ -124,18 +176,21 @@ final class WidgetRefreshTests: XCTestCase {
         XCTAssertEqual(WidgetCleanup.notebookDeleted(at: remoteURL, store: store, copies: copies), 0)
         XCTAssertEqual(store.load().count, 3)
 
-        // Move folder: both store and copies follow; sibling prefix untouched.
+        // Move folder with oldResolvedPath == nil: still moves `/private/var/...` canonical entry!
         let oldDir = folder.appendingPathComponent("proj", isDirectory: true)
         let newDir = folder.appendingPathComponent("renamed", isDirectory: true)
+        try FileManager.default.moveItem(at: oldDir, to: newDir)
         XCTAssertEqual(WidgetCleanup.notebookMoved(from: oldDir, to: newDir, store: store, copies: copies), 1)
-        let movedA = newDir.appendingPathComponent("A.ipynb").standardizedFileURL.path
-        XCTAssertEqual(Set(store.load().map(\.notebook)), [movedA, sibling.standardizedFileURL.path, "shortcuts/pseudo.ipynb"])
-        XCTAssertEqual(Set(copies.list().map(\.path)), [movedA, sibling.standardizedFileURL.path])
+        let movedA = newDir.appendingPathComponent("A.ipynb")
+        let movedACanonical = realParentPath(for: movedA)
+        let movedANorm = WidgetNotebooks.normalizedDarwinPath(movedA.standardizedFileURL.path)
+        XCTAssertEqual(Set(store.load().map(\.notebook)), [movedACanonical, sibling.standardizedFileURL.path, "shortcuts/pseudo.ipynb"])
+        XCTAssertEqual(Set(copies.list().map(\.path)), [movedANorm, siblingNorm])
 
-        // Delete folder: drops movedA from both store and copies.
+        // Delete folder: drops movedACanonical from both store and copies.
         XCTAssertEqual(WidgetCleanup.notebookDeleted(at: newDir, store: store, copies: copies), 1)
         XCTAssertEqual(Set(store.load().map(\.notebook)), [sibling.standardizedFileURL.path, "shortcuts/pseudo.ipynb"])
-        XCTAssertEqual(copies.list().map(\.path), [sibling.standardizedFileURL.path])
+        XCTAssertEqual(copies.list().map(\.path), [siblingNorm])
 
         // Prune missing: drops deleted sibling, keeps pseudo-path.
         try FileManager.default.removeItem(at: sibling)
@@ -160,41 +215,190 @@ final class WidgetRefreshTests: XCTestCase {
             }
         )
 
-        let one = try writeNotebook("group/One.ipynb", code: "return 1")
-        let two = try writeNotebook("group/Two.ipynb", code: "return 2")
+        // Create a symlinked parent folder so `realParentPath` genuinely differs
+        // from `standardizedFileURL.path` on every host (in addition to `/var` → `/private/var`).
+        let realGroup = folder.appendingPathComponent("real-group", isDirectory: true)
+        try FileManager.default.createDirectory(at: realGroup, withIntermediateDirectories: true)
+        let linkGroup = folder.appendingPathComponent("group", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: linkGroup, withDestinationURL: realGroup)
+
+        let one = try writeNotebook("real-group/One.ipynb", code: "return 1")
+        let oneViaLink = linkGroup.appendingPathComponent("One.ipynb")
+        let two = try writeNotebook("real-group/Two.ipynb", code: "return 2")
         let other = try writeNotebook("group2/Other.ipynb", code: "return 3")
-        // Store one entry with the parent-resolved path (`/private/var/...` on macOS)
-        // to verify symlink-spelling matching on rename and delete.
-        let oneResolved = WidgetCleanup.parentResolvedPath(for: one)
-        try publish(store, notebook: oneResolved, kind: "k", title: "One")
+
+        // Seed `one` with real POSIX `realpath` (`/private/var/.../real-group/One.ipynb`)
+        // and prove it differs from the link's standardized path.
+        let oneCanonical = realParentPath(for: one)
+        XCTAssertNotEqual(oneCanonical, oneViaLink.standardizedFileURL.path)
+        XCTAssertNotEqual(oneCanonical, one.standardizedFileURL.path)
+        XCTAssertEqual(WidgetCleanup.parentCanonicalPath(for: oneViaLink), oneCanonical)
+
+        try publish(store, notebook: oneCanonical, kind: "k", title: "One")
         try publish(store, notebook: two.standardizedFileURL.path, kind: "k", title: "Two")
         try publish(store, notebook: other.standardizedFileURL.path, kind: "k", title: "Other")
-        _ = try copies.add(one)
+        _ = try copies.add(oneViaLink)
         _ = try copies.add(two)
         _ = try copies.add(other)
 
-        // Rename single notebook through LocalFileSource.
-        let renamedOne = try await source.rename(one, to: "Renamed.ipynb")
-        let renamedOneResolved = WidgetCleanup.parentResolvedPath(for: renamedOne)
-        XCTAssertTrue(store.load().contains { $0.notebook == renamedOneResolved })
-        XCTAssertFalse(store.load().contains { $0.notebook == oneResolved })
-        XCTAssertTrue(copies.list().contains { $0.path == renamedOne.standardizedFileURL.path })
+        // Rename single notebook through the symlinked folder via LocalFileSource.
+        let renamedOne = try await source.rename(oneViaLink, to: "Renamed.ipynb")
+        let renamedCanonical = realParentPath(for: realGroup.appendingPathComponent("Renamed.ipynb"))
+        XCTAssertTrue(store.load().contains { $0.notebook == renamedCanonical })
+        XCTAssertFalse(store.load().contains { $0.notebook == oneCanonical })
+        XCTAssertTrue(copies.list().contains { $0.path == WidgetNotebooks.normalizedDarwinPath(renamedOne.standardizedFileURL.path) })
 
         // Failed rename leaves widget entries intact.
         do {
-            _ = try await source.rename(folder.appendingPathComponent("group/missing.ipynb"), to: "X.ipynb")
+            _ = try await source.rename(folder.appendingPathComponent("real-group/missing.ipynb"), to: "X.ipynb")
             XCTFail("expected error")
         } catch {}
 
-        // Delete single notebook through LocalFileSource.
+        // Delete single notebook through LocalFileSource drops canonical `/private/var/...` entry.
         _ = try await source.delete(renamedOne)
-        XCTAssertFalse(store.load().contains { $0.notebook == renamedOneResolved })
-        XCTAssertFalse(copies.list().contains { $0.path == renamedOne.standardizedFileURL.path })
+        XCTAssertFalse(store.load().contains { $0.notebook == renamedCanonical })
+        XCTAssertFalse(copies.list().contains { $0.path == WidgetNotebooks.normalizedDarwinPath(renamedOne.standardizedFileURL.path) })
 
-        // Delete entire folder through LocalFileSource: drops `group/Two.ipynb`, keeps `group2/Other.ipynb`.
-        _ = try await source.delete(folder.appendingPathComponent("group", isDirectory: true))
+        // Delete entire folder through LocalFileSource: drops `real-group/Two.ipynb`, keeps `group2/Other.ipynb`.
+        _ = try await source.delete(realGroup)
         XCTAssertEqual(store.load().map(\.notebook), [other.standardizedFileURL.path])
-        XCTAssertEqual(copies.list().map(\.path), [other.standardizedFileURL.path])
+        XCTAssertEqual(copies.list().map(\.path), [WidgetNotebooks.normalizedDarwinPath(other.standardizedFileURL.path)])
+    }
+
+    #if os(macOS)
+    func testLocalFileSourceTrashBranchCleansUpWidgetsAndCopies() async throws {
+        let (defaults, _) = try makeDefaults()
+        let store = UserDefaultsWidgetStore(defaults: defaults, widgetKind: nil, reloadsTimelines: false)
+        let copies = WidgetNotebooks(folder: folder.appendingPathComponent("Widgets", isDirectory: true))
+
+        let source = LocalFileSource(
+            root: folder,
+            deletesForGood: false,
+            onDeleted: { url, resolved in
+                await WidgetCleanup.notebookDeleted(at: url, resolvedPath: resolved, store: store, copies: copies)
+            }
+        )
+
+        let doomed = try writeNotebook("TrashMe.ipynb", code: "return 1")
+        let keep = try writeNotebook("KeepMe.ipynb", code: "return 2")
+        let doomedCanonical = realParentPath(for: doomed)
+        XCTAssertNotEqual(doomedCanonical, doomed.standardizedFileURL.path)
+        try publish(store, notebook: doomedCanonical, kind: "k", title: "TrashMe")
+        try publish(store, notebook: keep.standardizedFileURL.path, kind: "k", title: "KeepMe")
+        _ = try copies.add(doomed)
+        _ = try copies.add(keep)
+
+        let trashed = try await source.delete(doomed)
+        let trashedURL = try XCTUnwrap(trashed)
+        defer { try? FileManager.default.removeItem(at: trashedURL) }
+
+        XCTAssertEqual(store.load().map(\.notebook), [keep.standardizedFileURL.path])
+        XCTAssertEqual(copies.list().map(\.path), [WidgetNotebooks.normalizedDarwinPath(keep.standardizedFileURL.path)])
+    }
+    #endif
+
+    func testThisMacMachineFileSourceRenameAndDeleteWireToWidgetCleanup() async throws {
+        let (defaults, _) = try makeDefaults()
+        let store = UserDefaultsWidgetStore(defaults: defaults, widgetKind: nil, reloadsTimelines: false)
+        let copies = WidgetNotebooks(folder: folder.appendingPathComponent("Widgets", isDirectory: true))
+        let id = ThisMacServers.backgroundMountID
+        let server = try XCTUnwrap(URL(string: "http://127.0.0.1:8123/?token=abc"))
+
+        // Only `.thisMac` (where `indexesLocally == true`) supplies a localRoot; remote `.machine` gets nil.
+        XCTAssertEqual(MachineFileSource.localRoot(for: .thisMac(id), thisMacRoot: folder), folder)
+        XCTAssertEqual(MachineFileSource.localRoot(for: .thisMac("other-id"), thisMacRoot: folder), folder)
+        XCTAssertNil(MachineFileSource.localRoot(for: .machine("remote-id"), thisMacRoot: folder))
+
+        let a = try writeNotebook("work/A.ipynb", code: "return 1")
+        let sibling = try writeNotebook("work2/B.ipynb", code: "return 2")
+        let aCanonical = realParentPath(for: a)
+        XCTAssertNotEqual(aCanonical, a.standardizedFileURL.path)
+        try publish(store, notebook: aCanonical, kind: "k", title: "A")
+        try publish(store, notebook: sibling.standardizedFileURL.path, kind: "k", title: "B")
+        _ = try copies.add(a)
+        _ = try copies.add(sibling)
+
+        let okResponse: @Sendable (URLRequest) async throws -> (Data, URLResponse) = { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if request.httpMethod == "PATCH",
+               let body = request.httpBody,
+               let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+               let target = obj["path"] as? String
+            {
+                let data = try JSONSerialization.data(withJSONObject: ["path": target])
+                return (data, response)
+            }
+            return (Data(), response)
+        }
+
+        // Remote machine (`localRoot: nil`) must NEVER touch local widgets or copies.
+        let remoteSource = MachineFileSource(
+            id: "remote-id",
+            server: server,
+            localRoot: nil,
+            send: okResponse,
+            onDeleted: { url, resolved in
+                await WidgetCleanup.notebookDeleted(at: url, resolvedPath: resolved, store: store, copies: copies)
+            },
+            onMoved: { oldURL, newURL, oldResolved in
+                await WidgetCleanup.notebookMoved(from: oldURL, to: newURL, oldResolvedPath: oldResolved, store: store, copies: copies)
+            }
+        )
+        let remoteA = try XCTUnwrap(FolderEntry.machineURL("remote-id", path: "work/A.ipynb"))
+        _ = try await remoteSource.delete(remoteA)
+        XCTAssertEqual(store.load().count, 2, "remote machine delete must not touch local widgets")
+        XCTAssertEqual(copies.list().count, 2, "remote machine delete must not touch local copies")
+
+        // `.thisMac` source (`localRoot: folder`) moves and deletes local widgets & copies.
+        let thisMacSource = MachineFileSource(
+            id: id,
+            server: server,
+            localRoot: folder,
+            send: okResponse,
+            onDeleted: { url, resolved in
+                await WidgetCleanup.notebookDeleted(at: url, resolvedPath: resolved, store: store, copies: copies)
+            },
+            onMoved: { oldURL, newURL, oldResolved in
+                await WidgetCleanup.notebookMoved(from: oldURL, to: newURL, oldResolvedPath: oldResolved, store: store, copies: copies)
+            }
+        )
+        let workURL = try XCTUnwrap(FolderEntry.machineURL(id, path: "work"))
+        _ = try await thisMacSource.rename(workURL, to: "archive")
+        let movedA = folder.appendingPathComponent("archive/A.ipynb")
+        let movedACanonical = FileStamp.canonical(folder) + "/archive/A.ipynb"
+        XCTAssertEqual(Set(store.load().map(\.notebook)), [movedACanonical, sibling.standardizedFileURL.path])
+        XCTAssertEqual(
+            Set(copies.list().map(\.path)),
+            [
+                WidgetNotebooks.normalizedDarwinPath(movedA.standardizedFileURL.path),
+                WidgetNotebooks.normalizedDarwinPath(sibling.standardizedFileURL.path),
+            ]
+        )
+
+        // Failed DELETE (500) must leave widgets and copies untouched.
+        let failingSource = MachineFileSource(
+            id: id,
+            server: server,
+            localRoot: folder,
+            send: { request in
+                let response = HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!
+                return (Data(), response)
+            },
+            onDeleted: { url, resolved in
+                await WidgetCleanup.notebookDeleted(at: url, resolvedPath: resolved, store: store, copies: copies)
+            }
+        )
+        let archiveURL = try XCTUnwrap(FolderEntry.machineURL(id, path: "archive"))
+        do {
+            _ = try await failingSource.delete(archiveURL)
+            XCTFail("expected 500 error")
+        } catch {}
+        XCTAssertEqual(store.load().count, 2)
+
+        // Successful DELETE removes `archive` entries and leaves `work2/B.ipynb` intact.
+        _ = try await thisMacSource.delete(archiveURL)
+        XCTAssertEqual(store.load().map(\.notebook), [sibling.standardizedFileURL.path])
+        XCTAssertEqual(copies.list().map(\.path), [WidgetNotebooks.normalizedDarwinPath(sibling.standardizedFileURL.path)])
     }
 
     // MARK: WidgetRefresher
@@ -270,7 +474,7 @@ final class WidgetRefreshTests: XCTestCase {
         XCTAssertEqual(runs, 0)
     }
 
-    func testResolveTimelineOptInRunsRealScriptRunnerAndPublishesFreshWidget() async throws {
+    func testResolveTimelineOptInRunsRealScriptRunnerAndSuppressesTimelineReload() async throws {
         let (defaults, _) = try makeDefaults()
         defaults.set(true, forKey: AppGroup.widgetsKey)
         let store = UserDefaultsWidgetStore(defaults: defaults, widgetKind: nil, reloadsTimelines: false)
@@ -291,6 +495,7 @@ final class WidgetRefreshTests: XCTestCase {
         let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
         let selection = WidgetState.id(notebook: nbPath, kind: "today")
         let bundled = try engine()
+        var timelineReloads = 0
         let outcome = await WidgetRefresher.resolveTimeline(
             defaults: defaults,
             selection: selection,
@@ -299,11 +504,13 @@ final class WidgetRefreshTests: XCTestCase {
             notebooks: copies,
             ledgerStore: MemoryLedgerStore(),
             now: fixedNow,
+            widgetReloader: { timelineReloads += 1 },
             engine: { bundled }
         )
 
         XCTAssertTrue(outcome.ranBackgroundRefresh)
         XCTAssertNil(outcome.refreshError)
+        XCTAssertEqual(timelineReloads, 0, "refresh inside timeline provider must never call WidgetCenter.reloadTimelines")
         XCTAssertEqual(outcome.policy, .after(fixedNow.addingTimeInterval(30 * 60)))
         guard case let .shown(widget) = outcome.state else {
             return XCTFail("expected refreshed widget, got \(outcome.state)")
@@ -314,6 +521,134 @@ final class WidgetRefreshTests: XCTestCase {
         XCTAssertEqual(widget.content.rows.first?.unit, "°C")
         XCTAssertEqual(widget.content.tint, "blue")
         XCTAssertEqual(widget.content.sparkline, [17, 18, 19])
+    }
+
+    func testResolveTimelineMatchesDarwinPrivateVarCopyAndRunsUnderSelectedNotebookPath() async throws {
+        let (defaults, _) = try makeDefaults()
+        defaults.set(true, forKey: AppGroup.widgetsKey)
+        let store = UserDefaultsWidgetStore(defaults: defaults, widgetKind: nil, reloadsTimelines: false)
+        let widgetsDir = folder.appendingPathComponent("Widgets", isDirectory: true)
+        try FileManager.default.createDirectory(at: widgetsDir, withIntermediateDirectories: true)
+        let copies = WidgetNotebooks(folder: widgetsDir)
+
+        // Write a real notebook copy whose index path uses `/private/var/...` (like iOS `.fileImporter`)
+        // while the widget selection and kept Always ledger grant use `/var/...` (like `AppKernels.resolve`).
+        let nb = try writeNotebook("Weather.ipynb", code: """
+        await device.widget.update("today", { title: "Matched" });
+        """)
+        let varPath = WidgetNotebooks.normalizedDarwinPath(nb.standardizedFileURL.path)
+        let privPath = realParentPath(for: nb)
+        XCTAssertNotEqual(varPath, privPath)
+
+        let copyID = "priv-copy.ipynb"
+        try Data(contentsOf: nb).write(to: widgetsDir.appendingPathComponent(copyID))
+        let privEntry = WidgetNotebook(id: copyID, name: "Weather", path: privPath)
+        try JSONEncoder().encode([privEntry]).write(to: widgetsDir.appendingPathComponent("notebooks.json"))
+
+        try publish(store, notebook: varPath, kind: "today", title: "Old")
+        let selection = WidgetState.id(notebook: varPath, kind: "today")
+
+        // Verify customRun receives `varPath` (from selection), never `privEntry.path`.
+        var receivedPaths: [String] = []
+        _ = await WidgetRefresher.resolveTimeline(
+            defaults: defaults,
+            selection: selection,
+            refreshInBackground: true,
+            interval: .hourly,
+            notebooks: copies,
+            run: { _, path, _ in
+                receivedPaths.append(path)
+                return ScriptResult()
+            }
+        )
+        XCTAssertEqual(receivedPaths, [varPath])
+
+        // Verify real ScriptRunner publishes under `varPath` (updating the selected entry without duplicating)
+        // and looks up kept Always grants under `varPath`.
+        let ledgerStore = MemoryLedgerStore()
+        let ledger = PermissionLedger(store: ledgerStore)
+        ledger.record(.always, notebook: varPath, capability: "location")
+        let bundled = try engine()
+        let outcome = await WidgetRefresher.resolveTimeline(
+            defaults: defaults,
+            selection: selection,
+            refreshInBackground: true,
+            interval: .hourly,
+            notebooks: copies,
+            ledgerStore: ledgerStore,
+            engine: { bundled }
+        )
+        XCTAssertTrue(outcome.ranBackgroundRefresh)
+        XCTAssertNil(outcome.refreshError)
+        XCTAssertEqual(store.load().count, 1, "must update existing widget, not create duplicate under /private/var")
+        XCTAssertEqual(store.load().first?.notebook, varPath)
+        guard case let .shown(updated) = outcome.state else {
+            return XCTFail("expected updated widget")
+        }
+        XCTAssertEqual(updated.content.title, "Matched")
+
+        // Symmetric check: `makeBridge` with `notebookPath = varPath` sees the Always grant stored under `varPath`.
+        let bridge = WidgetRefresher.makeBridge(defaults: defaults, ledgerStore: ledgerStore)
+        XCTAssertEqual(bridge.ledger.answer(notebook: varPath, capability: "location"), .always)
+        XCTAssertNil(bridge.ledger.answer(notebook: privPath, capability: "location"))
+    }
+
+    func testResolveTimelineFallbacksForMissingEngineCorruptNotebookAndMidRunToggleOff() async throws {
+        let (defaults, _) = try makeDefaults()
+        defaults.set(true, forKey: AppGroup.widgetsKey)
+        let store = UserDefaultsWidgetStore(defaults: defaults, widgetKind: nil, reloadsTimelines: false)
+        let copies = WidgetNotebooks(folder: folder.appendingPathComponent("Widgets", isDirectory: true))
+        let nb = try writeNotebook("Bad.ipynb", code: "return 1")
+        let nbPath = nb.standardizedFileURL.path
+        try publish(store, notebook: nbPath, kind: "k", title: "Cached")
+        let entry = try copies.add(nb)
+        let selection = WidgetState.id(notebook: nbPath, kind: "k")
+
+        // Missing engine bundle: does not run, reports error, preserves cached widget, policy .never.
+        let noEngine = await WidgetRefresher.resolveTimeline(
+            defaults: defaults,
+            selection: selection,
+            refreshInBackground: true,
+            interval: .hourly,
+            notebooks: copies,
+            engine: { nil }
+        )
+        XCTAssertFalse(noEngine.ranBackgroundRefresh)
+        XCTAssertEqual(noEngine.refreshError, "the runner isn't in this build")
+        XCTAssertEqual(noEngine.policy, .never)
+        if case let .shown(w) = noEngine.state { XCTAssertEqual(w.content.title, "Cached") } else { XCTFail("cached") }
+
+        // Corrupt `.ipynb` copy: runs, reports parse error, preserves cached widget.
+        try Data("not json".utf8).write(to: copies.folder.appendingPathComponent(entry.id))
+        let bundled = try engine()
+        let corrupt = await WidgetRefresher.resolveTimeline(
+            defaults: defaults,
+            selection: selection,
+            refreshInBackground: true,
+            interval: .hourly,
+            notebooks: copies,
+            ledgerStore: MemoryLedgerStore(),
+            engine: { bundled }
+        )
+        XCTAssertTrue(corrupt.ranBackgroundRefresh)
+        XCTAssertNotNil(corrupt.refreshError)
+        if case let .shown(w) = corrupt.state { XCTAssertEqual(w.content.title, "Cached") } else { XCTFail("cached") }
+
+        // Master switch toggled off during async run: resolves to `.off` and `.never`.
+        let toggledOff = await WidgetRefresher.resolveTimeline(
+            defaults: defaults,
+            selection: selection,
+            refreshInBackground: true,
+            interval: .hourly,
+            notebooks: copies,
+            run: { _, _, suite in
+                suite.set(false, forKey: AppGroup.widgetsKey)
+                return ScriptResult()
+            }
+        )
+        XCTAssertTrue(toggledOff.ranBackgroundRefresh)
+        XCTAssertEqual(toggledOff.state, .off)
+        XCTAssertEqual(toggledOff.policy, .never)
     }
 
     func testResolveTimelineEnforcesAlwaysOnlyLedgerAndPreservesCachedWidgetOnError() async throws {
