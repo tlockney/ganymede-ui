@@ -360,16 +360,23 @@ window's page, on the Mac, iPad and iPhone and in a browser, read-only:
   number while it fits; decimals wider than 18 digits show as exact text
   and sort as text.
 
+> [!NOTE]
+> **Unreleased.** HTTP `Range` previews for CSV and TSV files over 256 MB are
+> available only from a build of `main` (HEAD), not in the latest release,
+> which refuses CSV and TSV files over 256 MB before fetching.
+
 Large files are read in part so a phone doesn't run out of memory: a CSV
-or TSV shows its first 10,000 rows (the bar says so; the page reads at most
-the first 8 MB), and a Parquet file shows its first 10,000 rows. Before
-reading, the view asks the file's size and refuses a CSV or TSV over 256 MB,
-a JSON file over 16 MB and a Parquet file over 64 MB, because the server
-reads a whole file into memory to send any of it. For those, New Notebook
-from File queries the file with DuckDB, and Open as Text shows a JSON file.
-Text is read as UTF-8, or UTF-16 when the file starts with a byte order
-mark; a file in another encoding (Latin-1, Windows-1252) shows replacement
-characters where its text doesn't fit.
+or TSV shows its first 10,000 rows (the bar says so; the page requests at
+most the first 8 MB with an HTTP `Range` header, so Ganymede 0.13.0 or later
+streams only that preview from disk even for files over 256 MB), and a
+Parquet file shows its first 10,000 rows. Against servers that ignore `Range`
+and on the in-browser backend, CSV and TSV files over 256 MB are still
+refused; JSON files over 16 MB and Parquet files over 64 MB are refused
+before reading since those formats must be read whole. For those, New
+Notebook from File queries the file with DuckDB, and Open as Text shows a
+JSON file. Text is read as UTF-8, or UTF-16 when the file starts with a byte
+order mark; a file in another encoding (Latin-1, Windows-1252) shows
+replacement characters where its text doesn't fit.
 
 **Open as Text** opens the file in the editor above (the apps; a browser has
 no editor), and **New Notebook from File** writes a notebook beside the
@@ -930,15 +937,16 @@ keys are kept in the keychain too.
   path, kernel version, kernel switcher and Where Kernels Run. At full
   width the trailing controls stay in a fixed order: Trust and Notebook
   Access while they apply, **Notebook | Journal**, the orange **Run**
-  capsule (Run, Run menu and Interrupt), Share, and **⋯** (journal toggle,
+  capsule (Run, Run menu and Interrupt), Share, **⋯** (journal toggle,
   cell insertion and type, Save, Rename…, Shut Down Other Kernels,
   Terminals, Terminal Panel, Fill the Screen, Open Folder, Keyboard
-  Shortcuts and Settings). In narrow Split View under 600 points wide,
+  Shortcuts and Settings), and the inspector button while a notebook is
+  open. In narrow Split View under 600 points wide,
   the kernel chip shrinks to its status dot (VoiceOver still reads the
   full status) with Run inside its menu, while **Notebook | Journal**
   stays visible and Share moves into **⋯**. With a keyboard, hold ⌘ to see
   the commands: New Notebook ⌘N, Save ⌘S, Run All ⇧⌘↩, Interrupt ⌘.,
-  Find ⌘F, Settings ⌘,.
+  Find ⌘F, Show/Hide Inspector ⌥⌘0, Settings ⌘,.
 
 - A text file opens over the notebook, one at a time; Close (which asks to
   save) or opening a notebook from the sidebar goes back to it, saving
@@ -947,12 +955,37 @@ keys are kept in the keychain too.
   handle to resize it, use its arrows to have it fill the screen and
   back, and hide it with its chevron, the toolbar's panel button or
   `` ⌃` ``; hidden, its shells keep running. The toolbar's Fill the
-  Screen hides the sidebar and panel until it is tapped again.
+  Screen hides the sidebar, panel and inspector until it is tapped again.
 - Outline lists the open notebook's headings, indented by level; tap one
   to go to its cell. In portrait the sidebar then gets out of the way.
 
-- The Mac's inspector (Outline and Variables) isn't on the iPad yet
-  ([#249](https://github.com/tlockney/ganymede-ui/issues/249)).
+#### Inspector
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+The iPad inspector, toggled from the trailing toolbar button or View ›
+Show/Hide Inspector (`⌥⌘0`), shows **Outline** (the open notebook's
+headings, highlighting the current section and jumping to its cell on tap)
+and **Variables** (name, type and value from a kernel that speaks the
+debugger protocol, expanding objects a level at a time). The built-in
+agent tab joins later ([#123](https://github.com/tlockney/ganymede-ui/issues/123)).
+
+- **Landscape (wide):** opens as a trailing column beside the notebook
+  whenever the scene is regular width, wider than tall, and has room for
+  both the notebook and inspector (`>= 580` points in the detail area).
+  Drag its leading handle to resize it, or tap its arrows button to fill
+  the screen (hiding the sidebar, notebook and bottom panel) and back.
+- **Portrait or narrow Split View:** opens as a resizable sheet
+  (half-height or full-height, with an expand button and Done) so the
+  notebook is never squeezed. Rotating between landscape and portrait
+  moves the inspector between column and sheet while keeping its open
+  state and selected tab, and clears column fill cleanly.
+- Like the Mac, the inspector only appears while a notebook is open (not
+  on the start screen, a data file, a DuckDB console or a text editor);
+  your choice to show it, its tab and its column width are kept per
+  scene.
 
 ### iPhone
 
@@ -1036,16 +1069,29 @@ Terminals and text files cover the screen.
   `Examples` folder stays deleted.
 
 - **Run Script on Device** (Shortcuts, Mac too; experimental, off until
-  Settings › Device › Run Scripts from Shortcuts): runs a `.ts` or `.js`
-  file, or an `.ipynb` notebook's code cells, on this device with no
-  window and no kernel, on JavaScriptCore. The action's text, link and
-  files are `device.input`; it returns the text or link the script hands
-  to `device.output()`, or else its top-level `return` value. It can't
-  show a prompt, so a `device` call that needs a permission works only if
-  that notebook was allowed with Always; a file Shortcuts passes as a copy,
-  with no location, gets no permissions. No imports. The time limit (30
-  seconds by default, 60 at most) stops waiting for the script, but a loop
-  that never yields isn't stopped and holds up the app until it ends.
+  Settings › Device › Run Scripts from Shortcuts): runs a recent notebook
+  picked from the action's **Notebook** parameter, or a `.ts`, `.js` or
+  `.ipynb` file passed to **Script**, on this device with no window and no
+  kernel, on JavaScriptCore. The action's text, link and files are
+  `device.input`; it returns a Script Output with the text, typed URL and
+  files the script hands to `device.output()` (or its top-level `return`
+  value as text when it doesn't call `device.output()`). It can't show a
+  prompt, so a `device` call that needs a permission works only if that
+  notebook was allowed with Always; a file Shortcuts passes as a copy with
+  no location is keyed by its SHA-256 content hash (`shortcuts/<sha256>`)
+  so two scripts with the same name never collide, and gets no pre-existing
+  permissions. No imports, and `fetch` streams responses up to 16 MiB,
+  cancelling immediately if a response body's `Content-Length` or received
+  bytes cross the cap. Evaluation runs off the main thread so the time limit (30 seconds by
+  default, 60 at most) stops waiting without freezing the app even on a
+  loop that never yields, though JavaScriptCore has no public API to
+  interrupt a tight loop on its worker thread.
+
+  > [!NOTE]
+  > **Unreleased.** Returning output files and a typed URL, picking from
+  > recent notebooks, off-main-thread evaluation, content-hash keying for
+  > locationless copies, and the streamed 16 MiB `fetch` cap are available
+  > only from a build of `main` (HEAD), not in the latest release.
 
 - **Run a Notebook** (the share sheet, Mac too; experimental, off until
   Settings › Device › Run Notebooks from the Share Sheet): runs one of the
@@ -1056,8 +1102,12 @@ Terminals and text files cover the screen.
   It runs a copy taken when the notebook was added; add it again to
   update it. As with Run Script on Device, it can't show a prompt, so a
   permissioned call works only if the notebook was allowed with Always;
-  location, motion, contacts and reminders are the namespaces it has. The
+  location, motion, contacts, reminders and calendar are the namespaces it has. The
   time limit is 20 seconds.
+
+  > [!NOTE]
+  > **Unreleased.** `device.calendar` in the share sheet is available only
+  > from a build of `main` (HEAD), not in the latest release.
 
 - **Notebook widgets** (home screen, iPhone/iPad lock screen, and desktop on
   Mac; experimental, off until Settings › Device › Notebook Widgets): a cell
