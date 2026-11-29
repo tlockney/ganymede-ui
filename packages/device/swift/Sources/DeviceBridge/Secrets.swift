@@ -333,9 +333,10 @@ public final class NotebookSecrets {
     }
 
     /// Reserves a FIFO slot synchronously on the main actor, resolves the
-    /// caller's current notebook (which may have moved or been cleared while
-    /// queued), settles pending renames for it without aborting mid-move on
-    /// cancellation, and then runs `body` if still uncancelled.
+    /// caller's current notebook before and after settling (since a rename or
+    /// notebook clear may arrive while queued or mid-settle), settles pending
+    /// renames without aborting mid-move on cancellation, and then runs `body`
+    /// if still uncancelled.
     func enqueueSettled(
         notebook currentNotebook: @escaping @MainActor () -> String?,
         noNotebookError: @escaping () -> DeviceCallError,
@@ -343,10 +344,15 @@ public final class NotebookSecrets {
         done: @escaping @MainActor (Result<Any, Error>) -> Void
     ) -> () -> Void {
         gate.enqueue({
-            guard let notebook = currentNotebook() else { throw noNotebookError() }
-            try await self.runUncancelledSettle(for: notebook)
-            try Task.checkCancellation()
-            return try await body(notebook)
+            while true {
+                guard let notebook = currentNotebook() else { throw noNotebookError() }
+                let failures = await self.runUncancelledSettle()
+                try Task.checkCancellation()
+                guard let afterSettle = currentNotebook() else { throw noNotebookError() }
+                if let failure = failures[afterSettle] { throw failure }
+                if afterSettle != notebook, !self.pendingMoves.isEmpty { continue }
+                return try await body(afterSettle)
+            }
         }, done: done)
     }
 

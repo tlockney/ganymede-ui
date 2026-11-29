@@ -31,5 +31,6 @@ main thread.
   removes it before it touches the store, cancelling an active call suppresses
   late replies and runs `settle` in an uncancelled task so a multi-secret
   rename finishes cleanly before skipping the cancelled operation, and queued
-  calls re-read `ledger.notebook(for: owner)` once started (failing `denied`
-  if cleared or if the bridge was deallocated while waiting).
+  calls re-read `ledger.notebook(for: owner)` both on start and after settling
+  (looping to re-settle if a rename landed mid-settle, and failing `denied` if
+  cleared or if the bridge was deallocated while waiting or settling).

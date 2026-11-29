@@ -98,7 +98,7 @@ private final class GatedSecretStore: SecretStore, @unchecked Sendable {
     private var items: [String: String]
     private var locked = false
     private var failing: String?
-    private var respectCancellation = false
+    private var cancellationCheck: (@Sendable (Op, String) -> Bool)?
     private var pauses: [(predicate: @Sendable (Op, String) -> Bool, point: PausePoint)] = []
 
     init(initial: [String: String] = [:]) {
@@ -109,8 +109,13 @@ private final class GatedSecretStore: SecretStore, @unchecked Sendable {
     func setRaw(_ value: String, for account: String) { lock.withLock { items[account] = value } }
     func setLocked(_ value: Bool) { lock.withLock { locked = value } }
     func setFailing(_ notebook: String?) { lock.withLock { failing = notebook } }
-    func setRespectCancellation(_ value: Bool) { lock.withLock { respectCancellation = value } }
-    private func shouldRespectCancellation() -> Bool { lock.withLock { respectCancellation } }
+    func setCancellationCheck(_ predicate: (@Sendable (Op, String) -> Bool)?) {
+        lock.withLock { cancellationCheck = predicate }
+    }
+    private func checkCancellationIfEnabled(op: Op, account: String) throws {
+        let shouldCheck = lock.withLock { cancellationCheck?(op, account) ?? false }
+        if shouldCheck { try Task.checkCancellation() }
+    }
 
     func pauseOnce(matching predicate: @escaping @Sendable (Op, String) -> Bool) -> PausePoint {
         let point = PausePoint()
@@ -127,8 +132,8 @@ private final class GatedSecretStore: SecretStore, @unchecked Sendable {
         }
     }
 
-    private func runOffMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
-        if shouldRespectCancellation() { try Task.checkCancellation() }
+    private func runOffMain<T: Sendable>(op: Op, account: String, _ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try checkCancellationIfEnabled(op: op, account: account)
         return try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 continuation.resume(with: Result { try work() })
@@ -137,11 +142,11 @@ private final class GatedSecretStore: SecretStore, @unchecked Sendable {
     }
 
     func read(_ account: String) async throws -> String? {
-        if shouldRespectCancellation() { try Task.checkCancellation() }
+        try checkCancellationIfEnabled(op: .read, account: account)
         if let point = takePause(op: .read, account: account) {
             await point.pause(label: "read:\(account)")
         }
-        return try await runOffMain { [self] in
+        return try await runOffMain(op: .read, account: account) { [self] in
             try lock.withLock {
                 if locked { throw SecretStoreLocked() }
                 return items[account]
@@ -150,11 +155,11 @@ private final class GatedSecretStore: SecretStore, @unchecked Sendable {
     }
 
     func write(_ value: String, to account: String) async throws {
-        if shouldRespectCancellation() { try Task.checkCancellation() }
+        try checkCancellationIfEnabled(op: .write, account: account)
         if let point = takePause(op: .write, account: account) {
             await point.pause(label: "write:\(account)")
         }
-        try await runOffMain { [self] in
+        try await runOffMain(op: .write, account: account) { [self] in
             try lock.withLock {
                 if locked { throw SecretStoreLocked() }
                 if let failing, account.hasPrefix(failing + "\0") {
@@ -166,11 +171,11 @@ private final class GatedSecretStore: SecretStore, @unchecked Sendable {
     }
 
     func delete(_ account: String) async throws -> Bool {
-        if shouldRespectCancellation() { try Task.checkCancellation() }
+        try checkCancellationIfEnabled(op: .delete, account: account)
         if let point = takePause(op: .delete, account: account) {
             await point.pause(label: "delete:\(account)")
         }
-        return try await runOffMain { [self] in
+        return try await runOffMain(op: .delete, account: account) { [self] in
             try lock.withLock {
                 if locked { throw SecretStoreLocked() }
                 return items.removeValue(forKey: account) != nil
@@ -179,11 +184,11 @@ private final class GatedSecretStore: SecretStore, @unchecked Sendable {
     }
 
     func accounts() async throws -> [String] {
-        if shouldRespectCancellation() { try Task.checkCancellation() }
+        try checkCancellationIfEnabled(op: .accounts, account: "")
         if let point = takePause(op: .accounts, account: "") {
             await point.pause(label: "accounts")
         }
-        return try await runOffMain { [self] in
+        return try await runOffMain(op: .accounts, account: "") { [self] in
             try lock.withLock {
                 if locked { throw SecretStoreLocked() }
                 return Array(items.keys)
@@ -806,7 +811,7 @@ final class SecretsTests: XCTestCase {
     /// 2. Cancelled while its own store call is in-flight (single cancelled reply, gate released).
     /// 3. Cancelled halfway through a multi-step rename settle (rename finishes cleanly,
     ///    cancelled write is skipped, single cancelled reply).
-    func testCancellingQueuedAndInFlightBridgeCalls() async {
+    func testCancellingQueuedAndInFlightBridgeCalls() async throws {
         let gated = GatedSecretStore(initial: [
             "/n/A.ipynb\0first": "1",
             "/n/A.ipynb\0second": "2",
@@ -861,16 +866,22 @@ final class SecretsTests: XCTestCase {
         XCTAssertEqual(inflightReplies.count, 1, "in-flight cancel must not double-reply after store completes")
 
         // 3. Cancel a `secrets.set` mid-`settle` of a multi-secret rename:
-        //    enable cancellation checks inside `GatedSecretStore` so removing
-        //    `runUncancelledSettle`'s uncancelled `Task` wrapper would abort
-        //    `applyUnlocked` with `CancellationError` and fail this test.
+        //    Observe `Task.checkCancellation()` on settle's operations (`first`,
+        //    `second`, `accounts`), NOT on call 103's own `third` write (which
+        //    mirrors `KeychainSecretStore` ignoring `Task.isCancelled`).
+        //    Then synchronize via a non-settling `NotebookSecrets.names(for:)`
+        //    so neither removing `runUncancelledSettle`'s uncancelled `Task`
+        //    wrapper nor removing `try Task.checkCancellation()` in
+        //    `enqueueSettled` can be masked.
         gated.setLocked(true)
         gatedBridge.notebookMoved(from: "/n/A.ipynb", to: "/n/C.ipynb")
         // Wait for move's failed settle to release the gate by observing a locked call.
         let stillLocked = await call("secrets.list", on: gatedBridge)
         XCTAssertEqual(code(stillLocked), "unavailable")
         gated.setLocked(false)
-        gated.setRespectCancellation(true)
+        gated.setCancellationCheck { _, account in
+            !account.hasSuffix("\0third")
+        }
 
         let midSettlePause = gated.pauseOnce { op, account in op == .write && account == "/n/C.ipynb\0first" }
         var midSettleReplies: [[String: Any]] = []
@@ -883,13 +894,16 @@ final class SecretsTests: XCTestCase {
         XCTAssertEqual(code(midSettleReplies.first), "cancelled")
         midSettlePause.resume()
 
-        let listedAfter = await call("secrets.list", on: gatedBridge)
-        XCTAssertEqual(listedAfter["result"] as? [String], ["first", "second"], "rename completed cleanly without running the cancelled write")
+        // Non-settling read waits for call 103 to release the SerialGate
+        // without running a fresh `settlePendingUnlocked()`.
+        let direct = NotebookSecrets(store: gated, defaults: suite)
+        let movedNames = try await direct.names(for: "/n/C.ipynb")
+        XCTAssertEqual(movedNames, ["first", "second"], "call 103's own uncancelled settle moved both secrets and skipped cancelled write")
         XCTAssertEqual(gated.snapshot(), [
             "/n/C.ipynb\0first": "1",
             "/n/C.ipynb\0second": "2",
         ])
-        XCTAssertTrue(NotebookSecrets(store: gated, defaults: suite).pendingMoves.isEmpty)
+        XCTAssertTrue(direct.pendingMoves.isEmpty, "rename completed and cleared without needing a subsequent settle")
         XCTAssertEqual(midSettleReplies.count, 1)
     }
 
@@ -1138,6 +1152,109 @@ final class SecretsTests: XCTestCase {
         XCTAssertEqual(code(setReply), "denied")
         XCTAssertEqual(code(getReply), "denied")
         XCTAssertNil(gated.snapshot()["/n/A.ipynb\0k"], "cleared notebook call must not write under stale path")
+    }
+
+    /// If `notebookMoved` arrives while `enqueueSettled` is suspended inside
+    /// `runUncancelledSettle` (e.g. settling an unrelated notebook's pending
+    /// move), the active `secrets.set` and `secrets.get` re-resolve the
+    /// kernel's current notebook after settling and act on the moved path
+    /// rather than writing or reading under the stale pre-rename path.
+    func testMidSettleNotebookMovedUsesMovedPathForSetAndGet() async {
+        let gated = GatedSecretStore(initial: [
+            "/n/A.ipynb\0existing": "1",
+            "/n/X.ipynb\0x": "2",
+        ])
+        let suite = UserDefaults(suiteName: "secrets-midsettle-move-\(UUID().uuidString)")!
+        let gatedSecrets = NotebookSecrets(store: gated, defaults: suite)
+        let gatedBridge = DeviceBridge(clipboard: nil, ledger: PermissionLedger(store: MemoryLedgerStore()), appVersion: "")
+        gatedBridge.addSecrets(gatedSecrets)
+        gatedBridge.setNotebook("/n/A.ipynb", for: 1)
+        gatedBridge.ledger.record(.always, notebook: "/n/A.ipynb", capability: "secrets")
+
+        // Part 1: `secrets.set` paused mid-settle on unrelated X -> Y while A -> C arrives.
+        gated.setLocked(true)
+        gatedBridge.notebookMoved(from: "/n/X.ipynb", to: "/n/Y.ipynb")
+        let locked1 = await call("secrets.list", on: gatedBridge)
+        XCTAssertEqual(code(locked1), "unavailable")
+        gated.setLocked(false)
+
+        let xyPause = gated.pauseOnce { op, account in op == .write && account == "/n/Y.ipynb\0x" }
+        let setDone = expectation(description: "mid-settle set")
+        var setReply: [String: Any]?
+        gatedBridge.respond(to: ["id": 220, "owner": 1, "method": "secrets.set", "params": ["name": "k", "value": "v"]]) {
+            setReply = $0
+            setDone.fulfill()
+        }
+        _ = await xyPause.waitUntilPaused()
+
+        gatedBridge.notebookMoved(from: "/n/A.ipynb", to: "/n/C.ipynb")
+        xyPause.resume()
+        await fulfillment(of: [setDone], timeout: 5)
+
+        XCTAssertTrue(setReply?["result"] is NSNull)
+        XCTAssertEqual(gated.snapshot()["/n/C.ipynb\0k"], "v", "write went to moved path C")
+        XCTAssertEqual(gated.snapshot()["/n/C.ipynb\0existing"], "1")
+        XCTAssertNil(gated.snapshot()["/n/A.ipynb\0k"], "never orphaned under stale path A")
+        XCTAssertTrue(gatedSecrets.pendingMoves.isEmpty)
+
+        // Part 2: `secrets.get` paused mid-settle on unrelated Y -> Z while C -> D arrives.
+        gated.setLocked(true)
+        gatedBridge.notebookMoved(from: "/n/Y.ipynb", to: "/n/Z.ipynb")
+        let locked2 = await call("secrets.list", on: gatedBridge)
+        XCTAssertEqual(code(locked2), "unavailable")
+        gated.setLocked(false)
+
+        let yzPause = gated.pauseOnce { op, account in op == .write && account == "/n/Z.ipynb\0x" }
+        let getDone = expectation(description: "mid-settle get")
+        var getReply: [String: Any]?
+        gatedBridge.respond(to: ["id": 221, "owner": 1, "method": "secrets.get", "params": ["name": "existing"]]) {
+            getReply = $0
+            getDone.fulfill()
+        }
+        _ = await yzPause.waitUntilPaused()
+
+        gatedBridge.notebookMoved(from: "/n/C.ipynb", to: "/n/D.ipynb")
+        yzPause.resume()
+        await fulfillment(of: [getDone], timeout: 5)
+
+        XCTAssertEqual(getReply?["result"] as? String, "1", "get re-resolved moved path D instead of reading stale C")
+        XCTAssertEqual(gated.snapshot()["/n/D.ipynb\0k"], "v")
+        XCTAssertTrue(gatedSecrets.pendingMoves.isEmpty)
+    }
+
+    /// If `setNotebook(nil, for: owner)` arrives while `enqueueSettled` is
+    /// suspended inside `runUncancelledSettle`, the call must fail `denied`
+    /// without touching the store for the stale notebook path.
+    func testMidSettleClearedNotebookFailsDeniedWithoutWriting() async {
+        let gated = GatedSecretStore(initial: ["/n/X.ipynb\0x": "2"])
+        let suite = UserDefaults(suiteName: "secrets-midsettle-clear-\(UUID().uuidString)")!
+        let gatedBridge = DeviceBridge(clipboard: nil, ledger: PermissionLedger(store: MemoryLedgerStore()), appVersion: "")
+        gatedBridge.addSecrets(NotebookSecrets(store: gated, defaults: suite))
+        gatedBridge.setNotebook("/n/A.ipynb", for: 1)
+        gatedBridge.ledger.record(.always, notebook: "/n/A.ipynb", capability: "secrets")
+
+        gated.setLocked(true)
+        gatedBridge.notebookMoved(from: "/n/X.ipynb", to: "/n/Y.ipynb")
+        let lockedReply = await call("secrets.list", on: gatedBridge)
+        XCTAssertEqual(code(lockedReply), "unavailable")
+        gated.setLocked(false)
+
+        let xyPause = gated.pauseOnce { op, account in op == .write && account == "/n/Y.ipynb\0x" }
+        let setDone = expectation(description: "mid-settle cleared set")
+        var setReply: [String: Any]?
+        gatedBridge.respond(to: ["id": 225, "owner": 1, "method": "secrets.set", "params": ["name": "k", "value": "nope"]]) {
+            setReply = $0
+            setDone.fulfill()
+        }
+        _ = await xyPause.waitUntilPaused()
+
+        gatedBridge.setNotebook(nil, for: 1)
+        xyPause.resume()
+        await fulfillment(of: [setDone], timeout: 5)
+
+        XCTAssertEqual(code(setReply), "denied")
+        XCTAssertNil(gated.snapshot()["/n/A.ipynb\0k"], "must not write after notebook cleared mid-settle")
+        XCTAssertEqual(gated.snapshot()["/n/Y.ipynb\0x"], "2", "in-progress unrelated settle still completed")
     }
 
     /// Both `NotebookSecrets.all()` and `delete(notebook:)` settle pending
