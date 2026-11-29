@@ -294,6 +294,17 @@ public final class PermissionLedger {
         store.save(rows)
     }
 
+    /// Forgets every kept `always` answer for `capability` across all
+    /// notebooks, leaving kept `deny` answers intact. Used when a shared
+    /// secret is deleted so re-adding the same name later never silently
+    /// re-grants access to previously allowed notebooks.
+    public func revokeAlways(capability: String) {
+        var rows = kept
+        let before = rows.count
+        rows.removeAll { $0.capability == capability && $0.answer == .always }
+        if rows.count != before { store.save(rows) }
+    }
+
     /// Kernel `owner` runs `notebook` (a path), or none.
     public func setNotebook(_ notebook: String?, for owner: Int) {
         notebooks[owner] = notebook
@@ -345,7 +356,7 @@ final class LedgerRequests {
         /// The notebook asked about; follows a rename while the prompt is up.
         var notebook: String
         let capability: String
-        var waiters: [(call: Int, done: @MainActor (SecretPromptOutcome) -> Void)] = []
+        var waiters: [(call: Int, done: @MainActor (SecretPromptOutcome, Int) -> Void)] = []
 
         init(id: Int, notebook: String, capability: String) {
             self.id = id
@@ -367,29 +378,31 @@ final class LedgerRequests {
         done: @escaping @MainActor (LedgerAnswer?) -> Void
     ) {
         if let prompt = prompts.values.first(where: { $0.notebook == notebook && $0.capability == capability }) {
-            prompt.waiters.append((call, { done($0.answer) }))
+            prompt.waiters.append((call, { outcome, _ in done(outcome.answer) }))
             return
         }
         let prompt = Prompt(id: nextID, notebook: notebook, capability: capability)
         nextID += 1
-        prompt.waiters.append((call, { done($0.answer) }))
+        prompt.waiters.append((call, { outcome, _ in done(outcome.answer) }))
         prompts[prompt.id] = prompt
         prompter.askPermission(capability, notebook: notebook, id: prompt.id) { [weak self, weak prompt] answer in
             guard let self, let prompt, self.prompts[prompt.id] === prompt else { return }
             self.prompts[prompt.id] = nil
             if let answer { record(answer, prompt.notebook) }
             let outcome = SecretPromptOutcome(answer: answer)
-            for waiter in prompt.waiters { waiter.done(outcome) }
+            for waiter in prompt.waiters { waiter.done(outcome, prompt.id) }
         }
     }
 
     /// Asks a secret prompt through `prompter`, or joins the prompt already up
     /// for `(notebook, capability)`; `record` runs once under the prompt's
-    /// current notebook before waiters receive the `SecretPromptOutcome`.
+    /// current notebook before waiters receive the `SecretPromptOutcome` and
+    /// the prompt's identifier (so concurrent "Enter it now" waiters can share
+    /// a single save task).
     func askSecret(
         _ capability: String, notebook: String, context: SecretPromptContext, call: Int, prompter: LedgerPrompter,
         record: @escaping @MainActor (_ outcome: SecretPromptOutcome, _ notebook: String) -> Void,
-        done: @escaping @MainActor (SecretPromptOutcome) -> Void
+        done: @escaping @MainActor (SecretPromptOutcome, Int) -> Void
     ) {
         if let prompt = prompts.values.first(where: { $0.notebook == notebook && $0.capability == capability }) {
             prompt.waiters.append((call, done))
@@ -403,7 +416,7 @@ final class LedgerRequests {
             guard let self, let prompt, self.prompts[prompt.id] === prompt else { return }
             self.prompts[prompt.id] = nil
             record(outcome, prompt.notebook)
-            for waiter in prompt.waiters { waiter.done(outcome) }
+            for waiter in prompt.waiters { waiter.done(outcome, prompt.id) }
         }
     }
 

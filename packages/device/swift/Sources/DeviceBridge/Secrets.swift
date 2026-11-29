@@ -324,6 +324,11 @@ public final class SharedSecrets {
         loadMeta(for: name.lowercased())?.label
     }
 
+    /// When `name` was last changed according to the local index, if known.
+    public func changedAt(for name: String) -> Date? {
+        loadMeta(for: name.lowercased())?.changedAt
+    }
+
     /// Every notebook path referenced in read-time keys or last-changer metadata,
     /// so folder renames move them even if ledger grants were already moved.
     public func trackedNotebooks() -> Set<String> {
@@ -506,13 +511,20 @@ public final class SharedSecrets {
     }
 
     /// Deletes a secret from the keychain and removes all of its index keys.
+    /// When `ledger` is given, also revokes kept `always` read/change grants
+    /// for that secret across all notebooks (leaving `deny` answers intact) so
+    /// re-adding the same name later never silently re-grants access.
     /// Returns whether there was a keychain item to delete.
     @discardableResult
-    public func delete(_ name: String) async throws -> Bool {
+    public func delete(_ name: String, revokingIn ledger: PermissionLedger? = nil) async throws -> Bool {
         let account = name.lowercased()
         return try await gate.withLock {
             let existed = try await self.store.delete(account)
             self.removeIndexKeysUnlocked(for: account)
+            if let ledger {
+                ledger.revokeAlways(capability: DeviceBridge.secretReadCapability(account))
+                ledger.revokeAlways(capability: DeviceBridge.secretSetCapability(account))
+            }
             return existed
         }
     }
@@ -529,7 +541,9 @@ public final class SharedSecrets {
             return []
         }
         let items = try await store.items()
-        let byAccount = Dictionary(uniqueKeysWithValues: items.map { ($0.account, $0) })
+        let byAccount = Dictionary(items.map { ($0.account, $0) }, uniquingKeysWith: { first, second in
+            first.label != nil ? first : second
+        })
         var allowed: [String] = []
         var seen: Set<String> = []
         for grant in ledger.grants where grant.notebook == notebook && grant.answer == .always {
@@ -554,7 +568,9 @@ public final class SharedSecrets {
         try await gate.withLock {
             let items = try await self.store.items()
             let current = overrideNow ?? self.now()
-            let byAccount = Dictionary(uniqueKeysWithValues: items.map { ($0.account, $0) })
+            let byAccount = Dictionary(items.map { ($0.account, $0) }, uniquingKeysWith: { first, second in
+                first.label != nil ? first : second
+            })
 
             // Drop orphan index entries that have no keychain item.
             let snapshot = self.defaults.dictionaryRepresentation()
@@ -1092,11 +1108,15 @@ extension DeviceBridge {
                         guard let self else { return }
                         if outcome.denyAllSecrets {
                             self.ledger.record(.deny, notebook: promptNotebook, capability: "secrets", unlessChangedSince: seen)
-                        } else if let answer = outcome.answer, answer == .always || answer == .deny {
+                        } else if outcome.enteredValue == nil,
+                                  let answer = outcome.answer, answer == .always || answer == .deny {
+                            // For "Enter it now", `.always` is recorded only after
+                            // `saveFromPrompt` succeeds so a failed save never keeps
+                            // a grant for an unsaved secret.
                             self.ledger.record(answer, notebook: promptNotebook, capability: capability, unlessChangedSince: seen)
                         }
                     },
-                    done: { [weak self] outcome in
+                    done: { [weak self] outcome, promptID in
                         guard let self, !handle.cancelled else { return }
                         handle.promptCallID = nil
                         guard outcome.answer == .once || outcome.answer == .always else {
@@ -1104,16 +1124,29 @@ extension DeviceBridge {
                             return
                         }
                         if let entered = outcome.enteredValue {
+                            let saveTask: Task<Void, Error>
+                            if let existing = self.pendingPromptSaves[promptID] {
+                                saveTask = existing
+                            } else {
+                                let task = Task<Void, Error> { @MainActor [weak self] in
+                                    defer { self?.pendingPromptSaves[promptID] = nil }
+                                    try await secrets.saveFromPrompt(entered, name: rawName)
+                                }
+                                self.pendingPromptSaves[promptID] = task
+                                saveTask = task
+                            }
                             handle.task = Task { @MainActor in
                                 do {
+                                    try await saveTask.value
+                                    guard !handle.cancelled, !Task.isCancelled else { return }
                                     guard let activeNotebook = self.ledger.notebook(for: owner) else {
-                                        if !handle.cancelled {
-                                            reply(.failure(DeviceCallError("denied", "\(method): the app hasn't said which notebook this kernel runs")))
-                                        }
+                                        reply(.failure(DeviceCallError("denied", "\(method): the app hasn't said which notebook this kernel runs")))
                                         return
                                     }
-                                    try await secrets.saveFromPrompt(entered, name: rawName)
-                                    guard !handle.cancelled, !Task.isCancelled else { return }
+                                    if outcome.answer == .always,
+                                       self.ledger.answer(notebook: activeNotebook, capability: capability) == nil {
+                                        self.ledger.record(.always, notebook: activeNotebook, capability: capability, unlessChangedSince: seen)
+                                    }
                                     secrets.recordRead(lower, notebook: activeNotebook)
                                     reply(.success(entered))
                                 } catch is CancellationError {
@@ -1165,7 +1198,8 @@ extension DeviceBridge {
         }
         let lower = rawName.lowercased()
         let capability = Self.secretSetCapability(lower)
-        if ledger.answer(notebook: notebook, capability: capability) == .deny {
+        let existingAnswer = ledger.answer(notebook: notebook, capability: capability)
+        if existingAnswer == .deny {
             reply(.failure(DeviceCallError("denied", "\(method): \(notebook) isn't allowed \(capability) (revoke it in Settings)")))
             return nil
         }
@@ -1191,6 +1225,19 @@ extension DeviceBridge {
                     reply(.failure(self.mapSecretError(method, error)))
                 }
             }
+        }
+
+        if existingAnswer == .always {
+            performReplace()
+            return makeCancel(handle)
+        }
+
+        // Check whether a prompt can be shown BEFORE looking up existence so a
+        // headless run with no `secrets.set:<name>` grant cannot probe which
+        // secret names exist in the Keychain.
+        guard ledgerPrompter != nil else {
+            reply(.failure(DeviceCallError("denied", "\(method): \(notebook) has no \(capability) grant, and no one can be asked")))
+            return nil
         }
 
         // `set` replaces an existing secret only: fail `failed` before any
@@ -1243,7 +1290,7 @@ extension DeviceBridge {
                             self.ledger.record(answer, notebook: promptNotebook, capability: capability, unlessChangedSince: seen)
                         }
                     },
-                    done: { outcome in
+                    done: { outcome, _ in
                         guard !handle.cancelled else { return }
                         handle.promptCallID = nil
                         if outcome.answer == .once || outcome.answer == .always {
@@ -1309,7 +1356,7 @@ extension DeviceBridge {
             record: { _, _ in
                 // Nothing about delete is ever kept in the ledger (docs/secrets.md).
             },
-            done: { [weak self] outcome in
+            done: { [weak self] outcome, _ in
                 guard let self, !handle.cancelled else { return }
                 handle.promptCallID = nil
                 guard outcome.answer == .once || outcome.answer == .always else {
@@ -1318,7 +1365,7 @@ extension DeviceBridge {
                 }
                 handle.task = Task { @MainActor in
                     do {
-                        let existed = try await secrets.delete(lower)
+                        let existed = try await secrets.delete(lower, revokingIn: self.ledger)
                         guard !handle.cancelled, !Task.isCancelled else { return }
                         reply(.success(existed))
                     } catch is CancellationError {

@@ -114,4 +114,18 @@ final class ShareNotebooksTests: XCTestCase {
         XCTAssertNil(AppGroup.usableKeychainGroup("ganymede.device"))
         XCTAssertEqual(AppGroup.usableKeychainGroup("ABCDE12345.ganymede.device"), "ABCDE12345.ganymede.device")
     }
+
+    @MainActor
+    func testShareModelBridgeRegistersSecrets() {
+        for method in [
+            "secrets.get",
+            "secrets.set",
+            "secrets.delete",
+            "secrets.list",
+            "secrets.authorizationStatus",
+            "secrets.requestAuthorization",
+        ] {
+            XCTAssertTrue(ShareModel.bridge.capabilities.contains(method), "ShareModel.bridge should register \(method)")
+        }
+    }
 }

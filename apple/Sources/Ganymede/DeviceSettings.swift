@@ -3,6 +3,7 @@ import AppKit
 #else
 import UIKit
 #endif
+import Darwin
 import DeviceBridge
 import LocalAuthentication
 import SwiftUI
@@ -10,30 +11,43 @@ import UniformTypeIdentifiers
 import WidgetKit
 
 /// Whether a notebook file referenced by a kept grant is present, missing
-/// from an existing folder (gone), or unreachable (e.g. an unmounted volume).
+/// from an existing accessible folder (gone), or unreachable (e.g. an
+/// unmounted volume or unreadable/TCC-denied parent directory).
 enum NotebookFileStatus: Equatable {
     /// File exists on disk, or its iCloud Drive placeholder (`.\(name).icloud`)
     /// exists (not yet downloaded, not gone).
     case present
-    /// File is missing and its parent folder is missing too (unmounted volume
-    /// or unreachable path): keep grants and show "Not found" with Revoke.
+    /// File cannot be reached (missing parent, unmounted volume, or
+    /// `EACCES`/`EPERM` on the parent directory): keep grants and show
+    /// "Not found" with Revoke.
     case notFound
-    /// File is missing while its parent folder exists on disk: the notebook
-    /// is gone and stamped grants may be dropped.
+    /// Both the file and its `.icloud` placeholder fail with `ENOENT` inside
+    /// an existing accessible directory: the notebook is gone and stamped
+    /// grants may be dropped.
     case deleted
 
     static func of(_ path: String) -> NotebookFileStatus {
-        let fm = FileManager.default
-        if fm.fileExists(atPath: path) { return .present }
+        var st = stat()
+        if lstat(path, &st) == 0 { return .present }
+        let pathErr = errno
+        if pathErr == EACCES || pathErr == EPERM { return .notFound }
+
         let url = URL(fileURLWithPath: path)
         let parent = url.deletingLastPathComponent()
         let placeholder = parent.appendingPathComponent(".\(url.lastPathComponent).icloud").path
-        if fm.fileExists(atPath: placeholder) { return .present }
-        var isDir: ObjCBool = false
-        if fm.fileExists(atPath: parent.path, isDirectory: &isDir), isDir.boolValue {
-            return .deleted
+        if lstat(placeholder, &st) == 0 { return .present }
+        let placeholderErr = errno
+        if placeholderErr == EACCES || placeholderErr == EPERM { return .notFound }
+
+        guard pathErr == ENOENT, placeholderErr == ENOENT else { return .notFound }
+        var parentStat = stat()
+        guard stat(parent.path, &parentStat) == 0,
+              (parentStat.st_mode & S_IFMT) == S_IFDIR,
+              access(parent.path, R_OK | X_OK) == 0
+        else {
+            return .notFound
         }
-        return .notFound
+        return .deleted
     }
 }
 
@@ -219,10 +233,10 @@ struct SecretsSettingsSection: View {
         } footer: {
             Text("Secrets are stored in this device's keychain and never synced to iCloud. Adding or changing a secret here never grants any notebook access; each notebook asks separately per name. Values are shown only after device authentication.")
         }
-        .sheet(isPresented: $adding) {
+        .sheet(isPresented: $adding, onDismiss: { model.clearError() }) {
             AddSecretSheet(model: model)
         }
-        .sheet(item: $changing) { item in
+        .sheet(item: $changing, onDismiss: { model.clearError() }) { item in
             ChangeSecretSheet(model: model, item: item)
         }
         .confirmationDialog(
@@ -408,18 +422,21 @@ private struct AddSecretSheet: View {
             .navigationTitle("Add Secret")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") {
+                        model.clearError()
+                        dismiss()
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         saving = true
                         Task {
-                            let ok = await model.add(name: name, value: value)
+                            let failure = await model.addSecret(name: name, value: value)
                             saving = false
-                            if ok {
-                                dismiss()
+                            if let failure {
+                                error = failure
                             } else {
-                                error = model.error ?? "Couldn't save the secret."
+                                dismiss()
                             }
                         }
                     }
@@ -464,18 +481,21 @@ private struct ChangeSecretSheet: View {
             .navigationTitle("Change Secret")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") {
+                        model.clearError()
+                        dismiss()
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         saving = true
                         Task {
-                            let ok = await model.changeValue(name: item.label, value: value)
+                            let failure = await model.changeSecretValue(name: item.label, value: value)
                             saving = false
-                            if ok {
-                                dismiss()
+                            if let failure {
+                                error = failure
                             } else {
-                                error = model.error ?? "Couldn't update the secret."
+                                dismiss()
                             }
                         }
                     }
@@ -498,6 +518,13 @@ final class DeviceSecretsModel {
     @ObservationIgnored private let authenticator: any DeviceAuthenticator
     @ObservationIgnored private let fileStatus: (String) -> NotebookFileStatus
     @ObservationIgnored private let now: @MainActor () -> Date
+    /// Monotonic counter incremented whenever revealed values are cleared,
+    /// hidden, changed, or deleted so late `secrets.reveal` completions never
+    /// repopulate `revealed`.
+    @ObservationIgnored private var revealGeneration: UInt64 = 0
+    /// `changedAt` recorded at the time each account was revealed, so `reload`
+    /// clears stale plaintext if a notebook updates the secret via `secrets.set`.
+    @ObservationIgnored private var revealedChangedAt: [String: Date?] = [:]
 
     private(set) var items: [SecretSummary] = []
     private(set) var revealed: [String: String] = [:]
@@ -523,6 +550,10 @@ final class DeviceSecretsModel {
 
     func currentDate() -> Date { now() }
 
+    func clearError() {
+        error = nil
+    }
+
     func label(for account: String) -> String {
         items.first { $0.account == account }?.label ?? secrets.label(for: account) ?? account
     }
@@ -536,8 +567,18 @@ final class DeviceSecretsModel {
         do {
             let loaded = try await secrets.all(ledger: ledger, now: now())
             items = loaded
-            let existing = Set(loaded.map(\.account))
-            revealed = revealed.filter { existing.contains($0.key) }
+            let byAccount = Dictionary(loaded.map { ($0.account, $0) }, uniquingKeysWith: { first, _ in first })
+            for account in Array(revealed.keys) {
+                guard let summary = byAccount[account] else {
+                    revealed.removeValue(forKey: account)
+                    revealedChangedAt.removeValue(forKey: account)
+                    continue
+                }
+                if let recorded = revealedChangedAt[account], recorded != summary.changedAt {
+                    revealed.removeValue(forKey: account)
+                    revealedChangedAt.removeValue(forKey: account)
+                }
+            }
             error = nil
         } catch is SecretStoreLocked {
             error = "Unlock the device to view saved secrets."
@@ -546,38 +587,54 @@ final class DeviceSecretsModel {
         }
     }
 
-    @discardableResult
-    func add(name: String, value: String) async -> Bool {
+    /// Adds a new secret from a sheet, returning an error message on failure
+    /// without mutating `self.error` so dismissing the sheet never strands a
+    /// banner on the parent section.
+    func addSecret(name: String, value: String) async -> String? {
         do {
             try await secrets.add(value, name: name)
             error = nil
             await reload()
-            return true
+            return nil
         } catch {
-            self.error = Self.describe(error)
-            return false
+            return Self.describe(error)
+        }
+    }
+
+    @discardableResult
+    func add(name: String, value: String) async -> Bool {
+        await addSecret(name: name, value: value) == nil
+    }
+
+    /// Replaces an existing secret from a sheet, returning an error message on
+    /// failure without mutating `self.error`.
+    func changeSecretValue(name: String, value: String) async -> String? {
+        let account = name.lowercased()
+        do {
+            try await secrets.replace(value, name: name, by: SharedSecrets.settingsActor)
+            revealGeneration &+= 1
+            revealed.removeValue(forKey: account)
+            revealedChangedAt.removeValue(forKey: account)
+            error = nil
+            await reload()
+            return nil
+        } catch {
+            return Self.describe(error)
         }
     }
 
     @discardableResult
     func changeValue(name: String, value: String) async -> Bool {
-        do {
-            try await secrets.replace(value, name: name, by: SharedSecrets.settingsActor)
-            revealed.removeValue(forKey: name.lowercased())
-            error = nil
-            await reload()
-            return true
-        } catch {
-            self.error = Self.describe(error)
-            return false
-        }
+        await changeSecretValue(name: name, value: value) == nil
     }
 
     @discardableResult
     func delete(account: String) async -> Bool {
         do {
-            _ = try await secrets.delete(account)
+            _ = try await secrets.delete(account, revokingIn: ledger)
+            revealGeneration &+= 1
             revealed.removeValue(forKey: account)
+            revealedChangedAt.removeValue(forKey: account)
             error = nil
             await reload()
             return true
@@ -593,8 +650,10 @@ final class DeviceSecretsModel {
         guard !targets.isEmpty else { return true }
         do {
             for item in targets {
-                _ = try await secrets.delete(item.account)
+                _ = try await secrets.delete(item.account, revokingIn: ledger)
+                revealGeneration &+= 1
                 revealed.removeValue(forKey: item.account)
+                revealedChangedAt.removeValue(forKey: item.account)
             }
             error = nil
             await reload()
@@ -613,12 +672,21 @@ final class DeviceSecretsModel {
         do {
             let authenticated = try await authenticator.authenticate(reason: "Show the secret “\(label)”")
             guard authenticated else { return nil }
+            // Capture AFTER authentication returns: the biometric/password
+            // sheet resigns active state (bumping `revealGeneration`), which
+            // must not cancel an auth the user just approved. Any clear, hide,
+            // change, or delete *after* auth returns drops the late read.
+            let generation = revealGeneration
+            let expectedChangedAt = items.first(where: { $0.account == account })?.changedAt ?? secrets.changedAt(for: account)
             let value = try await secrets.reveal(account)
+            guard revealGeneration == generation else { return nil }
             if let value {
                 revealed[account] = value
+                revealedChangedAt[account] = expectedChangedAt
                 error = nil
             } else {
                 revealed.removeValue(forKey: account)
+                revealedChangedAt.removeValue(forKey: account)
                 await reload()
             }
             return value
@@ -631,11 +699,15 @@ final class DeviceSecretsModel {
     }
 
     func hide(account: String) {
+        revealGeneration &+= 1
         revealed.removeValue(forKey: account)
+        revealedChangedAt.removeValue(forKey: account)
     }
 
     func clearRevealed() {
+        revealGeneration &+= 1
         revealed.removeAll()
+        revealedChangedAt.removeAll()
     }
 
     /// Revokes both read and change grants for `notebook` on `account`.

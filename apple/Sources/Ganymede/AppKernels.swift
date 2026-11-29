@@ -54,7 +54,7 @@ final class AppKernels: NSObject {
 
     let webView: WKWebView
     /// ganymede-device's `device` handler, for cells.
-    private let device: DeviceBridge
+    let device: DeviceBridge
     private let folders: FolderGrants
     private let secrets: SharedSecrets
     /// The permission ledger's prompt (#383); the bridge holds it weakly.

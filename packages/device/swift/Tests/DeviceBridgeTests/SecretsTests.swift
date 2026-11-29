@@ -9,6 +9,7 @@ final class MemorySecretStore: SecretStore {
     var itemsMap: [String: (value: String, label: String?)] = [:]
     var locked = false
     var forcedFailure: String?
+    var readCount = 0
 
     private func open() throws {
         if locked { throw SecretStoreLocked() }
@@ -16,6 +17,7 @@ final class MemorySecretStore: SecretStore {
     }
 
     func read(_ account: String) async throws -> String? {
+        readCount += 1
         try open()
         return itemsMap[account]?.value
     }
@@ -152,9 +154,14 @@ private final class GatedSecretStore: SecretStore, @unchecked Sendable {
     private let queue = DispatchQueue(label: "ganymede.device.secrets.test-gated")
     private var storage: [String: (value: String, label: String?)]
     private var pauses: [(predicate: @Sendable (Op, String) -> Bool, point: PausePoint)] = []
+    private var writeCount = 0
 
     init(initial: [String: (value: String, label: String?)] = [:]) {
         self.storage = initial
+    }
+
+    func snapshotWriteCount() -> Int {
+        lock.withLock { writeCount }
     }
 
     func pauseOnce(matching predicate: @escaping @Sendable (Op, String) -> Bool) -> PausePoint {
@@ -193,6 +200,7 @@ private final class GatedSecretStore: SecretStore, @unchecked Sendable {
         }
         try await runOffMain { [self] in
             lock.withLock {
+                writeCount += 1
                 let existingLabel = storage[account]?.label
                 storage[account] = (value: value, label: existingLabel ?? label)
             }
@@ -1173,5 +1181,488 @@ final class SecretsTests: XCTestCase {
         }
         XCTAssertEqual(code(remoteReply), "unavailable")
         XCTAssertTrue(prompter.asked.isEmpty)
+    }
+
+    // MARK: PR #1028 Round 1 review coverage
+
+    func testDeleteRevokesAlwaysGrantsSoReAddingRequiresFreshConsent() async throws {
+        try await secrets.add("aws-v1", name: "AWS")
+        bridge.ledger.record(.always, notebook: "/n/Report.ipynb", capability: "secrets:aws")
+        bridge.ledger.record(.always, notebook: "/n/Report.ipynb", capability: "secrets.set:aws")
+        bridge.ledger.record(.deny, notebook: "/n/Other.ipynb", capability: "secrets:aws")
+        bridge.ledger.record(.deny, notebook: "/n/Blocked.ipynb", capability: "secrets")
+
+        // Delete via device.secrets.delete revokes kept .always read/set grants
+        // while keeping .deny rows (including namespace-wide "secrets" deny) intact.
+        var delReply: [String: Any]?
+        let deleted = expectation(description: "delete revokes always grants")
+        _ = startCall("secrets.delete", ["name": "AWS"], owner: 1) {
+            delReply = $0
+            deleted.fulfill()
+        }
+        await waitForPrompt(count: 1)
+        prompter.answerLast(.once)
+        await fulfillment(of: [deleted], timeout: 5)
+        XCTAssertEqual(delReply?["result"] as? Bool, true)
+
+        XCTAssertNil(bridge.ledger.answer(notebook: "/n/Report.ipynb", capability: "secrets:aws"))
+        XCTAssertNil(bridge.ledger.answer(notebook: "/n/Report.ipynb", capability: "secrets.set:aws"))
+        XCTAssertEqual(bridge.ledger.answer(notebook: "/n/Other.ipynb", capability: "secrets:aws"), .deny)
+        XCTAssertEqual(bridge.ledger.answer(notebook: "/n/Blocked.ipynb", capability: "secrets"), .deny)
+
+        // Re-adding "AWS" grants zero notebooks access: Report.ipynb must prompt again.
+        try await secrets.add("aws-v2", name: "AWS")
+        var readReply: [String: Any]?
+        let rePrompted = expectation(description: "re-added secret prompts again")
+        _ = startCall("secrets.get", ["name": "aws"], owner: 1) {
+            readReply = $0
+            rePrompted.fulfill()
+        }
+        await waitForPrompt(count: 2)
+        XCTAssertEqual(prompter.asked[1].context, SecretPromptContext(label: "AWS", kind: .read(exists: true)))
+        prompter.answerLast(.deny)
+        await fulfillment(of: [rePrompted], timeout: 5)
+        XCTAssertEqual(code(readReply), "denied")
+
+        // Direct SharedSecrets.delete(revokingIn:) also revokes kept .always grants.
+        bridge.ledger.record(.always, notebook: "/n/Report.ipynb", capability: "secrets:aws")
+        bridge.ledger.record(.always, notebook: "/n/Report.ipynb", capability: "secrets.set:aws")
+        let removed = try await secrets.delete("AWS", revokingIn: bridge.ledger)
+        XCTAssertTrue(removed)
+        XCTAssertNil(bridge.ledger.answer(notebook: "/n/Report.ipynb", capability: "secrets:aws"))
+        XCTAssertNil(bridge.ledger.answer(notebook: "/n/Report.ipynb", capability: "secrets.set:aws"))
+        XCTAssertEqual(bridge.ledger.answer(notebook: "/n/Blocked.ipynb", capability: "secrets"), .deny)
+    }
+
+    func testEnterItNowDefersAlwaysUntilSaveSucceedsDeduplicatesWaitersAndTracksMidFlightRename() async throws {
+        // 1. Oversized value (>64 KiB) with "Save and Always Allow": fails AND records NO grant.
+        let tooBig = String(repeating: "a", count: DeviceBridge.maxSecretBytes + 1)
+        var bigReply: [String: Any]?
+        let bigDone = expectation(description: "oversized enter-it-now fails without keeping grant")
+        _ = startCall("secrets.get", ["name": "OpenAI"], owner: 1) {
+            bigReply = $0
+            bigDone.fulfill()
+        }
+        await waitForPrompt(count: 1)
+        prompter.answerLast(.always, enteredValue: tooBig)
+        await fulfillment(of: [bigDone], timeout: 5)
+        XCTAssertEqual(code(bigReply), "failed")
+        XCTAssertNil(bridge.ledger.answer(notebook: "/n/Report.ipynb", capability: "secrets:openai"))
+        XCTAssertNil(store.itemsMap["openai"])
+
+        // 2. Keychain write error with "Save and Always Allow": fails AND records NO grant,
+        // so a subsequent call still offers "Enter it now" instead of returning null.
+        var failReply: [String: Any]?
+        let failDone = expectation(description: "failing keychain save records no grant")
+        _ = startCall("secrets.get", ["name": "OpenAI"], owner: 1) {
+            failReply = $0
+            failDone.fulfill()
+        }
+        await waitForPrompt(count: 2)
+        store.forcedFailure = "keychain write failed"
+        prompter.answerLast(.always, enteredValue: "sk-valid")
+        await fulfillment(of: [failDone], timeout: 5)
+        store.forcedFailure = nil
+        XCTAssertEqual(code(failReply), "failed")
+        XCTAssertNil(bridge.ledger.answer(notebook: "/n/Report.ipynb", capability: "secrets:openai"))
+
+        // Next call still sees exists == false and offers "Enter it now".
+        var retryReply: [String: Any]?
+        let retryDone = expectation(description: "retry still offers enter-it-now")
+        _ = startCall("secrets.get", ["name": "OpenAI"], owner: 1) {
+            retryReply = $0
+            retryDone.fulfill()
+        }
+        await waitForPrompt(count: 3)
+        XCTAssertEqual(prompter.asked[2].context, SecretPromptContext(label: "OpenAI", kind: .read(exists: false)))
+        prompter.answerLast(.once, enteredValue: "sk-saved")
+        await fulfillment(of: [retryDone], timeout: 5)
+        XCTAssertEqual(retryReply?["result"] as? String, "sk-saved")
+
+        // 3. Mid-flight rename during saveFromPrompt records BOTH .always and lastRead under the NEW path,
+        // AND two concurrent callers joining the same prompt trigger only ONE Keychain write.
+        let gated = GatedSecretStore()
+        let gatedSuite = "secrets-enter-gated-\(UUID().uuidString)"
+        let gatedDefaults = try XCTUnwrap(UserDefaults(suiteName: gatedSuite))
+        defer { gatedDefaults.removePersistentDomain(forName: gatedSuite) }
+        let gatedSecrets = SharedSecrets(store: gated, defaults: gatedDefaults, gateKey: gatedSuite)
+        let gatedLedger = PermissionLedger(store: MemoryLedgerStore())
+        let gatedPrompter = RecordingSecretPrompter()
+        let gatedBridge = DeviceBridge(clipboard: nil, ledger: gatedLedger, appVersion: "")
+        gatedBridge.ledgerPrompter = gatedPrompter
+        gatedBridge.addSecrets(gatedSecrets)
+        gatedBridge.setNotebook("/n/Old.ipynb", for: 1)
+
+        let writePause = gated.pauseOnce { op, account in op == .write && account == "beta" }
+        var r1: [String: Any]?
+        var r2: [String: Any]?
+        let d1 = expectation(description: "waiter 1")
+        let d2 = expectation(description: "waiter 2")
+        _ = startCall("secrets.get", ["name": "Beta"], owner: 1, on: gatedBridge) {
+            r1 = $0
+            d1.fulfill()
+        }
+        await waitForPrompt(count: 1, in: gatedPrompter)
+        _ = startCall("secrets.get", ["name": "Beta"], owner: 1, on: gatedBridge) {
+            r2 = $0
+            d2.fulfill()
+        }
+        // Let the second call finish lookupForPrompt and join the open prompt.
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(gatedPrompter.asked.count, 1, "concurrent calls join a single Enter-it-now prompt")
+
+        gatedPrompter.answerLast(.always, enteredValue: "beta-secret")
+        let paused = await writePause.waitUntilPaused()
+        XCTAssertEqual(paused, "write:beta")
+        gatedBridge.notebookMoved(from: "/n/Old.ipynb", to: "/n/New.ipynb")
+        writePause.resume()
+
+        await fulfillment(of: [d1, d2], timeout: 5)
+        XCTAssertEqual(r1?["result"] as? String, "beta-secret")
+        XCTAssertEqual(r2?["result"] as? String, "beta-secret")
+        XCTAssertEqual(gated.snapshotWriteCount(), 1, "concurrent waiters must share a single Keychain write")
+        XCTAssertNil(gatedLedger.answer(notebook: "/n/Old.ipynb", capability: "secrets:beta"))
+        XCTAssertEqual(gatedLedger.answer(notebook: "/n/New.ipynb", capability: "secrets:beta"), .always)
+        XCTAssertNil(gatedDefaults.object(forKey: SharedSecrets.readKey(for: "beta", notebook: "/n/Old.ipynb")))
+        XCTAssertNotNil(gatedDefaults.object(forKey: SharedSecrets.readKey(for: "beta", notebook: "/n/New.ipynb")))
+    }
+
+    func testPromptDoesNotKeepGrantWhenFileStampChangesWhilePromptIsUp() async throws {
+        var stamp = "10:1:100"
+        let stampedLedger = PermissionLedger(store: MemoryLedgerStore(), stamp: { _ in stamp }, log: nil)
+        let stampedPrompter = RecordingSecretPrompter()
+        let stampedBridge = DeviceBridge(clipboard: nil, ledger: stampedLedger, appVersion: "")
+        stampedBridge.ledgerPrompter = stampedPrompter
+        stampedBridge.addSecrets(secrets)
+        stampedBridge.setNotebook("/n/Report.ipynb", for: 1)
+        try await secrets.add("tok", name: "GitHub")
+
+        // 1. Existing read prompt: file changes while prompt is up -> value returned once, .always NOT kept.
+        var readReply: [String: Any]?
+        let readDone = expectation(description: "read after stamp change")
+        _ = startCall("secrets.get", ["name": "github"], owner: 1, on: stampedBridge) {
+            readReply = $0
+            readDone.fulfill()
+        }
+        await waitForPrompt(count: 1, in: stampedPrompter)
+        stamp = "10:1:101"
+        stampedPrompter.answerLast(.always)
+        await fulfillment(of: [readDone], timeout: 5)
+        XCTAssertEqual(readReply?["result"] as? String, "tok")
+        XCTAssertNil(stampedLedger.answer(notebook: "/n/Report.ipynb", capability: "secrets:github"))
+
+        // 2. "Don't Allow Any Secrets" while file changes -> denied once, "secrets" deny NOT kept.
+        var denyAllReply: [String: Any]?
+        let denyAllDone = expectation(description: "deny all after stamp change")
+        _ = startCall("secrets.get", ["name": "github"], owner: 1, on: stampedBridge) {
+            denyAllReply = $0
+            denyAllDone.fulfill()
+        }
+        await waitForPrompt(count: 2, in: stampedPrompter)
+        stamp = "10:1:102"
+        stampedPrompter.answerLast(.deny, denyAllSecrets: true)
+        await fulfillment(of: [denyAllDone], timeout: 5)
+        XCTAssertEqual(code(denyAllReply), "denied")
+        XCTAssertNil(stampedLedger.answer(notebook: "/n/Report.ipynb", capability: "secrets"))
+
+        // 3. "Enter it now" Save and Always Allow while file changes -> saves & returns once, .always NOT kept.
+        var enterReply: [String: Any]?
+        let enterDone = expectation(description: "enter-it-now after stamp change")
+        _ = startCall("secrets.get", ["name": "OpenAI"], owner: 1, on: stampedBridge) {
+            enterReply = $0
+            enterDone.fulfill()
+        }
+        await waitForPrompt(count: 3, in: stampedPrompter)
+        stamp = "10:1:103"
+        stampedPrompter.answerLast(.always, enteredValue: "sk-1")
+        await fulfillment(of: [enterDone], timeout: 5)
+        XCTAssertEqual(enterReply?["result"] as? String, "sk-1")
+        XCTAssertNil(stampedLedger.answer(notebook: "/n/Report.ipynb", capability: "secrets:openai"))
+
+        // 4. Replace prompt while file changes -> replaces once, secrets.set:* NOT kept.
+        var setReply: [String: Any]?
+        let setDone = expectation(description: "replace after stamp change")
+        _ = startCall("secrets.set", ["name": "github", "value": "tok2"], owner: 1, on: stampedBridge) {
+            setReply = $0
+            setDone.fulfill()
+        }
+        await waitForPrompt(count: 4, in: stampedPrompter)
+        stamp = "10:1:104"
+        stampedPrompter.answerLast(.always)
+        await fulfillment(of: [setDone], timeout: 5)
+        XCTAssertTrue(setReply?["result"] is NSNull)
+        XCTAssertNil(stampedLedger.answer(notebook: "/n/Report.ipynb", capability: "secrets.set:github"))
+    }
+
+    func testSecretCapabilityRejectsMixedCaseAndInvalidNames() {
+        XCTAssertEqual(DeviceBridge.secretCapability("secrets:github"), .read("github"))
+        XCTAssertEqual(DeviceBridge.secretCapability("secrets.set:github"), .set("github"))
+        XCTAssertEqual(DeviceBridge.secretCapability("secrets.delete:github"), .delete("github"))
+
+        for invalid in [
+            "secrets",
+            "secrets:",
+            "secrets.set:",
+            "secrets.delete:",
+            "secrets:GitHub",
+            "secrets.set:GitHub",
+            "secrets.delete:GitHub",
+            "secrets:bad name",
+            "secrets:bad/name",
+            "secrets.set:bad/name",
+            "secrets.delete:bad/name",
+            "secrets:" + String(repeating: "a", count: 65),
+            "location",
+        ] {
+            XCTAssertNil(DeviceBridge.secretCapability(invalid), "expected nil for \(invalid)")
+        }
+    }
+
+    func testSharedSecretsAddRejectsDuplicateAndCaseCollidingName() async throws {
+        try await secrets.add("v1", name: "GitHub")
+        for duplicate in ["GitHub", "github", "GITHUB"] {
+            do {
+                try await secrets.add("v2", name: duplicate)
+                XCTFail("expected duplicate add for \(duplicate) to fail")
+            } catch let error as DeviceCallError {
+                XCTAssertEqual(error.code, "failed")
+            } catch {
+                XCTFail("unexpected error: \(error)")
+            }
+        }
+        XCTAssertEqual(store.itemsMap["github"]?.value, "v1")
+        XCTAssertEqual(store.itemsMap["github"]?.label, "GitHub")
+    }
+
+    func testPreAwaitSetDenyAndPostAwaitLookupGuards() async throws {
+        // Pre-await secrets.set:<name> == .deny fails denied immediately without reading the store,
+        // even for a secret that does not exist.
+        bridge.ledger.record(.deny, notebook: "/n/Report.ipynb", capability: "secrets.set:missing")
+        store.readCount = 0
+        let preDenied = await call("secrets.set", ["name": "missing", "value": "x"], owner: 1)
+        XCTAssertEqual(code(preDenied), "denied")
+        XCTAssertEqual(store.readCount, 0)
+
+        let gated = GatedSecretStore(initial: ["github": ("tok", "GitHub")])
+        let gatedSuite = "secrets-lookup-guards-\(UUID().uuidString)"
+        let gatedDefaults = try XCTUnwrap(UserDefaults(suiteName: gatedSuite))
+        defer { gatedDefaults.removePersistentDomain(forName: gatedSuite) }
+        let gatedSecrets = SharedSecrets(store: gated, defaults: gatedDefaults, gateKey: gatedSuite)
+        let gatedLedger = PermissionLedger(store: MemoryLedgerStore())
+        let gatedPrompter = RecordingSecretPrompter()
+        let gatedBridge = DeviceBridge(clipboard: nil, ledger: gatedLedger, appVersion: "")
+        gatedBridge.ledgerPrompter = gatedPrompter
+        gatedBridge.addSecrets(gatedSecrets)
+        gatedBridge.setNotebook("/n/A.ipynb", for: 1)
+
+        // 1. Cancel during lookupForPrompt on secrets.get: replies cancelled, never prompts.
+        let pGetCancel = gated.pauseOnce { op, acc in op == .read && acc == "github" }
+        var getCancelReply: [String: Any]?
+        let dGetCancel = expectation(description: "get cancel during lookup")
+        let idGetCancel = startCall("secrets.get", ["name": "github"], owner: 1, on: gatedBridge) {
+            getCancelReply = $0
+            dGetCancel.fulfill()
+        }
+        _ = await pGetCancel.waitUntilPaused()
+        _ = gatedBridge.handle(["id": idGetCancel, "cancel": true])
+        pGetCancel.resume()
+        await fulfillment(of: [dGetCancel], timeout: 5)
+        XCTAssertEqual(code(getCancelReply), "cancelled")
+        XCTAssertTrue(gatedPrompter.asked.isEmpty)
+
+        // 2. Post-await .deny recorded during lookupForPrompt on secrets.get: fails denied, never prompts.
+        let pGetDeny = gated.pauseOnce { op, acc in op == .read && acc == "github" }
+        var getDenyReply: [String: Any]?
+        let dGetDeny = expectation(description: "get deny during lookup")
+        _ = startCall("secrets.get", ["name": "github"], owner: 1, on: gatedBridge) {
+            getDenyReply = $0
+            dGetDeny.fulfill()
+        }
+        _ = await pGetDeny.waitUntilPaused()
+        gatedLedger.record(.deny, notebook: "/n/A.ipynb", capability: "secrets:github")
+        pGetDeny.resume()
+        await fulfillment(of: [dGetDeny], timeout: 5)
+        XCTAssertEqual(code(getDenyReply), "denied")
+        XCTAssertTrue(gatedPrompter.asked.isEmpty)
+        gatedLedger.revoke(notebook: "/n/A.ipynb", capability: "secrets:github")
+
+        // 3. Post-await namespace "secrets" .deny recorded during lookupForPrompt on secrets.get: fails denied.
+        let pGetNsDeny = gated.pauseOnce { op, acc in op == .read && acc == "github" }
+        var getNsDenyReply: [String: Any]?
+        let dGetNsDeny = expectation(description: "get ns deny during lookup")
+        _ = startCall("secrets.get", ["name": "github"], owner: 1, on: gatedBridge) {
+            getNsDenyReply = $0
+            dGetNsDeny.fulfill()
+        }
+        _ = await pGetNsDeny.waitUntilPaused()
+        gatedLedger.record(.deny, notebook: "/n/A.ipynb", capability: "secrets")
+        pGetNsDeny.resume()
+        await fulfillment(of: [dGetNsDeny], timeout: 5)
+        XCTAssertEqual(code(getNsDenyReply), "denied")
+        XCTAssertTrue(gatedPrompter.asked.isEmpty)
+        gatedLedger.revoke(notebook: "/n/A.ipynb", capability: "secrets")
+
+        // 4. Post-await .always recorded during lookupForPrompt on secrets.get: returns value without prompting.
+        let pGetAlways = gated.pauseOnce { op, acc in op == .read && acc == "github" }
+        var getAlwaysReply: [String: Any]?
+        let dGetAlways = expectation(description: "get always during lookup")
+        _ = startCall("secrets.get", ["name": "github"], owner: 1, on: gatedBridge) {
+            getAlwaysReply = $0
+            dGetAlways.fulfill()
+        }
+        _ = await pGetAlways.waitUntilPaused()
+        gatedLedger.record(.always, notebook: "/n/A.ipynb", capability: "secrets:github")
+        pGetAlways.resume()
+        await fulfillment(of: [dGetAlways], timeout: 5)
+        XCTAssertEqual(getAlwaysReply?["result"] as? String, "tok")
+        XCTAssertTrue(gatedPrompter.asked.isEmpty)
+        gatedLedger.revoke(notebook: "/n/A.ipynb", capability: "secrets:github")
+
+        // 5. Cancel during lookupForPrompt on secrets.set: replies cancelled, never prompts.
+        let pSetCancel = gated.pauseOnce { op, acc in op == .read && acc == "github" }
+        var setCancelReply: [String: Any]?
+        let dSetCancel = expectation(description: "set cancel during lookup")
+        let idSetCancel = startCall("secrets.set", ["name": "github", "value": "v2"], owner: 1, on: gatedBridge) {
+            setCancelReply = $0
+            dSetCancel.fulfill()
+        }
+        _ = await pSetCancel.waitUntilPaused()
+        _ = gatedBridge.handle(["id": idSetCancel, "cancel": true])
+        pSetCancel.resume()
+        await fulfillment(of: [dSetCancel], timeout: 5)
+        XCTAssertEqual(code(setCancelReply), "cancelled")
+        XCTAssertTrue(gatedPrompter.asked.isEmpty)
+
+        // 6. Post-await .deny & namespace deny & .always during lookupForPrompt on secrets.set.
+        let pSetDeny = gated.pauseOnce { op, acc in op == .read && acc == "github" }
+        var setDenyReply: [String: Any]?
+        let dSetDeny = expectation(description: "set deny during lookup")
+        _ = startCall("secrets.set", ["name": "github", "value": "v2"], owner: 1, on: gatedBridge) {
+            setDenyReply = $0
+            dSetDeny.fulfill()
+        }
+        _ = await pSetDeny.waitUntilPaused()
+        gatedLedger.record(.deny, notebook: "/n/A.ipynb", capability: "secrets.set:github")
+        pSetDeny.resume()
+        await fulfillment(of: [dSetDeny], timeout: 5)
+        XCTAssertEqual(code(setDenyReply), "denied")
+        XCTAssertTrue(gatedPrompter.asked.isEmpty)
+        gatedLedger.revoke(notebook: "/n/A.ipynb", capability: "secrets.set:github")
+
+        let pSetNsDeny = gated.pauseOnce { op, acc in op == .read && acc == "github" }
+        var setNsDenyReply: [String: Any]?
+        let dSetNsDeny = expectation(description: "set ns deny during lookup")
+        _ = startCall("secrets.set", ["name": "github", "value": "v2"], owner: 1, on: gatedBridge) {
+            setNsDenyReply = $0
+            dSetNsDeny.fulfill()
+        }
+        _ = await pSetNsDeny.waitUntilPaused()
+        gatedLedger.record(.deny, notebook: "/n/A.ipynb", capability: "secrets")
+        pSetNsDeny.resume()
+        await fulfillment(of: [dSetNsDeny], timeout: 5)
+        XCTAssertEqual(code(setNsDenyReply), "denied")
+        XCTAssertTrue(gatedPrompter.asked.isEmpty)
+        gatedLedger.revoke(notebook: "/n/A.ipynb", capability: "secrets")
+
+        let pSetAlways = gated.pauseOnce { op, acc in op == .read && acc == "github" }
+        var setAlwaysReply: [String: Any]?
+        let dSetAlways = expectation(description: "set always during lookup")
+        _ = startCall("secrets.set", ["name": "github", "value": "v2"], owner: 1, on: gatedBridge) {
+            setAlwaysReply = $0
+            dSetAlways.fulfill()
+        }
+        _ = await pSetAlways.waitUntilPaused()
+        gatedLedger.record(.always, notebook: "/n/A.ipynb", capability: "secrets.set:github")
+        pSetAlways.resume()
+        await fulfillment(of: [dSetAlways], timeout: 5)
+        XCTAssertTrue(setAlwaysReply?["result"] is NSNull)
+        XCTAssertTrue(gatedPrompter.asked.isEmpty)
+        gatedLedger.revoke(notebook: "/n/A.ipynb", capability: "secrets.set:github")
+
+        // 7. Post-await notebook(for: owner) cleared during lookupForPrompt: fails denied, never prompts.
+        let pNotebookCleared = gated.pauseOnce { op, acc in op == .read && acc == "github" }
+        var nbReply: [String: Any]?
+        let dNb = expectation(description: "notebook cleared during lookup")
+        _ = startCall("secrets.get", ["name": "github"], owner: 1, on: gatedBridge) {
+            nbReply = $0
+            dNb.fulfill()
+        }
+        _ = await pNotebookCleared.waitUntilPaused()
+        gatedBridge.setNotebook(nil, for: 1)
+        pNotebookCleared.resume()
+        await fulfillment(of: [dNb], timeout: 5)
+        XCTAssertEqual(code(nbReply), "denied")
+        XCTAssertTrue(gatedPrompter.asked.isEmpty)
+    }
+
+    func testUnusedReasonFlagsNeverReadAfterNinetyDaysEvenWithAllowedNotebook() async throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        clock = t0
+        try await secrets.add("v1", name: "Dormant")
+        bridge.ledger.record(.always, notebook: "/n/Report.ipynb", capability: "secrets:dormant")
+
+        let at40Days = try await secrets.all(ledger: bridge.ledger, now: t0.addingTimeInterval(40 * 86_400))
+        XCTAssertNil(at40Days.first?.unusedReason, "allowed notebook and < 90d old is not unused")
+
+        let at91Days = try await secrets.all(ledger: bridge.ledger, now: t0.addingTimeInterval(91 * 86_400))
+        XCTAssertEqual(at91Days.first?.unusedReason, .neverRead, "never read after 90d is unused even with an allowed notebook")
+    }
+
+    func testPerformReplaceMidFlightRenameAttributesChangedByToNewPath() async throws {
+        let gated = GatedSecretStore(initial: ["github": ("v1", "GitHub")])
+        let gatedSuite = "secrets-replace-rename-\(UUID().uuidString)"
+        let gatedDefaults = try XCTUnwrap(UserDefaults(suiteName: gatedSuite))
+        defer { gatedDefaults.removePersistentDomain(forName: gatedSuite) }
+        let gatedSecrets = SharedSecrets(store: gated, defaults: gatedDefaults, gateKey: gatedSuite)
+        let gatedLedger = PermissionLedger(store: MemoryLedgerStore())
+        let gatedBridge = DeviceBridge(clipboard: nil, ledger: gatedLedger, appVersion: "")
+        gatedBridge.addSecrets(gatedSecrets)
+        gatedBridge.setNotebook("/n/Old.ipynb", for: 1)
+        gatedLedger.record(.always, notebook: "/n/Old.ipynb", capability: "secrets.set:github")
+
+        let writePause = gated.pauseOnce { op, acc in op == .write && acc == "github" }
+        var reply: [String: Any]?
+        let done = expectation(description: "replace with mid-flight rename")
+        _ = startCall("secrets.set", ["name": "github", "value": "v2"], owner: 1, on: gatedBridge) {
+            reply = $0
+            done.fulfill()
+        }
+        let paused = await writePause.waitUntilPaused()
+        XCTAssertEqual(paused, "write:github")
+        gatedBridge.notebookMoved(from: "/n/Old.ipynb", to: "/n/New.ipynb")
+        writePause.resume()
+        await fulfillment(of: [done], timeout: 5)
+        XCTAssertTrue(reply?["result"] is NSNull)
+
+        let summaries = try await gatedSecrets.all(ledger: gatedLedger)
+        XCTAssertEqual(summaries.first?.changedBy, "/n/New.ipynb")
+    }
+
+    func testDuplicateAccountItemsDoNotCrashAndPreferNonNilLabel() async throws {
+        @MainActor
+        final class DuplicateItemsSecretStore: SecretStore {
+            func read(_ account: String) async throws -> String? { account == "github" ? "tok" : nil }
+            func write(_ value: String, to account: String, label: String) async throws {}
+            func delete(_ account: String) async throws -> Bool { false }
+            func accounts() async throws -> [String] { ["github", "github"] }
+            func items() async throws -> [StoredSecret] {
+                [
+                    StoredSecret(account: "github", label: nil),
+                    StoredSecret(account: "github", label: "GitHub"),
+                ]
+            }
+        }
+
+        let dupSuite = "secrets-dup-\(UUID().uuidString)"
+        let dupDefaults = try XCTUnwrap(UserDefaults(suiteName: dupSuite))
+        defer { dupDefaults.removePersistentDomain(forName: dupSuite) }
+        let dupSecrets = SharedSecrets(store: DuplicateItemsSecretStore(), defaults: dupDefaults, gateKey: dupSuite)
+        let dupLedger = PermissionLedger(store: MemoryLedgerStore())
+        dupLedger.record(.always, notebook: "/n/Report.ipynb", capability: "secrets:github")
+
+        let names = try await dupSecrets.allowedNames(for: "/n/Report.ipynb", ledger: dupLedger)
+        XCTAssertEqual(names, ["GitHub"])
+        let summaries = try await dupSecrets.all(ledger: dupLedger)
+        XCTAssertEqual(summaries.map(\.label), ["GitHub"])
     }
 }

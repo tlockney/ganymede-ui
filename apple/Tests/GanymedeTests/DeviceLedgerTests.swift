@@ -471,15 +471,200 @@ final class DeviceLedgerTests: XCTestCase {
         XCTAssertNil(ledger.answer(notebook: presentFile, capability: "secrets:active"))
         XCTAssertNil(ledger.answer(notebook: presentFile, capability: "secrets.set:active"))
     }
+
+    func testUnreadableParentDirectoryIsNotFoundAndPreservesStampedGrants() async throws {
+        // High #1: an unreadable parent folder (e.g. chmod 000 or macOS TCC-denied)
+        // must classify as `.notFound` and NEVER prune stamped grants.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DeviceLedgerTests-locked-\(UUID().uuidString)")
+        let lockedDir = root.appendingPathComponent("Locked")
+        try FileManager.default.createDirectory(at: lockedDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedDir.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let notebookPath = lockedDir.appendingPathComponent("Private.ipynb").path
+        try Data("{}".utf8).write(to: URL(fileURLWithPath: notebookPath))
+
+        let store = InMemoryDeviceSecretStore()
+        let suite = "DeviceLedgerTests-chmod-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let shared = SharedSecrets(store: store, defaults: defaults, gateKey: suite)
+        let ledger = PermissionLedger(store: MemoryLedgerStore())
+
+        // Record stamped grants while the file is readable.
+        ledger.record(.always, notebook: notebookPath, capability: "secrets:github")
+        ledger.record(.always, notebook: notebookPath, capability: "secrets.set:github")
+        XCTAssertNotNil(ledger.grants.first?.stamp, "grant should carry a file stamp")
+
+        // Remove all permissions from the parent folder so lstat(notebookPath) fails with EACCES.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: lockedDir.path)
+        XCTAssertEqual(NotebookFileStatus.of(notebookPath), .notFound)
+
+        let model = DeviceSecretsModel(secrets: shared, ledger: ledger, authenticator: FakeDeviceAuthenticator())
+        _ = await model.add(name: "GitHub", value: "ghp_tok")
+        await model.reload()
+
+        // Stamped grants MUST survive both DeviceSecretsModel.reload() and DeviceGrants.reload().
+        XCTAssertEqual(ledger.answer(notebook: notebookPath, capability: "secrets:github"), .always)
+        XCTAssertEqual(ledger.answer(notebook: notebookPath, capability: "secrets.set:github"), .always)
+        XCTAssertTrue(model.isNotFound(notebookPath))
+        XCTAssertEqual(model.items.first?.allowedNotebooks.map(\.notebook), [notebookPath])
+
+        let grants = DeviceGrants(ledger: ledger, folders: FolderGrants(store: MemoryFolderStore()))
+        let entry = try XCTUnwrap(grants.notebooks.first(where: { $0.path == notebookPath }))
+        XCTAssertTrue(entry.notFound)
+        XCTAssertEqual(entry.grants.count, 2)
+    }
+
+    func testSettingsDeleteAndDeleteUnusedRevokeAlwaysGrantsAndSheetErrorsStayLocal() async throws {
+        let store = InMemoryDeviceSecretStore()
+        let suite = "DeviceLedgerTests-delete-revoke-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        var current = t0
+        let shared = SharedSecrets(store: store, defaults: defaults, gateKey: suite, now: { current })
+        let ledger = PermissionLedger(store: MemoryLedgerStore())
+        let model = DeviceSecretsModel(
+            secrets: shared,
+            ledger: ledger,
+            authenticator: FakeDeviceAuthenticator(),
+            now: { current }
+        )
+
+        _ = await model.add(name: "AWS", value: "v1")
+        _ = await model.add(name: "Stale", value: "s1")
+        ledger.record(.always, notebook: "/n/A.ipynb", capability: "secrets:aws")
+        ledger.record(.always, notebook: "/n/A.ipynb", capability: "secrets.set:aws")
+        ledger.record(.deny, notebook: "/n/Blocked.ipynb", capability: "secrets")
+        ledger.record(.always, notebook: "/n/A.ipynb", capability: "secrets:stale")
+        ledger.record(.always, notebook: "/n/A.ipynb", capability: "secrets.set:stale")
+
+        // 1. Delete revokes kept .always grants for AWS while preserving namespace-wide "secrets" deny.
+        let deleted = await model.delete(account: "aws")
+        XCTAssertTrue(deleted)
+        XCTAssertNil(ledger.answer(notebook: "/n/A.ipynb", capability: "secrets:aws"))
+        XCTAssertNil(ledger.answer(notebook: "/n/A.ipynb", capability: "secrets.set:aws"))
+        XCTAssertEqual(ledger.answer(notebook: "/n/Blocked.ipynb", capability: "secrets"), .deny)
+
+        // Re-adding AWS grants ZERO notebooks access.
+        let reAdded = await model.add(name: "AWS", value: "v2")
+        XCTAssertTrue(reAdded)
+        XCTAssertEqual(model.items.first(where: { $0.account == "aws" })?.allowedNotebooks, [])
+
+        // 2. Delete Unused after >90 days revokes Stale's kept .always grants too.
+        current = t0.addingTimeInterval(95 * 86_400)
+        await model.reload()
+        XCTAssertTrue(model.unusedItems.contains(where: { $0.account == "stale" }))
+        let deletedUnused = await model.deleteUnused()
+        XCTAssertTrue(deletedUnused)
+        XCTAssertNil(ledger.answer(notebook: "/n/A.ipynb", capability: "secrets:stale"))
+        XCTAssertNil(ledger.answer(notebook: "/n/A.ipynb", capability: "secrets.set:stale"))
+        XCTAssertEqual(ledger.answer(notebook: "/n/Blocked.ipynb", capability: "secrets"), .deny)
+
+        // Re-adding Stale after Delete Unused also grants ZERO notebooks access.
+        let reAddedStale = await model.add(name: "Stale", value: "s2")
+        XCTAssertTrue(reAddedStale)
+        XCTAssertEqual(model.items.first(where: { $0.account == "stale" })?.allowedNotebooks, [])
+
+        // 3. Sheet failures (duplicate add, missing changeValue) return an inline error string
+        // without mutating `model.error`, so tapping Cancel leaves no orphaned red banner.
+        let dupError = await model.addSecret(name: "stale", value: "s3")
+        XCTAssertNotNil(dupError)
+        XCTAssertNil(model.error)
+
+        let missingError = await model.changeSecretValue(name: "NoSuchSecret", value: "v3")
+        XCTAssertNotNil(missingError)
+        XCTAssertNil(model.error)
+    }
+
+    func testRevealGenerationGuardsLateReadsAndReloadClearsStaleRevealedValue() async throws {
+        let store = InMemoryDeviceSecretStore()
+        let suite = "DeviceLedgerTests-reveal-gen-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        var current = t0
+        let shared = SharedSecrets(store: store, defaults: defaults, gateKey: suite, now: { current })
+        let ledger = PermissionLedger(store: MemoryLedgerStore())
+        let auth = FakeDeviceAuthenticator()
+        let model = DeviceSecretsModel(
+            secrets: shared,
+            ledger: ledger,
+            authenticator: auth,
+            now: { current }
+        )
+        _ = await model.add(name: "GitHub", value: "v1")
+
+        // 1. Biometric sheet resign-active (clearRevealed during authenticate) MUST NOT cancel reveal.
+        auth.onAuthenticate = { @MainActor in
+            model.clearRevealed()
+        }
+        let revealedValue = await model.reveal(account: "github", label: "GitHub")
+        XCTAssertEqual(revealedValue, "v1")
+        XCTAssertEqual(model.revealed["github"], "v1")
+        auth.onAuthenticate = nil
+
+        // 2. Rotating the secret externally (e.g. via device.secrets.set) clears stale plaintext on reload().
+        current = t0.addingTimeInterval(60)
+        try await shared.replace("v2", name: "GitHub", by: "/n/Rotator.ipynb")
+        await model.reload()
+        XCTAssertNil(model.revealed["github"], "reload() must clear revealed plaintext when changedAt moves")
+
+        // 3. clearRevealed() while secrets.reveal is suspended on Keychain read drops the late value.
+        let firstReadStarted = expectation(description: "first read started")
+        var resumeFirstRead: (() -> Void)?
+        store.readHook = { _ in
+            firstReadStarted.fulfill()
+            await withCheckedContinuation { cont in
+                resumeFirstRead = { cont.resume() }
+            }
+        }
+        let task1 = Task { await model.reveal(account: "github", label: "GitHub") }
+        await fulfillment(of: [firstReadStarted], timeout: 5)
+        model.clearRevealed()
+        resumeFirstRead?()
+        let lateClearResult = await task1.value
+        XCTAssertNil(lateClearResult)
+        XCTAssertNil(model.revealed["github"])
+
+        // 4. hide(account:) while secrets.reveal is suspended drops the late value.
+        let secondReadStarted = expectation(description: "second read started")
+        var resumeSecondRead: (() -> Void)?
+        store.readHook = { _ in
+            secondReadStarted.fulfill()
+            await withCheckedContinuation { cont in
+                resumeSecondRead = { cont.resume() }
+            }
+        }
+        let task2 = Task { await model.reveal(account: "github", label: "GitHub") }
+        await fulfillment(of: [secondReadStarted], timeout: 5)
+        model.hide(account: "github")
+        resumeSecondRead?()
+        let lateHideResult = await task2.value
+        XCTAssertNil(lateHideResult)
+        XCTAssertNil(model.revealed["github"])
+
+        // 5. Successful reveal after clearing hook still shows the rotated value.
+        store.readHook = nil
+        let freshReveal = await model.reveal(account: "github", label: "GitHub")
+        XCTAssertEqual(freshReveal, "v2")
+        XCTAssertEqual(model.revealed["github"], "v2")
+    }
 }
 
 @MainActor
 private final class InMemoryDeviceSecretStore: DeviceSecretStore {
     var itemsMap: [String: (value: String, label: String?)] = [:]
     var readCount = 0
+    var readHook: (@MainActor (String) async -> Void)?
 
     func read(_ account: String) async throws -> String? {
         readCount += 1
+        if let readHook {
+            await readHook(account)
+        }
         return itemsMap[account]?.value
     }
 
@@ -506,9 +691,11 @@ private final class FakeDeviceAuthenticator: DeviceAuthenticator {
     enum Mode { case allow, refuse, cancel }
     var mode = Mode.allow
     var reasons: [String] = []
+    var onAuthenticate: (@MainActor () -> Void)?
 
     func authenticate(reason: String) async throws -> Bool {
         reasons.append(reason)
+        onAuthenticate?()
         switch mode {
         case .allow: return true
         case .refuse: return false

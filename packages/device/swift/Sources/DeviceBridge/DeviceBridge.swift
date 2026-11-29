@@ -64,6 +64,9 @@ public final class DeviceBridge: NSObject, WKScriptMessageHandlerWithReply {
     /// Shared named secrets (`addSecrets`), so a moved notebook's read times
     /// follow its rename.
     var sharedSecrets: SharedSecrets?
+    /// In-flight "Enter it now" saves keyed by prompt id, so concurrent calls
+    /// that joined the same prompt share one Keychain write.
+    var pendingPromptSaves: [Int: Task<Void, Error>] = [:]
     private let requests = PermissionRequests()
     let ledgerRequests = LedgerRequests()
     private let appVersion: String
