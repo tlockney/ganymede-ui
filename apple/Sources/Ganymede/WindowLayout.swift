@@ -1,15 +1,18 @@
 import Foundation
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
-/// An area of a Mac notebook window that can fill it (#250).
+/// An area of a notebook window or iPad workspace that can fill it (#250, #276).
 enum WindowArea: String, CaseIterable {
     case notebook, panel, inspector
 }
 
-/// Which area, if any, fills the window (#250). The others fold into thin
-/// strips at its edges; restoring brings back the layout from before,
-/// which this never changes: whether the sidebar, panel and inspector show
-/// stays where the window keeps it.
+/// Which area, if any, fills the window (#250, #276). The others fold into thin
+/// strips at its edges (or hide on iPad); restoring brings back the layout from
+/// before, which this never changes: whether the sidebar, panel and inspector
+/// show stays where the window keeps it.
 struct WindowLayout: Equatable {
     private(set) var filled: WindowArea?
 
@@ -56,3 +59,77 @@ enum MacCommandShortcuts {
     /// keeps exclusive ownership of `⇧⌘↩`.
     static let runAllCells: KeyboardShortcut? = nil
 }
+
+#if os(macOS)
+/// Tracks whether the Mac window's keyboard focus (`firstResponder`) sits
+/// inside the right inspector (#249), so `⇧⌘↩` fills the window with the
+/// inspector when it has focus, matching `terminalHasKeyboard(in:)`.
+enum InspectorFocus {
+    static let viewIdentifier = NSUserInterfaceItemIdentifier("ganymede.inspector")
+
+    /// Invisible non-interactive marker view placed behind `Inspector` so
+    /// AppKit responder checks can locate the inspector's live window rect
+    /// without altering SwiftUI's view or accessibility hierarchy.
+    struct RegionMarker: NSViewRepresentable {
+        func makeNSView(context: Context) -> RegionView {
+            RegionView()
+        }
+
+        func updateNSView(_ view: RegionView, context: Context) {}
+    }
+
+    final class RegionView: NSView {
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            identifier = InspectorFocus.viewIdentifier
+            setAccessibilityElement(false)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    /// Whether `window.firstResponder` sits inside the inspector view:
+    /// either as a descendant of a view tagged with `viewIdentifier`, or
+    /// geometrically contained within the visible `RegionView` inside the
+    /// window.
+    @MainActor
+    static func hasKeyboard(in window: NSWindow) -> Bool {
+        guard let responderView = window.firstResponder as? NSView else { return false }
+        var current: NSView? = responderView
+        while let view = current {
+            if view.identifier == viewIdentifier { return true }
+            current = view.superview
+        }
+        guard responderView !== window.contentView,
+              let region = visibleRegion(in: window.contentView)
+        else { return false }
+        let visible = responderView.visibleRect
+        guard !visible.isEmpty, !region.bounds.isEmpty else { return false }
+        let responderInWindow = responderView.convert(visible, to: nil).standardized
+        let regionInWindow = region.convert(region.bounds, to: nil).standardized
+        return regionInWindow.insetBy(dx: -1, dy: -1).contains(responderInWindow)
+    }
+
+    @MainActor
+    private static func visibleRegion(in view: NSView?) -> RegionView? {
+        guard let view, !view.isHiddenOrHasHiddenAncestor else { return nil }
+        if let region = view as? RegionView, !region.frame.isEmpty { return region }
+        for child in view.subviews {
+            if let region = visibleRegion(in: child) { return region }
+        }
+        return nil
+    }
+}
+
+/// Whether the inspector has the keyboard in `window`: `⇧⌘↩` then fills the
+/// window with the inspector rather than the notebook (#249, #250).
+@MainActor
+func inspectorHasKeyboard(in window: NSWindow) -> Bool {
+    InspectorFocus.hasKeyboard(in: window)
+}
+#endif

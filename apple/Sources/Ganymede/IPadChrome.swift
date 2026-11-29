@@ -1425,6 +1425,7 @@ struct IPadCommands: Commands {
         SidebarCommands()
         CommandGroup(after: .sidebar) {
             IPadPanelButton()
+            IPadInspectorButton()
             IPadJournalButton()
             CodeFontSizeCommands()
         }
@@ -1484,6 +1485,19 @@ private struct IPadPanelButton: View {
         Button(panel?.shown == true ? "Hide Terminal Panel" : "Show Terminal Panel") { panel?.toggle() }
             .keyboardShortcut("`", modifiers: [.control])
             .disabled(panel == nil)
+    }
+}
+
+/// View › Show/Hide Inspector (⌥⌘0), for the front iPad notebook scene (#276).
+private struct IPadInspectorButton: View {
+    @FocusedValue(\.inspectorController) private var inspector
+
+    var body: some View {
+        Button(inspector?.isVisible == true ? "Hide Inspector" : "Show Inspector") {
+            inspector?.toggle()
+        }
+        .keyboardShortcut("0", modifiers: [.command, .option])
+        .disabled(inspector?.available != true)
     }
 }
 

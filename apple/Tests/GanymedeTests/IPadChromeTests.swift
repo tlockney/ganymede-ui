@@ -291,4 +291,103 @@ final class IPadChromeTests: XCTestCase {
             Self.minimumAAContrast
         )
     }
+
+    // MARK: - iPad Inspector Presentation & 3-Area Fill (#276)
+
+    func testInspectorPresentationAdaptsToLandscapePortraitAndNarrowSplitView() {
+        // Wide landscape iPad -> trailing column.
+        XCTAssertEqual(
+            IPadLayout.inspectorPresentation(width: 1180, height: 820, isCompact: false),
+            .trailingColumn
+        )
+        XCTAssertEqual(
+            IPadLayout.inspectorPresentation(width: 1024, height: 768, isCompact: false),
+            .trailingColumn
+        )
+        // Initial unmeasured frame -> trailing column unless compact.
+        XCTAssertEqual(
+            IPadLayout.inspectorPresentation(width: 0, height: 0, isCompact: false),
+            .trailingColumn
+        )
+        XCTAssertEqual(
+            IPadLayout.inspectorPresentation(width: 0, height: 0, isCompact: true),
+            .sheet
+        )
+        // Portrait iPad -> sheet.
+        XCTAssertEqual(
+            IPadLayout.inspectorPresentation(width: 820, height: 1180, isCompact: false),
+            .sheet
+        )
+        // Narrow Split View (< 600pt) -> sheet, even when wider than tall.
+        XCTAssertEqual(
+            IPadLayout.inspectorPresentation(width: 540, height: 820, isCompact: false),
+            .sheet
+        )
+        XCTAssertEqual(
+            IPadLayout.inspectorPresentation(width: 580, height: 500, isCompact: false),
+            .sheet
+        )
+        // Compact horizontal size class -> sheet even with wide geometry.
+        XCTAssertEqual(
+            IPadLayout.inspectorPresentation(width: 1180, height: 820, isCompact: true),
+            .sheet
+        )
+    }
+
+    func testInspectorToggleVisibilityRequiresNotebookWithoutOpenEditor() {
+        XCTAssertTrue(IPadLayout.showsInspectorToggle(hasNotebook: true, hasOpenEditor: false))
+        XCTAssertFalse(IPadLayout.showsInspectorToggle(hasNotebook: false, hasOpenEditor: false))
+        XCTAssertFalse(IPadLayout.showsInspectorToggle(hasNotebook: true, hasOpenEditor: true))
+        XCTAssertFalse(IPadLayout.showsInspectorToggle(hasNotebook: false, hasOpenEditor: true))
+    }
+
+    @MainActor
+    func testIPadThreeAreaFillStateMachineAndAutoRestoreOnNonNotebook() {
+        let inspector = InspectorController()
+        var layout = WindowLayout()
+
+        // Inspector shown on Variables in normal layout.
+        inspector.available = true
+        inspector.show(.variables)
+        XCTAssertTrue(inspector.wantsVariables(showsNotebook: true, in: layout))
+
+        // Filling with inspector hides notebook and panel while keeping variables active.
+        layout.toggle(.inspector)
+        XCTAssertEqual(layout.filled, .inspector)
+        XCTAssertTrue(layout.shows(.inspector, normally: inspector.isShown))
+        XCTAssertFalse(layout.shows(.notebook, normally: true))
+        XCTAssertFalse(layout.shows(.panel, normally: true))
+        XCTAssertTrue(inspector.wantsVariables(showsNotebook: true, in: layout))
+
+        // Navigating away from a notebook makes inspector unavailable and restores fill.
+        inspector.available = false
+        if !inspector.isVisible, layout.filled == .inspector { layout.restore() }
+        XCTAssertNil(layout.filled)
+        XCTAssertFalse(inspector.wantsVariables(showsNotebook: false, in: layout))
+
+        // Returning to a notebook brings inspector back in normal layout.
+        inspector.available = true
+        XCTAssertTrue(inspector.isVisible)
+        XCTAssertTrue(inspector.wantsVariables(showsNotebook: true, in: layout))
+
+        // Filling with notebook folds panel and inspector and stops variable polling.
+        layout.toggle(.notebook)
+        XCTAssertEqual(layout.filled, .notebook)
+        XCTAssertFalse(layout.shows(.panel, normally: true))
+        XCTAssertFalse(layout.shows(.inspector, normally: inspector.isShown))
+        XCTAssertFalse(inspector.wantsVariables(showsNotebook: true, in: layout))
+
+        // Opening the bottom panel restores the filled notebook so the panel can show.
+        layout.noteChange(of: .panel, shown: true)
+        XCTAssertNil(layout.filled)
+        XCTAssertTrue(inspector.wantsVariables(showsNotebook: true, in: layout))
+
+        // Filling with panel hides notebook and stops variable polling; hiding panel restores.
+        layout.toggle(.panel)
+        XCTAssertEqual(layout.filled, .panel)
+        XCTAssertFalse(inspector.wantsVariables(showsNotebook: true, in: layout))
+        layout.noteChange(of: .panel, shown: false)
+        XCTAssertNil(layout.filled)
+        XCTAssertTrue(inspector.wantsVariables(showsNotebook: true, in: layout))
+    }
 }

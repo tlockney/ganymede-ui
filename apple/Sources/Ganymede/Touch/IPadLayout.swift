@@ -111,6 +111,34 @@ enum IPadLayout {
     static func showsInlineOutline(tabbed: Bool, hasNotebook: Bool, headingCount: Int) -> Bool {
         tabbed && hasNotebook && headingCount > 0
     }
+
+    /// How the iPad inspector presents itself (#276): trailing column beside
+    /// the notebook in wide landscape, or a sheet in portrait or narrow Split
+    /// View (`< 600pt` or compact horizontal size class).
+    enum InspectorPresentation: Equatable {
+        case trailingColumn
+        case sheet
+    }
+
+    /// Chooses trailing column vs sheet presentation for the iPad inspector
+    /// (#276). Non-positive dimensions (before the first geometry pass) stay
+    /// `.trailingColumn` unless compact, matching `shouldAutoHideSidebar`.
+    static func inspectorPresentation(
+        width: CGFloat,
+        height: CGFloat,
+        isCompact: Bool = false
+    ) -> InspectorPresentation {
+        if isCompact || shouldAutoHideSidebar(width: width, height: height) {
+            return .sheet
+        }
+        return .trailingColumn
+    }
+
+    /// Whether the iPad toolbar and scene offer the inspector (#276): only
+    /// when a notebook is open and no text file editor is pushed over it.
+    static func showsInspectorToggle(hasNotebook: Bool, hasOpenEditor: Bool) -> Bool {
+        hasNotebook && !hasOpenEditor
+    }
 }
 
 /// Accessible colour tokens for iPad sidebar and chrome accents (#914, #878).

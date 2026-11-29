@@ -48,6 +48,25 @@ final class SidebarStyleTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(
             SidebarPalette.darkCaption.contrastRatio(against: darkInspector),
             Self.minimumAAContrast)
+
+        // Mac OutlineNavigator current-section highlight (#249) must also
+        // clear WCAG AA over both the Inspector surface and the sidebar glass.
+        XCTAssertGreaterThanOrEqual(
+            IPadPalette.currentOutlineLight.contrastRatio(against: lightInspector),
+            Self.minimumAAContrast)
+        XCTAssertGreaterThanOrEqual(
+            IPadPalette.currentOutlineDark.contrastRatio(against: darkInspector),
+            Self.minimumAAContrast)
+        let lightSidebar = SidebarPalette.lightTint.composited(
+            over: SidebarRGB(red: 0.925490, green: 0.925490, blue: 0.933333))
+        let darkSidebar = SidebarPalette.darkTint.composited(
+            over: SidebarRGB(red: 0.094118, green: 0.109804, blue: 0.184314))
+        XCTAssertGreaterThanOrEqual(
+            IPadPalette.currentOutlineLight.contrastRatio(against: lightSidebar),
+            Self.minimumAAContrast)
+        XCTAssertGreaterThanOrEqual(
+            IPadPalette.currentOutlineDark.contrastRatio(against: darkSidebar),
+            Self.minimumAAContrast)
     }
 
     func testBrandAndPrimaryInkClearAAAOverDefaultSidebarSurfaces() {

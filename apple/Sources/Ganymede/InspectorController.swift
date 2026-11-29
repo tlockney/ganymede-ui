@@ -20,9 +20,18 @@ enum InspectorTab: String, CaseIterable, Identifiable {
         case .variables: "x.squareroot"
         }
     }
+
+    /// A tab the page names (`inspector` message, `showNativeInspector` in
+    /// `native.ts`), or nil for anything else (#249, #276).
+    init?(message body: Any) {
+        guard let name = body as? String, let tab = InspectorTab(rawValue: name) else {
+            return nil
+        }
+        self = tab
+    }
 }
 
-/// One window's right inspector (#249): whether it shows, which tab, and
+/// One window's right inspector (#249, #276): whether it shows, which tab, and
 /// how wide it is. The window keeps all three across launches.
 @MainActor
 @Observable
@@ -71,6 +80,21 @@ final class InspectorController {
         isShown = true
     }
 
+    /// Toggles `tab` from a page command such as the Command Palette's
+    /// `toggle-variables` (#249, #276): hides the inspector when it is already
+    /// on screen on `tab`, otherwise shows it on `tab` (restoring a fill
+    /// layout that had folded it away). Does nothing when unavailable.
+    func toggle(_ tab: InspectorTab, in layout: inout WindowLayout) {
+        guard available else { return }
+        if layout.shows(.inspector, normally: isShown) && self.tab == tab {
+            isShown = false
+            layout.noteChange(of: .inspector, shown: false)
+        } else {
+            if layout.folds(.inspector) { layout.restore() }
+            show(tab)
+        }
+    }
+
     /// Sets the width, kept between `minWidth` and `maxWidth` and leaving
     /// the notebook `notebookRoom` of a window `available` wide.
     func resize(to width: Double, available: Double) {
@@ -81,4 +105,39 @@ final class InspectorController {
     /// Whether the page should read the variables for it: on screen, on
     /// Variables.
     var wantsVariables: Bool { isVisible && tab == .variables }
+
+    /// Whether the page should read variables for this inspector given
+    /// `showsNotebook` and the window's fill `layout` (#249, #276): stops
+    /// polling while another area fills the window over a folded inspector.
+    func wantsVariables(showsNotebook: Bool, in layout: WindowLayout) -> Bool {
+        showsNotebook && tab == .variables && layout.shows(.inspector, normally: isShown)
+    }
+}
+
+/// Tracks whether a single page (such as an iPad scene's `PageModel`) has been
+/// told `inspect-variables on`, emitting `"on"` / `"off"` only on transitions
+/// and re-sending `"on"` after a reload clears `state.variables` (#276).
+struct VariablesInspectionTracker: Equatable {
+    private(set) var active = false
+
+    /// Syncs with `wantsVariables`, returning `"on"` or `"off"` to send to the
+    /// page, or `nil` when unchanged.
+    mutating func sync(wantsVariables: Bool) -> String? {
+        guard wantsVariables != active else { return nil }
+        active = wantsVariables
+        return wantsVariables ? "on" : "off"
+    }
+
+    /// Returns `"on"` when a reloaded page forgot it was asked to inspect
+    /// variables (`state.variables == nil` while still active and wanted).
+    func onVariablesCleared(wantsVariables: Bool, variablesNil: Bool) -> String? {
+        guard wantsVariables, active, variablesNil else { return nil }
+        return "on"
+    }
+
+    /// Drops tracking without sending `"off"` when the old page is discarded
+    /// (e.g. switching places on iPad).
+    mutating func reset() {
+        active = false
+    }
 }

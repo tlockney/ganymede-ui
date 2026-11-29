@@ -21,9 +21,12 @@ struct IPadRedesignedToolbar: ToolbarContent {
     var newTerminal: TerminalTarget?
     var panelShown: Bool
     var mainFills: Bool
+    /// Whether the inspector is currently shown, or nil when no notebook is open (#276).
+    var inspectorShown: Bool?
     var onRename: () -> Void
     var onOpenTerminal: (TerminalRequest) -> Void
     var onTogglePanel: () -> Void
+    var onToggleInspector: () -> Void
     var onToggleMainFill: () -> Void
     var onOpenSettings: () -> Void
     var onOpenFolder: () -> Void
@@ -132,6 +135,16 @@ struct IPadRedesignedToolbar: ToolbarContent {
                 shareMenu
             }
             moreMenu
+            if let inspectorShown {
+                Button(action: onToggleInspector) {
+                    Label(
+                        inspectorShown ? "Hide Inspector" : "Show Inspector",
+                        systemImage: "sidebar.right"
+                    )
+                }
+                .accessibilityLabel(inspectorShown ? "Hide Inspector" : "Show Inspector")
+                .accessibilityIdentifier("inspector-toggle")
+            }
         }
     }
 

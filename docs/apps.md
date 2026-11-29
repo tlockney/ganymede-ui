@@ -300,10 +300,14 @@ Settings > Remotes.
 
 The inspector on the window's right, shown with View > Show Inspector
 (⌥⌘0) or the toolbar button, has two tabs: Outline, the open notebook's
-headings, and Variables, what its cells defined (name, type and a short
-value; objects expand a level at a time), read again after each run from
-a kernel that speaks the debugger protocol. Drag its left edge to resize
-it. The window keeps whether it shows, its tab and its width.
+headings (highlighting the current section), and Variables, what its cells
+defined (name, type and a short value; objects expand a level at a time),
+read again after each run from a kernel that speaks the debugger protocol.
+Drag its left edge to resize it. The window keeps whether it shows, its
+tab and its width. Command Palette's **Show or Hide Variables** toggles the
+native inspector on its Variables tab instead of opening a separate web
+panel, and variable updates pause automatically whenever the inspector is
+folded behind a filled notebook or panel.
 
 On the Mac the inspector is only for a tab that shows a notebook. A DuckDB
 console, a data file and the start screen have no Outline or Variables, so
@@ -329,9 +333,10 @@ page at one height.
 Any of the notebook, the bottom panel and the inspector can fill the
 window: the arrows button in the panel's or inspector's header, or View >
 Fill Window (⇧⌘↩), which fills it with the panel when a panel terminal
-has the keyboard and with the notebook otherwise. The other areas fold
-into thin strips at the window's edges; clicking one, the same button,
-⇧⌘↩, or showing the sidebar, panel or inspector brings the layout back.
+has the keyboard, the inspector when the inspector has the keyboard, and
+the notebook otherwise. The other areas fold into thin strips at the
+window's edges; clicking one, the same button, ⇧⌘↩, or showing the
+sidebar, panel or inspector brings the layout back.
 
 ### Text files
 
@@ -925,15 +930,16 @@ keys are kept in the keychain too.
   path, kernel version, kernel switcher and Where Kernels Run. At full
   width the trailing controls stay in a fixed order: Trust and Notebook
   Access while they apply, **Notebook | Journal**, the orange **Run**
-  capsule (Run, Run menu and Interrupt), Share, and **⋯** (journal toggle,
+  capsule (Run, Run menu and Interrupt), Share, **⋯** (journal toggle,
   cell insertion and type, Save, Rename…, Shut Down Other Kernels,
   Terminals, Terminal Panel, Fill the Screen, Open Folder, Keyboard
-  Shortcuts and Settings). In narrow Split View under 600 points wide,
-  the kernel chip shrinks to its status dot (VoiceOver still reads the
-  full status) with Run inside its menu, while **Notebook | Journal**
-  stays visible and Share moves into **⋯**. With a keyboard, hold ⌘ to see
-  the commands: New Notebook ⌘N, Save ⌘S, Run All ⇧⌘↩, Interrupt ⌘.,
-  Find ⌘F, Settings ⌘,.
+  Shortcuts and Settings), and the **Inspector** toggle. In narrow Split
+  View under 600 points wide, the kernel chip shrinks to its status dot
+  (VoiceOver still reads the full status) with Run inside its menu, while
+  **Notebook | Journal** and the **Inspector** toggle stay visible and
+  Share moves into **⋯**. With a keyboard, hold ⌘ to see the commands:
+  New Notebook ⌘N, Save ⌘S, Run All ⇧⌘↩, Interrupt ⌘., Find ⌘F,
+  Show/Hide Inspector ⌥⌘0, Settings ⌘,.
 
 - A text file opens over the notebook, one at a time; Close (which asks to
   save) or opening a notebook from the sidebar goes back to it, saving
@@ -942,12 +948,31 @@ keys are kept in the keychain too.
   handle to resize it, use its arrows to have it fill the screen and
   back, and hide it with its chevron, the toolbar's panel button or
   `` ⌃` ``; hidden, its shells keep running. The toolbar's Fill the
-  Screen hides the sidebar and panel until it is tapped again.
+  Screen hides the sidebar, bottom panel and inspector until it is tapped
+  again.
 - Outline lists the open notebook's headings, indented by level; tap one
   to go to its cell. In portrait the sidebar then gets out of the way.
 
-- The Mac's inspector (Outline and Variables) isn't on the iPad yet
-  ([#249](https://github.com/tlockney/ganymede-ui/issues/249)).
+- **Inspector:** The toolbar's Inspector button, `⌥⌘0`, or Command
+  Palette's **Show or Hide Variables** opens a two-tab inspector
+  (**Outline** and **Variables**) whenever a notebook is open. In
+  landscape and wide Split View (600 points or wider) it appears as a
+  resizable trailing column beside the notebook; in portrait or narrow
+  Split View (under 600 points) it presents as a half- or full-height
+  sheet. Outline jumps to any heading (dismissing the sheet in portrait
+  or narrow Split View) and highlights the current section; Variables
+  shows live values from kernels that speak the debugger protocol, with
+  touch-sized rows that expand objects a level at a time. The inspector's
+  arrows button lets it fill the screen and restore just like the
+  notebook and bottom panel, and navigating away from a notebook
+  automatically restores the layout and stops variable polling while
+  remembering your inspector state per window.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. The iPad inspector, native Command Palette routing
+> for **Show or Hide Variables**, and Mac inspector active-section
+> highlighting and `⇧⌘↩` focus fill are not in the latest release.
 
 ### iPhone
 

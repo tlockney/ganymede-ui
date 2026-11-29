@@ -135,5 +135,58 @@ final class WindowLayoutTests: XCTestCase {
         XCTAssertEqual(target.fillWindowCount, 1)
         XCTAssertEqual(target.runAllCount, 0)
     }
+
+    @MainActor
+    func testInspectorHasKeyboardDetectsTaggedAncestorAndVisibleRegion() {
+        final class FocusableView: NSView {
+            override var acceptsFirstResponder: Bool { true }
+        }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+        window.contentView = root
+
+        let region = InspectorFocus.RegionView(frame: NSRect(x: 720, y: 0, width: 280, height: 700))
+        let insideSibling = FocusableView(frame: NSRect(x: 730, y: 40, width: 260, height: 600))
+        let notebookView = FocusableView(frame: NSRect(x: 240, y: 0, width: 480, height: 700))
+        let sidebarView = FocusableView(frame: NSRect(x: 0, y: 0, width: 240, height: 700))
+        let fullSpanView = FocusableView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+        root.addSubview(fullSpanView)
+        root.addSubview(sidebarView)
+        root.addSubview(notebookView)
+        root.addSubview(region)
+        root.addSubview(insideSibling)
+
+        // Focus inside inspector region (sibling of RegionView, matching SwiftUI .background) -> true.
+        XCTAssertTrue(window.makeFirstResponder(insideSibling))
+        XCTAssertTrue(inspectorHasKeyboard(in: window))
+
+        // Focus in notebook, sidebar, or full-window hosting view -> false.
+        XCTAssertTrue(window.makeFirstResponder(notebookView))
+        XCTAssertFalse(inspectorHasKeyboard(in: window))
+        XCTAssertTrue(window.makeFirstResponder(sidebarView))
+        XCTAssertFalse(inspectorHasKeyboard(in: window))
+        XCTAssertTrue(window.makeFirstResponder(fullSpanView))
+        XCTAssertFalse(inspectorHasKeyboard(in: window))
+
+        // Hidden inspector region does not claim focus.
+        region.isHidden = true
+        XCTAssertTrue(window.makeFirstResponder(insideSibling))
+        XCTAssertFalse(inspectorHasKeyboard(in: window))
+
+        // Direct descendant of a view tagged with InspectorFocus.viewIdentifier -> true.
+        let taggedContainer = NSView(frame: NSRect(x: 10, y: 10, width: 100, height: 100))
+        taggedContainer.identifier = InspectorFocus.viewIdentifier
+        let child = FocusableView(frame: NSRect(x: 0, y: 0, width: 80, height: 80))
+        taggedContainer.addSubview(child)
+        root.addSubview(taggedContainer)
+        XCTAssertTrue(window.makeFirstResponder(child))
+        XCTAssertTrue(inspectorHasKeyboard(in: window))
+    }
     #endif
 }
