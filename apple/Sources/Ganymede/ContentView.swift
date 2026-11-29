@@ -803,12 +803,24 @@ struct ContentView: View {
             SpotlightSettings.shared.sync(recents: recentFiles)
         }
         .onChange(of: pageModel.state.dirty) { was, now in
-            guard was, !now, place.indexesLocally, let path = pageModel.state.path else { return }
-            // The page's paths are from its own server's root (#883).
-            SpotlightSettings.shared.saved(pageRoot.file(path))
+            DocumentEffects.notifyLocalSave(
+                wasDirty: was, isDirty: now, path: pageModel.state.path,
+                in: place, pageRoot: pageRoot
+            ) { url in
+                // The page's paths are from its own server's root (#883).
+                SpotlightSettings.shared.saved(url)
+                _ = try? ShareNotebooks.shared()?.refresh(at: url)
+            }
         }
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             _ = SpotlightSettings.shared.open(activity, with: openFromSpotlight)
+        }
+        // Notebooks asked to open by `OpenNotebookIntent` or `NewNotebookIntent` (#1002).
+        // Gate on `phase == .active` so an inactive/background iPad scene never
+        // steals the open or presents a folder-switch alert off-screen.
+        .onChange(of: model.pendingIntentOpens, initial: true) { _, pending in
+            guard !pending.isEmpty, phase == .active else { return }
+            DispatchQueue.main.async(execute: drainPendingIntentOpensIfActive)
         }
         // A Shortcut a cell ran, calling back (ganymede-device#40), or a
         // link to open a notebook (#640).
@@ -915,6 +927,9 @@ struct ContentView: View {
                 (pageModel.webView?.navigationDelegate as? WebViewCoordinator)?.reloadIfTerminated()
                 Task { await model.resume() }
                 SpotlightSettings.shared.syncIfStale()
+                if !model.pendingIntentOpens.isEmpty {
+                    DispatchQueue.main.async(execute: drainPendingIntentOpensIfActive)
+                }
             }
         }
         #endif
@@ -2151,13 +2166,35 @@ struct ContentView: View {
         showNotebook(apiPath: path)
     }
 
+    /// Drains pending Shortcuts notebook opens only in the active scene (#1002).
+    private func drainPendingIntentOpensIfActive() {
+        guard phase == .active, !model.pendingIntentOpens.isEmpty else { return }
+        for url in model.takePendingIntentOpens() {
+            openFromIntent(url)
+        }
+    }
+
+    /// A notebook opened by `OpenNotebookIntent` or `NewNotebookIntent` (#1002).
+    private func openFromIntent(_ url: URL) {
+        links.openIntent(
+            url,
+            root: model.serverRootFolder,
+            served: model.servedRoot,
+            documents: AppModel.documentsDirectory,
+            openFiles: { OpenTextFiles.shared.all },
+            show: showNotebook
+        )
+        showThisDeviceForParkedLink()
+    }
+
     /// Opens the notebook at `path` in the folder the server serves, and
-    /// shows it: from Spotlight (#305) or a link (#640).
+    /// shows it: from Spotlight (#305), a link (#640), or Shortcuts (#1002).
     private func showNotebook(apiPath path: String) {
         // A notebook of this device, whichever place the scene shows (#758):
         // a machine's page would look for it on the machine.
         Task { @MainActor in
             await switchPlace(.thisDevice, then: {
+                RecentNotebookStore.shared.note(model.serverRootFolder.appendingPathComponent(path))
                 pageModel.run("open", arg: path)
                 if isPhone {
                     // Behind a cover, if one is up: there when it closes.
