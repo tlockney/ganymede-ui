@@ -155,65 +155,67 @@ browser yet.
 
 <!-- device-table:start (generated: node scripts/device-table.mjs --write) -->
 
-| Method                                                                    | Returns                                                    | In the app   | Permission    | Remote kernel | Browser       |
-| ------------------------------------------------------------------------- | ---------------------------------------------------------- | ------------ | ------------- | ------------- | ------------- |
-| `device.info()`                                                           | platform, version, methods, and the device's current state | yes          | none          | yes           | yes           |
-| `device.clipboard.readText()`                                             | `string`, or `null`                                        | yes          | none          | yes           | after a click |
-| `device.clipboard.writeText(text)`                                        | nothing                                                    | yes          | none          | yes           | after a click |
-| `device.clipboard.readImage()`                                            | PNG bytes, or `null`                                       | yes          | none          | yes           | after a click |
-| `device.clipboard.writeImage(image)`                                      | nothing                                                    | yes          | none          | yes           | after a click |
-| `device.haptics.impact(style)`                                            | nothing                                                    | iPhone       | none          | yes           | no            |
-| `device.haptics.notification(type)`                                       | nothing                                                    | iPhone       | none          | yes           | no            |
-| `device.haptics.selection()`                                              | nothing                                                    | iPhone       | none          | yes           | no            |
-| `device.openURL(url, { inApp })`                                          | nothing                                                    | yes          | none          | yes           | after a click |
-| `device.ui.alert(message, { title })`                                     | nothing, once closed                                       | yes          | none          | yes           | planned       |
-| `device.ui.confirm(message, { title, destructive, okLabel })`             | `boolean`                                                  | yes          | none          | yes           | planned       |
-| `device.ui.prompt(message, { title, placeholder, defaultValue, secure })` | `string`, or `null`                                        | yes          | none          | yes           | planned       |
-| `device.ui.actionSheet(title, options, { message, cancel, destructive })` | the option's index, or `null`                              | yes          | none          | yes           | planned       |
-| `device.ui.pickDate({ mode, title, value, min, max })`                    | `Date`, or `null`                                          | yes          | none          | yes           | planned       |
-| `device.share({ text, url, files })`                                      | `true` when sent, `false` when dismissed                   | yes          | none          | yes           | after a click |
-| `device.preview(files)`                                                   | nothing, once closed                                       | yes          | none          | yes           | no            |
-| `device.files.pick({ types, multiple })`                                  | `File[]`, `[]` when cancelled                              | yes          | none          | yes           | after a click |
-| `device.files.export(data, { name })`                                     | `true` when saved, `false` when cancelled                  | yes          | none          | yes           | after a click |
-| `device.sound.play(data, { volume })`                                     | nothing, once it starts                                    | yes          | none          | yes           | after a click |
-| `device.sound.player(data)`                                               | a `SoundPlayer`                                            | yes          | none          | no            | no            |
-| `device.photos.pick({ limit })`                                           | `File[]`, `[]` when cancelled                              | yes          | none          | yes           | after a click |
-| `device.photos.save(image)`                                               | nothing                                                    | yes          | photos        | no            | no            |
-| `device.notifications.schedule(body, { delay, title })`                   | the notification's id                                      | yes          | notifications | no            | no            |
-| `device.notifications.pending()`                                          | this notebook's `PendingNotification[]`                    | yes          | none          | no            | no            |
-| `device.notifications.cancel(id)`                                         | nothing                                                    | yes          | none          | no            | no            |
-| `device.notifications.cancelAll()`                                        | nothing                                                    | yes          | none          | no            | no            |
-| `device.location.current({ accuracy })`                                   | a `LocationFix`                                            | yes          | location      | no            | no            |
-| `device.location.watch({ accuracy })`                                     | a stream of `LocationFix`                                  | yes          | location      | no            | no            |
-| `device.location.geocode(address)`                                        | `Place[]`                                                  | yes          | none          | no            | no            |
-| `device.location.reverseGeocode({ latitude, longitude })`                 | `Place[]`                                                  | yes          | none          | no            | no            |
-| `device.motion.watch({ interval })`                                       | a stream of `MotionSample`                                 | iPad, iPhone | motion        | no            | no            |
-| `device.motion.latest()`                                                  | the newest `MotionSample`                                  | iPad, iPhone | motion        | no            | no            |
-| `device.contacts.search(query)`                                           | `Contact[]`                                                | yes          | contacts      | no            | no            |
-| `device.contacts.get(id)`                                                 | a `Contact`, or `null`                                     | yes          | contacts      | no            | no            |
-| `device.contacts.all()`                                                   | `Contact[]`                                                | yes          | contacts      | no            | no            |
-| `device.contacts.add(contact)`                                            | the new contact's id                                       | yes          | contacts      | no            | no            |
-| `device.contacts.delete(id)`                                              | `true`, or `false` when there was none                     | yes          | contacts      | no            | no            |
-| `device.camera.capture()`                                                 | JPEG bytes, or `null` when cancelled                       | iPad, iPhone | camera        | no            | no            |
-| `device.reminders.calendars()`                                            | `ReminderCalendar[]`                                       | yes          | reminders     | no            | no            |
-| `device.reminders.list({ calendar, completed })`                          | `Reminder[]`                                               | yes          | reminders     | no            | no            |
-| `device.reminders.add(reminder)`                                          | the new reminder's id                                      | yes          | reminders     | no            | no            |
-| `device.reminders.complete(id)`                                           | `true`, or `false` when there was none                     | yes          | reminders     | no            | no            |
-| `device.reminders.uncomplete(id)`                                         | `true`, or `false` when there was none                     | yes          | reminders     | no            | no            |
-| `device.reminders.delete(id)`                                             | `true`, or `false` when there was none                     | yes          | reminders     | no            | no            |
-| `device.bluetooth.scan({ services, allowDuplicates })`                    | a stream of `Advertisement`s                               | yes          | bluetooth     | no            | no            |
-| `device.bluetooth.known(ids)`                                             | `KnownPeripheral[]`                                        | yes          | bluetooth     | no            | no            |
-| `device.bluetooth.connect(id, { timeout })`                               | a `Peripheral`                                             | yes          | bluetooth     | no            | no            |
-| `device.folders.pick({ write })`                                          | a `Folder`, or `null` when cancelled                       | yes          | none          | no            | no            |
-| `device.folders.list()`                                                   | `Folder[]`                                                 | yes          | none          | no            | no            |
-| `device.output({ text, url, files })`                                     | nothing                                                    | no           | none          | no            | no            |
-| `device.widget.update(kind, content)`                                     | nothing                                                    | yes          | none          | no            | no            |
-| `device.shortcuts.run(name, { input })`                                   | the Shortcut's text output, or `null`                      | yes          | shortcuts     | no            | no            |
-| `device.secrets.get(name)`                                                | the value, or `null`                                       | yes          | secrets       | no            | no            |
-| `device.secrets.set(name, value)`                                         | nothing                                                    | yes          | secrets       | no            | no            |
-| `device.secrets.delete(name)`                                             | `true`, or `false` when there was none                     | yes          | secrets       | no            | no            |
-| `device.secrets.list()`                                                   | `string[]`, names only                                     | yes          | secrets       | no            | no            |
-| `device.on(event, handler)`                                               | a function that removes the handler                        | yes          | none          | no            | no            |
+| Method                                                                            | Returns                                                    | In the app   | Permission    | Remote kernel | Browser       |
+| --------------------------------------------------------------------------------- | ---------------------------------------------------------- | ------------ | ------------- | ------------- | ------------- |
+| `device.info()`                                                                   | platform, version, methods, and the device's current state | yes          | none          | yes           | yes           |
+| `device.clipboard.readText()`                                                     | `string`, or `null`                                        | yes          | none          | yes           | after a click |
+| `device.clipboard.writeText(text)`                                                | nothing                                                    | yes          | none          | yes           | after a click |
+| `device.clipboard.readImage()`                                                    | PNG bytes, or `null`                                       | yes          | none          | yes           | after a click |
+| `device.clipboard.writeImage(image)`                                              | nothing                                                    | yes          | none          | yes           | after a click |
+| `device.haptics.impact(style)`                                                    | nothing                                                    | iPhone       | none          | yes           | no            |
+| `device.haptics.notification(type)`                                               | nothing                                                    | iPhone       | none          | yes           | no            |
+| `device.haptics.selection()`                                                      | nothing                                                    | iPhone       | none          | yes           | no            |
+| `device.openURL(url, { inApp })`                                                  | nothing                                                    | yes          | none          | yes           | after a click |
+| `device.ui.alert(message, { title })`                                             | nothing, once closed                                       | yes          | none          | yes           | planned       |
+| `device.ui.confirm(message, { title, destructive, okLabel })`                     | `boolean`                                                  | yes          | none          | yes           | planned       |
+| `device.ui.prompt(message, { title, placeholder, defaultValue, secure })`         | `string`, or `null`                                        | yes          | none          | yes           | planned       |
+| `device.ui.actionSheet(title, options, { message, cancel, destructive })`         | the option's index, or `null`                              | yes          | none          | yes           | planned       |
+| `device.ui.pickDate({ mode, title, value, min, max })`                            | `Date`, or `null`                                          | yes          | none          | yes           | planned       |
+| `device.share({ text, url, files })`                                              | `true` when sent, `false` when dismissed                   | yes          | none          | yes           | after a click |
+| `device.preview(files)`                                                           | nothing, once closed                                       | yes          | none          | yes           | no            |
+| `device.files.pick({ types, multiple })`                                          | `File[]`, `[]` when cancelled                              | yes          | none          | yes           | after a click |
+| `device.files.export(data, { name })`                                             | `true` when saved, `false` when cancelled                  | yes          | none          | yes           | after a click |
+| `device.sound.play(data, { volume })`                                             | nothing, once it starts                                    | yes          | none          | yes           | after a click |
+| `device.sound.player(data)`                                                       | a `SoundPlayer`                                            | yes          | none          | no            | no            |
+| `device.photos.pick({ limit })`                                                   | `File[]`, `[]` when cancelled                              | yes          | none          | yes           | after a click |
+| `device.photos.save(image)`                                                       | nothing                                                    | yes          | photos        | no            | no            |
+| `device.notifications.schedule(body, { delay, title })`                           | the notification's id                                      | yes          | notifications | no            | no            |
+| `device.notifications.pending()`                                                  | this notebook's `PendingNotification[]`                    | yes          | none          | no            | no            |
+| `device.notifications.cancel(id)`                                                 | nothing                                                    | yes          | none          | no            | no            |
+| `device.notifications.cancelAll()`                                                | nothing                                                    | yes          | none          | no            | no            |
+| `device.location.current({ accuracy })`                                           | a `LocationFix`                                            | yes          | location      | no            | no            |
+| `device.location.watch({ accuracy })`                                             | a stream of `LocationFix`                                  | yes          | location      | no            | no            |
+| `device.location.geocode(address)`                                                | `Place[]`                                                  | yes          | none          | no            | no            |
+| `device.location.reverseGeocode({ latitude, longitude })`                         | `Place[]`                                                  | yes          | none          | no            | no            |
+| `device.motion.watch({ interval })`                                               | a stream of `MotionSample`                                 | iPad, iPhone | motion        | no            | no            |
+| `device.motion.latest()`                                                          | the newest `MotionSample`                                  | iPad, iPhone | motion        | no            | no            |
+| `device.contacts.search(query)`                                                   | `Contact[]`                                                | yes          | contacts      | no            | no            |
+| `device.contacts.get(id)`                                                         | a `Contact`, or `null`                                     | yes          | contacts      | no            | no            |
+| `device.contacts.all()`                                                           | `Contact[]`                                                | yes          | contacts      | no            | no            |
+| `device.contacts.add(contact)`                                                    | the new contact's id                                       | yes          | contacts      | no            | no            |
+| `device.contacts.delete(id)`                                                      | `true`, or `false` when there was none                     | yes          | contacts      | no            | no            |
+| `device.camera.capture()`                                                         | JPEG bytes, or `null` when cancelled                       | iPad, iPhone | camera        | no            | no            |
+| `device.reminders.calendars()`                                                    | `ReminderCalendar[]`                                       | yes          | reminders     | no            | no            |
+| `device.reminders.list({ calendar, completed })`                                  | `Reminder[]`                                               | yes          | reminders     | no            | no            |
+| `device.reminders.add(reminder)`                                                  | the new reminder's id                                      | yes          | reminders     | no            | no            |
+| `device.reminders.complete(id)`                                                   | `true`, or `false` when there was none                     | yes          | reminders     | no            | no            |
+| `device.reminders.uncomplete(id)`                                                 | `true`, or `false` when there was none                     | yes          | reminders     | no            | no            |
+| `device.reminders.delete(id)`                                                     | `true`, or `false` when there was none                     | yes          | reminders     | no            | no            |
+| `device.bluetooth.scan({ services, allowDuplicates })`                            | a stream of `Advertisement`s                               | yes          | bluetooth     | no            | no            |
+| `device.bluetooth.known(ids)`                                                     | `KnownPeripheral[]`                                        | yes          | bluetooth     | no            | no            |
+| `device.bluetooth.connect(id, { timeout })`                                       | a `Peripheral`                                             | yes          | bluetooth     | no            | no            |
+| `device.folders.pick({ write })`                                                  | a `Folder`, or `null` when cancelled                       | yes          | none          | no            | no            |
+| `device.folders.list()`                                                           | `Folder[]`                                                 | yes          | none          | no            | no            |
+| `device.output({ text, url, files })`                                             | nothing                                                    | no           | none          | no            | no            |
+| `device.widget.update(kind, content)`                                             | nothing                                                    | yes          | none          | no            | no            |
+| `device.shortcuts.run(name, { input })`                                           | the Shortcut's text output, or `null`                      | yes          | shortcuts     | no            | no            |
+| `device.secrets.get(name)`                                                        | the value, or `null`                                       | yes          | secrets       | no            | no            |
+| `device.secrets.set(name, value)`                                                 | nothing                                                    | yes          | secrets       | no            | no            |
+| `device.secrets.delete(name)`                                                     | `true`, or `false` when there was none                     | yes          | secrets       | no            | no            |
+| `device.secrets.list()`                                                           | `string[]`, names only                                     | yes          | secrets       | no            | no            |
+| `device.vision.recognizeText(image, { languages, accurate, languageCorrection })` | a `VisionTextResult`                                       | yes          | none          | no            | no            |
+| `device.vision.barcodes(image, { symbologies })`                                  | `VisionBarcode[]`                                          | yes          | none          | no            | no            |
+| `device.on(event, handler)`                                                       | a function that removes the handler                        | yes          | none          | no            | no            |
 
 - `device.info()`: A browser has no model or battery.
 - `device.clipboard.readText()`: iPadOS shows its paste prompt; a browser needs a click for the Clipboard API.
@@ -256,6 +258,8 @@ browser yet.
 - `device.shortcuts.run(name, { input })`: Through the Shortcuts app, which comes forward while it runs. On iPad and iPhone the kernel stops about 30 seconds after the app leaves the screen, so keep the Shortcut short.
 - `device.secrets.get(name)`: The keychain, this device only. A notebook sees only its own secrets; the app's prompt is the only consent.
 - `device.secrets.set(name, value)`: Values up to 64 KiB; names 1 to 128 characters.
+- `device.vision.recognizeText(image, { languages, accurate, languageCorrection })`: On-device Vision OCR with top-left normalized bounding boxes; image bytes at most 16 MiB.
+- `device.vision.barcodes(image, { symbologies })`: On-device Vision barcode and QR detection with top-left normalized bounding boxes; image bytes at most 16 MiB.
 - `device.on(event, handler)`: Appearance, foreground, background, battery and locale changes; an interrupt doesn't remove a handler.
 
 <!-- device-table:end -->
@@ -399,6 +403,31 @@ run Shortcuts or the share sheet started.
 
 ```ts
 const summary = await device.shortcuts.run('Summarize Text', { input: 'Notes from today' });
+```
+
+### Vision (OCR and barcodes)
+
+> [!NOTE]
+> **Unreleased.** `device.vision` is available only from a build of `main`
+> (HEAD), not in the latest release.
+
+`device.vision.recognizeText(image, options?)` and
+`device.vision.barcodes(image, options?)` run Apple's Vision framework on
+image bytes you already hold (such as bytes from `device.camera.capture()`,
+`device.photos.pick()`, `device.clipboard.readImage()`, or a picked file,
+up to 16 MiB). They need no system permission and no app prompt, run off
+the main thread on Mac, iPad and iPhone, and work in headless runs (Share
+Sheet and Shortcuts) too. Bounding boxes are normalized to `[0, 1]` with
+their origin at the top-left of the image so they match canvas and CSS
+coordinates.
+
+```ts
+const [photo] = await device.photos.pick();
+if (photo) {
+  const { text, blocks } = await device.vision.recognizeText(photo, { languages: ['en-US'] });
+  const codes = await device.vision.barcodes(photo, { symbologies: ['qr'] });
+  console.log(text, blocks.length, codes);
+}
 ```
 
 ## Permissions and the ledger

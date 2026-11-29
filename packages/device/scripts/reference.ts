@@ -123,6 +123,13 @@ const sections: Section[] = [
     intro: "Strings a notebook keeps in the system keychain, on this device only and per notebook. Every method needs the secrets permission, which is the app's prompt alone: there is no system one. The permission methods work where the rest of the namespace does.",
   },
   {
+    iface: "Vision",
+    prefix: "device.vision.",
+    heading: "device.vision",
+    support: "vision.",
+    intro: "On-device text recognition (OCR) and barcode/QR detection over Apple's Vision framework, on the Mac, iPad and iPhone. No permission; works in headless runs too.",
+  },
+  {
     iface: "SoundPlayer",
     prefix: "player.",
     heading: "SoundPlayer",
@@ -202,6 +209,12 @@ const types: { name: string; file: string }[] = [
   { name: "WriteOptions", file: DEVICE },
   { name: "PickFolderOptions", file: DEVICE },
   { name: "FolderEntry", file: DEVICE },
+  { name: "VisionBox", file: DEVICE },
+  { name: "RecognizeTextOptions", file: DEVICE },
+  { name: "VisionTextBlock", file: DEVICE },
+  { name: "VisionTextResult", file: DEVICE },
+  { name: "BarcodeOptions", file: DEVICE },
+  { name: "VisionBarcode", file: DEVICE },
   { name: "AuthorizationStatus", file: "src/permission.ts" },
 ];
 

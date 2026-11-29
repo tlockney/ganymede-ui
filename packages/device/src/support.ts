@@ -532,6 +532,22 @@ export const SUPPORT = {
     browser: "no",
     permission: "secrets",
   },
+  "vision.recognizeText": {
+    call: "vision.recognizeText(image, { languages, accurate, languageCorrection })",
+    returns: "a `VisionTextResult`",
+    onDevice: "yes",
+    remote: "no",
+    browser: "no",
+    note: "On-device Vision OCR with top-left normalized bounding boxes; image bytes at most 16 MiB.",
+  },
+  "vision.barcodes": {
+    call: "vision.barcodes(image, { symbologies })",
+    returns: "`VisionBarcode[]`",
+    onDevice: "yes",
+    remote: "no",
+    browser: "no",
+    note: "On-device Vision barcode and QR detection with top-left normalized bounding boxes; image bytes at most 16 MiB.",
+  },
   on: {
     call: "on(event, handler)",
     returns: "a function that removes the handler",

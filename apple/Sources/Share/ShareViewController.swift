@@ -88,14 +88,16 @@ final class ShareModel: ObservableObject {
     }
 
     /// The namespaces an extension can use without the app: the ledger,
-    /// shared through the App Group, and the permissioned ones that need
-    /// no window. No notifications, folders or host events.
+    /// shared through the App Group, the permissioned ones that need no
+    /// window, and on-device Vision (which needs neither). No notifications,
+    /// folders or host events.
     static let bridge: DeviceBridge = {
         let bridge = DeviceBridge(ledger: PermissionLedger(store: AppGroup.ledgerStore()))
         bridge.addLocation()
         bridge.addMotion()
         bridge.addContacts()
         bridge.addReminders()
+        bridge.addVision()
         return bridge
     }()
 }
