@@ -460,6 +460,47 @@ final class LocationTests: XCTestCase {
         XCTAssertEqual(brooklyn.region, "NY")
         XCTAssertEqual(brooklyn.postalCode, "11215")
 
+        // Borough-prefixed city-only result (London): trailing city component matches cityWithContext.
+        let londonCity = SystemLocationProvider.place(
+            name: "London",
+            fullAddress: "London\nEngland",
+            cityName: "Southwark, London",
+            cityWithContext: "London, England",
+            countryName: "United Kingdom",
+            countryCode: "GB",
+            latitude: 51.5072,
+            longitude: -0.1276)
+        XCTAssertEqual(londonCity.city, "Southwark, London")
+        XCTAssertEqual(londonCity.region, "England")
+        XCTAssertEqual(londonCity.country, "United Kingdom")
+        XCTAssertEqual(londonCity.countryCode, "GB")
+
+        // Negative guards in regionFromContext: country suffix is never treated as region,
+        // and a city prefix without a comma/whitespace delimiter is never stripped.
+        let parisWithCountry = SystemLocationProvider.place(
+            name: "Paris",
+            fullAddress: "Paris\nFrance",
+            cityName: "Paris",
+            cityWithContext: "Paris, France",
+            countryName: "France",
+            countryCode: "FR",
+            latitude: 48.8566,
+            longitude: 2.3522)
+        XCTAssertEqual(parisWithCountry.city, "Paris")
+        XCTAssertNil(parisWithCountry.region)
+
+        let partialPrefix = SystemLocationProvider.place(
+            name: "Port",
+            fullAddress: "Port\nUnited States",
+            cityName: "Port",
+            cityWithContext: "Portland",
+            countryName: "United States",
+            countryCode: "US",
+            latitude: 45.5,
+            longitude: -122.6)
+        XCTAssertEqual(partialPrefix.city, "Port")
+        XCTAssertNil(partialPrefix.region)
+
         // Ocean has neither city nor country.
         let ocean = SystemLocationProvider.place(
             name: "North Pacific Ocean", fullAddress: "North Pacific Ocean",
@@ -483,6 +524,15 @@ final class LocationTests: XCTestCase {
         let recovered = try SystemLocationProvider.places("location.geocode", [item], MKError(.unknown)).get()
         XCTAssertEqual(recovered, [GeoPlace(name: "Paris", latitude: 48.85, longitude: 2.35)])
 
+        // An empty array accompanied by an error must still report the error, not `[]`.
+        let emptyWithError = SystemLocationProvider.places("location.geocode", [], MKError(.serverFailure))
+        guard case .failure(let emptyCallError) = emptyWithError else {
+            XCTFail("expected failure when items is empty and error is non-nil")
+            return
+        }
+        XCTAssertEqual(emptyCallError.code, "failed")
+        XCTAssertEqual(emptyCallError.message, "location.geocode: no network, or server error")
+
         // Network, throttle, server and other errors map to `failed`.
         let failureCases: [(String, Error, String?)] = [
             ("location.geocode", MKError(.loadingThrottled), "too many requests"),
@@ -493,15 +543,17 @@ final class LocationTests: XCTestCase {
             ("location.reverseGeocode", URLError(.notConnectedToInternet), nil),
         ]
         for (method, error, detail) in failureCases {
-            let result = SystemLocationProvider.places(method, nil, error)
-            guard case .failure(let callError) = result else {
-                XCTFail("expected failure for \(error)")
-                continue
-            }
-            XCTAssertEqual(callError.code, "failed")
-            XCTAssertTrue(callError.message.hasPrefix("\(method): "), callError.message)
-            if let detail {
-                XCTAssertTrue(callError.message.contains(detail), callError.message)
+            for items in [nil, []] as [[MKMapItem]?] {
+                let result = SystemLocationProvider.places(method, items, error)
+                guard case .failure(let callError) = result else {
+                    XCTFail("expected failure for \(error)")
+                    continue
+                }
+                XCTAssertEqual(callError.code, "failed")
+                XCTAssertTrue(callError.message.hasPrefix("\(method): "), callError.message)
+                if let detail {
+                    XCTAssertTrue(callError.message.contains(detail), callError.message)
+                }
             }
         }
     }
@@ -528,26 +580,65 @@ final class LocationTests: XCTestCase {
                     cancel: { reverseCancels += 1 })
             })
 
-        // Normal completion delivers mapped places, clears inFlight, and ignores a post-completion cancel.
-        var geocodeResult: Result<[GeoPlace], DeviceCallError>?
-        let cancelAfterDone = provider.geocode("1 Apple Park Way") { geocodeResult = $0 }
-        XCTAssertEqual(capturedAddress, "1 Apple Park Way")
-        XCTAssertEqual(provider.inFlightCount, 1)
-
         let item = MKMapItem(
             location: CLLocation(latitude: 37.3346, longitude: -122.0090),
             address: MKAddress(
                 fullAddress: "1 Apple Park Way, Cupertino, CA 95014, United States",
                 shortAddress: "1 Apple Park Way, Cupertino"))
         item.name = "Apple Park"
-        finishGeocode?([item], nil)
 
+        // Normal geocode completion delivers mapped places, clears inFlight, and ignores a post-completion cancel.
+        var geocodeResult: Result<[GeoPlace], DeviceCallError>?
+        let cancelAfterGeocode = provider.geocode("1 Apple Park Way") { geocodeResult = $0 }
+        XCTAssertEqual(capturedAddress, "1 Apple Park Way")
+        XCTAssertEqual(provider.inFlightCount, 1)
+
+        finishGeocode?([item], nil)
         XCTAssertEqual(provider.inFlightCount, 0)
         let places = try XCTUnwrap(geocodeResult).get()
         XCTAssertEqual(places.first?.name, "Apple Park")
         XCTAssertEqual(places.first?.street, "1 Apple Park Way")
-        cancelAfterDone()
+        cancelAfterGeocode()
         XCTAssertEqual(geocodeCancels, 0, "cancelling after completion does not cancel the request")
+
+        // Geocode error propagation preserves the `location.geocode:` prefix and clears inFlight.
+        var geocodeErrorResult: Result<[GeoPlace], DeviceCallError>?
+        _ = provider.geocode("1 Apple Park Way") { geocodeErrorResult = $0 }
+        XCTAssertEqual(provider.inFlightCount, 1)
+        finishGeocode?(nil, MKError(.serverFailure))
+        XCTAssertEqual(provider.inFlightCount, 0)
+        guard case .failure(let geocodeError) = try XCTUnwrap(geocodeErrorResult) else {
+            return XCTFail("expected geocode failure")
+        }
+        XCTAssertEqual(geocodeError.code, "failed")
+        XCTAssertTrue(geocodeError.message.hasPrefix("location.geocode: "), geocodeError.message)
+
+        // Normal reverseGeocode completion passes coordinates, delivers mapped places, and ignores post-completion cancel.
+        var reverseResult: Result<[GeoPlace], DeviceCallError>?
+        let cancelAfterReverse = provider.reverseGeocode(latitude: 37.3346, longitude: -122.0090) { reverseResult = $0 }
+        XCTAssertEqual(capturedLocation?.coordinate.latitude, 37.3346)
+        XCTAssertEqual(capturedLocation?.coordinate.longitude, -122.0090)
+        XCTAssertEqual(provider.inFlightCount, 1)
+
+        finishReverse?([item], nil)
+        XCTAssertEqual(provider.inFlightCount, 0)
+        let reversedPlaces = try XCTUnwrap(reverseResult).get()
+        XCTAssertEqual(reversedPlaces.first?.name, "Apple Park")
+        XCTAssertEqual(reversedPlaces.first?.city, "Cupertino")
+        cancelAfterReverse()
+        XCTAssertEqual(reverseCancels, 0, "cancelling after reverseGeocode completion does not cancel the request")
+
+        // ReverseGeocode error propagation preserves the `location.reverseGeocode:` prefix and clears inFlight.
+        var reverseErrorResult: Result<[GeoPlace], DeviceCallError>?
+        _ = provider.reverseGeocode(latitude: 48.85, longitude: 2.35) { reverseErrorResult = $0 }
+        XCTAssertEqual(provider.inFlightCount, 1)
+        finishReverse?(nil, MKError(.loadingThrottled))
+        XCTAssertEqual(provider.inFlightCount, 0)
+        guard case .failure(let reverseError) = try XCTUnwrap(reverseErrorResult) else {
+            return XCTFail("expected reverseGeocode failure")
+        }
+        XCTAssertEqual(reverseError.code, "failed")
+        XCTAssertTrue(reverseError.message.hasPrefix("location.reverseGeocode: "), reverseError.message)
 
         // Cancelling an in-flight reverse geocode cancels the request once, clears inFlight,
         // and drops any late completion (items or error).
@@ -612,5 +703,127 @@ final class LocationTests: XCTestCase {
         let item = MKMapItem(location: CLLocation(latitude: 48.85, longitude: 2.35), address: nil)
         finish?([item], nil)
         XCTAssertEqual(replies.count, 1, "a late MapKit callback never answers twice")
+    }
+
+    func testLateCallbackFromCancelledGeocodeNeverEvictsSubsequentCall() throws {
+        var completions: [@MainActor ([MKMapItem]?, Error?) -> Void] = []
+        var cancels: [Int] = []
+        let provider = SystemLocationProvider(
+            geocode: { _ in
+                let index = cancels.count
+                cancels.append(0)
+                return GeocodingCall(
+                    start: { completions.append($0) },
+                    cancel: { cancels[index] += 1 })
+            },
+            reverseGeocode: { _ in nil })
+
+        let bridge = DeviceBridge(clipboard: nil, ledger: PermissionLedger(store: MemoryLedgerStore()), appVersion: "")
+        bridge.addLocation(provider)
+
+        let item = MKMapItem(location: CLLocation(latitude: 48.85, longitude: 2.35), address: nil)
+        item.name = "Paris"
+
+        // Run several rounds so the allocator reuses freed GeocodingCall storage
+        // between a cancelled call and the next call (regression for ObjectIdentifier ABA).
+        for round in 0..<10 {
+            let id1 = round * 4 + 1
+            let id2 = round * 4 + 2
+            var reply1: [[String: Any]] = []
+            var reply2: [[String: Any]] = []
+
+            bridge.respond(to: ["id": id1, "owner": 1, "method": "location.geocode", "params": ["address": "First"]]) {
+                reply1.append($0)
+            }
+            let finish1 = completions.last
+            let cancelIndex1 = cancels.count - 1
+
+            _ = bridge.handle(["id": id1, "cancel": true])
+            XCTAssertEqual(cancels[cancelIndex1], 1)
+            XCTAssertEqual(errorCode(reply1.first), "cancelled")
+            XCTAssertEqual(provider.inFlightCount, 0)
+
+            bridge.respond(to: ["id": id2, "owner": 1, "method": "location.geocode", "params": ["address": "Second"]]) {
+                reply2.append($0)
+            }
+            let finish2 = completions.last
+            XCTAssertEqual(provider.inFlightCount, 1)
+
+            // Late callback from cancelled call 1 must neither fire reply1 again nor evict call 2.
+            finish1?([item], nil)
+            XCTAssertEqual(reply1.count, 1)
+            XCTAssertTrue(reply2.isEmpty)
+            XCTAssertEqual(provider.inFlightCount, 1, "late callback from cancelled call must not evict call 2")
+
+            // Call 2 still completes normally.
+            finish2?([item], nil)
+            XCTAssertEqual(provider.inFlightCount, 0)
+            let places = try XCTUnwrap(reply2.first?["result"] as? [[String: Any]])
+            XCTAssertEqual(places.first?["name"] as? String, "Paris")
+
+            // Verify call 2 also remains cancellable after a late callback from call 1.
+            let id3 = round * 4 + 3
+            let id4 = round * 4 + 4
+            var reply4: [[String: Any]] = []
+            bridge.respond(to: ["id": id3, "owner": 1, "method": "location.geocode", "params": ["address": "Third"]]) { _ in }
+            let finish3 = completions.last
+            _ = bridge.handle(["id": id3, "cancel": true])
+
+            bridge.respond(to: ["id": id4, "owner": 1, "method": "location.geocode", "params": ["address": "Fourth"]]) {
+                reply4.append($0)
+            }
+            let cancelIndex4 = cancels.count - 1
+            finish3?([item], nil)
+            XCTAssertEqual(provider.inFlightCount, 1)
+
+            _ = bridge.handle(["id": id4, "cancel": true])
+            XCTAssertEqual(cancels[cancelIndex4], 1, "subsequent call must remain cancellable")
+            XCTAssertEqual(errorCode(reply4.first), "cancelled")
+            XCTAssertEqual(provider.inFlightCount, 0)
+        }
+    }
+
+    func testCancellingAfterProviderDeallocationStillCancelsOnce() {
+        var finish: (@MainActor ([MKMapItem]?, Error?) -> Void)?
+        var cancels = 0
+        var doneCalls = 0
+        var weakProvider: () -> SystemLocationProvider? = { nil }
+        let cancel: () -> Void
+        do {
+            let provider = SystemLocationProvider(
+                geocode: { _ in
+                    GeocodingCall(start: { finish = $0 }, cancel: { cancels += 1 })
+                },
+                reverseGeocode: { _ in nil })
+            weakProvider = { [weak provider] in provider }
+            cancel = provider.geocode("Paris") { _ in doneCalls += 1 }
+        }
+        XCTAssertNil(weakProvider())
+
+        cancel()
+        cancel()
+        XCTAssertEqual(cancels, 1, "cancel still cancels the underlying request once even after provider deinit")
+
+        let item = MKMapItem(location: CLLocation(latitude: 48.85, longitude: 2.35), address: nil)
+        finish?([item], nil)
+        XCTAssertEqual(doneCalls, 0)
+
+        // A request that already completed before provider deallocation is not cancelled later.
+        var completedCancels = 0
+        var finishCompleted: (@MainActor ([MKMapItem]?, Error?) -> Void)?
+        var completedCalls = 0
+        let cancelCompleted: () -> Void
+        do {
+            let provider = SystemLocationProvider(
+                geocode: { _ in
+                    GeocodingCall(start: { finishCompleted = $0 }, cancel: { completedCancels += 1 })
+                },
+                reverseGeocode: { _ in nil })
+            cancelCompleted = provider.geocode("Paris") { _ in completedCalls += 1 }
+            finishCompleted?([item], nil)
+        }
+        XCTAssertEqual(completedCalls, 1)
+        cancelCompleted()
+        XCTAssertEqual(completedCancels, 0, "settled request is not cancelled after provider deinit")
     }
 }

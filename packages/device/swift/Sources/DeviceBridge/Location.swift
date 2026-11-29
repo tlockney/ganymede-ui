@@ -84,11 +84,21 @@ public final class SystemLocationProvider: NSObject, LocationProvider, CLLocatio
     private let manager = CLLocationManager()
     private var waiting: [@MainActor (PermissionStatus) -> Void] = []
     /// One-shot fixes and geocodes in flight, kept until they answer.
-    private var inFlight: [ObjectIdentifier: AnyObject] = [:]
+    /// Keyed by a monotonic id (not `ObjectIdentifier`) so a freed call's
+    /// late callback can never collide with a newer call at the same address.
+    private var nextFlightID: UInt64 = 0
+    private var inFlight: [UInt64: AnyObject] = [:]
     private let makeGeocode: @MainActor (String) -> GeocodingCall?
     private let makeReverseGeocode: @MainActor (CLLocation) -> GeocodingCall?
 
     var inFlightCount: Int { inFlight.count }
+
+    private func track(_ call: AnyObject) -> UInt64 {
+        nextFlightID += 1
+        let id = nextFlightID
+        inFlight[id] = call
+        return id
+    }
 
     override public init() {
         self.makeGeocode = Self.mapKitGeocode
@@ -153,15 +163,14 @@ public final class SystemLocationProvider: NSObject, LocationProvider, CLLocatio
 
     public func current(_ accuracy: LocationAccuracy, done: @escaping @MainActor (Result<CLLocation, DeviceCallError>) -> Void) -> () -> Void {
         let fix = OneFix(accuracy)
-        let key = ObjectIdentifier(fix)
-        inFlight[key] = fix
+        let id = track(fix)
         fix.start { [weak self] result in
-            self?.inFlight[key] = nil
+            self?.inFlight[id] = nil
             done(result)
         }
         return { [weak self] in
             fix.stop()
-            self?.inFlight[key] = nil
+            self?.inFlight[id] = nil
         }
     }
 
@@ -191,14 +200,13 @@ public final class SystemLocationProvider: NSObject, LocationProvider, CLLocatio
             done(.success([]))
             return {}
         }
-        let key = ObjectIdentifier(request)
-        inFlight[key] = request
+        let id = track(request)
         request.start { [weak self] items, error in
-            guard self?.inFlight.removeValue(forKey: key) != nil else { return }
+            guard self?.inFlight.removeValue(forKey: id) != nil else { return }
             done(Self.places(method, items, error))
         }
         return { [weak self] in
-            guard self?.inFlight.removeValue(forKey: key) != nil else { return }
+            self?.inFlight[id] = nil
             request.cancel()
         }
     }
@@ -276,7 +284,10 @@ public final class SystemLocationProvider: NSObject, LocationProvider, CLLocatio
         // MapKit puts state and country names in `cityName` with an empty
         // `cityWithContext(.short)` when a place has no city; city-states
         // keep a non-empty `cityWithContext(.short)` and street-level
-        // boroughs still resolve via `detectedCity`.
+        // boroughs still resolve via `detectedCity`. State-only queries and
+        // regions that `cityWithContext(.short)` omits (such as French
+        // administrative regions) leave `region` nil because MapKit's
+        // non-deprecated address APIs don't expose them separately.
         let repCity = cityWithContext == "" ? nil : nonEmpty(cityName)
         let city = repCity ?? detectedCity
         let region = nonEmpty(detected?[.state])
@@ -304,7 +315,14 @@ public final class SystemLocationProvider: NSObject, LocationProvider, CLLocatio
         _ context: String?, city: String?, detectedCity: String?, country: String?
     ) -> String? {
         guard let context = nonEmpty(context) else { return nil }
-        let prefixes = [city, detectedCity].compactMap { $0 }
+        var prefixes = [city, detectedCity].compactMap { $0 }
+        // Borough-prefixed city names (for example "Southwark, London")
+        // may omit the borough in `cityWithContext(.short)` ("London, England").
+        if let city, let comma = city.lastIndex(of: ","),
+           let trailing = nonEmpty(String(city[city.index(after: comma)...]))
+        {
+            prefixes.append(trailing)
+        }
         for prefix in prefixes where context.hasPrefix(prefix) {
             let tail = context.dropFirst(prefix.count)
             guard let first = tail.first, first == "," || first.isWhitespace else { continue }
@@ -341,11 +359,14 @@ public final class SystemLocationProvider: NSObject, LocationProvider, CLLocatio
 
 /// An in-flight MapKit geocoding request, wrapped so `geocode` and
 /// `reverseGeocode` share one path and tests can drive completions and
-/// cancels without touching the network.
+/// cancels without touching the network. Tracks `settled` so cancellation
+/// stays idempotent and still cancels the underlying request even if the
+/// provider has already been deallocated.
 @MainActor
 final class GeocodingCall {
     private let startRequest: (@escaping @MainActor ([MKMapItem]?, Error?) -> Void) -> Void
     private let cancelRequest: () -> Void
+    private var settled = false
 
     init(
         start: @escaping (@escaping @MainActor ([MKMapItem]?, Error?) -> Void) -> Void,
@@ -356,10 +377,16 @@ final class GeocodingCall {
     }
 
     func start(_ done: @escaping @MainActor ([MKMapItem]?, Error?) -> Void) {
-        startRequest(done)
+        startRequest { [weak self] items, error in
+            guard let self, !self.settled else { return }
+            self.settled = true
+            done(items, error)
+        }
     }
 
     func cancel() {
+        guard !settled else { return }
+        settled = true
         cancelRequest()
     }
 }
