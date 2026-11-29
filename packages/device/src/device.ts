@@ -965,7 +965,7 @@ export interface CalendarEvent {
   location?: string;
   /** Notes, when it has any. */
   notes?: string;
-  /** Associated `http` or `https` URL, when it has one. */
+  /** Associated URL as stored on the event, when it has one (`add` and `update` require `http` or `https`). */
   url?: string;
 }
 
@@ -2905,12 +2905,14 @@ function checkCalendarEventID(method: string, id: unknown): void {
 
 const ISO_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
 
-/** Parses a `Date` or strict ISO 8601 date-time string (with timezone), checking that the calendar date is real. */
+/** Parses a `Date` or strict ISO 8601 date-time string (with timezone), checking that the Gregorian calendar date (years 0001–9999) is real. */
 function calendarDate(method: string, field: string, value: unknown): { iso: string; ms: number } {
   const fail = () => new DeviceError("failed", `${method}: ${field} must be an ISO 8601 date and time string (with timezone) or a valid Date`);
   if (value instanceof Date) {
     const ms = value.getTime();
     if (!Number.isFinite(ms)) throw fail();
+    const year = value.getUTCFullYear();
+    if (year < 1 || year > 9999) throw fail();
     return { iso: value.toISOString(), ms };
   }
   if (typeof value !== "string") throw fail();
@@ -2922,31 +2924,35 @@ function calendarDate(method: string, field: string, value: unknown): { iso: str
   const hour = Number(m[4]);
   const minute = Number(m[5]);
   const second = Number(m[6]);
-  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) throw fail();
-  const check = new Date(Date.UTC(year, month - 1, day));
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) throw fail();
+  const check = new Date(0);
+  check.setUTCFullYear(year, month - 1, day);
   if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) throw fail();
   if (m[8] !== undefined) {
     const tzHour = Number(m[9]);
     const tzMinute = Number(m[10]);
     if (tzHour > 23 || tzMinute > 59) throw fail();
   }
-  const ms = Date.parse(value);
+  const normalized = value.replace(/[tz]/g, (c) => c.toUpperCase());
+  const ms = Date.parse(normalized);
   if (!Number.isFinite(ms)) throw fail();
-  return { iso: value, ms };
+  return { iso: normalized, ms };
 }
 
-/** Validates an `http` or `https` URL string (no whitespace, non-empty host). */
+/** Validates an `http` or `https` URL string (no whitespace or control characters, explicit authority host) and returns its canonical `href`. */
 function calendarURL(method: string, value: unknown): string {
   const fail = () => new DeviceError("failed", `${method}: url must be a valid http or https URL`);
-  if (typeof value !== "string" || value === "" || /\s/.test(value)) throw fail();
+  if (typeof value !== "string" || value === "" || /[\s\u0000-\u001F\u007F]/.test(value) || !/^https?:\/\/[^/?#]/i.test(value)) {
+    throw fail();
+  }
   let parsed: URL;
   try {
     parsed = new URL(value);
   } catch {
     throw fail();
   }
-  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) throw fail();
-  return value;
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw fail();
+  return parsed.href;
 }
 
 /** Validates a `CalendarEventInput` and returns the wire object. */

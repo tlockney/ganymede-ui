@@ -3761,7 +3761,7 @@ A calendar event as `device.calendar` reads and returns it: a plain record.
 | `calendar` | `string` | yes | The id of the calendar it is in. |
 | `location` | `string` | no | Location, when it has one. |
 | `notes` | `string` | no | Notes, when it has any. |
-| `url` | `string` | no | Associated `http` or `https` URL, when it has one. |
+| `url` | `string` | no | Associated URL as stored on the event, when it has one (`add` and `update` require `http` or `https`). |
 
 ### `CalendarEventInput`
 

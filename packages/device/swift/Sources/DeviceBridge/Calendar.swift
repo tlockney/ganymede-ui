@@ -142,10 +142,17 @@ public protocol CalendarStore: Permission {
     func delete(_ id: String, done: @escaping @MainActor (Result<Bool, DeviceCallError>) -> Void)
 }
 
-/// EventKit. Queries and writes run off the main thread on a serial queue.
+/// EventKit. Queries, writes and authorization resets run off the main thread on a serial queue.
 @MainActor
 public final class SystemCalendarStore: CalendarStore {
-    private let store = EKEventStore()
+    /// Holds the `EKEventStore` and last observed authorization status; accessed
+    /// exclusively on `queue` so EventKit I/O and `reset()` stay serialized.
+    private final class QueueState: @unchecked Sendable {
+        let store = EKEventStore()
+        var lastStatus: PermissionStatus = .notDetermined
+    }
+
+    private let state = QueueState()
     private let queue = DispatchQueue(label: "ganymede.device.calendar")
 
     public init() {}
@@ -154,8 +161,12 @@ public final class SystemCalendarStore: CalendarStore {
         Self.status(EKEventStore.authorizationStatus(for: .event))
     }
 
-    static func status(_ status: EKAuthorizationStatus) -> PermissionStatus {
+    nonisolated static func status(_ status: EKAuthorizationStatus) -> PermissionStatus {
         SystemReminderStore.status(status)
+    }
+
+    nonisolated static func needsReset(from previous: PermissionStatus, to current: PermissionStatus) -> Bool {
+        current == .authorized && previous != .authorized
     }
 
     public func request(_ done: @escaping @MainActor (PermissionStatus) -> Void) {
@@ -167,8 +178,19 @@ public final class SystemCalendarStore: CalendarStore {
             done(status)
             return
         }
-        store.requestFullAccessToEvents { _, _ in
-            Task { @MainActor in done(self.status) }
+        let queue = self.queue
+        let state = self.state
+        queue.async {
+            state.store.requestFullAccessToEvents { _, _ in
+                queue.async {
+                    let current = Self.status(EKEventStore.authorizationStatus(for: .event))
+                    if Self.needsReset(from: state.lastStatus, to: current) {
+                        state.store.reset()
+                    }
+                    state.lastStatus = current
+                    Task { @MainActor in done(current) }
+                }
+            }
         }
     }
 
@@ -294,16 +316,22 @@ public final class SystemCalendarStore: CalendarStore {
         }
     }
 
-    /// Runs `work` off the main thread on a serial queue, and answers on the main actor.
+    /// Runs `work` off the main thread on a serial queue, resetting the store
+    /// whenever authorization transitions to `.authorized`, and answers on the main actor.
     private func run<T: Sendable>(
         _ method: String, _ done: @escaping @MainActor (Result<T, DeviceCallError>) -> Void,
         _ work: @escaping @Sendable (EKEventStore) throws -> T
     ) {
-        nonisolated(unsafe) let store = store
+        let state = self.state
         queue.async {
+            let current = Self.status(EKEventStore.authorizationStatus(for: .event))
+            if Self.needsReset(from: state.lastStatus, to: current) {
+                state.store.reset()
+            }
+            state.lastStatus = current
             let result: Result<T, DeviceCallError>
             do {
-                result = .success(try work(store))
+                result = .success(try work(state.store))
             } catch let error as DeviceCallError {
                 result = .failure(error)
             } catch {
@@ -611,13 +639,16 @@ extension DeviceBridge {
         } else {
             return nil
         }
-        return Dialog.parseDate(text)
+        // `bytes` was verified ASCII above; ISO8601DateFormatter requires uppercase `T`/`Z`.
+        return Dialog.parseDate(text.uppercased())
     }
 
-    /// Valid `http` or `https` URL with a non-empty host and no whitespace.
+    /// Valid `http` or `https` URL with a non-empty host and no whitespace or control characters.
     static func calendarURL(_ text: String) -> URL? {
-        guard !text.isEmpty, text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
-              let url = URL(string: text, encodingInvalidCharacters: false),
+        guard !text.isEmpty,
+              text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              text.rangeOfCharacter(from: .controlCharacters) == nil,
+              let url = URL(string: text),
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = url.host, !host.isEmpty
         else { return nil }

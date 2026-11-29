@@ -268,4 +268,20 @@ final class DeviceLedgerTests: XCTestCase {
         XCTAssertEqual(AppLedgerPrompter.title("calendar", notebook: "/n/Plan.ipynb"), "“Plan.ipynb” wants to use your calendars")
         XCTAssertEqual(DeviceGrants.name("calendar"), "Calendars")
     }
+
+    func testShareBridgeExposesCalendar() {
+        let bridge = ShareBridge.make(ledgerStore: MemoryLedgerStore())
+        for method in [
+            "calendar.authorizationStatus",
+            "calendar.requestAuthorization",
+            "calendar.calendars",
+            "calendar.events",
+            "calendar.add",
+            "calendar.update",
+            "calendar.delete",
+        ] {
+            XCTAssertTrue(bridge.capabilities.contains(method), method)
+            XCTAssertFalse(DeviceBridge.remoteMethods.contains(method), method)
+        }
+    }
 }

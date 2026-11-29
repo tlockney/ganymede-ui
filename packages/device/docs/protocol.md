@@ -242,8 +242,10 @@ fails `failed` before any prompt. The app turns the namespace on with
 
 A calendar event is a plain record: `{ id, title, start, end, allDay,
 calendar, location?, notes?, url? }`. `calendar` is the event calendar's
-id; `start` and `end` are ISO 8601 date-times with timezone (Gregorian);
-`url` is an `http` or `https` URL. Missing optional fields are left out.
+id; `start` and `end` are ISO 8601 date-times with timezone (Gregorian,
+years 0001–9999); read events carry whatever `url` EventKit stored, while
+`calendar.add` and `calendar.update` require an `http` or `https` URL.
+Missing optional fields are left out.
 `calendar.events` queries EventKit's `predicateForEvents` (which returns
 at most four years per query), sorts by `(start, end, id)`, and caps the
 result at `limit` (default 200, max 1,000). With write-only access

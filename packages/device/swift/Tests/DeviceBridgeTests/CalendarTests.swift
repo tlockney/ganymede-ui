@@ -327,8 +327,17 @@ final class CalendarTests: XCTestCase {
             ("calendar.events", ["start": "tomorrow", "end": validEnd]),
             ("calendar.events", ["start": "2026-12-01", "end": validEnd]),
             ("calendar.events", ["start": "2026-02-30T00:00:00Z", "end": validEnd]),
+            ("calendar.events", ["start": validStart, "end": "2026-02-30T00:00:00Z"]),
+            ("calendar.events", ["start": validStart, "end": "2026-12-01T09:00:00+00:60"]),
+            ("calendar.events", ["start": "0000-01-01T00:00:00Z", "end": validEnd]),
+            ("calendar.events", ["start": "2026-12-01T24:00:00Z", "end": validEnd]),
             ("calendar.events", ["start": "2026-12-01T25:00:00Z", "end": validEnd]),
+            ("calendar.events", ["start": "2026-12-01T09:60:00Z", "end": validEnd]),
+            ("calendar.events", ["start": "2026-12-01T09:00:60Z", "end": validEnd]),
             ("calendar.events", ["start": "2026-12-01T09:00:00+25:00", "end": validEnd]),
+            ("calendar.events", ["start": "2026-12-01T09:00:00+00:60", "end": validEnd]),
+            ("calendar.events", ["start": "2026-12-01T09:00:00+0800", "end": validEnd]),
+            ("calendar.events", ["start": "2026-12-01T09:00:00.Z", "end": validEnd]),
             ("calendar.events", ["start": "2026-12-01T09:00:00Z extra", "end": validEnd]),
             ("calendar.events", ["start": validEnd, "end": validStart]),
             ("calendar.events", ["start": validStart, "end": validEnd, "calendar": ""]),
@@ -341,25 +350,41 @@ final class CalendarTests: XCTestCase {
             ("calendar.add", ["event": ["start": validStart, "end": validEnd]]),
             ("calendar.add", ["event": ["title": "   ", "start": validStart, "end": validEnd]]),
             ("calendar.add", ["event": ["title": "a", "start": "bad", "end": validEnd]]),
+            ("calendar.add", ["event": ["title": "a", "start": validStart, "end": "2026-02-30T00:00:00Z"]]),
+            ("calendar.add", ["event": ["title": "a", "start": validStart, "end": "2026-12-01T09:00:00+00:60"]]),
             ("calendar.add", ["event": ["title": "a", "start": validEnd, "end": validStart]]),
             ("calendar.add", ["event": ["title": "a", "start": validStart, "end": validEnd, "allDay": "yes"]]),
+            ("calendar.add", ["event": ["title": "a", "start": validStart, "end": validEnd, "allDay": 1]]),
+            ("calendar.add", ["event": ["title": "a", "start": validStart, "end": validEnd, "allDay": 0]]),
             ("calendar.add", ["event": ["title": "a", "start": validStart, "end": validEnd, "calendar": ""]]),
             ("calendar.add", ["event": ["title": "a", "start": validStart, "end": validEnd, "location": 42]]),
+            ("calendar.add", ["event": ["title": "a", "start": validStart, "end": validEnd, "notes": 42]]),
             ("calendar.add", ["event": ["title": "a", "start": validStart, "end": validEnd, "url": ""]]),
+            ("calendar.add", ["event": ["title": "a", "start": validStart, "end": validEnd, "url": "https://"]]),
+            ("calendar.add", ["event": ["title": "a", "start": validStart, "end": validEnd, "url": "http:///path"]]),
+            ("calendar.add", ["event": ["title": "a", "start": validStart, "end": validEnd, "url": "https:///path"]]),
+            ("calendar.add", ["event": ["title": "a", "start": validStart, "end": validEnd, "url": "https:foo"]]),
             ("calendar.add", ["event": ["title": "a", "start": validStart, "end": validEnd, "url": "javascript:alert(1)"]]),
             ("calendar.add", ["event": ["title": "a", "start": validStart, "end": validEnd, "url": "file:///etc/passwd"]]),
             ("calendar.add", ["event": ["title": "a", "start": validStart, "end": validEnd, "url": "https://example.com/a b"]]),
+            ("calendar.add", ["event": ["title": "a", "start": validStart, "end": validEnd, "url": "https://example.com/a\u{0007}b"]]),
             ("calendar.update", [:]),
             ("calendar.update", ["id": "", "patch": ["title": "x"]]),
             ("calendar.update", ["id": "e1"]),
             ("calendar.update", ["id": "e1", "patch": ["title": " "]]),
             ("calendar.update", ["id": "e1", "patch": ["title": NSNull()]]),
             ("calendar.update", ["id": "e1", "patch": ["start": "2026-02-30T00:00:00Z"]]),
+            ("calendar.update", ["id": "e1", "patch": ["end": "2026-02-30T00:00:00Z"]]),
+            ("calendar.update", ["id": "e1", "patch": ["end": "2026-12-01T09:00:00+00:60"]]),
             ("calendar.update", ["id": "e1", "patch": ["start": validEnd, "end": validStart]]),
             ("calendar.update", ["id": "e1", "patch": ["allDay": "no"]]),
+            ("calendar.update", ["id": "e1", "patch": ["allDay": 1]]),
+            ("calendar.update", ["id": "e1", "patch": ["allDay": 0]]),
             ("calendar.update", ["id": "e1", "patch": ["calendar": ""]]),
             ("calendar.update", ["id": "e1", "patch": ["location": 1]]),
+            ("calendar.update", ["id": "e1", "patch": ["notes": 1]]),
             ("calendar.update", ["id": "e1", "patch": ["url": "ftp://example.com"]]),
+            ("calendar.update", ["id": "e1", "patch": ["url": "https:///path"]]),
             ("calendar.update", ["id": "e1", "patch": ["url": ""]]),
             ("calendar.delete", [:]),
             ("calendar.delete", ["id": ""]),
@@ -413,5 +438,46 @@ final class CalendarTests: XCTestCase {
         let end = try XCTUnwrap(added["end"] as? String)
         XCTAssertEqual(Dialog.parseDate(start), Dialog.parseDate("2026-12-01T17:00:00.000Z"))
         XCTAssertEqual(Dialog.parseDate(end), Dialog.parseDate("2026-12-01T18:30:00.500Z"))
+    }
+
+    func testLowercaseTZAndNonASCIIURLsRoundTrip() throws {
+        let store = FakeCalendar(.authorized)
+        let b = bridge(store)
+        let added = try XCTUnwrap(call(b, "calendar.add", ["event": [
+            "title": "Montréal",
+            "start": "2026-12-01t09:00:00z",
+            "end": "2026-12-01t10:30:00.250z",
+            "url": "https://en.wikipedia.org/wiki/Montréal",
+        ]])?["result"] as? [String: Any])
+        let id = try XCTUnwrap(added["id"] as? String)
+        XCTAssertEqual(Dialog.parseDate(try XCTUnwrap(added["start"] as? String)), Dialog.parseDate("2026-12-01T09:00:00.000Z"))
+        XCTAssertEqual(Dialog.parseDate(try XCTUnwrap(added["end"] as? String)), Dialog.parseDate("2026-12-01T10:30:00.250Z"))
+        XCTAssertEqual(added["url"] as? String, "https://en.wikipedia.org/wiki/Montr%C3%A9al")
+
+        let found = try XCTUnwrap(call(b, "calendar.events", [
+            "start": "2026-12-01t00:00:00z",
+            "end": "2026-12-02t00:00:00z",
+        ])?["result"] as? [[String: Any]])
+        XCTAssertEqual(found.map { $0["id"] as? String }, [id])
+
+        // Bracketed WHATWG-valid path and year 0050 also round-trip cleanly.
+        let updated = try XCTUnwrap(call(b, "calendar.update", [
+            "id": id,
+            "patch": [
+                "start": "0050-01-01t00:00:00z",
+                "end": "0050-01-01t01:00:00z",
+                "url": "https://example.com/a[1]",
+            ],
+        ])?["result"] as? [String: Any])
+        XCTAssertEqual(updated["url"] as? String, "https://example.com/a%5B1%5D")
+    }
+
+    func testStoreResetTransitions() {
+        XCTAssertTrue(SystemCalendarStore.needsReset(from: .notDetermined, to: .authorized))
+        XCTAssertTrue(SystemCalendarStore.needsReset(from: .writeOnly, to: .authorized))
+        XCTAssertTrue(SystemCalendarStore.needsReset(from: .denied, to: .authorized))
+        XCTAssertFalse(SystemCalendarStore.needsReset(from: .authorized, to: .authorized))
+        XCTAssertFalse(SystemCalendarStore.needsReset(from: .notDetermined, to: .writeOnly))
+        XCTAssertFalse(SystemCalendarStore.needsReset(from: .notDetermined, to: .denied))
     }
 }
