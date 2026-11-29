@@ -1045,14 +1045,24 @@ Terminals and text files cover the screen.
 - **Run a Notebook** (the share sheet, Mac too; experimental, off until
   Settings › Device › Run Notebooks from the Share Sheet): runs one of the
   notebooks added under that switch on what you share, with no window:
-  the first text and link, and files up to 16 MiB together, as
+  the first text and link, and files and images up to 16 MiB together, as
   `device.input`. It shows what the notebook hands to `device.output()`
   (or its `return` value) and hands that back to the app you shared from.
-  It runs a copy taken when the notebook was added; add it again to
+  It runs a copy that Ganymede refreshes when you save the notebook in the
+  app, and whose path follows renames and folder moves in the app so kept
+  answers carry over; if you edit the file outside the app, add it again to
   update it. As with Run Script on Device, it can't show a prompt, so a
   permissioned call works only if the notebook was allowed with Always;
   location, motion, contacts and reminders are the namespaces it has. The
-  time limit is 20 seconds.
+  time limit is 20 seconds, and on iPhone and iPad a run stops early if the
+  extension runs low on memory.
+
+  > [!NOTE]
+  > **Unreleased.** Automatic copy refresh on save, path tracking across
+  > renames and moves, `UIImage`/`NSImage` encoding, size-checked temporary
+  > file loading, and the iOS low-memory guard are available only from a
+  > build of `main` (HEAD), not in the latest release (in the latest
+  > release, add a notebook again to update its copy).
 
 - **Notebook widgets** (home screen and desktop, Mac too;
   experimental, off until Settings › Device › Notebook Widgets): a cell

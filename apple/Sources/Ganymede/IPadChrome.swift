@@ -797,6 +797,9 @@ struct IPadSidebar: View {
         let from = path(entry)
         exclusively {
             let target = try await source.rename(entry.url, to: file)
+            if place.indexesLocally, entry.url.isFileURL, target.isFileURL {
+                AppKernels.shared.moved(from: entry.url.standardizedFileURL.path, to: target.standardizedFileURL.path)
+            }
             // Its row, and any inside it, is gone under the old name.
             dropSelection(at: entry)
             let to = source.serverPath(target)

@@ -33,14 +33,20 @@ final class ShareModel: ObservableObject {
     let notebooks: [ShareNotebook]
     private let store: ShareNotebooks?
     private let providers: [NSItemProvider]
+    private let memoryGuard: ShareMemoryGuard
     /// The items to hand back, or nil to cancel.
     private let finish: ([NSExtensionItem]?) -> Void
 
-    init(providers: [NSItemProvider], finish: @escaping ([NSExtensionItem]?) -> Void) {
+    init(
+        providers: [NSItemProvider],
+        memoryGuard: ShareMemoryGuard = ShareMemoryGuard(),
+        finish: @escaping ([NSExtensionItem]?) -> Void
+    ) {
         store = ShareNotebooks.shared()
         enabled = AppGroup.defaults()?.bool(forKey: AppGroup.shareSheetKey) ?? false
         notebooks = enabled ? store?.list() ?? [] : []
         self.providers = providers
+        self.memoryGuard = memoryGuard
         self.finish = finish
     }
 
@@ -56,7 +62,7 @@ final class ShareModel: ObservableObject {
             let source = try ScriptSource.notebook(store.data(for: notebook))
             let input = ShareInput.input(await ShareInput.load(providers))
             let runner = ScriptRunner(bridge: Self.bridge, notebook: notebook.path, input: input, timeLimit: Self.timeLimit, engine: engine)
-            phase = .done(await runner.run(source))
+            phase = .done(await memoryGuard.run { await runner.run(source) })
         } catch {
             phase = .done(ScriptResult(error: "\(error)"))
         }
