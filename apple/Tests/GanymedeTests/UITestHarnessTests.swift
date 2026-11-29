@@ -90,16 +90,24 @@ final class UITestHarnessTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         defaults.set(["0, 0, 240, 600, YES"], forKey: "NSSplitView Subview Frames workspace-AppWindow-1, SidebarNavigationSplitView")
+        defaults.set(240, forKey: "NSSplitView.Collapsed.0.Width")
         defaults.set("12 31 1000 677 0 0 1024 768 ", forKey: "NSWindow Frame workspace-AppWindow-1")
+        defaults.set(true, forKey: "NSWindowTabbingEnabled")
+        defaults.set(true, forKey: "SwiftUI.SidebarSplitView.collapsed")
         defaults.set(true, forKey: "NSQuitAlwaysKeepsWindows")
+        defaults.set(true, forKey: "ApplePersistenceIgnoreState")
         defaults.set("keep-me", forKey: "custom.preference")
 
         UITestHarness.clearMacWindowState(standard: defaults, domainName: suite)
 
         let remaining = defaults.persistentDomain(forName: suite) ?? [:]
         XCTAssertNil(remaining["NSSplitView Subview Frames workspace-AppWindow-1, SidebarNavigationSplitView"])
+        XCTAssertNil(remaining["NSSplitView.Collapsed.0.Width"])
         XCTAssertNil(remaining["NSWindow Frame workspace-AppWindow-1"])
+        XCTAssertNil(remaining["NSWindowTabbingEnabled"])
+        XCTAssertNil(remaining["SwiftUI.SidebarSplitView.collapsed"])
         XCTAssertNil(remaining["NSQuitAlwaysKeepsWindows"])
+        XCTAssertNil(remaining["ApplePersistenceIgnoreState"])
         XCTAssertEqual(remaining["custom.preference"] as? String, "keep-me")
     }
     #endif

@@ -12,11 +12,10 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
 
     /// Waits until the window title or web view label reflects `substring`.
     private func waitForActiveNotebook(_ substring: String, timeout: TimeInterval = 15) {
+        let predicate = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", substring, substring)
         waitUntil(timeout: timeout) {
-            let title = self.element("notebook-title")
-            let titleValue = String(describing: title.value ?? "")
-            return title.label.contains(substring) || titleValue.contains(substring)
-                || self.app.webViews.firstMatch.label.contains(substring)
+            self.elements("notebook-title").matching(predicate).firstMatch.exists
+                || self.app.webViews.matching(predicate).firstMatch.exists
         }
     }
 
@@ -319,8 +318,10 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         let newPlaceWin = placeMenuAfterClose.menuItems.containing(NSPredicate(format: "title CONTAINS 'Lab Server'")).firstMatch
         waitFor(newPlaceWin, timeout: 5)
         newPlaceWin.click()
+        let placeSwitchPredicate = NSPredicate(format: "label CONTAINS 'Lab Server' OR title CONTAINS 'Lab Server'")
         waitUntil(timeout: 15) {
-            placeMenuAfterClose.label.contains("Lab Server") || self.elements("workspace-tab").count >= 2
+            self.elements("place-menu").matching(placeSwitchPredicate).firstMatch.exists
+                || self.elements("workspace-tab").count >= 2
         }
 
         // Ensure we open device-check.ipynb in the fresh machine tab/window.
@@ -346,7 +347,12 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
             NSPredicate(format: "label CONTAINS 'asks to read your clipboard' OR value CONTAINS 'asks to read your clipboard'")
         ).firstMatch
         waitFor(clipPrompt, timeout: 20)
-        app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "Don't Allow", "Don’t Allow")).firstMatch.click()
+        let dontAllowTitles = ["Don't Allow", "Don’t Allow"]
+        let dontAllow = app.buttons.matching(
+            NSPredicate(format: "title IN %@ OR label IN %@", dontAllowTitles, dontAllowTitles)
+        ).firstMatch
+        waitFor(dontAllow, timeout: 5)
+        dontAllow.click()
         waitForTextInWebView("CLIP_ERR:denied", timeout: 15)
     }
 
@@ -366,8 +372,10 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         let machineChoice = placeMenu.menuItems.containing(NSPredicate(format: "title CONTAINS 'Lab Server'")).firstMatch
         waitFor(machineChoice, timeout: 10)
         machineChoice.click()
+        let placeSwitchPredicate = NSPredicate(format: "label CONTAINS 'Lab Server' OR title CONTAINS 'Lab Server'")
         waitUntil(timeout: 15) {
-            placeMenu.label.contains("Lab Server") || self.elements("workspace-tab").count >= 2
+            self.elements("place-menu").matching(placeSwitchPredicate).firstMatch.exists
+                || self.elements("workspace-tab").count >= 2
         }
 
         // Remove the remote from Settings > Remotes so the open machine window has no active remote (#860).

@@ -282,13 +282,16 @@ enum UITestHarness {
     }
 
     static func isTransientWindowStateKey(_ key: String) -> Bool {
-        key.hasPrefix("NSSplitView ")
-            || key.hasPrefix("NSWindow Frame ")
-            || key.hasPrefix("NSToolbar ")
-            || key.hasPrefix("NSWindow ")
+        key.hasPrefix("NSSplitView")
+            || key.hasPrefix("NSWindow")
+            || key.hasPrefix("NSToolbar")
             || key.hasPrefix("com.apple.SwiftUI")
+            || key.hasPrefix("SwiftUI.")
             || key.contains("SidebarNavigationSplitView")
+            || key.contains("SidebarSplitView")
+            || key.contains("workspace-AppWindow")
             || key == "NSQuitAlwaysKeepsWindows"
+            || key == "ApplePersistenceIgnoreState"
     }
     #endif
 
@@ -327,6 +330,9 @@ enum UITestHarness {
         }
         defaults.set(false, forKey: "NSQuitAlwaysKeepsWindows")
         UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
+        #if os(macOS)
+        UserDefaults.standard.set(true, forKey: "ApplePersistenceIgnoreState")
+        #endif
 
         // Seed `--uitest-remote` / `--uitest-token` so connected-machine tests
         // can target a local `ganymede serve` without UI setup boilerplate.

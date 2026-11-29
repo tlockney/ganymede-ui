@@ -52,6 +52,11 @@ class GanymedeUITestCase: XCTestCase {
     ) -> XCUIApplication {
         let application = XCUIApplication()
         var args = ["-UITesting", "--uitest-root", (root ?? rootDir).path]
+        #if os(macOS)
+        // Prevent AppKit NSPersistentUIManager from restoring window frames,
+        // collapsed split views, or @SceneStorage after app.terminate() (#920).
+        args += ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
+        #endif
         if let appearance {
             args += ["--uitest-appearance", appearance]
         }
