@@ -112,6 +112,14 @@ such API.
 | [`device.reminders.complete(id, options?)`](#device-reminders-complete-id-options) | Marks a reminder done. |
 | [`device.reminders.uncomplete(id, options?)`](#device-reminders-uncomplete-id-options) | Marks a reminder not done. |
 | [`device.reminders.delete(id, options?)`](#device-reminders-delete-id-options) | Deletes a reminder. |
+| [`device.calendar.authorizationStatus(options?)`](#device-calendar-authorizationstatus-options) | Reads the permission's status, without asking. |
+| [`device.calendar.isAuthorized(options?)`](#device-calendar-isauthorized-options) | Whether the permission is granted, without asking. |
+| [`device.calendar.requestAuthorization(options?)`](#device-calendar-requestauthorization-options) | Asks the person when they haven't been asked (the app's prompt for this notebook, then the system's where there is one), and resolves with the status after it; otherwise resolves with the status as it is. |
+| [`device.calendar.calendars(options?)`](#device-calendar-calendars-options) | The event calendars. |
+| [`device.calendar.events(options)`](#device-calendar-events-options) | Events in a date range, from one calendar or all of them, sorted by start time. |
+| [`device.calendar.add(event, options?)`](#device-calendar-add-event-options) | Adds an event to a calendar. |
+| [`device.calendar.update(id, patch, options?)`](#device-calendar-update-id-patch-options) | Updates fields on an existing event. |
+| [`device.calendar.delete(id, options?)`](#device-calendar-delete-id-options) | Deletes an event. |
 | [`device.bluetooth.authorizationStatus(options?)`](#device-bluetooth-authorizationstatus-options) | Reads the permission's status, without asking. |
 | [`device.bluetooth.isAuthorized(options?)`](#device-bluetooth-isauthorized-options) | Whether the permission is granted, without asking. |
 | [`device.bluetooth.requestAuthorization(options?)`](#device-bluetooth-requestauthorization-options) | Asks the person when they haven't been asked (the app's prompt for this notebook, then the system's where there is one), and resolves with the status after it; otherwise resolves with the status as it is. |
@@ -128,10 +136,10 @@ such API.
 | [`device.secrets.authorizationStatus(options?)`](#device-secrets-authorizationstatus-options) | Reads the permission's status, without asking. |
 | [`device.secrets.isAuthorized(options?)`](#device-secrets-isauthorized-options) | Whether the permission is granted, without asking. |
 | [`device.secrets.requestAuthorization(options?)`](#device-secrets-requestauthorization-options) | Asks the person when they haven't been asked (the app's prompt for this notebook, then the system's where there is one), and resolves with the status after it; otherwise resolves with the status as it is. |
-| [`device.secrets.get(name, options?)`](#device-secrets-get-name-options) | Reads a secret. |
-| [`device.secrets.set(name, value, options?)`](#device-secrets-set-name-value-options) | Saves a secret, in place of one by the same name. |
-| [`device.secrets.delete(name, options?)`](#device-secrets-delete-name-options) | Deletes a secret. |
-| [`device.secrets.list(options?)`](#device-secrets-list-options) | The names of this notebook's secrets, never their values. |
+| [`device.secrets.get(name, options?)`](#device-secrets-get-name-options) | Reads a shared secret by name. |
+| [`device.secrets.set(name, value, options?)`](#device-secrets-set-name-value-options) | Replaces an existing secret's value for every notebook that reads it. |
+| [`device.secrets.delete(name, options?)`](#device-secrets-delete-name-options) | Deletes a shared secret for every notebook. |
+| [`device.secrets.list(options?)`](#device-secrets-list-options) | The names of existing secrets this notebook has kept read access for, never their values. |
 | [`player.play(options?)`](#player-play-options) | Plays from the current time. |
 | [`player.pause(options?)`](#player-pause-options) | Pauses at the current time. |
 | [`player.stop(options?)`](#player-stop-options) | Pauses and goes back to the start. |
@@ -378,11 +386,12 @@ if (page) await device.output({ text: `Summary of ${page}: ...` });
 | `contacts` | `Contacts` | The person's contacts: see `Contacts`. |
 | `camera` | `Camera` | The system camera: see `Camera`. |
 | `reminders` | `Reminders` | The person's reminders: see `Reminders`. |
+| `calendar` | `Calendar` | The person's calendars and events: see `Calendar`. |
 | `bluetooth` | `Bluetooth` | Bluetooth LE peripherals: see `Bluetooth`. |
 | `folders` | `Folders` | Folders the person picked for this notebook: see `Folders`. |
 | `widget` | `Widget` | Widgets that show what a run published: see `Widget`. |
 | `input` | `RunInput \| null` | What this run was given, when the share sheet, Shortcuts or a widget started it; `null` in a notebook. |
-| `secrets` | `Secrets` | Strings this notebook saved in the keychain: see `Secrets`. |
+| `secrets` | `Secrets` | Named secrets in the keychain, granted per notebook and per name: see `Secrets`. |
 | `shortcuts` | `Shortcuts` | The person's Shortcuts, on iPad, iPhone and Mac: see `Shortcuts`. |
 
 ## `device.clipboard`
@@ -606,9 +615,9 @@ Shows a message with an OK button.
 
 | In the app | Permission | Remote kernel | Browser |
 | --- | --- | --- | --- |
-| yes | none | yes | planned |
+| yes | none | yes | yes |
 
-A sheet on the Mac, an alert on iPhone and iPad; a browser will show it in the cell's output.
+A sheet on the Mac, an alert on iPhone and iPad; a browser shows a modal dialog over the notebook.
 
 ```ts
 await device.ui.alert("The import finished: 1,204 rows.", { title: "Done" });
@@ -633,7 +642,7 @@ Asks a yes-or-no question.
 
 | In the app | Permission | Remote kernel | Browser |
 | --- | --- | --- | --- |
-| yes | none | yes | planned |
+| yes | none | yes | yes |
 
 ```ts
 if (await device.ui.confirm("Delete the scratch files?", { destructive: true, okLabel: "Delete" })) {
@@ -660,7 +669,7 @@ Asks for a line of text.
 
 | In the app | Permission | Remote kernel | Browser |
 | --- | --- | --- | --- |
-| yes | none | yes | planned |
+| yes | none | yes | yes |
 
 ```ts
 const name = await device.ui.prompt("Name the run", { defaultValue: "baseline" });
@@ -689,7 +698,7 @@ Asks the person to choose one of several options.
 
 | In the app | Permission | Remote kernel | Browser |
 | --- | --- | --- | --- |
-| yes | none | yes | planned |
+| yes | none | yes | yes |
 
 ```ts
 const formats = ["CSV", "JSON", "Parquet"];
@@ -717,7 +726,7 @@ Asks for a date, a time, or both.
 
 | In the app | Permission | Remote kernel | Browser |
 | --- | --- | --- | --- |
-| yes | none | yes | planned |
+| yes | none | yes | yes |
 
 ```ts
 const start = await device.ui.pickDate({ mode: "date", title: "Report from", max: new Date() });
@@ -2081,6 +2090,232 @@ const id = await device.reminders.add({ title: "Test" });
 console.log(await device.reminders.delete(id)); // true
 ```
 
+## `device.calendar`
+
+The person's calendars and events, over EventKit. Every method needs the
+calendar permission: the first call asks (the app's prompt for this
+notebook, then the system's), and a refusal rejects `denied`. No
+recurrence, alarms or attendees.
+
+Over EventKit, on the Mac, iPad and iPhone. Every method needs the calendar permission. Events are plain records (`CalendarEvent`); recurrence, alarms and attendees aren't wrapped. The permission methods work where the rest of the namespace does.
+
+### `device.calendar.authorizationStatus(options?)`
+
+```ts
+authorizationStatus(options?: CallOptions): Promise<AuthorizationStatus>;
+```
+
+Reads the permission's status, without asking.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `options` | `CallOptions` | no | The call's `signal`. Cancel rejects `cancelled`. |
+
+**Returns** `Promise<AuthorizationStatus>`: `"notDetermined"` until the person is asked, then a grant (`"authorized"`, or a partial one) or `"denied"` or `"restricted"`.
+
+```ts
+console.log(await device.calendar.authorizationStatus());
+```
+
+### `device.calendar.isAuthorized(options?)`
+
+```ts
+isAuthorized(options?: CallOptions): Promise<boolean>;
+```
+
+Whether the permission is granted, without asking.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `options` | `CallOptions` | no | The call's `signal`. Cancel rejects `cancelled`. |
+
+**Returns** `Promise<boolean>`: `true` when the status is a grant, partial ones included.
+
+```ts
+if (!(await device.calendar.isAuthorized())) console.log("not allowed yet");
+```
+
+### `device.calendar.requestAuthorization(options?)`
+
+```ts
+requestAuthorization(options?: CallOptions): Promise<AuthorizationStatus>;
+```
+
+Asks the person when they haven't been asked (the app's prompt for
+this notebook, then the system's where there is one), and
+resolves with the status after it; otherwise resolves with the status
+as it is. The namespace's methods ask on their own, so calling this
+first is optional. Cancel rejects `cancelled`; a system prompt already
+up stays, and its answer still counts for later calls.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `options` | `CallOptions` | no | The call's `signal`. |
+
+**Returns** `Promise<AuthorizationStatus>`: The status after the prompt, or as it was when the person had already been asked.
+
+```ts
+const status = await device.calendar.requestAuthorization();
+if (status === "denied") console.log("allow it in Settings to go on");
+```
+
+### `device.calendar.calendars(options?)`
+
+```ts
+calendars(options?: CallOptions): Promise<EventCalendar[]>;
+```
+
+The event calendars.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `options` | `CallOptions` | no | The call's `signal`. Cancel rejects `cancelled`. |
+
+**Returns** `Promise<EventCalendar[]>`: The calendars, the default one marked `isDefault`.
+
+**Throws** `DeviceError`: `denied` when the notebook or the system may not read calendars.
+
+**Availability**
+
+| In the app | Permission | Remote kernel | Browser |
+| --- | --- | --- | --- |
+| yes | calendar | no | no |
+
+```ts
+for (const cal of await device.calendar.calendars()) console.log(cal.title, cal.readOnly, cal.isDefault);
+```
+
+### `device.calendar.events(options)`
+
+```ts
+events(options: ListEventsOptions): Promise<CalendarEvent[]>;
+```
+
+Events in a date range, from one calendar or all of them, sorted by start time.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `options` | `ListEventsOptions` | yes | `start` and `end` (ISO 8601 date and time or `Date`), optional `calendar` id, `limit` (1 to 1,000, default 200), and the call's `signal`. |
+
+**Returns** `Promise<CalendarEvent[]>`: The events in the range, or `[]`.
+
+**Throws** `DeviceError`: `denied` when the notebook or the system may not read calendars; `failed` when `start` or `end` isn't a valid ISO 8601 date, `end` is before `start`, `limit` isn't 1 to 1,000, or `calendar` isn't an event calendar.
+
+**Availability**
+
+| In the app | Permission | Remote kernel | Browser |
+| --- | --- | --- | --- |
+| yes | calendar | no | no |
+
+ISO 8601 date range; EventKit returns at most four years per query. At most 1,000 events (200 by default).
+
+```ts
+const start = new Date();
+const end = new Date(start.getTime() + 7 * 86_400_000);
+for (const e of await device.calendar.events({ start, end })) console.log(e.start, e.title);
+```
+
+### `device.calendar.add(event, options?)`
+
+```ts
+add(event: CalendarEventInput, options?: CallOptions): Promise<CalendarEvent>;
+```
+
+Adds an event to a calendar.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `event` | `CalendarEventInput` | yes | A `title`, `start` and `end`, and optional `allDay`, `calendar`, `location`, `notes` and `url`. |
+| `options` | `CallOptions` | no | The call's `signal`. Cancel rejects `cancelled`; an event already saved stays. |
+
+**Returns** `Promise<CalendarEvent>`: The saved event, with its `id` and `calendar`.
+
+**Throws** `DeviceError`: `denied` when the notebook or the system may not add calendar events; `failed` when `title` is empty, `start` or `end` isn't a valid ISO 8601 date, `end` is before `start`, `url` isn't a valid `http` or `https` URL, or `calendar` isn't a writable calendar.
+
+**Availability**
+
+| In the app | Permission | Remote kernel | Browser |
+| --- | --- | --- | --- |
+| yes | calendar | no | no |
+
+No recurrence, alarms or attendees.
+
+```ts
+const event = await device.calendar.add({
+  title: "Team standup",
+  start: "2026-12-01T17:00:00Z",
+  end: "2026-12-01T17:30:00Z",
+  location: "Conference room",
+});
+console.log(event.id);
+```
+
+### `device.calendar.update(id, patch, options?)`
+
+```ts
+update(id: string, patch: CalendarEventPatch, options?: CallOptions): Promise<CalendarEvent>;
+```
+
+Updates fields on an existing event.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | yes | The event's id. |
+| `patch` | `CalendarEventPatch` | yes | The fields to change; pass `null` to clear `location`, `notes` or `url`. |
+| `options` | `CallOptions` | no | The call's `signal`. Cancel rejects `cancelled`; a saved update stays. |
+
+**Returns** `Promise<CalendarEvent>`: The updated event.
+
+**Throws** `DeviceError`: `denied` when the notebook or the system may not edit calendar events; `failed` when `id` is empty, no event has that id, any field is invalid, the resulting `end` is before `start`, or the calendar is read-only.
+
+**Availability**
+
+| In the app | Permission | Remote kernel | Browser |
+| --- | --- | --- | --- |
+| yes | calendar | no | no |
+
+```ts
+const event = await device.calendar.add({
+  title: "Sync",
+  start: "2026-12-01T18:00:00Z",
+  end: "2026-12-01T18:30:00Z",
+});
+const updated = await device.calendar.update(event.id, { title: "Weekly sync", location: null });
+console.log(updated.title);
+```
+
+### `device.calendar.delete(id, options?)`
+
+```ts
+delete(id: string, options?: CallOptions): Promise<boolean>;
+```
+
+Deletes an event.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | yes | The event's id. |
+| `options` | `CallOptions` | no | The call's `signal`. Cancel rejects `cancelled`; an event already deleted stays deleted. |
+
+**Returns** `Promise<boolean>`: `true`, or `false` when there is no event with that id.
+
+**Throws** `DeviceError`: `denied` when the notebook or the system may not edit calendar events; `failed` when `id` is empty or the store refuses.
+
+**Availability**
+
+| In the app | Permission | Remote kernel | Browser |
+| --- | --- | --- | --- |
+| yes | calendar | no | no |
+
+```ts
+const event = await device.calendar.add({
+  title: "Scratch",
+  start: "2026-12-01T19:00:00Z",
+  end: "2026-12-01T19:30:00Z",
+});
+console.log(await device.calendar.delete(event.id)); // true
+```
+
 ## `device.bluetooth`
 
 A Bluetooth LE central, over Core Bluetooth: scan for peripherals,
@@ -2466,13 +2701,17 @@ console.log(reply); // "HI"
 
 ## `device.secrets`
 
-Strings this notebook saved, such as an API token, kept in the
-system keychain on this device and never synced. Each notebook sees
-only its own names; a renamed or moved notebook keeps them. There is
-no system permission: the first call asks the app's prompt for this
-notebook, and Settings lists and deletes each notebook's secrets.
+Shared named secrets, such as API tokens, kept in the system keychain
+on this device and never synced. Each credential is stored once under
+its name (1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched
+without regard to case); only the person creates names, in Settings ›
+Device or in `get`'s prompt when a name isn't saved yet. Access is
+granted per notebook and per name through the app's ledger — read
+(`secrets:<name>`) and replace (`secrets.set:<name>`) separately,
+while `delete` always asks — and drops if the notebook file changes
+outside Ganymede.
 
-Strings a notebook keeps in the system keychain, on this device only and per notebook. Every method needs the secrets permission, which is the app's prompt alone: there is no system one. The permission methods work where the rest of the namespace does.
+The permission methods (`authorizationStatus`, `isAuthorized`, `requestAuthorization`) reflect the `secrets` ledger namespace and work where the rest of the namespace does: in the app, never from a remote kernel or a browser. Because access is per name, `requestAuthorization()` asks nothing; declare `secrets:<name>` in `metadata.ganymede.device` to ask for read access when the notebook opens.
 
 ### `device.secrets.authorizationStatus(options?)`
 
@@ -2540,16 +2779,21 @@ if (status === "denied") console.log("allow it in Settings to go on");
 get(name: string, options?: CallOptions): Promise<string | null>;
 ```
 
-Reads a secret.
+Reads a shared secret by name. Asks for per-name read access
+(`secrets:<name>`) before looking up the keychain, so a notebook
+learns nothing about which names exist without a yes. When the name
+isn't saved yet and the call comes from a window, the prompt lets
+the person enter and save it; in a headless run, answers only with
+a kept read grant (returning `null` when missing).
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `name` | `string` | yes | The secret's name: 1 to 128 characters, no NUL. |
+| `name` | `string` | yes | The secret's name: 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched without regard to case. |
 | `options` | `CallOptions` | no | The call's `signal`. Cancel rejects `cancelled`. |
 
-**Returns** `Promise<string | null>`: The value, or `null` when this notebook has no secret by that name.
+**Returns** `Promise<string | null>`: The value, or `null` when no secret has that name.
 
-**Throws** `DeviceError`: `denied` when the notebook may not use secrets; `unavailable` before the device's first unlock since it started; `failed` when the name isn't valid.
+**Throws** `DeviceError`: `denied` when read access for this name (or all secrets) is refused, or in a headless run without a kept read grant; `unavailable` before the device's first unlock since it started; `failed` when the name isn't valid.
 
 **Availability**
 
@@ -2557,11 +2801,11 @@ Reads a secret.
 | --- | --- | --- | --- |
 | yes | secrets | no | no |
 
-The keychain, this device only. A notebook sees only its own secrets; the app's prompt is the only consent.
+Shared named secrets in the keychain, this device only and never synced. Read access is granted per notebook and per name (`secrets:<name>`); names are 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched case-insensitively. Headless runs answer only with a kept read grant.
 
 ```ts
 const token = await device.secrets.get("github");
-if (!token) console.log("set it first: await device.secrets.set('github', '...')");
+if (!token) console.log("add 'github' in Settings > Device, or enter it when prompted");
 ```
 
 ### `device.secrets.set(name, value, options?)`
@@ -2570,15 +2814,20 @@ if (!token) console.log("set it first: await device.secrets.set('github', '...')
 set(name: string, value: string, options?: CallOptions): Promise<void>;
 ```
 
-Saves a secret, in place of one by the same name.
+Replaces an existing secret's value for every notebook that reads
+it. Needs separate per-name change access (`secrets.set:<name>`),
+which may be kept with "Always Allow" so a notebook can rotate a
+token unattended, including in headless runs. Never creates a new
+secret: only the person creates names, in Settings › Device or in
+`get`'s prompt.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `name` | `string` | yes | The secret's name: 1 to 128 characters, no NUL. |
-| `value` | `string` | yes | The value: a string up to 64 KiB as UTF-8. |
+| `name` | `string` | yes | The secret's name: 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched without regard to case. |
+| `value` | `string` | yes | The new value: a string up to 64 KiB as UTF-8. |
 | `options` | `CallOptions` | no | The call's `signal`. Cancel rejects `cancelled`; a value already saved stays. |
 
-**Throws** `DeviceError`: `denied` when the notebook may not use secrets; `unavailable` before the device's first unlock since it started; `failed` when the name or value isn't valid.
+**Throws** `DeviceError`: `failed` when the name or value isn't valid, or when no secret by that name exists (before any prompt); `denied` when change access for this name (or all secrets) is refused, or in a headless run without a kept change grant; `unavailable` before the device's first unlock since it started.
 
 **Availability**
 
@@ -2586,11 +2835,11 @@ Saves a secret, in place of one by the same name.
 | --- | --- | --- | --- |
 | yes | secrets | no | no |
 
-Values up to 64 KiB; names 1 to 128 characters.
+Replaces an existing secret for every notebook that reads it; never creates a new name (only the person creates names, in Settings or `get`'s prompt). Needs separate per-name change access (`secrets.set:<name>`), which may be kept for unattended token refreshes, including headless runs. Values up to 64 KiB as UTF-8.
 
 ```ts
-const token = await device.ui.prompt("GitHub token");
-if (token) await device.secrets.set("github", token);
+// Replace an existing secret's value (for example, a refreshed token).
+await device.secrets.set("github", "refreshed-token");
 ```
 
 ### `device.secrets.delete(name, options?)`
@@ -2599,22 +2848,27 @@ if (token) await device.secrets.set("github", token);
 delete(name: string, options?: CallOptions): Promise<boolean>;
 ```
 
-Deletes a secret.
+Deletes a shared secret for every notebook. Always asks (capability
+`secrets.delete:<name>`) and is never kept, so refusing a delete
+doesn't block later `set` calls and headless runs always fail
+`denied`.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `name` | `string` | yes | The secret's name. |
+| `name` | `string` | yes | The secret's name: 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched without regard to case. |
 | `options` | `CallOptions` | no | The call's `signal`. Cancel rejects `cancelled`; a secret already deleted stays deleted. |
 
-**Returns** `Promise<boolean>`: `true`, or `false` when there was no secret by that name.
+**Returns** `Promise<boolean>`: `true`, or `false` when no secret had that name.
 
-**Throws** `DeviceError`: `denied` when the notebook may not use secrets; `unavailable` before the device's first unlock since it started; `failed` when the name isn't valid.
+**Throws** `DeviceError`: `denied` when the delete (or all secrets) is refused, or in any headless run; `unavailable` before the device's first unlock since it started; `failed` when the name isn't valid.
 
 **Availability**
 
 | In the app | Permission | Remote kernel | Browser |
 | --- | --- | --- | --- |
 | yes | secrets | no | no |
+
+Deletes the shared secret for every notebook. Always asks (`secrets.delete:<name>`) and is never kept, so headless runs always fail `denied`.
 
 ```ts
 console.log(await device.secrets.delete("github"));
@@ -2626,7 +2880,10 @@ console.log(await device.secrets.delete("github"));
 list(options?: CallOptions): Promise<string[]>;
 ```
 
-The names of this notebook's secrets, never their values.
+The names of existing secrets this notebook has kept read access
+for, never their values. Never prompts and never lists names this
+notebook hasn't been granted read access to; behaves the same in
+headless runs.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -2634,13 +2891,15 @@ The names of this notebook's secrets, never their values.
 
 **Returns** `Promise<string[]>`: The names, sorted, or `[]`.
 
-**Throws** `DeviceError`: `denied` when the notebook may not use secrets; `unavailable` before the device's first unlock since it started.
+**Throws** `DeviceError`: `denied` when the notebook has a kept deny for `secrets` or has no notebook identity; `unavailable` before the device's first unlock since it started.
 
 **Availability**
 
 | In the app | Permission | Remote kernel | Browser |
 | --- | --- | --- | --- |
 | yes | secrets | no | no |
+
+Sorted names of existing secrets this notebook has a kept read grant for; never prompts and never lists other names. Works the same in headless runs.
 
 ```ts
 console.log(await device.secrets.list()); // ["github"]
@@ -3496,6 +3755,78 @@ Options for `device.reminders.list`.
 | --- | --- | --- | --- |
 | `calendar` | `string` | no | A list's id from `calendars()`; every list when left out. |
 | `completed` | `boolean` | no | `true` for completed reminders only, `false` for incomplete ones only; both when left out. |
+
+It also takes [`CallOptions`](#calloptions)'s properties.
+
+### `EventCalendar`
+
+A calendar, from `device.calendar.calendars()`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | yes | The calendar's id, for `events({ calendar })`, `add({ calendar })` and `update(id, { calendar })`. |
+| `title` | `string` | yes | The calendar's name, as the Calendar app shows it. |
+| `color` | `string` | no | The calendar's colour as `#RRGGBB`, when the store exposes one. |
+| `readOnly` | `boolean` | yes | `true` when events can't be added, edited or deleted in this calendar. |
+| `source` | `string` | no | The account or source name (such as `"iCloud"`), when known. |
+| `isDefault` | `boolean` | yes | Whether `add` puts events here when it isn't given a calendar. |
+
+### `CalendarEvent`
+
+A calendar event as `device.calendar` reads and returns it: a plain record.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | yes | The store's identifier, for `update` and `delete`. |
+| `title` | `string` | yes | The event's title. |
+| `start` | `string` | yes | When the event starts, as an ISO 8601 date and time. |
+| `end` | `string` | yes | When the event ends, as an ISO 8601 date and time. |
+| `allDay` | `boolean` | yes | Whether the event lasts all day. |
+| `calendar` | `string` | yes | The id of the calendar it is in. |
+| `location` | `string` | no | Location, when it has one. |
+| `notes` | `string` | no | Notes, when it has any. |
+| `url` | `string` | no | Associated URL as stored on the event, when it has one (`add` and `update` require `http` or `https`). |
+
+### `CalendarEventInput`
+
+An event for `device.calendar.add`: title, start and end, and the rest optional.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `title` | `string` | yes | The event's title (non-empty). |
+| `start` | `string \| Date` | yes | When the event starts: an ISO 8601 date and time string (with timezone), or a `Date`. |
+| `end` | `string \| Date` | yes | When the event ends: an ISO 8601 date and time string (with timezone), or a `Date`; must not be before `start`. |
+| `allDay` | `boolean` | no | Whether the event lasts all day; `false` by default. |
+| `calendar` | `string` | no | The id of the calendar to add it to; the default calendar when left out. |
+| `location` | `string` | no | Location. |
+| `notes` | `string` | no | Notes. |
+| `url` | `string` | no | Associated `http` or `https` URL. |
+
+### `CalendarEventPatch`
+
+Fields to change in `device.calendar.update`; pass `null` to clear `location`, `notes` or `url`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `title` | `string` | no | New title (non-empty). |
+| `start` | `string \| Date` | no | New start: an ISO 8601 date and time string (with timezone), or a `Date`. |
+| `end` | `string \| Date` | no | New end: an ISO 8601 date and time string (with timezone), or a `Date`. |
+| `allDay` | `boolean` | no | Whether the event lasts all day. |
+| `calendar` | `string` | no | The id of a writable calendar to move the event to. |
+| `location` | `string \| null` | no | New location, or `null` to clear it. |
+| `notes` | `string \| null` | no | New notes, or `null` to clear them. |
+| `url` | `string \| null` | no | New `http` or `https` URL, or `null` to clear it. |
+
+### `ListEventsOptions`
+
+Options for `device.calendar.events`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `start` | `string \| Date` | yes | Range start: an ISO 8601 date and time string (with timezone), or a `Date`. |
+| `end` | `string \| Date` | yes | Range end: an ISO 8601 date and time string (with timezone), or a `Date`; must not be before `start`. |
+| `calendar` | `string` | no | A calendar's id from `calendars()`; every calendar when left out. |
+| `limit` | `number` | no | Maximum number of events to return, from 1 to 1,000; 200 by default. |
 
 It also takes [`CallOptions`](#calloptions)'s properties.
 

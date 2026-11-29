@@ -2,6 +2,8 @@ import { defineConfig, type ProxyOptions, type UserConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { kernelModules } from './scripts/kernel-modules.ts';
 import { kernelTypescript } from './scripts/kernel-typescript.ts';
+import { pyodideAssets } from './scripts/pyodide-assets.ts';
+import { referenceDocs } from './scripts/reference-docs.ts';
 import { sqlPreload } from './scripts/sql-preload.ts';
 import { VitePWA } from 'vite-plugin-pwa';
 import { execFileSync } from 'node:child_process';
@@ -29,7 +31,8 @@ process.env.VITE_RELEASE ??= release();
 // notebook app (#518, #521). kernel.html is the Apple apps' hidden kernel
 // web view (#99); in the apps no worker controls it (#557), but in a
 // browser on the same origin the notebook page's worker does.
-const PAGES = { main: 'index.html', kernel: 'kernel.html' };
+// reference.html is the offline cell API reference (#423).
+const PAGES = { main: 'index.html', kernel: 'kernel.html', reference: 'reference.html' };
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const OTHER_PAGES = Object.values(PAGES)
   .filter(page => page !== 'index.html')
@@ -91,6 +94,8 @@ const config: UserConfig = {
     react(),
     kernelModules(),
     kernelTypescript(),
+    pyodideAssets(),
+    referenceDocs(),
     sqlPreload(),
     {
       name: 'agent-module-graph',
@@ -140,8 +145,11 @@ const config: UserConfig = {
       workbox: {
         // JupyterLab and MathJax make large chunks.
         maximumFileSizeToCacheInBytes: 30 * 1024 * 1024,
-        // SVGs only from icons/: the others are legacy font fallbacks.
-        globPatterns: ['**/*.{js,css,html,png,woff2,wasm}', 'icons/*.svg'],
+        // SVGs only from icons/ and bundled reference-images/: the others are legacy font fallbacks.
+        globPatterns: [
+          '**/*.{js,css,html,png,jpg,jpeg,gif,webp,woff2,wasm}',
+          '{icons/*.svg,reference-images/**/*.svg}',
+        ],
         // Font Awesome (ipywidgets' icons, src/styles/fontawesome.css): only
         // notebooks with icon widgets need it, so cache each font on first
         // use instead of precaching 170 kB for everyone.
@@ -150,7 +158,15 @@ const config: UserConfig = {
         // The code fonts (public/fonts, #354): each page uses one, if any.
         // TypeScript for the kernel's typed help (#668, 9 MB): only a
         // notebook that asks for it fetches it, and keeps it from then on.
-        globIgnores: ['**/fa-*.woff2', '**/agent-*.js', 'fonts/**', 'kernel-typescript/**'],
+        // Pyodide core and bundled Python wheels (#291, ~34 MB): only a
+        // notebook using Python fetches them, cached on first use.
+        globIgnores: [
+          '**/fa-*.woff2',
+          '**/agent-*.js',
+          'fonts/**',
+          'kernel-typescript/**',
+          'pyodide/**',
+        ],
         runtimeCaching: [
           {
             urlPattern: /\/assets\/fa-[\w-]+\.woff2$/,
@@ -171,15 +187,26 @@ const config: UserConfig = {
             options: { cacheName: 'kernel-typescript', expiration: { maxEntries: 200 } },
           },
           {
+            // Named by version (scripts/pyodide-assets.ts), with `?v=<hash>` on
+            // lockfile and wheel index URLs so updates never hit a stale entry.
+            urlPattern: /\/pyodide\//,
+            handler: 'CacheFirst',
+            options: { cacheName: 'pyodide', expiration: { maxEntries: 200 } },
+          },
+          {
             urlPattern: /\/assets\/agent-[\w.-]+\.js$/,
             handler: 'CacheFirst',
             // Hashed names: each release adds new ones, so keep the cache bounded.
             options: { cacheName: 'agent', expiration: { maxEntries: 40 } },
           },
         ],
+        // Offline reference.html links carry `?page=` and `?theme=`; ignore them
+        // when matching precached entries (#423). Keep `?token=` unignored so the
+        // server's login cookie exchange on `/?token=…` still hits the network.
+        ignoreURLParametersMatching: [/^utm_/, /^fbclid$/, /^page$/, /^theme$/],
         // The server API is never cached. The other pages (kernel.html,
-        // when a browser opens it under this worker): with a query they
-        // miss the precache, and the fallback would load
+        // reference.html, when a browser opens them under this worker): with a
+        // non-ignored query they miss the precache, and the fallback would load
         // the notebook app in their place (#518).
         navigateFallbackDenylist: [/^\/api\//, ...OTHER_PAGES],
         // JupyterLite's service-worker relay (kernel file access and
@@ -230,11 +257,10 @@ const config: UserConfig = {
     },
   },
   optimizeDeps: {
-    // The JavaScript kernel starts its Worker with
-    // `new URL('./worker-runtime.js', import.meta.url)`; pre-bundling moves
-    // the module away from that file, so serve it as is in `npm run dev`.
-    exclude: ['@jupyterlite/javascript-kernel'],
-    // Its dependencies still need pre-bundling (CommonJS among them).
+    // Both JupyterLite kernels start their Workers with `new URL('./...worker...', import.meta.url)`;
+    // pre-bundling moves the modules away from those files, so serve them as is in `npm run dev`.
+    exclude: ['@jupyterlite/javascript-kernel', '@jupyterlite/pyodide-kernel'],
+    // Their dependencies still need pre-bundling (CommonJS among them).
     include: [
       '@jupyterlite/javascript-kernel > @jupyterlab/coreutils',
       '@jupyterlite/javascript-kernel > @lumino/coreutils',
@@ -242,6 +268,11 @@ const config: UserConfig = {
       '@jupyterlite/javascript-kernel > comlink',
       '@jupyterlite/javascript-kernel > meriyah',
       '@jupyterlite/javascript-kernel > astring',
+      '@jupyterlite/pyodide-kernel > @jupyterlab/coreutils',
+      '@jupyterlite/pyodide-kernel > @lumino/coreutils',
+      '@jupyterlite/pyodide-kernel > @jupyterlite/services',
+      '@jupyterlite/pyodide-kernel > comlink',
+      '@jupyterlite/pyodide-kernel > coincident',
       // MathJax's CommonJS modules, which mathjax-extension loads with
       // dynamic imports: pre-bundled on their own they keep their named
       // exports (inside the extension's bundle `{ mathjax }` came back empty).
