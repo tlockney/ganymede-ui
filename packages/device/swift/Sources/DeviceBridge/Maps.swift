@@ -353,11 +353,20 @@ public final class SystemMapsProvider: MapsProvider {
         if let near {
             let clampedRadius = min(near.radiusMeters, maxSearchRadiusMeters)
             let diameter = clampedRadius * 2
-            request.region = MKCoordinateRegion(
+            var region = MKCoordinateRegion(
                 center: CLLocationCoordinate2D(latitude: near.latitude, longitude: near.longitude),
                 latitudinalMeters: diameter,
                 longitudinalMeters: diameter
             )
+            // Near ±90° latitude, MKCoordinateRegion(center:latitudinalMeters:longitudinalMeters:)
+            // divides by cos(latitude), which can overflow longitudeDelta past 360° or to infinity.
+            let latDelta = region.span.latitudeDelta
+            let lonDelta = region.span.longitudeDelta
+            region.span = MKCoordinateSpan(
+                latitudeDelta: latDelta.isFinite ? min(max(latDelta, 0), 180) : 180,
+                longitudeDelta: lonDelta.isFinite ? min(max(lonDelta, 0), 360) : 360
+            )
+            request.region = region
         }
         return request
     }

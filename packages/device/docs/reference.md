@@ -1399,8 +1399,6 @@ MapKit, on the Mac, iPad and iPhone. Needs the network, not location
 permission: queries never read the device's own position unless the
 cell passes coordinates explicitly. Works in headless runs too.
 
-Over Apple MapKit, on the Mac, iPad and iPhone. Needs the network, not location permission: queries never read the device's own position unless the cell passes coordinates explicitly. Works in headless runs too.
-
 ### `device.maps.search(query, options?)`
 
 ```ts

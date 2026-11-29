@@ -161,6 +161,8 @@ test("directions rejects malformed replies", async () => {
     [{ ...valid, transport: "flying" }],
     [{ ...valid, advisories: [123] }],
     [{ ...valid, steps: "bad" }],
+    [{ ...valid, steps: [null] }],
+    [{ ...valid, steps: [{ instructions: 42, distanceMeters: 10 }] }],
     [{ ...valid, steps: [{ instructions: "Go", distanceMeters: -5 }] }],
   ]) {
     const { device } = host({ "maps.directions": () => reply });

@@ -59,13 +59,7 @@ const sections: Section[] = [
     support: "location.",
     intro: "Over Core Location, while the app is in use only. `current` and `watch` need the location permission; geocoding needs the network but no permission. With precise location off for the app, `authorizationStatus()` reads `reducedAccuracy` and fixes are within a few kilometres. The permission methods work where the rest of the namespace does.",
   },
-  {
-    iface: "Maps",
-    prefix: "device.maps.",
-    heading: "device.maps",
-    support: "maps.",
-    intro: "Over Apple MapKit, on the Mac, iPad and iPhone. Needs the network, not location permission: queries never read the device's own position unless the cell passes coordinates explicitly. Works in headless runs too.",
-  },
+  { iface: "Maps", prefix: "device.maps.", heading: "device.maps", support: "maps." },
   {
     iface: "DeviceMotion",
     prefix: "device.motion.",

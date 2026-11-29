@@ -1064,6 +1064,17 @@ final class KernelHostTests: XCTestCase {
         let error = try XCTUnwrap(remoteCall?["error"] as? [String: Any])
         XCTAssertEqual(error["code"] as? String, "unavailable")
     }
+
+    /// #1014: `ShareModel.bridge` wires `device.maps` for Share Sheet headless runs.
+    @MainActor
+    func testShareModelBridgeExposesMaps() throws {
+        let bridge = ShareModel.bridge
+        let headless = bridge.engineDevice(headless: true)
+        for method in ["maps.search", "maps.directions", "maps.travelTime"] {
+            XCTAssertTrue(bridge.capabilities.contains(method), "ShareModel.bridge should expose \(method)")
+            XCTAssertTrue(headless.allows(method), "ShareModel headless engine should allow \(method)")
+        }
+    }
 }
 
 /// A system permission that is already granted.

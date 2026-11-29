@@ -438,10 +438,159 @@ final class MapsTests: XCTestCase {
         XCTAssertEqual(MapTransport.from(.automobile, fallback: .walking), .driving)
         XCTAssertEqual(MapTransport.from(.walking, fallback: .driving), .walking)
         XCTAssertEqual(MapTransport.from(.transit, fallback: .driving), .transit)
+        XCTAssertEqual(MapTransport.from([.transit, .cycling], fallback: .driving), .transit)
+        XCTAssertEqual(MapTransport.from([.walking, .cycling], fallback: .driving), .walking)
+        XCTAssertEqual(MapTransport.from([.automobile, .cycling], fallback: .walking), .driving)
         XCTAssertEqual(MapTransport.from(.any, fallback: .walking), .walking)
         XCTAssertEqual(MapTransport.from([], fallback: .transit), .transit)
         XCTAssertEqual(MapTransport.from(.cycling, fallback: .driving), .driving)
         XCTAssertEqual(MapTransport.from([.automobile, .walking], fallback: .transit), .transit)
+    }
+
+    func testMapRouteAndMapTravelTimeFromMapKitSubclasses() throws {
+        let step1 = FakeMKRouteStep(instructions: "Head east", distance: 450)
+        let step2 = FakeMKRouteStep(instructions: "Bad step", distance: -10)
+        let step3 = FakeMKRouteStep(instructions: "NaN step", distance: .nan)
+
+        let route = FakeMKRoute(
+            name: "I-84 E",
+            distance: 14_200,
+            expectedTravelTime: 1_080,
+            transportType: .walking,
+            advisoryNotices: ["Toll road", "Construction"],
+            steps: [step1, step2, step3]
+        )
+        let mappedRoute = SystemMapsProvider.mapRoute(route, requestedTransport: .driving)
+        XCTAssertEqual(mappedRoute.name, "I-84 E")
+        XCTAssertEqual(mappedRoute.distanceMeters, 14_200)
+        XCTAssertEqual(mappedRoute.expectedTravelTimeSeconds, 1_080)
+        XCTAssertEqual(mappedRoute.transport, .walking)
+        XCTAssertEqual(mappedRoute.advisories, ["Toll road", "Construction"])
+        XCTAssertEqual(mappedRoute.steps, [
+            MapRouteStep(instructions: "Head east", distanceMeters: 450),
+            MapRouteStep(instructions: "Bad step", distanceMeters: 0),
+            MapRouteStep(instructions: "NaN step", distanceMeters: 0),
+        ])
+
+        // Non-finite/negative route metrics clamp to 0; `.any` falls back to `requestedTransport`.
+        let clampedRoute = FakeMKRoute(
+            name: "Fallback",
+            distance: -50,
+            expectedTravelTime: .infinity,
+            transportType: .any,
+            advisoryNotices: [],
+            steps: []
+        )
+        let mappedClamped = SystemMapsProvider.mapRoute(clampedRoute, requestedTransport: .transit)
+        XCTAssertEqual(mappedClamped.distanceMeters, 0)
+        XCTAssertEqual(mappedClamped.expectedTravelTimeSeconds, 0)
+        XCTAssertEqual(mappedClamped.transport, .transit)
+
+        // Valid ETA response maps fields and serializes expectedArrivalDate as ISO 8601.
+        let arrival = Date(timeIntervalSince1970: 1_800_000_000)
+        let eta = FakeMKETAResponse(
+            expectedTravelTime: 1_840,
+            distance: 15_100,
+            expectedArrivalDate: arrival,
+            transportType: .transit
+        )
+        let mappedETA = SystemMapsProvider.mapTravelTime(eta, requestedTransport: .driving)
+        XCTAssertEqual(mappedETA.expectedTravelTimeSeconds, 1_840)
+        XCTAssertEqual(mappedETA.distanceMeters, 15_100)
+        XCTAssertEqual(mappedETA.expectedArrivalDate, arrival)
+        XCTAssertEqual(mappedETA.transport, .transit)
+        let wireETA = DeviceBridge.mapTravelTimeReply(mappedETA)
+        XCTAssertEqual(wireETA["expectedArrivalDate"] as? String, Dialog.formatDate(arrival))
+
+        // Negative/NaN ETA metrics clamp to 0; non-finite arrival date becomes nil; `.any` falls back.
+        let badETA = FakeMKETAResponse(
+            expectedTravelTime: .nan,
+            distance: -25,
+            expectedArrivalDate: Date(timeIntervalSince1970: .nan),
+            transportType: .any
+        )
+        let mappedBadETA = SystemMapsProvider.mapTravelTime(badETA, requestedTransport: .walking)
+        XCTAssertEqual(mappedBadETA.expectedTravelTimeSeconds, 0)
+        XCTAssertEqual(mappedBadETA.distanceMeters, 0)
+        XCTAssertNil(mappedBadETA.expectedArrivalDate)
+        XCTAssertEqual(mappedBadETA.transport, .walking)
+    }
+
+    func testNSNumberAndJSONBridgingRejectsBooleanNumberConfusion() throws {
+        let provider = FakeMaps()
+        let bridge = makeBridge(provider)
+
+        func jsonObject(_ json: String) throws -> [String: Any] {
+            let parsed = try JSONSerialization.jsonObject(with: Data(json.utf8))
+            return try XCTUnwrap(parsed as? [String: Any])
+        }
+
+        // JSONSerialization decodes both booleans and numbers as NSNumber (differing only by CFTypeID).
+        let badSearchJSONs = [
+            #"{"query":"coffee","near":{"latitude":true,"longitude":0}}"#,
+            #"{"query":"coffee","near":{"latitude":0,"longitude":false}}"#,
+            #"{"query":"coffee","near":{"latitude":0,"longitude":0,"radiusMeters":true}}"#,
+            #"{"query":"coffee","limit":true}"#,
+            #"{"query":"coffee","limit":false}"#,
+        ]
+        for text in badSearchJSONs {
+            let params = try jsonObject(text)
+            XCTAssertEqual(errorCode(call(bridge, "maps.search", params)), "failed", text)
+        }
+
+        // Explicit NSNumber booleans and numbers (matching WKScriptMessage bridging).
+        XCTAssertEqual(
+            errorCode(call(bridge, "maps.search", ["query": "coffee", "limit": NSNumber(value: true)])),
+            "failed"
+        )
+        XCTAssertEqual(
+            errorCode(call(bridge, "maps.search", [
+                "query": "coffee",
+                "near": ["latitude": NSNumber(value: true), "longitude": NSNumber(value: 0)],
+            ])),
+            "failed"
+        )
+        XCTAssertEqual(
+            errorCode(call(bridge, "maps.search", [
+                "query": "coffee",
+                "near": ["latitude": 0, "longitude": 0, "radiusMeters": NSNumber(value: true)],
+            ])),
+            "failed"
+        )
+
+        let badDirectionsJSONs = [
+            #"{"from":{"latitude":45.5,"longitude":-122.6},"to":{"latitude":45.6,"longitude":-122.5},"alternatives":1}"#,
+            #"{"from":{"latitude":45.5,"longitude":-122.6},"to":{"latitude":45.6,"longitude":-122.5},"alternatives":0}"#,
+            #"{"from":{"latitude":true,"longitude":-122.6},"to":{"latitude":45.6,"longitude":-122.5}}"#,
+        ]
+        for text in badDirectionsJSONs {
+            let params = try jsonObject(text)
+            XCTAssertEqual(errorCode(call(bridge, "maps.directions", params)), "failed", text)
+        }
+        XCTAssertEqual(
+            errorCode(call(bridge, "maps.directions", [
+                "from": portland, "to": airport, "alternatives": NSNumber(value: 1),
+            ])),
+            "failed"
+        )
+        XCTAssertEqual(
+            errorCode(call(bridge, "maps.directions", [
+                "from": portland, "to": airport, "alternatives": NSNumber(value: 0),
+            ])),
+            "failed"
+        )
+        XCTAssertTrue(provider.searches.isEmpty)
+        XCTAssertTrue(provider.directionsCalls.isEmpty)
+
+        // Valid JSON booleans and NSNumber integers still succeed.
+        let validSearch = try jsonObject(#"{"query":"coffee","near":{"latitude":45.5,"longitude":-122.6,"radiusMeters":1500},"limit":10}"#)
+        XCTAssertNotNil(call(bridge, "maps.search", validSearch)?["result"])
+        let validDirTrue = try jsonObject(#"{"from":{"latitude":45.5,"longitude":-122.6},"to":{"latitude":45.6,"longitude":-122.5},"alternatives":true}"#)
+        XCTAssertNotNil(call(bridge, "maps.directions", validDirTrue)?["result"])
+        let validDirFalse = try jsonObject(#"{"from":{"latitude":45.5,"longitude":-122.6},"to":{"latitude":45.6,"longitude":-122.5},"alternatives":false}"#)
+        XCTAssertNotNil(call(bridge, "maps.directions", validDirFalse)?["result"])
+        XCTAssertEqual(provider.searches.map(\.limit), [10])
+        XCTAssertEqual(provider.directionsCalls.map(\.alternatives), [true, false])
     }
 
     func testSearchAndDirectionsErrorMapping() {
@@ -525,6 +674,31 @@ final class MapsTests: XCTestCase {
         XCTAssertEqual(nearReq.region.center.latitude, 45.5231, accuracy: 1e-6)
         XCTAssertEqual(nearReq.region.center.longitude, -122.6765, accuracy: 1e-6)
         XCTAssertGreaterThan(nearReq.region.span.latitudeDelta, 0)
+
+        // Radius above maxSearchRadiusMeters is clamped to the cap inside searchRequest.
+        let cappedReq = SystemMapsProvider.searchRequest(
+            query: "ocean",
+            near: MapSearchRegion(latitude: 0, longitude: 0, radiusMeters: 9_000_000)
+        )
+        let maxReq = SystemMapsProvider.searchRequest(
+            query: "ocean",
+            near: MapSearchRegion(latitude: 0, longitude: 0, radiusMeters: SystemMapsProvider.maxSearchRadiusMeters)
+        )
+        XCTAssertEqual(cappedReq.region.span.latitudeDelta, maxReq.region.span.latitudeDelta, accuracy: 1e-6)
+        XCTAssertEqual(cappedReq.region.span.longitudeDelta, maxReq.region.span.longitudeDelta, accuracy: 1e-6)
+        XCTAssertLessThan(cappedReq.region.span.latitudeDelta, 15, "must be capped to 500 km radius, not 9,000 km")
+
+        // Polar latitudes never overflow MKCoordinateRegion span beyond [0, 180] x [0, 360].
+        for (lat, radius) in [(89.0, 500_000.0), (90.0, 10_000.0), (-89.9, 50_000.0)] {
+            let polarReq = SystemMapsProvider.searchRequest(
+                query: "pole",
+                near: MapSearchRegion(latitude: lat, longitude: 0, radiusMeters: radius)
+            )
+            XCTAssertTrue(polarReq.region.span.latitudeDelta.isFinite, "lat=\(lat)")
+            XCTAssertTrue(polarReq.region.span.longitudeDelta.isFinite, "lat=\(lat)")
+            XCTAssertTrue((0...180).contains(polarReq.region.span.latitudeDelta), "lat=\(lat)")
+            XCTAssertTrue((0...360).contains(polarReq.region.span.longitudeDelta), "lat=\(lat)")
+        }
 
         let dirReq = SystemMapsProvider.directionsRequest(
             from: MapCoordinate(latitude: 45.5231, longitude: -122.6765),
@@ -630,4 +804,146 @@ final class MapsTests: XCTestCase {
         cancel()
         XCTAssertEqual(underlyingCancels, 0)
     }
+
+    func testSystemMapsProviderTravelTimeLifecycleAndCancellation() throws {
+        var requests: [MKDirections.Request] = []
+        var completions: [@MainActor (Result<MapTravelTime, DeviceCallError>) -> Void] = []
+        var cancels = 0
+
+        var provider: SystemMapsProvider? = SystemMapsProvider(
+            runSearch: { _, _, _ in {} },
+            runDirections: { _, _, _ in {} },
+            runTravelTime: { request, _, finish in
+                requests.append(request)
+                completions.append(finish)
+                return { cancels += 1 }
+            }
+        )
+
+        let from = MapCoordinate(latitude: 45.5231, longitude: -122.6765)
+        let to = MapCoordinate(latitude: 45.5898, longitude: -122.5951)
+
+        // Flight 1: succeeds and cleans up inFlightCount.
+        var got1: [Result<MapTravelTime, DeviceCallError>] = []
+        let cancel1 = provider!.travelTime(from: from, to: to, transport: .transit) { got1.append($0) }
+        XCTAssertEqual(provider?.inFlightCount, 1)
+        let req1 = try XCTUnwrap(requests.first)
+        XCTAssertEqual(req1.source?.location.coordinate.latitude ?? 0, 45.5231, accuracy: 1e-6)
+        XCTAssertEqual(req1.destination?.location.coordinate.longitude ?? 0, -122.5951, accuracy: 1e-6)
+        XCTAssertEqual(req1.transportType, .transit)
+        XCTAssertFalse(req1.requestsAlternateRoutes)
+
+        let expected = MapTravelTime(
+            expectedTravelTimeSeconds: 1_500,
+            distanceMeters: 14_000,
+            expectedArrivalDate: Date(timeIntervalSince1970: 1_800_000_000),
+            transport: .transit
+        )
+        completions[0](.success(expected))
+        completions[0](.failure(DeviceCallError("failed", "duplicate ignored")))
+        XCTAssertEqual(got1.count, 1)
+        if case let .success(eta) = got1.first {
+            XCTAssertEqual(eta, expected)
+        } else {
+            XCTFail("expected success")
+        }
+        XCTAssertEqual(provider?.inFlightCount, 0)
+        cancel1()
+        XCTAssertEqual(cancels, 0, "cancel after completion is a no-op")
+
+        // Flight 2: error delivery.
+        var got2: [Result<MapTravelTime, DeviceCallError>] = []
+        _ = provider!.travelTime(from: from, to: to, transport: .walking) { got2.append($0) }
+        completions[1](.failure(DeviceCallError("failed", "no route")))
+        XCTAssertEqual(got2.count, 1)
+        if case let .failure(err) = got2.first {
+            XCTAssertEqual(err.code, "failed")
+        } else {
+            XCTFail("expected failure")
+        }
+        XCTAssertEqual(provider?.inFlightCount, 0)
+
+        // Flight 3: post-deinit idempotent cancellation suppresses late callback.
+        var got3: [Result<MapTravelTime, DeviceCallError>] = []
+        let cancel3 = provider!.travelTime(from: from, to: to, transport: .driving) { got3.append($0) }
+        XCTAssertEqual(provider?.inFlightCount, 1)
+        provider = nil
+        cancel3()
+        cancel3()
+        XCTAssertEqual(cancels, 1)
+        completions[2](.success(expected))
+        XCTAssertTrue(got3.isEmpty)
+    }
+}
+
+private final class FakeMKRouteStep: MKRoute.Step {
+    private let _instructions: String
+    private let _distance: CLLocationDistance
+
+    init(instructions: String, distance: CLLocationDistance) {
+        self._instructions = instructions
+        self._distance = distance
+        super.init()
+    }
+
+    override var instructions: String { _instructions }
+    override var distance: CLLocationDistance { _distance }
+}
+
+private final class FakeMKRoute: MKRoute {
+    private let _name: String
+    private let _distance: CLLocationDistance
+    private let _expectedTravelTime: TimeInterval
+    private let _transportType: MKDirectionsTransportType
+    private let _advisoryNotices: [String]
+    private let _steps: [MKRoute.Step]
+
+    init(
+        name: String,
+        distance: CLLocationDistance,
+        expectedTravelTime: TimeInterval,
+        transportType: MKDirectionsTransportType,
+        advisoryNotices: [String],
+        steps: [MKRoute.Step]
+    ) {
+        self._name = name
+        self._distance = distance
+        self._expectedTravelTime = expectedTravelTime
+        self._transportType = transportType
+        self._advisoryNotices = advisoryNotices
+        self._steps = steps
+        super.init()
+    }
+
+    override var name: String { _name }
+    override var distance: CLLocationDistance { _distance }
+    override var expectedTravelTime: TimeInterval { _expectedTravelTime }
+    override var transportType: MKDirectionsTransportType { _transportType }
+    override var advisoryNotices: [String] { _advisoryNotices }
+    override var steps: [MKRoute.Step] { _steps }
+}
+
+private final class FakeMKETAResponse: MKDirections.ETAResponse {
+    private let _expectedTravelTime: TimeInterval
+    private let _distance: CLLocationDistance
+    private let _expectedArrivalDate: Date
+    private let _transportType: MKDirectionsTransportType
+
+    init(
+        expectedTravelTime: TimeInterval,
+        distance: CLLocationDistance,
+        expectedArrivalDate: Date,
+        transportType: MKDirectionsTransportType
+    ) {
+        self._expectedTravelTime = expectedTravelTime
+        self._distance = distance
+        self._expectedArrivalDate = expectedArrivalDate
+        self._transportType = transportType
+        super.init()
+    }
+
+    override var expectedTravelTime: TimeInterval { _expectedTravelTime }
+    override var distance: CLLocationDistance { _distance }
+    override var expectedArrivalDate: Date { _expectedArrivalDate }
+    override var transportType: MKDirectionsTransportType { _transportType }
 }
