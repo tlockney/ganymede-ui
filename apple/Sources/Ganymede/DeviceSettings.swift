@@ -489,7 +489,7 @@ private struct ChangeSecretSheet: View {
                     Button("Save") {
                         saving = true
                         Task {
-                            let failure = await model.changeSecretValue(name: item.label, value: value)
+                            let failure = await model.changeSecretValue(name: item.account, value: value)
                             saving = false
                             if let failure {
                                 error = failure

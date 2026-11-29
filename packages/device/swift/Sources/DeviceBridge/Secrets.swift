@@ -1102,6 +1102,7 @@ extension DeviceBridge {
                     capability,
                     notebook: currentNotebook,
                     context: promptContext,
+                    seen: seen,
                     call: callID,
                     prompter: prompter,
                     record: { [weak self] outcome, promptNotebook in
@@ -1116,7 +1117,7 @@ extension DeviceBridge {
                             self.ledger.record(answer, notebook: promptNotebook, capability: capability, unlessChangedSince: seen)
                         }
                     },
-                    done: { [weak self] outcome, promptID in
+                    done: { [weak self] outcome, resolution in
                         guard let self, !handle.cancelled else { return }
                         handle.promptCallID = nil
                         guard outcome.answer == .once || outcome.answer == .always else {
@@ -1124,28 +1125,41 @@ extension DeviceBridge {
                             return
                         }
                         if let entered = outcome.enteredValue {
-                            let saveTask: Task<Void, Error>
-                            if let existing = self.pendingPromptSaves[promptID] {
-                                saveTask = existing
+                            let save: PendingPromptSave
+                            if let existing = self.pendingPromptSaves[resolution.id] {
+                                save = existing
                             } else {
-                                let task = Task<Void, Error> { @MainActor [weak self] in
-                                    defer { self?.pendingPromptSaves[promptID] = nil }
-                                    try await secrets.saveFromPrompt(entered, name: rawName)
+                                let saveName = resolution.label
+                                let task = Task<Void, Error> { @MainActor [weak bridge = self] in
+                                    defer { bridge?.pendingPromptSaves[resolution.id] = nil }
+                                    try await secrets.saveFromPrompt(entered, name: saveName)
                                 }
-                                self.pendingPromptSaves[promptID] = task
-                                saveTask = task
+                                let created = PendingPromptSave(task: task)
+                                self.pendingPromptSaves[resolution.id] = created
+                                save = created
                             }
                             handle.task = Task { @MainActor in
                                 do {
-                                    try await saveTask.value
+                                    try await save.task.value
                                     guard !handle.cancelled, !Task.isCancelled else { return }
                                     guard let activeNotebook = self.ledger.notebook(for: owner) else {
                                         reply(.failure(DeviceCallError("denied", "\(method): the app hasn't said which notebook this kernel runs")))
                                         return
                                     }
-                                    if outcome.answer == .always,
-                                       self.ledger.answer(notebook: activeNotebook, capability: capability) == nil {
-                                        self.ledger.record(.always, notebook: activeNotebook, capability: capability, unlessChangedSince: seen)
+                                    // Always check against the opening prompt's file stamp
+                                    // (`resolution.seen`), and attempt persistence at most
+                                    // once across coalesced waiters so a waiter joining after
+                                    // an external edit can never bypass `unlessChangedSince`.
+                                    if outcome.answer == .always, !save.recordedAlways {
+                                        save.recordedAlways = true
+                                        if self.ledger.answer(notebook: activeNotebook, capability: capability) == nil {
+                                            self.ledger.record(
+                                                .always,
+                                                notebook: activeNotebook,
+                                                capability: capability,
+                                                unlessChangedSince: resolution.seen
+                                            )
+                                        }
                                     }
                                     secrets.recordRead(lower, notebook: activeNotebook)
                                     reply(.success(entered))
@@ -1247,10 +1261,6 @@ extension DeviceBridge {
             do {
                 let (exists, displayLabel) = try await secrets.lookupForPrompt(rawName)
                 guard !handle.cancelled, !Task.isCancelled else { return }
-                guard exists else {
-                    reply(.failure(DeviceCallError("failed", "no secret named “\(rawName)”: add it in Settings › Device")))
-                    return
-                }
                 guard let currentNotebook = self.ledger.notebook(for: owner) else {
                     reply(.failure(DeviceCallError("denied", "\(method): the app hasn't said which notebook this kernel runs")))
                     return
@@ -1273,6 +1283,10 @@ extension DeviceBridge {
                     reply(.failure(DeviceCallError("denied", "\(method): \(currentNotebook) has no \(capability) grant, and no one can be asked")))
                     return
                 }
+                guard exists else {
+                    reply(.failure(DeviceCallError("failed", "no secret named “\(rawName)”: add it in Settings › Device")))
+                    return
+                }
                 let readers = self.otherSecretReaders(of: lower, excluding: currentNotebook)
                 let seen = self.ledger.currentStamp(ofNotebook: currentNotebook)
                 let callID = context.call ?? 0
@@ -1282,6 +1296,7 @@ extension DeviceBridge {
                     capability,
                     notebook: currentNotebook,
                     context: promptContext,
+                    seen: seen,
                     call: callID,
                     prompter: prompter,
                     record: { [weak self] outcome, promptNotebook in
@@ -1351,6 +1366,7 @@ extension DeviceBridge {
             capability,
             notebook: notebook,
             context: promptContext,
+            seen: nil,
             call: callID,
             prompter: prompter,
             record: { _, _ in

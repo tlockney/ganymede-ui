@@ -404,9 +404,14 @@ final class DeviceLedgerTests: XCTestCase {
         model.clearRevealed()
         XCTAssertTrue(model.revealed.isEmpty)
 
-        // Change Value updates value, grants no access, and hides revealed state.
-        let changed = await model.changeValue(name: "GitHub", value: "ghp_rotated")
+        // Reveal again, then Change Value updates value, grants no access, and hides revealed state itself.
+        let revealedBeforeChange = await model.reveal(account: "github", label: "GitHub")
+        XCTAssertEqual(revealedBeforeChange, "ghp_secret_value")
+        XCTAssertEqual(model.revealed["github"], "ghp_secret_value")
+
+        let changed = await model.changeValue(name: "github", value: "ghp_rotated")
         XCTAssertTrue(changed)
+        XCTAssertNil(model.revealed["github"], "changeValue itself must hide any currently revealed plaintext")
         XCTAssertTrue(ledger.grants.isEmpty)
         let afterRotate = await model.reveal(account: "github", label: "GitHub")
         XCTAssertEqual(afterRotate, "ghp_rotated")
@@ -493,13 +498,18 @@ final class DeviceLedgerTests: XCTestCase {
         // must classify as `.notFound` and NEVER prune stamped grants.
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("DeviceLedgerTests-locked-\(UUID().uuidString)")
         let lockedDir = root.appendingPathComponent("Locked")
+        let execOnlyDir = root.appendingPathComponent("ExecOnly")
         try FileManager.default.createDirectory(at: lockedDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: execOnlyDir, withIntermediateDirectories: true)
         defer {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedDir.path)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: execOnlyDir.path)
             try? FileManager.default.removeItem(at: root)
         }
         let notebookPath = lockedDir.appendingPathComponent("Private.ipynb").path
         try Data("{}".utf8).write(to: URL(fileURLWithPath: notebookPath))
+        let execOnlyMissing = execOnlyDir.appendingPathComponent("Gone.ipynb").path
+        try Data("{}".utf8).write(to: URL(fileURLWithPath: execOnlyMissing))
 
         let store = InMemoryDeviceSecretStore()
         let suite = "DeviceLedgerTests-chmod-\(UUID().uuidString)"
@@ -508,14 +518,21 @@ final class DeviceLedgerTests: XCTestCase {
         let shared = SharedSecrets(store: store, defaults: defaults, gateKey: suite)
         let ledger = PermissionLedger(store: MemoryLedgerStore())
 
-        // Record stamped grants while the file is readable.
+        // Record stamped grants while the files are readable.
         ledger.record(.always, notebook: notebookPath, capability: "secrets:github")
         ledger.record(.always, notebook: notebookPath, capability: "secrets.set:github")
+        ledger.record(.always, notebook: execOnlyMissing, capability: "secrets:github")
         XCTAssertNotNil(ledger.grants.first?.stamp, "grant should carry a file stamp")
 
-        // Remove all permissions from the parent folder so lstat(notebookPath) fails with EACCES.
+        // 1. 0o000 parent folder: lstat(notebookPath) fails with EACCES -> .notFound.
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: lockedDir.path)
         XCTAssertEqual(NotebookFileStatus.of(notebookPath), .notFound)
+
+        // 2. 0o111 execute-only parent folder with missing file: lstat returns ENOENT and
+        // stat(parent) succeeds, isolating the `access(parent.path, R_OK | X_OK) == 0` guard.
+        try FileManager.default.removeItem(atPath: execOnlyMissing)
+        try FileManager.default.setAttributes([.posixPermissions: 0o111], ofItemAtPath: execOnlyDir.path)
+        XCTAssertEqual(NotebookFileStatus.of(execOnlyMissing), .notFound)
 
         let model = DeviceSecretsModel(secrets: shared, ledger: ledger, authenticator: FakeDeviceAuthenticator())
         _ = await model.add(name: "GitHub", value: "ghp_tok")
@@ -524,13 +541,18 @@ final class DeviceLedgerTests: XCTestCase {
         // Stamped grants MUST survive both DeviceSecretsModel.reload() and DeviceGrants.reload().
         XCTAssertEqual(ledger.answer(notebook: notebookPath, capability: "secrets:github"), .always)
         XCTAssertEqual(ledger.answer(notebook: notebookPath, capability: "secrets.set:github"), .always)
+        XCTAssertEqual(ledger.answer(notebook: execOnlyMissing, capability: "secrets:github"), .always)
         XCTAssertTrue(model.isNotFound(notebookPath))
-        XCTAssertEqual(model.items.first?.allowedNotebooks.map(\.notebook), [notebookPath])
+        XCTAssertTrue(model.isNotFound(execOnlyMissing))
+        XCTAssertEqual(model.items.first?.allowedNotebooks.map(\.notebook), [execOnlyMissing, notebookPath].sorted())
 
         let grants = DeviceGrants(ledger: ledger, folders: FolderGrants(store: MemoryFolderStore()))
         let entry = try XCTUnwrap(grants.notebooks.first(where: { $0.path == notebookPath }))
         XCTAssertTrue(entry.notFound)
         XCTAssertEqual(entry.grants.count, 2)
+        let execEntry = try XCTUnwrap(grants.notebooks.first(where: { $0.path == execOnlyMissing }))
+        XCTAssertTrue(execEntry.notFound)
+        XCTAssertEqual(execEntry.grants.count, 1)
     }
 
     func testSettingsDeleteAndDeleteUnusedRevokeAlwaysGrantsAndSheetErrorsStayLocal() async throws {

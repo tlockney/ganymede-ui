@@ -1665,4 +1665,169 @@ final class SecretsTests: XCTestCase {
         let summaries = try await dupSecrets.all(ledger: dupLedger)
         XCTAssertEqual(summaries.map(\.label), ["GitHub"])
     }
+
+    // MARK: PR #1038 review coverage
+
+    func testCoalescedEnterItNowWaiterAfterExternalEditCannotBypassFileStampAndPreservesPromptLabel() async throws {
+        // Medium #1: If the file changes externally while an "Enter it now" prompt is open
+        // (S1 -> S2) and a second concurrent secrets.get joins the open prompt after the edit,
+        // neither waiter may persist `.always` against S2.
+        var stamp = "10:1:100"
+        let stampedLedger = PermissionLedger(store: MemoryLedgerStore(), stamp: { _ in stamp }, log: nil)
+        let stampedPrompter = RecordingSecretPrompter()
+        let stampedBridge = DeviceBridge(clipboard: nil, ledger: stampedLedger, appVersion: "")
+        stampedBridge.ledgerPrompter = stampedPrompter
+        stampedBridge.addSecrets(secrets)
+        stampedBridge.setNotebook("/n/Report.ipynb", for: 1)
+
+        var r1: [String: Any]?
+        var r2: [String: Any]?
+        let d1 = expectation(description: "waiter 1")
+        let d2 = expectation(description: "waiter 2")
+        _ = startCall("secrets.get", ["name": "OpenAI"], owner: 1, on: stampedBridge) {
+            r1 = $0
+            d1.fulfill()
+        }
+        await waitForPrompt(count: 1, in: stampedPrompter)
+
+        // External file edit happens while the prompt is open, THEN Waiter 2 joins.
+        stamp = "10:1:101"
+        _ = startCall("secrets.get", ["name": "OpenAI"], owner: 1, on: stampedBridge) {
+            r2 = $0
+            d2.fulfill()
+        }
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(stampedPrompter.asked.count, 1, "second call joins the open prompt")
+
+        stampedPrompter.answerLast(.always, enteredValue: "sk-entered")
+        await fulfillment(of: [d1, d2], timeout: 5)
+        XCTAssertEqual(r1?["result"] as? String, "sk-entered")
+        XCTAssertEqual(r2?["result"] as? String, "sk-entered")
+        XCTAssertNil(
+            stampedLedger.answer(notebook: "/n/Report.ipynb", capability: "secrets:openai"),
+            "waiter joining after external edit must not bypass the opening prompt's FileStamp"
+        )
+
+        // Related edge case: Call 1 ("MyToken") opens the prompt, Call 2 ("mytoken") joins,
+        // Call 1 cancels while Call 2 stays -> saving preserves the prompt's label ("MyToken").
+        var labelReply1: [String: Any]?
+        var labelReply2: [String: Any]?
+        let ld1 = expectation(description: "cancelled initiator")
+        let ld2 = expectation(description: "remaining waiter")
+        let id1 = startCall("secrets.get", ["name": "MyToken"], owner: 1, on: stampedBridge) {
+            labelReply1 = $0
+            ld1.fulfill()
+        }
+        await waitForPrompt(count: 2, in: stampedPrompter)
+        _ = startCall("secrets.get", ["name": "mytoken"], owner: 1, on: stampedBridge) {
+            labelReply2 = $0
+            ld2.fulfill()
+        }
+        try await Task.sleep(for: .milliseconds(40))
+        _ = stampedBridge.handle(["id": id1, "cancel": true])
+        await fulfillment(of: [ld1], timeout: 5)
+        XCTAssertEqual(code(labelReply1), "cancelled")
+
+        stampedPrompter.answerLast(.once, enteredValue: "tok-val")
+        await fulfillment(of: [ld2], timeout: 5)
+        XCTAssertEqual(labelReply2?["result"] as? String, "tok-val")
+        XCTAssertEqual(secrets.label(for: "mytoken"), "MyToken")
+        XCTAssertEqual(store.itemsMap["mytoken"]?.label, "MyToken")
+    }
+
+    func testNamespaceDenyFiltersAllSummaryAndAllowedNamesDirectly() async throws {
+        // Medium #3: Direct checks on SharedSecrets.allowedNames and SharedSecrets.all
+        // when a notebook has both an older per-name `.always` row AND a kept `"secrets"` `.deny`.
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        clock = t0
+        try await secrets.add("tok", name: "GitHub")
+        bridge.ledger.record(.always, notebook: "/n/Report.ipynb", capability: "secrets:github")
+        bridge.ledger.record(.always, notebook: "/n/Report.ipynb", capability: "secrets.set:github")
+        bridge.ledger.record(.deny, notebook: "/n/Report.ipynb", capability: "secrets")
+
+        let allowed = try await secrets.allowedNames(for: "/n/Report.ipynb", ledger: bridge.ledger)
+        XCTAssertEqual(allowed, [], "allowedNames must return [] when 'secrets' is denied")
+
+        let summaries = try await secrets.all(ledger: bridge.ledger, now: t0.addingTimeInterval(35 * 86_400))
+        let summary = try XCTUnwrap(summaries.first)
+        XCTAssertEqual(summary.allowedNotebooks, [], "all() must filter notebooks with a 'secrets' deny")
+        XCTAssertEqual(summary.unusedReason, .noNotebookAccess, "secret with only denied-all notebook counts as having no access")
+    }
+
+    func testOrphanKeychainItemsRecoverLabelInReplaceAndLookupForPrompt() async throws {
+        // Medium #3: Orphan Keychain items (no UserDefaults meta key) recover their saved
+        // display spelling from `store.items()` in both `replace` and `lookupForPrompt`.
+        store.itemsMap["github"] = (value: "v1", label: "GitHub")
+        defaults.removeObject(forKey: SharedSecrets.metaKey(for: "github"))
+        XCTAssertNil(secrets.label(for: "github"))
+
+        try await secrets.replace("v2", name: "github", by: SharedSecrets.settingsActor)
+        XCTAssertEqual(secrets.label(for: "github"), "GitHub")
+        let summaries = try await secrets.all(ledger: bridge.ledger)
+        XCTAssertEqual(summaries.first(where: { $0.account == "github" })?.label, "GitHub")
+
+        // Orphan item in lookupForPrompt (via lowercase secrets.get) displays "OpenAI".
+        store.itemsMap["openai"] = (value: "sk-1", label: "OpenAI")
+        defaults.removeObject(forKey: SharedSecrets.metaKey(for: "openai"))
+        XCTAssertNil(secrets.label(for: "openai"))
+
+        var reply: [String: Any]?
+        let done = expectation(description: "orphan prompt uses keychain label")
+        _ = startCall("secrets.get", ["name": "openai"], owner: 1) {
+            reply = $0
+            done.fulfill()
+        }
+        await waitForPrompt(count: 1)
+        XCTAssertEqual(prompter.asked[0].context, SecretPromptContext(label: "OpenAI", kind: .read(exists: true)))
+        prompter.answerLast(.once)
+        await fulfillment(of: [done], timeout: 5)
+        XCTAssertEqual(reply?["result"] as? String, "sk-1")
+    }
+
+    func testPostAwaitSetMissingSecretDeniesBeforeFailedWhenAccessChangesDuringLookup() async throws {
+        // Low #1: In handleSecretSet, post-await notebook/deny/prompter checks run BEFORE
+        // `guard exists` so a missing name replies `denied` rather than leaking `failed`.
+        let gated = GatedSecretStore()
+        let gatedSuite = "secrets-set-post-await-oracle-\(UUID().uuidString)"
+        let gatedDefaults = try XCTUnwrap(UserDefaults(suiteName: gatedSuite))
+        defer { gatedDefaults.removePersistentDomain(forName: gatedSuite) }
+        let gatedSecrets = SharedSecrets(store: gated, defaults: gatedDefaults, gateKey: gatedSuite)
+        let gatedLedger = PermissionLedger(store: MemoryLedgerStore())
+        let gatedPrompter = RecordingSecretPrompter()
+        let gatedBridge = DeviceBridge(clipboard: nil, ledger: gatedLedger, appVersion: "")
+        gatedBridge.ledgerPrompter = gatedPrompter
+        gatedBridge.addSecrets(gatedSecrets)
+        gatedBridge.setNotebook("/n/A.ipynb", for: 1)
+
+        // 1. Denied during lookupForPrompt on a MISSING secret -> replies `denied` (not `failed`).
+        let p1 = gated.pauseOnce { op, acc in op == .read && acc == "absent" }
+        var r1: [String: Any]?
+        let d1 = expectation(description: "missing secret denied during lookup")
+        _ = startCall("secrets.set", ["name": "absent", "value": "x"], owner: 1, on: gatedBridge) {
+            r1 = $0
+            d1.fulfill()
+        }
+        _ = await p1.waitUntilPaused()
+        gatedLedger.record(.deny, notebook: "/n/A.ipynb", capability: "secrets.set:absent")
+        p1.resume()
+        await fulfillment(of: [d1], timeout: 5)
+        XCTAssertEqual(code(r1), "denied")
+        XCTAssertTrue(gatedPrompter.asked.isEmpty)
+        gatedLedger.revoke(notebook: "/n/A.ipynb", capability: "secrets.set:absent")
+
+        // 2. Prompter disappears during lookupForPrompt on a MISSING secret -> replies `denied` (not `failed`).
+        let p2 = gated.pauseOnce { op, acc in op == .read && acc == "absent" }
+        var r2: [String: Any]?
+        let d2 = expectation(description: "missing secret loses prompter during lookup")
+        _ = startCall("secrets.set", ["name": "absent", "value": "x"], owner: 1, on: gatedBridge) {
+            r2 = $0
+            d2.fulfill()
+        }
+        _ = await p2.waitUntilPaused()
+        gatedBridge.ledgerPrompter = nil
+        p2.resume()
+        await fulfillment(of: [d2], timeout: 5)
+        XCTAssertEqual(code(r2), "denied")
+        XCTAssertTrue(gatedPrompter.asked.isEmpty)
+    }
 }

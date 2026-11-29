@@ -347,6 +347,15 @@ public final class PermissionLedger {
     }
 }
 
+/// Immutable prompt metadata captured once when a secret prompt opens, so
+/// concurrent waiters joining later share the opening prompt's file stamp
+/// (`seen`) and display spelling (`label`).
+struct SecretPromptResolution {
+    let id: Int
+    let seen: String?
+    let label: String
+}
+
 /// The app prompts showing, one per (notebook, capability), so calls that
 /// come while one is up wait on it.
 @MainActor
@@ -356,12 +365,19 @@ final class LedgerRequests {
         /// The notebook asked about; follows a rename while the prompt is up.
         var notebook: String
         let capability: String
-        var waiters: [(call: Int, done: @MainActor (SecretPromptOutcome, Int) -> Void)] = []
+        /// The file stamp captured when this prompt opened (never overwritten
+        /// by later waiters joining after an external file modification).
+        let seen: String?
+        /// The secret display label shown in this prompt (if any).
+        let label: String
+        var waiters: [(call: Int, done: @MainActor (SecretPromptOutcome, SecretPromptResolution) -> Void)] = []
 
-        init(id: Int, notebook: String, capability: String) {
+        init(id: Int, notebook: String, capability: String, seen: String? = nil, label: String = "") {
             self.id = id
             self.notebook = notebook
             self.capability = capability
+            self.seen = seen
+            self.label = label
         }
     }
 
@@ -390,25 +406,26 @@ final class LedgerRequests {
             self.prompts[prompt.id] = nil
             if let answer { record(answer, prompt.notebook) }
             let outcome = SecretPromptOutcome(answer: answer)
-            for waiter in prompt.waiters { waiter.done(outcome, prompt.id) }
+            let resolution = SecretPromptResolution(id: prompt.id, seen: prompt.seen, label: prompt.label)
+            for waiter in prompt.waiters { waiter.done(outcome, resolution) }
         }
     }
 
     /// Asks a secret prompt through `prompter`, or joins the prompt already up
     /// for `(notebook, capability)`; `record` runs once under the prompt's
     /// current notebook before waiters receive the `SecretPromptOutcome` and
-    /// the prompt's identifier (so concurrent "Enter it now" waiters can share
-    /// a single save task).
+    /// the opening prompt's `SecretPromptResolution` (`id`, original `seen`
+    /// file stamp, and display `label`).
     func askSecret(
-        _ capability: String, notebook: String, context: SecretPromptContext, call: Int, prompter: LedgerPrompter,
+        _ capability: String, notebook: String, context: SecretPromptContext, seen: String?, call: Int, prompter: LedgerPrompter,
         record: @escaping @MainActor (_ outcome: SecretPromptOutcome, _ notebook: String) -> Void,
-        done: @escaping @MainActor (SecretPromptOutcome, Int) -> Void
+        done: @escaping @MainActor (SecretPromptOutcome, SecretPromptResolution) -> Void
     ) {
         if let prompt = prompts.values.first(where: { $0.notebook == notebook && $0.capability == capability }) {
             prompt.waiters.append((call, done))
             return
         }
-        let prompt = Prompt(id: nextID, notebook: notebook, capability: capability)
+        let prompt = Prompt(id: nextID, notebook: notebook, capability: capability, seen: seen, label: context.label)
         nextID += 1
         prompt.waiters.append((call, done))
         prompts[prompt.id] = prompt
@@ -416,7 +433,8 @@ final class LedgerRequests {
             guard let self, let prompt, self.prompts[prompt.id] === prompt else { return }
             self.prompts[prompt.id] = nil
             record(outcome, prompt.notebook)
-            for waiter in prompt.waiters { waiter.done(outcome, prompt.id) }
+            let resolution = SecretPromptResolution(id: prompt.id, seen: prompt.seen, label: prompt.label)
+            for waiter in prompt.waiters { waiter.done(outcome, resolution) }
         }
     }
 
