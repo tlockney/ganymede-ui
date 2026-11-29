@@ -173,6 +173,12 @@ export type NotebookController = {
   saveAttention?: boolean;
   /** Reason the save needs attention (`save_error` or copy reason), when known. */
   saveAttentionDetail?: string;
+  /** A save write is currently in flight (#808). */
+  saving?: boolean;
+  /** Offline/disconnected with unsaved or local-recovery edits not yet synced (#808). */
+  offlineEdits?: boolean;
+  /** A save attempt timed out or dropped before confirmation, until a later save succeeds (#808). */
+  saveUnconfirmed?: boolean;
   /** Open the recovery copies review sheet when server recovery copies exist (#831). */
   reviewRecovery?: () => void;
   /**
@@ -672,6 +678,25 @@ export function NotebookPane({
   /** A connected machine stopped answering (#701). */
   const [roomOffline, setRoomOffline] = useState(false);
   const roomOfflineRef = useRef(false);
+  /** Browser network offline state for non-room server backends (#808). */
+  const [browserOffline, setBrowserOffline] = useState(
+    () => typeof navigator !== 'undefined' && navigator.onLine === false,
+  );
+  useEffect(() => {
+    const onOffline = () => setBrowserOffline(true);
+    const onOnline = () => setBrowserOffline(false);
+    setBrowserOffline(typeof navigator !== 'undefined' && navigator.onLine === false);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, []);
+  /** A save write is currently in flight (#808). */
+  const [saving, setSaving] = useState(false);
+  /** A save timed out or dropped before confirmation, until a later save succeeds (#808). */
+  const [saveUnconfirmed, setSaveUnconfirmed] = useState(false);
   const watcherRef = useRef<WritableWatcher>(undefined);
   type ExpandedEntry =
     | { cell: Cell; opener?: HTMLElement; target: ExpandedTarget & { kind: 'source' } }
@@ -699,6 +724,8 @@ export function NotebookPane({
     lockedAt.current = undefined;
     reloading.current = false;
     setLocked(false);
+    setSaving(false);
+    setSaveUnconfirmed(false);
     readOnlyRef.current = false;
     setReadOnly(false);
     setNoticeState(n => (n?.problem.kind === 'save-conflict' ? undefined : n));
@@ -977,14 +1004,24 @@ export function NotebookPane({
       // the file held.
       session.kernelChanged.connect(outputLabels.refresh);
       const beforeSave = () => notebookWidgets.saveState(model);
+      const onSaving = (next: boolean) => {
+        if (!cancelled) setSaving(next);
+      };
+      const onUnconfirmed = (next: boolean) => {
+        if (cancelled) return;
+        setSaveUnconfirmed(next);
+        if (!next) clearNotice('save-failed');
+      };
       const saver: Saver = room
-        ? new RoomSaver({ room, path, model, beforeSave })
+        ? new RoomSaver({ room, path, model, beforeSave, onSaving, onUnconfirmed })
         : new NotebookSaver({
             contents: services.contents,
             path,
             model,
             lastModified: file!.last_modified,
             beforeSave,
+            onSaving,
+            onUnconfirmed,
           });
       const onKey = (e: KeyboardEvent) => {
         if ((e.target as Element | null)?.closest('.expanded-view')) return;
@@ -1120,7 +1157,7 @@ export function NotebookPane({
       // why it failed (#224).
       const save = () => {
         if (
-          !done.model.dirty ||
+          (!done.model.dirty && !done.saver.unconfirmed) ||
           locked.current ||
           readOnlyRef.current ||
           reloading.current ||
@@ -1129,7 +1166,7 @@ export function NotebookPane({
           return undefined;
         }
         const to = done.saver.path;
-        return done.saver.save({ ifDirty: true }).then(
+        return done.saver.save(done.saver.unconfirmed ? {} : { ifDirty: true }).then(
           () => {
             if (!done.model.dirty) {
               void getLocalRecoveryStore().remove(recoveryScope, to);
@@ -1546,7 +1583,7 @@ export function NotebookPane({
     };
     const onHidden = () => document.visibilityState === 'hidden' && autosave();
     const onUnload = (e: BeforeUnloadEvent) => {
-      if (!model.dirty || readOnlyRef.current) return;
+      if ((!model.dirty && !saver.unconfirmed) || readOnlyRef.current) return;
       e.preventDefault();
       // Older browsers ask only when returnValue is set.
       e.returnValue = '';
@@ -1554,10 +1591,10 @@ export function NotebookPane({
     // A reload the page starts saves first: the Apple apps' web view
     // doesn't ask on beforeunload (#375).
     const unguard = guardReload(async () => {
-      if (!model.dirty || readOnlyRef.current) return true;
+      if ((!model.dirty && !saver.unconfirmed) || readOnlyRef.current) return true;
       if (locked.current || gone.current) return false;
       try {
-        await saver.save({ ifDirty: true });
+        await saver.save(saver.unconfirmed ? {} : { ifDirty: true });
         return true;
       } catch (e) {
         localSnapshotApiRef.current?.captureNow('save_failed', messageOf(e));
@@ -1656,7 +1693,24 @@ export function NotebookPane({
       setRecoverySupported(true);
       return;
     }
-    return watchRoomSaveState(room.notebook, setSaveState);
+    const stopSaveState = watchRoomSaveState(room.notebook, setSaveState);
+    // A subsequent room autosave confirming persistence clears any earlier
+    // unconfirmed save (#808).
+    const onRoomSaved = (_: unknown, change: NotebookChange) => {
+      if (!change.stateChange?.length) return;
+      const confirmedSave = change.stateChange.some(
+        c => c.name === 'save' && c.newValue === 'saved',
+      );
+      const becameClean =
+        change.stateChange.some(c => c.name === 'dirty' && c.newValue === false) &&
+        readRoomSaveState(room.notebook).save !== 'failed';
+      if (confirmedSave || becameClean) open.saver.clearUnconfirmed();
+    };
+    open.model.sharedModel.changed.connect(onRoomSaved);
+    return () => {
+      stopSaveState();
+      open.model.sharedModel.changed.disconnect(onRoomSaved);
+    };
   }, [open]);
 
   useEffect(() => {
@@ -1960,6 +2014,10 @@ export function NotebookPane({
   const localOnlyBanner = Boolean(visibleLocalCopy && !saveAttention);
   const hasSaveAttention = Boolean(saveAttention);
   const saveAttentionDetail = saveAttention?.detail;
+  const isOffline = open?.room
+    ? roomOffline && !roomClosedState
+    : backend.config.kind === 'ganymede' && browserOffline;
+  const offlineEdits = Boolean(open && isOffline && (dirty || visibleLocalCopy));
   const hasServerRecoveryCopies = Boolean(
     open?.room &&
     services.serverSettings &&
@@ -2225,6 +2283,9 @@ export function NotebookPane({
       readOnly,
       saveAttention: hasSaveAttention,
       saveAttentionDetail,
+      saving,
+      offlineEdits,
+      saveUnconfirmed,
       reviewRecovery: canReviewRecovery ? openRecovery : undefined,
       save: async () => {
         // Deleted or owned by another server: nothing saves here.
@@ -2482,6 +2543,9 @@ export function NotebookPane({
     readOnly,
     hasSaveAttention,
     saveAttentionDetail,
+    saving,
+    offlineEdits,
+    saveUnconfirmed,
     canReviewRecovery,
     openRecovery,
     lock,
@@ -2854,6 +2918,7 @@ export function NotebookPane({
             await getLocalRecoveryStore().remove(recoveryScope, open.saver.path);
             localCopyRef.current = undefined;
             setLocalCopy(undefined);
+            open.saver.clearUnconfirmed();
             clearNotice('save-conflict', 'save-failed');
             locked.current = undefined;
             lockedAt.current = undefined;
@@ -2879,6 +2944,7 @@ export function NotebookPane({
             await getLocalRecoveryStore().remove(recoveryScope, targetPath);
             localCopyRef.current = undefined;
             setLocalCopy(undefined);
+            open.saver.clearUnconfirmed();
             clearNotice('save-conflict', 'save-failed');
             locked.current = undefined;
             lockedAt.current = undefined;

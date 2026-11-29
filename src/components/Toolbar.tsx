@@ -132,6 +132,9 @@ export function Toolbar({
     locked: c.locked,
     readOnly: c.readOnly,
     saveAttention: c.saveAttention,
+    saving: c.saving,
+    offlineEdits: c.offlineEdits,
+    saveUnconfirmed: c.saveUnconfirmed,
     kernelName: c.kernelName,
     kernelDisplay,
     missingKernel: c.missingKernel,
@@ -139,6 +142,9 @@ export function Toolbar({
     pageKernel: isPageSpec(c.kernelName ? specs?.kernelspecs[c.kernelName] : undefined),
   };
   const status = statusInput && statusText(statusInput);
+  const statusEmphasized = Boolean(
+    c && (c.locked || c.saveAttention || c.offlineEdits || (!c.saving && c.saveUnconfirmed)),
+  );
 
   const menus: Record<MenuName, { label: string; items: MenuItem[] }> = {
     status: {
@@ -159,7 +165,23 @@ export function Toolbar({
                       ? [{ label: 'Review Recovery Copies…', onSelect: c.reviewRecovery }]
                       : []),
                   ]
-                : []),
+                : c.offlineEdits
+                  ? [
+                      { note: 'Offline edits: changes are not yet synced to the server' },
+                      ...(c.reviewRecovery
+                        ? [{ label: 'Review Recovery Copies…', onSelect: c.reviewRecovery }]
+                        : []),
+                    ]
+                  : c.saveUnconfirmed
+                    ? [
+                        { note: 'Save unconfirmed: the server did not confirm the last save' },
+                        {
+                          label: 'Retry Save',
+                          disabled: readOnly || !!c.saving,
+                          onSelect: () => void c.save(),
+                        },
+                      ]
+                    : []),
             ]
           : []),
         ...(c && specs
@@ -270,7 +292,7 @@ export function Toolbar({
         'separator',
         {
           label: 'Save',
-          disabled: disabled || readOnly || !c?.dirty,
+          disabled: disabled || readOnly || (!c?.dirty && !c?.saveUnconfirmed),
           onSelect: () => void c?.save(),
         },
         ...(onShowPalette ? [{ label: 'Command Palette…', onSelect: onShowPalette }] : []),
@@ -357,7 +379,7 @@ export function Toolbar({
           {c && (
             <button
               type="button"
-              className={`status-line${c.locked || c.saveAttention ? ' locked' : ''}`}
+              className={`status-line${statusEmphasized ? ' locked' : ''}`}
               aria-label={status}
               title={status}
               {...popup('status')}

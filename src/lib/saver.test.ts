@@ -2,8 +2,14 @@ import '../test/notebook-env';
 import { describe, expect, it, vi } from 'vitest';
 import type * as nbformat from '@jupyterlab/nbformat';
 import { NotebookModel } from '@jupyterlab/notebook';
-import type { Contents } from '@jupyterlab/services';
-import { NotebookSaver, SaveConflict } from './saver';
+import { ServerConnection, type Contents } from '@jupyterlab/services';
+import {
+  isSaveUnconfirmed,
+  NotebookSaver,
+  SAVE_TIMEOUT_MS,
+  SaveConflict,
+  SaveUnconfirmed,
+} from './saver';
 
 const LOADED = '2026-10-20T10:00:00.000000Z';
 
@@ -24,7 +30,14 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function setup(disk = LOADED) {
+function setup(
+  disk = LOADED,
+  options: {
+    onSaving?: (saving: boolean) => void;
+    onUnconfirmed?: (unconfirmed: boolean) => void;
+    timeoutMs?: number;
+  } = {},
+) {
   const model = new NotebookModel();
   model.fromJSON(structuredClone(NOTEBOOK));
   model.dirty = false;
@@ -43,6 +56,7 @@ function setup(disk = LOADED) {
     path: 'Io.ipynb',
     model,
     lastModified: LOADED,
+    ...options,
   });
   const edit = (source: string) => model.cells.get(0).sharedModel.setSource(source);
   return { model, contents, saver, state, edit };
@@ -285,8 +299,277 @@ describe('NotebookSaver', () => {
   });
 
   it('skips a clean notebook when asked to save only if dirty', async () => {
-    const { contents, saver } = setup();
+    const savingEvents: boolean[] = [];
+    const { contents, saver } = setup(LOADED, { onSaving: s => savingEvents.push(s) });
     await saver.save({ ifDirty: true });
     expect(contents.save).not.toHaveBeenCalled();
+    expect(saver.saving).toBe(false);
+    expect(savingEvents).toEqual([]);
+  });
+
+  describe('saving and unconfirmed states (#808)', () => {
+    it('tracks saving state across an in-flight write and clears on completion or error', async () => {
+      const savingEvents: boolean[] = [];
+      const { contents, saver, edit } = setup(LOADED, { onSaving: s => savingEvents.push(s) });
+      const write = deferred<Contents.IModel>();
+      contents.save.mockReturnValueOnce(write.promise);
+
+      edit('2');
+      expect(saver.saving).toBe(false);
+      const saving = saver.save();
+      await vi.waitFor(() => expect(contents.save).toHaveBeenCalledOnce());
+      expect(saver.saving).toBe(true);
+      expect(savingEvents).toEqual([true]);
+
+      write.resolve({ last_modified: LOADED } as Contents.IModel);
+      await saving;
+      expect(saver.saving).toBe(false);
+      expect(savingEvents).toEqual([true, false]);
+
+      // Also clears saving on confirmed failure without marking unconfirmed.
+      contents.save.mockRejectedValueOnce(new Error('Disk full'));
+      edit('3');
+      await expect(saver.save()).rejects.toThrow('Disk full');
+      expect(saver.saving).toBe(false);
+      expect(saver.unconfirmed).toBe(false);
+      expect(savingEvents).toEqual([true, false, true, false]);
+    });
+
+    it('keeps saving true across back-to-back overlapping saves without flickering false', async () => {
+      const savingEvents: boolean[] = [];
+      const { contents, saver, edit } = setup(LOADED, { onSaving: s => savingEvents.push(s) });
+      const firstWrite = deferred<Contents.IModel>();
+      const secondWrite = deferred<Contents.IModel>();
+      contents.save
+        .mockReturnValueOnce(firstWrite.promise)
+        .mockReturnValueOnce(secondWrite.promise);
+
+      edit('2');
+      const first = saver.save();
+      await vi.waitFor(() => expect(contents.save).toHaveBeenCalledTimes(1));
+      expect(saver.saving).toBe(true);
+
+      edit('3');
+      const second = saver.save();
+      firstWrite.resolve({ last_modified: LOADED } as Contents.IModel);
+      await first;
+      await vi.waitFor(() => expect(contents.save).toHaveBeenCalledTimes(2));
+      // Still saving throughout the queued second write: no false flicker between writes.
+      expect(saver.saving).toBe(true);
+      expect(savingEvents).toEqual([true]);
+
+      secondWrite.resolve({ last_modified: LOADED } as Contents.IModel);
+      await second;
+      expect(saver.saving).toBe(false);
+      expect(savingEvents).toEqual([true, false]);
+    });
+
+    it('clears saving cleanly when a queued save skips after the first cleared dirty', async () => {
+      const savingEvents: boolean[] = [];
+      const { contents, saver, edit } = setup(LOADED, { onSaving: s => savingEvents.push(s) });
+      const firstWrite = deferred<Contents.IModel>();
+      contents.save.mockReturnValueOnce(firstWrite.promise);
+
+      edit('2');
+      const first = saver.save();
+      const second = saver.save();
+      await vi.waitFor(() => expect(contents.save).toHaveBeenCalledOnce());
+      expect(saver.saving).toBe(true);
+
+      firstWrite.resolve({ last_modified: LOADED } as Contents.IModel);
+      await Promise.all([first, second]);
+      expect(contents.save).toHaveBeenCalledOnce();
+      expect(saver.saving).toBe(false);
+      expect(savingEvents).toEqual([true, false]);
+    });
+
+    it('marks unconfirmed when a save times out and clears once a subsequent save confirms', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const unconfirmedEvents: boolean[] = [];
+        const savingEvents: boolean[] = [];
+        const { model, contents, saver, edit } = setup(LOADED, {
+          onSaving: s => savingEvents.push(s),
+          onUnconfirmed: u => unconfirmedEvents.push(u),
+        });
+        const hung = deferred<Contents.IModel>();
+        contents.save.mockReturnValueOnce(hung.promise);
+
+        edit('2');
+        const first = saver.save();
+        await vi.waitFor(() => expect(contents.save).toHaveBeenCalledOnce());
+        expect(saver.saving).toBe(true);
+        expect(saver.unconfirmed).toBe(false);
+
+        const outcome = first.catch(e => e);
+        await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS);
+        const err = await outcome;
+        expect(err).toBeInstanceOf(SaveUnconfirmed);
+        expect(saver.saving).toBe(false);
+        expect(saver.unconfirmed).toBe(true);
+        expect(model.dirty).toBe(true);
+        expect(unconfirmedEvents).toEqual([true]);
+
+        // A confirmed server failure (500 Disk full) does not falsely clear unconfirmed.
+        contents.save.mockRejectedValueOnce(new Error('Disk full'));
+        await expect(saver.save()).rejects.toThrow('Disk full');
+        expect(saver.unconfirmed).toBe(true);
+
+        // Next save succeeds -> clears unconfirmed and dirty.
+        await saver.save();
+        expect(saver.saving).toBe(false);
+        expect(saver.unconfirmed).toBe(false);
+        expect(model.dirty).toBe(false);
+        expect(unconfirmedEvents).toEqual([true, false]);
+
+        // A late rejection from the original hung write does not disturb state or reject unhandled.
+        hung.reject(new Error('late reset'));
+        await Promise.resolve();
+        expect(saver.unconfirmed).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('accepts a late confirmation from a timed-out write when no newer operation ran', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const unconfirmedEvents: boolean[] = [];
+        const { model, contents, saver, edit } = setup(LOADED, {
+          onUnconfirmed: u => unconfirmedEvents.push(u),
+          timeoutMs: 1_000,
+        });
+        const slow = deferred<Contents.IModel>();
+        contents.save.mockReturnValueOnce(slow.promise);
+
+        edit('2');
+        const first = saver.save().catch(e => e);
+        await vi.waitFor(() => expect(contents.save).toHaveBeenCalledOnce());
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(await first).toBeInstanceOf(SaveUnconfirmed);
+        expect(saver.unconfirmed).toBe(true);
+        expect(model.dirty).toBe(true);
+
+        // The slow HTTP response finally arrives with the server's new mtime.
+        const serverMtime = '2026-10-20T10:02:00.000000Z';
+        slow.resolve({ last_modified: serverMtime } as Contents.IModel);
+        await vi.waitFor(() => expect(saver.unconfirmed).toBe(false));
+        expect(model.dirty).toBe(false);
+        expect(unconfirmedEvents).toEqual([true, false]);
+
+        // Subsequent save uses the late response's mtime and does not conflict.
+        contents.get.mockResolvedValueOnce({ last_modified: serverMtime });
+        edit('3');
+        await saver.save();
+        expect(contents.save.mock.calls[1]![1]).toMatchObject({ last_modified: serverMtime });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('ignores a stale late confirmation once a newer save has started, and clears unconfirmed on pull', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const { model, contents, saver, edit } = setup(LOADED, { timeoutMs: 1_000 });
+        const stale = deferred<Contents.IModel>();
+        contents.save.mockReturnValueOnce(stale.promise);
+
+        edit('2');
+        const first = saver.save().catch(e => e);
+        await vi.waitFor(() => expect(contents.save).toHaveBeenCalledTimes(1));
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(await first).toBeInstanceOf(SaveUnconfirmed);
+        expect(saver.unconfirmed).toBe(true);
+
+        // Start and complete a newer save with a newer server mtime.
+        const newerMtime = '2026-10-20T10:05:00.000000Z';
+        contents.save.mockResolvedValueOnce({ last_modified: newerMtime } as Contents.IModel);
+        await saver.save();
+        expect(saver.unconfirmed).toBe(false);
+
+        // Now edit again and resolve the stale save with an older mtime: must NOT clobber dirty or lastModified.
+        edit('3');
+        stale.resolve({ last_modified: '2026-10-20T10:01:00.000000Z' } as Contents.IModel);
+        await Promise.resolve();
+        expect(model.dirty).toBe(true);
+        contents.get.mockResolvedValueOnce({ last_modified: newerMtime });
+        await saver.save();
+        expect(contents.save.mock.calls[2]![1]).toMatchObject({ last_modified: newerMtime });
+
+        // pull() on a clean unconfirmed notebook clears unconfirmed.
+        contents.save.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+        await expect(saver.save()).rejects.toThrow('Failed to fetch');
+        expect(saver.unconfirmed).toBe(true);
+        expect(model.dirty).toBe(false);
+        contents.get.mockResolvedValueOnce({
+          last_modified: '2026-10-20T10:10:00.000000Z',
+          content: structuredClone(NOTEBOOK),
+        } as never);
+        expect(await saver.pull(() => {})).toBe(true);
+        expect(saver.unconfirmed).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('marks unconfirmed on unreachable network errors and 504s, not on 409 or 500', async () => {
+      const { contents, saver, edit } = setup();
+
+      edit('2');
+      contents.save.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      await expect(saver.save()).rejects.toThrow('Failed to fetch');
+      expect(saver.unconfirmed).toBe(true);
+
+      saver.clearUnconfirmed();
+      expect(saver.unconfirmed).toBe(false);
+
+      contents.save.mockRejectedValueOnce(
+        Object.assign(new Error('Gateway timeout'), { response: { status: 504 } }),
+      );
+      await expect(saver.save()).rejects.toThrow('Gateway timeout');
+      expect(saver.unconfirmed).toBe(true);
+
+      // Pulling a clean copy clears unconfirmed.
+      saver.clearUnconfirmed();
+      contents.save.mockRejectedValueOnce(
+        Object.assign(new Error('conflict'), { response: { status: 409 } }),
+      );
+      await expect(saver.save()).rejects.toBeInstanceOf(SaveConflict);
+      expect(saver.unconfirmed).toBe(false);
+
+      expect(isSaveUnconfirmed(new SaveUnconfirmed())).toBe(true);
+      expect(isSaveUnconfirmed(new ServerConnection.NetworkError(new TypeError('down')))).toBe(
+        true,
+      );
+      expect(isSaveUnconfirmed(Object.assign(new Error('t'), { name: 'TimeoutError' }))).toBe(true);
+      expect(isSaveUnconfirmed(Object.assign(new Error('a'), { name: 'AbortError' }))).toBe(true);
+      expect(isSaveUnconfirmed(Object.assign(new Error('r'), { response: { status: 408 } }))).toBe(
+        true,
+      );
+      expect(isSaveUnconfirmed(new SaveConflict('Io.ipynb'))).toBe(false);
+      expect(isSaveUnconfirmed(Object.assign(new Error('s'), { response: { status: 500 } }))).toBe(
+        false,
+      );
+    });
+
+    it('stops notifying saving and unconfirmed callbacks after dispose', async () => {
+      const onSaving = vi.fn();
+      const onUnconfirmed = vi.fn();
+      const { contents, saver, edit } = setup(LOADED, { onSaving, onUnconfirmed });
+      const write = deferred<Contents.IModel>();
+      contents.save.mockReturnValueOnce(write.promise);
+
+      edit('2');
+      const saving = saver.save();
+      await vi.waitFor(() => expect(contents.save).toHaveBeenCalledOnce());
+      expect(onSaving).toHaveBeenCalledWith(true);
+      onSaving.mockClear();
+
+      saver.dispose();
+      write.resolve({ last_modified: LOADED } as Contents.IModel);
+      await saving;
+      expect(onSaving).not.toHaveBeenCalled();
+      expect(onUnconfirmed).not.toHaveBeenCalled();
+    });
   });
 });
