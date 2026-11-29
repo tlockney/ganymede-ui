@@ -265,11 +265,14 @@ final class WidgetRefreshTests: XCTestCase {
         let two = try writeNotebook("real-group/Two.ipynb", code: "return 2")
         let other = try writeNotebook("group2/Other.ipynb", code: "return 3")
 
-        // Seed `one` with real POSIX `realpath` (`/private/var/.../real-group/One.ipynb`)
-        // and prove it differs from the link's standardized path.
+        // Seed `one` with real POSIX `realpath` (different from `oneViaLink` on every host,
+        // including iOS Simulator where `temporaryDirectory` is under `/Users/...`, and
+        // additionally `/private/var/...` vs `/var/...` on macOS).
         let oneCanonical = realParentPath(for: one)
         XCTAssertNotEqual(oneCanonical, oneViaLink.standardizedFileURL.path)
-        XCTAssertNotEqual(oneCanonical, one.standardizedFileURL.path)
+        if folder.standardizedFileURL.path.hasPrefix("/var/") {
+            XCTAssertNotEqual(oneCanonical, one.standardizedFileURL.path)
+        }
         XCTAssertEqual(WidgetCleanup.parentCanonicalPath(for: oneViaLink), oneCanonical)
 
         try publish(store, notebook: oneCanonical, kind: "k", title: "One")
@@ -342,14 +345,23 @@ final class WidgetRefreshTests: XCTestCase {
         let id = ThisMacServers.backgroundMountID
         let server = try XCTUnwrap(URL(string: "http://127.0.0.1:8123/?token=abc"))
 
-        // Only `.thisMac` (where `indexesLocally == true`) supplies a localRoot; remote `.machine` gets nil.
-        XCTAssertEqual(MachineFileSource.localRoot(for: .thisMac(id), thisMacRoot: folder), folder)
-        XCTAssertEqual(MachineFileSource.localRoot(for: .thisMac("other-id"), thisMacRoot: folder), folder)
-        XCTAssertNil(MachineFileSource.localRoot(for: .machine("remote-id"), thisMacRoot: folder))
+        // Use an explicit symlinked root (`link-root` -> `real-root`) so `aCanonical`
+        // differs from the path under `localRoot` on BOTH macOS and iOS Simulator.
+        let realRoot = folder.appendingPathComponent("real-root", isDirectory: true)
+        try FileManager.default.createDirectory(at: realRoot, withIntermediateDirectories: true)
+        let linkRoot = folder.appendingPathComponent("link-root", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: linkRoot, withDestinationURL: realRoot)
 
-        let a = try writeNotebook("work/A.ipynb", code: "return 1")
-        let sibling = try writeNotebook("work2/B.ipynb", code: "return 2")
-        let aCanonical = realParentPath(for: a)
+        // Only `.thisMac` (where `indexesLocally == true`) supplies a localRoot; remote `.machine` gets nil.
+        XCTAssertEqual(MachineFileSource.localRoot(for: .thisMac(id), thisMacRoot: linkRoot), linkRoot)
+        XCTAssertEqual(MachineFileSource.localRoot(for: .thisMac("other-id"), thisMacRoot: linkRoot), linkRoot)
+        XCTAssertNil(MachineFileSource.localRoot(for: .machine("remote-id"), thisMacRoot: linkRoot))
+
+        let aReal = try writeNotebook("real-root/work/A.ipynb", code: "return 1")
+        let a = linkRoot.appendingPathComponent("work/A.ipynb")
+        _ = try writeNotebook("real-root/work2/B.ipynb", code: "return 2")
+        let sibling = linkRoot.appendingPathComponent("work2/B.ipynb")
+        let aCanonical = realParentPath(for: aReal)
         XCTAssertNotEqual(aCanonical, a.standardizedFileURL.path)
         try publish(store, notebook: aCanonical, kind: "k", title: "A")
         try publish(store, notebook: sibling.standardizedFileURL.path, kind: "k", title: "B")
@@ -387,11 +399,11 @@ final class WidgetRefreshTests: XCTestCase {
         XCTAssertEqual(store.load().count, 2, "remote machine delete must not touch local widgets")
         XCTAssertEqual(copies.list().count, 2, "remote machine delete must not touch local copies")
 
-        // `.thisMac` source (`localRoot: folder`) moves and deletes local widgets & copies.
+        // `.thisMac` source (`localRoot: linkRoot`) moves and deletes local widgets & copies.
         let thisMacSource = MachineFileSource(
             id: id,
             server: server,
-            localRoot: folder,
+            localRoot: linkRoot,
             send: okResponse,
             onDeleted: { url, resolved in
                 await WidgetCleanup.notebookDeleted(at: url, resolvedPath: resolved, store: store, copies: copies)
@@ -402,8 +414,8 @@ final class WidgetRefreshTests: XCTestCase {
         )
         let workURL = try XCTUnwrap(FolderEntry.machineURL(id, path: "work"))
         _ = try await thisMacSource.rename(workURL, to: "archive")
-        let movedA = folder.appendingPathComponent("archive/A.ipynb")
-        let movedACanonical = FileStamp.canonical(folder) + "/archive/A.ipynb"
+        let movedA = linkRoot.appendingPathComponent("archive/A.ipynb")
+        let movedACanonical = FileStamp.canonical(realRoot) + "/archive/A.ipynb"
         XCTAssertEqual(Set(store.load().map(\.notebook)), [movedACanonical, sibling.standardizedFileURL.path])
         XCTAssertEqual(
             Set(copies.list().map(\.path)),
@@ -417,7 +429,7 @@ final class WidgetRefreshTests: XCTestCase {
         let failingSource = MachineFileSource(
             id: id,
             server: server,
-            localRoot: folder,
+            localRoot: linkRoot,
             send: { request in
                 let response = HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!
                 return (Data(), response)
@@ -444,7 +456,7 @@ final class WidgetRefreshTests: XCTestCase {
         }
         XCTAssertEqual(
             thisMacSource.localFileURL(for: "work/A.ipynb")?.path,
-            folder.appendingPathComponent("work/A.ipynb").standardizedFileURL.path
+            linkRoot.appendingPathComponent("work/A.ipynb").standardizedFileURL.path
         )
         XCTAssertNil(remoteSource.localFileURL(for: "work/A.ipynb"))
     }
@@ -579,14 +591,17 @@ final class WidgetRefreshTests: XCTestCase {
         try FileManager.default.createDirectory(at: widgetsDir, withIntermediateDirectories: true)
         let copies = WidgetNotebooks(folder: widgetsDir)
 
-        // Write a real notebook copy whose index path uses `/private/var/...` (like iOS `.fileImporter`)
-        // while the widget selection and kept Always ledger grant use `/var/...` (like `AppKernels.resolve`).
+        // Write a real notebook copy whose index path uses explicit Darwin `/private/var/...`
+        // (as iOS `.fileImporter` produces on device) while the widget selection and kept Always
+        // ledger grant use `/var/...` (as `AppKernels.resolve` produces), independent of where
+        // the test host's `temporaryDirectory` lives (iOS Simulator uses `/Users/.../tmp`).
         let nb = try writeNotebook("Weather.ipynb", code: """
         await device.widget.update("today", { title: "Matched" });
         """)
-        let varPath = WidgetNotebooks.normalizedDarwinPath(nb.standardizedFileURL.path)
-        let privPath = realParentPath(for: nb)
+        let varPath = "/var/mobile/Containers/Data/Application/UUID/Documents/Weather.ipynb"
+        let privPath = "/private/var/mobile/Containers/Data/Application/UUID/Documents/Weather.ipynb"
         XCTAssertNotEqual(varPath, privPath)
+        XCTAssertEqual(WidgetNotebooks.normalizedDarwinPath(privPath), varPath)
 
         let copyID = "priv-copy.ipynb"
         try Data(contentsOf: nb).write(to: widgetsDir.appendingPathComponent(copyID))
