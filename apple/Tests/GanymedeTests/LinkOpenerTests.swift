@@ -573,10 +573,8 @@ final class LinkOpenerTests: XCTestCase {
 
     @MainActor
     func testMultiRootOpenIntentOpensMountedAndAttachesGranted() async throws {
-        let f = try fixture()
-        try f.store.add(f.vault)
-        let startNb = f.root.appendingPathComponent("Start.ipynb")
-        try Data("{}".utf8).write(to: startNb)
+        let f = try fixture(granting: true)
+        let startNb = try file("Start.ipynb", in: f.root)
         let mounts = [MountMapping(name: "Ganymede", given: f.root)]
 
         // Already mounted: opens directly without restarting or prompting.
@@ -585,7 +583,7 @@ final class LinkOpenerTests: XCTestCase {
             startNb,
             mounts: { mounts },
             serverReady: { true },
-            attachFolder: { _ in XCTFail("already mounted"); return nil },
+            attachFolder: { _ -> MountedFolder? in XCTFail("already mounted"); return nil },
             show: { shown.append($0) }
         )
         XCTAssertEqual(shown, ["Ganymede/Start.ipynb"])

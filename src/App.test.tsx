@@ -3585,6 +3585,7 @@ describe('multi-root mount removal (#465)', () => {
 
   function multiRootSetup(initialMounts: { name: string; writable: boolean }[]) {
     let activeMounts = [...initialMounts];
+    let mountsFetches = 0;
     const fake = fakeServices({
       '': initialMounts.map(m => ({
         name: m.name,
@@ -3606,6 +3607,7 @@ describe('multi-root mount removal (#465)', () => {
         const url =
           typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         if (url.includes('/api/mounts')) {
+          mountsFetches += 1;
           return new Response(JSON.stringify(activeMounts), { status: 200 });
         }
         return new Response('{}', { status: 200 });
@@ -3620,6 +3622,7 @@ describe('multi-root mount removal (#465)', () => {
     );
     return {
       fake,
+      mountsFetches: () => mountsFetches,
       setMounts(next: { name: string; writable: boolean }[]) {
         activeMounts = [...next];
       },
@@ -3628,12 +3631,19 @@ describe('multi-root mount removal (#465)', () => {
 
   it('closes the open notebook when its mount is removed', async () => {
     history.replaceState(null, '', '/?token=test&open=Notes%2FLab.ipynb');
-    const { fake, setMounts } = multiRootSetup([
+    const { fake, mountsFetches, setMounts } = multiRootSetup([
       { name: 'Ganymede', writable: true },
       { name: 'Notes', writable: true },
     ]);
     render(<App />);
     expect(await screen.findByTestId('pane')).toHaveTextContent('Notes/Lab.ipynb');
+    // Wait for Sidebar's initial directory listing and useMounts subscription to settle.
+    const sidebar = document.querySelector('.sidebar') as HTMLElement;
+    expect(
+      await within(sidebar).findByRole('button', { name: 'Actions for Lab' }),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(mountsFetches()).toBeGreaterThanOrEqual(1));
+
     setMounts([{ name: 'Ganymede', writable: true }]);
     fake.tree[''] = [{ name: 'Ganymede', type: 'directory', writable: true }];
     delete fake.tree['Notes'];
@@ -3675,12 +3685,14 @@ describe('multi-root mount removal (#465)', () => {
 
   it('closes the open notebook when its mount is removed in chrome=native', async () => {
     history.replaceState(null, '', '/?token=test&chrome=native&open=Notes%2FLab.ipynb');
-    const { fake, setMounts } = multiRootSetup([
+    const { fake, mountsFetches, setMounts } = multiRootSetup([
       { name: 'Ganymede', writable: true },
       { name: 'Notes', writable: true },
     ]);
     render(<App />);
     expect(await screen.findByTestId('pane')).toHaveTextContent('Notes/Lab.ipynb');
+    // Wait for App's native useMounts effect to subscribe and fetch initial mounts.
+    await waitFor(() => expect(mountsFetches()).toBeGreaterThanOrEqual(1));
 
     setMounts([{ name: 'Ganymede', writable: true }]);
     fake.tree[''] = [{ name: 'Ganymede', type: 'directory', writable: true }];
