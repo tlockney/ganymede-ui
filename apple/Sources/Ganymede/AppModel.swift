@@ -6,6 +6,8 @@ import AppKit
 import Darwin
 import ServiceManagement
 import UniformTypeIdentifiers
+#else
+import UIKit
 #endif
 
 /// Owns the app's server. On macOS one server, rooted at `/`, serves
@@ -465,6 +467,7 @@ final class AppModel {
                 }
                 #endif
             case .failure(let failure):
+                sshTunnels.stopAll()
                 #if os(macOS)
                 removeServerInfo()
                 #endif
@@ -1340,6 +1343,53 @@ final class AppModel {
     #endif
 
     #if os(iOS)
+    @ObservationIgnored private lazy var backgroundSuspendCoordinator = BackgroundTunnelSuspendCoordinator(
+        hasActiveScene: {
+            UIApplication.shared.connectedScenes.contains {
+                $0.activationState == .foregroundActive
+            }
+        },
+        suspendTunnels: { [weak self] in
+            self?.suspendSSHTunnels()
+        },
+        scheduleDrain: { work in
+            var taskID: UIBackgroundTaskIdentifier = .invalid
+            var completed = false
+            let finish: @MainActor () -> Void = {
+                guard !completed else { return }
+                completed = true
+                work()
+                if taskID != .invalid {
+                    UIApplication.shared.endBackgroundTask(taskID)
+                    taskID = .invalid
+                }
+            }
+            taskID = UIApplication.shared.beginBackgroundTask(withName: "SuspendSSHTunnels") {
+                Task { @MainActor in finish() }
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { finish() }
+            }
+        }
+    )
+
+    /// Marks the start of a scene's background save before tearing down shared
+    /// SSH tunnels (#707). Pair with `endBackgroundSave()`.
+    func beginBackgroundSave() {
+        backgroundSuspendCoordinator.beginBackgroundSave()
+    }
+
+    /// Marks completion of a scene's background save; tears down shared SSH
+    /// tunnels once every scene has finished saving and none is active (#707).
+    func endBackgroundSave() {
+        backgroundSuspendCoordinator.endBackgroundSave()
+    }
+
+    /// Cancels any pending background tunnel teardown when a scene becomes active.
+    func sceneBecameActive() {
+        backgroundSuspendCoordinator.sceneBecameActive()
+    }
+
     /// Tears down active SSH tunnels when the iOS app moves to the background
     /// so forwards live only while the app is active (#707).
     func suspendSSHTunnels() {
@@ -1351,6 +1401,7 @@ final class AppModel {
     /// the port stays the same when it is free, so the page reconnects.
     /// Also resumes any SSH tunnels paused for the background (#707).
     func resume() async {
+        backgroundSuspendCoordinator.sceneBecameActive()
         sshTunnels.resumeAll()
         guard let url = server?.url, error == nil else { return }
         var request = URLRequest(url: url.appendingPathComponent("api/status"))

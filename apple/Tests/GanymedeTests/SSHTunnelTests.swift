@@ -173,9 +173,14 @@ final class SSHTunnelTests: XCTestCase {
 
     private static func discoveryOutput(
         infoJSON: String = #"{"version":"0.19.0","runtime_dir":"/home/me/.local/share/jupyter/runtime"}"#,
+        remoteHome: String? = "/home/me",
         servers: [String]
     ) -> String {
-        ([infoJSON] + servers).joined(separator: "\n\(SSHTunnelCommands.serverSeparator)\n")
+        var prefix = infoJSON
+        if let remoteHome {
+            prefix += "\n\(SSHTunnelCommands.homeSeparator)\n\(remoteHome)"
+        }
+        return ([prefix] + servers).joined(separator: "\n\(SSHTunnelCommands.serverSeparator)\n")
     }
 
     private static func jpserverJSON(
@@ -373,10 +378,117 @@ final class SSHTunnelTests: XCTestCase {
         let tricky = try SSHTunnelCommands.startServerCommand(startFolder: "Bob's; $(touch /tmp/pwn) `id`")
         XCTAssertTrue(tricky.hasSuffix(#" _ 'Bob'"'"'s; $(touch /tmp/pwn) `id`'"#))
 
-        // Dot traversal, backslashes, and control characters are rejected.
-        for bad in ["../etc", "a/./b", "a\\b", "notes\nrm -rf /", "notes\0bad"] {
+        // Dot traversal, backslashes, `!` (csh/tcsh history expansion), and control characters are rejected.
+        for bad in ["../etc", "a/./b", "a\\b", "work!1", "notes\nrm -rf /", "notes\0bad"] {
             XCTAssertThrowsError(try SSHTunnelCommands.startServerCommand(startFolder: bad), bad)
         }
+        XCTAssertThrowsError(try SSHTunnelCommands.shellEscapeSingleQuoted("foo!bar"))
+        XCTAssertFalse(SSHTunnelCommands.discoverCommand.contains("!"))
+        XCTAssertFalse(plain.contains("!"))
+    }
+
+    func testDiscoveryValidationGuardsForSecureFlagBooleansAndBasePath() throws {
+        // `"secure": true` must be rejected even on an `http://127.0.0.1` URL.
+        let secureTrueHTTP = Self.discoveryOutput(servers: [
+            #"{"url":"http://127.0.0.1:8888/","port":8888,"secure":true,"token":"tok"}"#,
+        ])
+        XCTAssertNil(try SSHTunnelDiscovery.parseDiscoveryOutput(secureTrueHTTP))
+
+        let secureFalseHTTP = Self.discoveryOutput(servers: [
+            #"{"url":"http://127.0.0.1:8888/","port":8888,"secure":false,"token":"tok"}"#,
+        ])
+        let accepted = try XCTUnwrap(try SSHTunnelDiscovery.parseDiscoveryOutput(secureFalseHTTP))
+        XCTAssertEqual(accepted.remotePort, 8888)
+        XCTAssertEqual(accepted.remoteHome, "/home/me")
+
+        // JSON booleans must NOT coerce to `1`/`0` for `port` or `pid`.
+        let boolPort = Self.discoveryOutput(servers: [
+            #"{"url":"http://127.0.0.1/","port":true,"token":"tok"}"#,
+        ])
+        XCTAssertNil(try SSHTunnelDiscovery.parseDiscoveryOutput(boolPort))
+
+        let floatPort = Self.discoveryOutput(servers: [
+            #"{"url":"http://127.0.0.1/","port":8888.5,"token":"tok"}"#,
+        ])
+        XCTAssertNil(try SSHTunnelDiscovery.parseDiscoveryOutput(floatPort))
+
+        let boolPid = Self.discoveryOutput(servers: [
+            #"{"url":"http://127.0.0.1:8888/","port":8888,"pid":true,"token":"tok"}"#,
+        ])
+        let parsedBoolPid = try XCTUnwrap(try SSHTunnelDiscovery.parseDiscoveryOutput(boolPid))
+        XCTAssertNil(parsedBoolPid.pid)
+
+        // Each `validateBasePath` rejection rule has a dedicated negative input.
+        XCTAssertEqual(SSHTunnelDiscovery.validateBasePath(nil), "/")
+        XCTAssertEqual(SSHTunnelDiscovery.validateBasePath(""), "/")
+        XCTAssertEqual(SSHTunnelDiscovery.validateBasePath("/"), "/")
+        XCTAssertEqual(SSHTunnelDiscovery.validateBasePath("/jupyter"), "/jupyter/")
+        XCTAssertEqual(SSHTunnelDiscovery.validateBasePath("/a/b/"), "/a/b/")
+        XCTAssertNil(SSHTunnelDiscovery.validateBasePath("relative/path"))
+        XCTAssertNil(SSHTunnelDiscovery.validateBasePath("/prefix?query=1"))
+        XCTAssertNil(SSHTunnelDiscovery.validateBasePath("/prefix#fragment"))
+        XCTAssertNil(SSHTunnelDiscovery.validateBasePath("/prefix\\sub"))
+        XCTAssertNil(SSHTunnelDiscovery.validateBasePath("/has space"))
+        XCTAssertNil(SSHTunnelDiscovery.validateBasePath("/ctrl\nnewline"))
+        XCTAssertNil(SSHTunnelDiscovery.validateBasePath("/ctrl\0nul"))
+        XCTAssertNil(SSHTunnelDiscovery.validateBasePath("/ctrl\u{7F}del"))
+        XCTAssertNil(SSHTunnelDiscovery.validateBasePath("/a/./b"))
+        XCTAssertNil(SSHTunnelDiscovery.validateBasePath("/a/../b"))
+    }
+
+    @MainActor
+    func testEffectiveStartFolderMatchesExactRemoteHomePrefixOnly() async {
+        // Home directory `/home/work` with `startFolder = "work"` must NOT be
+        // mistaken for `--root-dir /home/work/work`.
+        let clock = FakeClock()
+        var remote = Remote(name: "box", ssh: .init(host: "box", user: "work"), sshTunnel: .init())
+        remote.startFolder = "work"
+
+        let rootMode = Locked<(home: String?, root: String)>(("/home/work", "/home/work"))
+        let sessionBox = Locked<FakeSession?>(nil)
+        let connector = FakeConnector { _, attempt in
+            let current = rootMode.value
+            let session = FakeSession(
+                exec: { _ in
+                    SSHTunnelExecResult(
+                        exitCode: 0,
+                        stdout: Self.discoveryOutput(
+                            remoteHome: current.home,
+                            servers: [
+                                Self.jpserverJSON(port: 8880 + attempt, token: "t\(attempt)", rootDir: current.root),
+                            ]
+                        ),
+                        stderr: ""
+                    )
+                },
+                forward: { _, _ in 58000 + attempt }
+            )
+            sessionBox.withLock { $0 = session }
+            return session
+        }
+
+        let manager = SSHTunnelManager(connector: connector, clock: clock)
+        manager.sync(remotes: [remote])
+        let firstUp = await waitUntil { manager.endpoint(for: remote.id)?.localPort == 58001 }
+        XCTAssertTrue(firstUp)
+        // Server rooted at `/home/work` (user's $HOME): Files tab must open `work` (`/home/work/work`).
+        XCTAssertEqual(manager.effectiveStartFolder(for: remote), "work")
+
+        // When rooted at `/home/work/work` (`$HOME/work`), Files tab opens `/` (nil).
+        rootMode.withLock { $0 = ("/home/work", "/home/work/work") }
+        sessionBox.value?.simulateDrop("restarted")
+        let secondUp = await waitUntil { manager.endpoint(for: remote.id)?.localPort == 58002 }
+        XCTAssertTrue(secondUp)
+        XCTAssertNil(manager.effectiveStartFolder(for: remote))
+
+        // When `remoteHome` is absent, never strip `startFolder` by basename heuristic.
+        rootMode.withLock { $0 = (nil, "/home/work") }
+        sessionBox.value?.simulateDrop("restarted-2")
+        let thirdUp = await waitUntil { manager.endpoint(for: remote.id)?.localPort == 58003 }
+        XCTAssertTrue(thirdUp)
+        XCTAssertEqual(manager.effectiveStartFolder(for: remote), "work")
+
+        manager.stopAll()
     }
 
     // MARK: - Auto-start behavior
@@ -900,6 +1012,373 @@ final class SSHTunnelTests: XCTestCase {
         manager.stopAll()
     }
 
+    @MainActor
+    func testPauseAndResumeStaleGenerationCannotCorruptLiveWorker() async {
+        let clock = FakeClock()
+        let remote = Remote(name: "gpu", ssh: .init(host: "gpu.local", user: "me"), sshTunnel: .init())
+
+        let gen1Gate = Locked<CheckedContinuation<Void, Never>?>(nil)
+        let gen1Entered = Locked(false)
+        let connector = FakeConnector { _, attempt in
+            if attempt == 1 {
+                // Generation 1 blocks inside `openSession` and fails late after pause/resume.
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    gen1Gate.withLock { $0 = cont }
+                    gen1Entered.withLock { $0 = true }
+                }
+                throw SSHTunnelError.connectionFailed("stale gen1 failure")
+            }
+            return FakeSession(
+                exec: { _ in
+                    SSHTunnelExecResult(
+                        exitCode: 0,
+                        stdout: Self.discoveryOutput(servers: [
+                            Self.jpserverJSON(url: "http://127.0.0.1:888\(attempt)/", port: 8880 + attempt, token: "tok-\(attempt)"),
+                        ]),
+                        stderr: ""
+                    )
+                },
+                forward: { _, _ in 57100 + attempt }
+            )
+        }
+
+        let manager = SSHTunnelManager(
+            connector: connector,
+            clock: clock,
+            unhealthyGraceDuration: .seconds(5)
+        )
+        manager.sync(remotes: [remote])
+        let reachedGen1 = await waitUntil { gen1Entered.value }
+        XCTAssertTrue(reachedGen1)
+
+        // Rapid pause -> resume while gen 1 is still in flight.
+        manager.pauseAll()
+        manager.resumeAll()
+        let gen2Connected = await waitUntil { manager.endpoint(for: remote.id)?.localPort == 57102 }
+        XCTAssertTrue(gen2Connected)
+
+        // Now release gen 1 to throw late; it must NOT clear gen 2's connectedAt / disconnectSignal.
+        let gate = gen1Gate.withLock { cont -> CheckedContinuation<Void, Never>? in
+            let c = cont
+            cont = nil
+            return c
+        }
+        gate?.resume()
+        try? await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(manager.endpoint(for: remote.id)?.localPort, 57102)
+
+        // Prove gen 2's connectedAt & disconnectSignal are still intact via reportUnhealthy.
+        clock.advance(by: .seconds(10))
+        manager.reportUnhealthy(remoteID: remote.id)
+        let gen3Connected = await waitUntil { manager.endpoint(for: remote.id)?.localPort == 57103 }
+        XCTAssertTrue(gen3Connected)
+
+        manager.stopAll()
+    }
+
+    @MainActor
+    func testRetryNowAndRetryWaitingWakeBackingOffTunnelsImmediately() async {
+        let clock = FakeClock()
+        clock.autoAdvance = false
+        let remoteA = Remote(name: "a", ssh: .init(host: "a.local", user: "me"), sshTunnel: .init())
+        let remoteB = Remote(name: "b", ssh: .init(host: "b.local", user: "me"), sshTunnel: .init())
+
+        let shouldSucceed = Locked<[UUID: Bool]>([remoteA.id: false, remoteB.id: false])
+        let connector = FakeConnector { config, attempt in
+            guard shouldSucceed.value[config.remoteID] == true else {
+                throw SSHTunnelError.connectionFailed("offline")
+            }
+            return FakeSession(
+                exec: { _ in
+                    SSHTunnelExecResult(
+                        exitCode: 0,
+                        stdout: Self.discoveryOutput(servers: [
+                            Self.jpserverJSON(port: 8888, token: "tok-\(attempt)"),
+                        ]),
+                        stderr: ""
+                    )
+                },
+                forward: { _, _ in 57200 + attempt }
+            )
+        }
+
+        let manager = SSHTunnelManager(connector: connector, clock: clock)
+        manager.sync(remotes: [remoteA, remoteB])
+        let bothBackingOff = await waitUntil {
+            if case .reconnecting(let a, _) = manager.status(for: remoteA.id),
+               case .reconnecting(let b, _) = manager.status(for: remoteB.id) {
+                return a == 1 && b == 1
+            }
+            return false
+        }
+        XCTAssertTrue(bothBackingOff)
+
+        // `retryNow(remoteID:)` wakes ONLY remoteA while FakeClock stays stalled.
+        shouldSucceed.withLock { $0[remoteA.id] = true }
+        manager.retryNow(remoteID: remoteA.id)
+        let aConnected = await waitUntil { manager.endpoint(for: remoteA.id) != nil }
+        XCTAssertTrue(aConnected)
+        XCTAssertNil(manager.endpoint(for: remoteB.id))
+
+        // `retryWaiting()` wakes remoteB without advancing FakeClock.
+        shouldSucceed.withLock { $0[remoteB.id] = true }
+        manager.retryWaiting()
+        let bConnected = await waitUntil { manager.endpoint(for: remoteB.id) != nil }
+        XCTAssertTrue(bConnected)
+
+        manager.stopAll()
+    }
+
+    @MainActor
+    func testPlaceReachabilityRecheckAndUnhealthyRecoveryPastGraceWindow() async {
+        let clock = FakeClock()
+        let remote = Remote(name: "box", ssh: .init(host: "box", user: "me"), sshTunnel: .init())
+        let id = remote.id.uuidString
+
+        let probeCount = Locked(0)
+        let probeResult = Locked(false)
+        let sleepWaiters = Locked<[CheckedContinuation<Void, Never>]>([])
+        let reachability = PlaceReachability(
+            probe: { _, _ in
+                probeCount.withLock { $0 += 1 }
+                return probeResult.value
+            },
+            sleep: { _ in
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                        sleepWaiters.withLock { $0.append(cont) }
+                    }
+                } onCancel: {
+                    let pending = sleepWaiters.withLock { list -> [CheckedContinuation<Void, Never>] in
+                        let all = list
+                        list.removeAll()
+                        return all
+                    }
+                    for cont in pending { cont.resume() }
+                }
+            }
+        )
+
+        let connector = FakeConnector { _, attempt in
+            FakeSession(
+                exec: { _ in
+                    SSHTunnelExecResult(
+                        exitCode: 0,
+                        stdout: Self.discoveryOutput(servers: [
+                            Self.jpserverJSON(url: "http://127.0.0.1:889\(attempt)/", port: 8890 + attempt, token: "tok-\(attempt)"),
+                        ]),
+                        stderr: ""
+                    )
+                },
+                forward: { _, _ in 57300 + attempt }
+            )
+        }
+
+        let manager = SSHTunnelManager(
+            connector: connector,
+            clock: clock,
+            unhealthyGraceDuration: .seconds(5)
+        )
+        let unreachableCalls = Locked(0)
+        reachability.onUnreachable = { machineID in
+            unreachableCalls.withLock { $0 += 1 }
+            if let uuid = UUID(uuidString: machineID) {
+                manager.reportUnhealthy(remoteID: uuid)
+            }
+        }
+
+        manager.sync(remotes: [remote])
+        let firstUp = await waitUntil { manager.endpoint(for: remote.id)?.localPort == 57301 }
+        XCTAssertTrue(firstUp)
+
+        func releaseNextPoll() {
+            let cont = sleepWaiters.withLock { list -> CheckedContinuation<Void, Never>? in
+                list.isEmpty ? nil : list.removeFirst()
+            }
+            cont?.resume()
+        }
+
+        // Start watching: failure #1 (T=0s) does NOT fire onUnreachable.
+        reachability.watch([.machine(id)], on: URL(string: "http://127.0.0.1:9000/?token=app")!)
+        let polled1 = await waitUntil { probeCount.value == 1 && !sleepWaiters.value.isEmpty }
+        XCTAssertTrue(polled1)
+        XCTAssertEqual(unreachableCalls.value, 0)
+
+        // Failure #2 at T=1s (INSIDE the 5s grace window): fires onUnreachable,
+        // suppressed by reportUnhealthy's grace window.
+        clock.advance(by: .seconds(1))
+        releaseNextPoll()
+        let polled2 = await waitUntil { probeCount.value == 2 && !sleepWaiters.value.isEmpty }
+        XCTAssertTrue(polled2)
+        XCTAssertEqual(unreachableCalls.value, 1)
+        XCTAssertEqual(manager.endpoint(for: remote.id)?.localPort, 57301)
+
+        // Failure #3 at T=6s (PAST the 5s grace window): `failures >= 2` MUST fire
+        // onUnreachable again so the tunnel is NOT permanently wedged!
+        clock.advance(by: .seconds(5))
+        releaseNextPoll()
+        let recovered = await waitUntil {
+            unreachableCalls.value >= 2 && manager.endpoint(for: remote.id)?.localPort == 57302
+        }
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(manager.endpoint(for: remote.id)?.token, "tok-2")
+
+        // `recheck(id)` immediately interrupts backoff sleep and runs a fresh poll.
+        probeResult.withLock { $0 = true }
+        let beforeRecheck = probeCount.value
+        reachability.recheck(id)
+        let rechecked = await waitUntil { probeCount.value > beforeRecheck && reachability.isReachable(.machine(id)) }
+        XCTAssertTrue(rechecked)
+
+        reachability.watch([], on: nil)
+        manager.stopAll()
+    }
+
+    @MainActor
+    func testIOSSessionLifecycleKeepsListenerBoundUntilCloseAfterUnmount() async {
+        let clock = FakeClock()
+        let remote = Remote(name: "ios-box", ssh: .init(host: "ios.local", user: "me"), sshTunnel: .init())
+
+        let events = Locked<[String]>([])
+        let lifecycleBox = Locked<IOSSessionLifecycle?>(nil)
+
+        final class LifecycleSession: SSHTunnelSession, @unchecked Sendable {
+            let lifecycle = IOSSessionLifecycle()
+            let events: Locked<[String]>
+            let attempt: Int
+
+            var onDisconnect: (@Sendable (String?) -> Void)? {
+                get { lifecycle.onDisconnect }
+                set { lifecycle.onDisconnect = newValue }
+            }
+
+            init(attempt: Int, events: Locked<[String]>) {
+                self.attempt = attempt
+                self.events = events
+            }
+
+            func exec(_ command: String) async throws -> SSHTunnelExecResult {
+                let execID = lifecycle.registerExec { _ in }
+                if let execID {
+                    lifecycle.unregisterExec(execID)
+                }
+                return SSHTunnelExecResult(
+                    exitCode: 0,
+                    stdout: SSHTunnelTests.discoveryOutput(servers: [
+                        SSHTunnelTests.jpserverJSON(port: 8888, token: "tok-\(attempt)"),
+                    ]),
+                    stderr: ""
+                )
+            }
+
+            func startForward(remoteHost: String, remotePort: Int) async throws -> Int {
+                let accepted = lifecycle.setListener { [events, attempt] in
+                    events.withLock { $0.append("listener-closed-\(attempt)") }
+                }
+                guard accepted else { throw SSHTunnelError.disconnected("closed") }
+                return 57400 + attempt
+            }
+
+            func close() {
+                lifecycle.close { [events, attempt] in
+                    events.withLock { $0.append("parent-closed-\(attempt)") }
+                }
+            }
+        }
+
+        let connector = FakeConnector { _, attempt in
+            let session = LifecycleSession(attempt: attempt, events: events)
+            if attempt == 1 {
+                lifecycleBox.withLock { $0 = session.lifecycle }
+            }
+            return session
+        }
+
+        let manager = SSHTunnelManager(connector: connector, clock: clock)
+        manager.onEndpointsChanged = { [weak manager] in
+            guard let manager else { return }
+            if manager.endpoint(for: remote.id) == nil {
+                events.withLock { $0.append("unmounted") }
+            }
+        }
+
+        manager.sync(remotes: [remote])
+        let connected = await waitUntil { manager.endpoint(for: remote.id)?.localPort == 57401 }
+        XCTAssertTrue(connected)
+
+        let lifecycle = try? XCTUnwrap(lifecycleBox.value)
+        // Completed exec calls must not accumulate in activeExecs.
+        XCTAssertEqual(lifecycle?.activeExecCount, 0)
+        // Register a mock in-flight exec to verify handleParentClosed aborts it too.
+        let abortedExec = Locked(false)
+        _ = lifecycle?.registerExec { _ in abortedExec.withLock { $0 = true } }
+        XCTAssertEqual(lifecycle?.activeExecCount, 1)
+
+        // Simulate unexpected parent SSH drop (as happens on iOS NIO EventLoop):
+        // listener MUST stay bound until SSHTunnelManager unmounts and calls close().
+        lifecycle?.handleParentClosed(reason: "connection reset")
+        XCTAssertEqual(lifecycle?.isParentActive, false)
+        XCTAssertEqual(lifecycle?.activeExecCount, 0)
+        XCTAssertTrue(abortedExec.value)
+
+        let reconnected = await waitUntil { manager.endpoint(for: remote.id)?.localPort == 57402 }
+        XCTAssertTrue(reconnected)
+
+        let recorded = events.value
+        let unmountIdx = recorded.firstIndex(of: "unmounted")
+        let listenerClosedIdx = recorded.firstIndex(of: "listener-closed-1")
+        XCTAssertNotNil(unmountIdx)
+        XCTAssertNotNil(listenerClosedIdx)
+        if let u = unmountIdx, let l = listenerClosedIdx {
+            XCTAssertLessThan(u, l, "ServerHost unmount MUST precede releasing the iOS local listener port")
+        }
+
+        manager.stopAll()
+    }
+
+    @MainActor
+    func testMultiWindowBackgroundSaveCoordinatorWaitsForAllScenes() {
+        var active = false
+        var suspendCount = 0
+        var scheduledDrains: [@MainActor () -> Void] = []
+
+        let coordinator = BackgroundTunnelSuspendCoordinator(
+            hasActiveScene: { active },
+            suspendTunnels: { suspendCount += 1 },
+            scheduleDrain: { work in scheduledDrains.append(work) }
+        )
+
+        // Same-turn race: Window B enters background with `!pageModel.ready` and finishes
+        // synchronously BEFORE Window A's onChange(of: phase) runs in the same pass.
+        coordinator.beginBackgroundSave() // Window B
+        coordinator.endBackgroundSave()   // Window B finishes synchronously
+        XCTAssertEqual(suspendCount, 0, "Must defer drain so sibling scenes can register their save")
+
+        coordinator.beginBackgroundSave() // Window A starts async save in same pass
+        // Run the drain scheduled by Window B -> Window A is still saving, so MUST NOT suspend.
+        while !scheduledDrains.isEmpty {
+            scheduledDrains.removeFirst()()
+        }
+        XCTAssertEqual(suspendCount, 0, "Must NOT suspend tunnels while Window A is still saving")
+
+        // Window A finishes saving -> next drain suspends shared tunnels once.
+        coordinator.endBackgroundSave()
+        while !scheduledDrains.isEmpty {
+            scheduledDrains.removeFirst()()
+        }
+        XCTAssertEqual(suspendCount, 1)
+
+        // Returning to foreground before a save finishes cancels suspension.
+        coordinator.beginBackgroundSave()
+        active = true
+        coordinator.sceneBecameActive()
+        coordinator.endBackgroundSave()
+        while !scheduledDrains.isEmpty {
+            scheduledDrains.removeFirst()()
+        }
+        XCTAssertEqual(suspendCount, 1, "Must NOT suspend when a scene returned to foreground")
+    }
+
     // MARK: - Remote Codable, Place, and MachineMounts wiring
 
     func testRemoteCodableBackwardsCompatibilityAndSSHTunnelRoundTrip() throws {
@@ -1064,17 +1543,37 @@ final class SSHTunnelTests: XCTestCase {
         XCTAssertTrue(master.contains("BatchMode=yes"))
         XCTAssertTrue(master.contains("ControlMaster=yes"))
         XCTAssertTrue(master.contains("ControlPersist=no"))
+        XCTAssertTrue(master.contains("ClearAllForwardings=yes"))
+        XCTAssertTrue(master.contains("GatewayPorts=no"))
         XCTAssertTrue(master.contains("ExitOnForwardFailure=yes"))
         XCTAssertTrue(master.contains("ServerAliveInterval=15"))
         XCTAssertEqual(Array(master.suffix(6)), ["-p", "2222", "-l", "alice", "--", "gpu.internal"])
 
+        let execArgs = try MacSSHTunnelConnector.execArguments(
+            config: config, controlPath: sock, command: SSHTunnelCommands.discoverCommand
+        )
+        XCTAssertTrue(execArgs.contains("ClearAllForwardings=yes"))
+        XCTAssertTrue(execArgs.contains("GatewayPorts=no"))
+        XCTAssertTrue(execArgs.contains("ConnectTimeout=15"))
+        XCTAssertTrue(execArgs.contains("BatchMode=yes"))
+
         let fwd4 = try MacSSHTunnelConnector.forwardArguments(
             config: config, controlPath: sock, localPort: 54321, remoteHost: "localhost", remotePort: 8888
         )
+        XCTAssertTrue(fwd4.contains("-F"))
+        XCTAssertTrue(fwd4.contains("/dev/null"))
+        XCTAssertTrue(fwd4.contains("GatewayPorts=no"))
         XCTAssertTrue(fwd4.contains("-O"))
         XCTAssertTrue(fwd4.contains("forward"))
         XCTAssertTrue(fwd4.contains("127.0.0.1:54321:127.0.0.1:8888"))
         XCTAssertFalse(fwd4.contains { $0.contains("0.0.0.0") })
+
+        let ctrl = try MacSSHTunnelConnector.controlArguments(
+            config: config, controlPath: sock, controlCommand: "check"
+        )
+        XCTAssertTrue(ctrl.contains("-F"))
+        XCTAssertTrue(ctrl.contains("/dev/null"))
+        XCTAssertTrue(ctrl.contains("GatewayPorts=no"))
 
         let fwd6 = try MacSSHTunnelConnector.forwardArguments(
             config: config, controlPath: sock, localPort: 54321, remoteHost: "::1", remotePort: 8888
@@ -1098,6 +1597,251 @@ final class SSHTunnelTests: XCTestCase {
         XCTAssertThrowsError(try MacSSHTunnelConnector.masterArguments(config: badHost, controlPath: sock))
         let badUser = SSHTunnelConfig(remoteID: UUID(), host: "box", user: "-oProxyCommand=id")
         XCTAssertThrowsError(try MacSSHTunnelConnector.masterArguments(config: badUser, controlPath: sock))
+    }
+
+    func testMacSSHConfigIsolationVerifiedWithSSHPrintConfig() async throws {
+        let tempHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gny-ssh-cfg-\(UUID().uuidString)", isDirectory: true)
+        let sshDir = tempHome.appendingPathComponent(".ssh", isDirectory: true)
+        try FileManager.default.createDirectory(at: sshDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempHome) }
+
+        let cfgURL = sshDir.appendingPathComponent("config")
+        let hostileConfig = """
+        Host *
+          LocalForward 9999 127.0.0.1:8888
+          RemoteForward 9998 127.0.0.1:8888
+          DynamicForward 1080
+          GatewayPorts yes
+        """
+        try hostileConfig.write(to: cfgURL, atomically: true, encoding: .utf8)
+
+        let config = SSHTunnelConfig(remoteID: UUID(), host: "devbox.example", user: "alice")
+        let sock = "/tmp/gny-test.sock"
+        var env = ProcessInfo.processInfo.environment
+        env["HOME"] = tempHome.path
+
+        // 1. `forwardArguments` passes `-F /dev/null` and `-o GatewayPorts=no`, so
+        // hostile `~/.ssh/config` forwardings and GatewayPorts are completely ignored.
+        let fwdArgs = try MacSSHTunnelConnector.forwardArguments(
+            config: config, controlPath: sock, localPort: 54321, remoteHost: "127.0.0.1", remotePort: 8888
+        )
+        let fwdCheck = try await MacSSHTunnelConnector.runSubprocess(
+            executable: MacSSHTunnelConnector.sshExecutable,
+            arguments: ["-G"] + fwdArgs,
+            timeout: .seconds(5),
+            environment: env
+        )
+        XCTAssertEqual(fwdCheck.exitCode, 0, fwdCheck.stderr)
+        let fwdLines = fwdCheck.stdout.split(separator: "\n").map(String.init)
+        XCTAssertTrue(fwdLines.contains("gatewayports no"))
+        XCTAssertEqual(
+            fwdLines.filter { $0.hasPrefix("localforward ") },
+            ["localforward [127.0.0.1]:54321 [127.0.0.1]:8888"]
+        )
+        XCTAssertTrue(fwdLines.filter { $0.hasPrefix("remoteforward ") }.isEmpty)
+        XCTAssertTrue(fwdLines.filter { $0.hasPrefix("dynamicforward ") }.isEmpty)
+
+        // 2. `masterArguments` and `execArguments` block hostile config forwardings via
+        // `ClearAllForwardings=yes` and `GatewayPorts=no` even while reading `~/.ssh/config`.
+        let masterArgs = try MacSSHTunnelConnector.masterArguments(config: config, controlPath: sock)
+        let masterCheck = try await MacSSHTunnelConnector.runSubprocess(
+            executable: MacSSHTunnelConnector.sshExecutable,
+            arguments: ["-G", "-F", cfgURL.path] + masterArgs,
+            timeout: .seconds(5),
+            environment: env
+        )
+        XCTAssertEqual(masterCheck.exitCode, 0, masterCheck.stderr)
+        let masterLines = masterCheck.stdout.split(separator: "\n").map(String.init)
+        XCTAssertTrue(masterLines.contains("clearallforwardings yes"))
+        XCTAssertTrue(masterLines.contains("gatewayports no"))
+        XCTAssertTrue(masterLines.filter { $0.hasPrefix("localforward ") }.isEmpty)
+        XCTAssertTrue(masterLines.filter { $0.hasPrefix("remoteforward ") }.isEmpty)
+        XCTAssertTrue(masterLines.filter { $0.hasPrefix("dynamicforward ") }.isEmpty)
+
+        let execArgs = try MacSSHTunnelConnector.execArguments(
+            config: config, controlPath: sock, command: SSHTunnelCommands.discoverCommand
+        )
+        let execCheck = try await MacSSHTunnelConnector.runSubprocess(
+            executable: MacSSHTunnelConnector.sshExecutable,
+            arguments: ["-G", "-F", cfgURL.path] + execArgs,
+            timeout: .seconds(5),
+            environment: env
+        )
+        XCTAssertEqual(execCheck.exitCode, 0, execCheck.stderr)
+        let execLines = execCheck.stdout.split(separator: "\n").map(String.init)
+        XCTAssertTrue(execLines.contains("clearallforwardings yes"))
+        XCTAssertTrue(execLines.contains("gatewayports no"))
+        XCTAssertTrue(execLines.contains("connecttimeout 15"))
+        XCTAssertTrue(execLines.filter { $0.hasPrefix("localforward ") }.isEmpty)
+        XCTAssertTrue(execLines.filter { $0.hasPrefix("remoteforward ") }.isEmpty)
+        XCTAssertTrue(execLines.filter { $0.hasPrefix("dynamicforward ") }.isEmpty)
+    }
+
+    func testRemoteShellCommandsExecuteCleanlyInShAndTcsh() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gny-sh-test-\(UUID().uuidString)", isDirectory: true)
+        let binDir = tempRoot.appendingPathComponent("bin", isDirectory: true)
+        let homeDir = tempRoot.appendingPathComponent("home", isDirectory: true)
+        let runtimeDir = tempRoot.appendingPathComponent("runtime dir", isDirectory: true)
+        let folderName = "my dir/o'reilly"
+        let startDir = homeDir.appendingPathComponent(folderName, isDirectory: true)
+        let argvLog = tempRoot.appendingPathComponent("serve-argv.txt")
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: startDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: runtimeDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        // Write a live jpserver-<currentPID>.json, a stale PID, and a non-numeric file.
+        let livePID = Int(ProcessInfo.processInfo.processIdentifier)
+        let liveJSON = Self.jpserverJSON(
+            url: "http://127.0.0.1:43210/",
+            port: 43210,
+            token: "real-shell-tok",
+            rootDir: startDir.path,
+            pid: livePID
+        )
+        try liveJSON.write(
+            to: runtimeDir.appendingPathComponent("jpserver-\(livePID).json"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try Self.jpserverJSON(url: "http://127.0.0.1:49999/", port: 49999, token: "stale-tok", pid: 99999999).write(
+            to: runtimeDir.appendingPathComponent("jpserver-99999999.json"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try Self.jpserverJSON(url: "http://127.0.0.1:49998/", port: 49998, token: "bad-tok", pid: 1).write(
+            to: runtimeDir.appendingPathComponent("jpserver-bad.json"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        // Create a stub `ganymede` script supporting `info --json`, `info`, and `serve`.
+        let stubScript = """
+        #!/bin/sh
+        if [ "$1" = "info" ] && [ "$2" = "--json" ]; then
+          printf '{"version":"0.19.0","runtime_dir":"%s"}\\n' "\(runtimeDir.path)"
+          exit 0
+        fi
+        if [ "$1" = "info" ]; then
+          printf 'ganymede 0.19.0\\nruntime dir       %s\\n' "\(runtimeDir.path)"
+          exit 0
+        fi
+        if [ "$1" = "serve" ]; then
+          printf '%s\\n' "$@" > "\(argvLog.path)"
+          exit 0
+        fi
+        exit 1
+        """
+        let stubURL = binDir.appendingPathComponent("ganymede")
+        try stubScript.write(to: stubURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stubURL.path)
+
+        let env: [String: String] = [
+            "HOME": homeDir.path,
+            "PATH": "\(binDir.path):/usr/bin:/bin",
+        ]
+
+        // 1. Validate `/bin/sh -n` and real execution in both `/bin/sh` and `/bin/tcsh`.
+        let discoverSyntax = try await MacSSHTunnelConnector.runSubprocess(
+            executable: "/bin/sh",
+            arguments: ["-n", "-c", SSHTunnelCommands.discoverCommand],
+            timeout: .seconds(5),
+            environment: env
+        )
+        XCTAssertEqual(discoverSyntax.exitCode, 0, discoverSyntax.stderr)
+
+        for shell in ["/bin/sh", "/bin/tcsh"] {
+            let result = try await MacSSHTunnelConnector.runSubprocess(
+                executable: shell,
+                arguments: ["-c", SSHTunnelCommands.discoverCommand],
+                timeout: .seconds(5),
+                environment: env
+            )
+            XCTAssertEqual(result.exitCode, 0, "\(shell) failed: \(result.stderr)")
+            let discovered = try XCTUnwrap(try SSHTunnelDiscovery.parseDiscoveryOutput(result.stdout))
+            XCTAssertEqual(discovered.remoteHost, "127.0.0.1")
+            XCTAssertEqual(discovered.remotePort, 43210)
+            XCTAssertEqual(discovered.token, "real-shell-tok")
+            XCTAssertEqual(discovered.rootDir, startDir.path)
+            XCTAssertEqual(discovered.remoteHome, homeDir.path)
+            XCTAssertEqual(discovered.pid, livePID)
+        }
+
+        // 2. Validate `startServerCommand` (with spaces + single quote in startFolder)
+        // in both `/bin/sh` and `/bin/tcsh`.
+        let startWithFolder = try SSHTunnelCommands.startServerCommand(startFolder: folderName)
+        let startSyntax = try await MacSSHTunnelConnector.runSubprocess(
+            executable: "/bin/sh",
+            arguments: ["-n", "-c", startWithFolder],
+            timeout: .seconds(5),
+            environment: env
+        )
+        XCTAssertEqual(startSyntax.exitCode, 0, startSyntax.stderr)
+
+        for shell in ["/bin/sh", "/bin/tcsh"] {
+            try? FileManager.default.removeItem(at: argvLog)
+            let result = try await MacSSHTunnelConnector.runSubprocess(
+                executable: shell,
+                arguments: ["-c", startWithFolder],
+                timeout: .seconds(5),
+                environment: env
+            )
+            XCTAssertEqual(result.exitCode, 0, "\(shell) failed: \(result.stderr)")
+            let logged = await waitUntil(timeout: .seconds(2)) {
+                (try? String(contentsOf: argvLog, encoding: .utf8).isEmpty) == false
+            }
+            XCTAssertTrue(logged, "\(shell) did not launch stub ganymede serve")
+            let recordedArgs = try String(contentsOf: argvLog, encoding: .utf8)
+                .split(separator: "\n")
+                .map(String.init)
+            XCTAssertEqual(
+                recordedArgs,
+                ["serve", "--ip", "127.0.0.1", "--port", "0", "--root-dir", startDir.path]
+            )
+        }
+
+        // 3. `startServerCommand(startFolder: nil)` runs without `--root-dir`.
+        let startDefault = try SSHTunnelCommands.startServerCommand(startFolder: nil)
+        try? FileManager.default.removeItem(at: argvLog)
+        let defaultResult = try await MacSSHTunnelConnector.runSubprocess(
+            executable: "/bin/sh",
+            arguments: ["-c", startDefault],
+            timeout: .seconds(5),
+            environment: env
+        )
+        XCTAssertEqual(defaultResult.exitCode, 0, defaultResult.stderr)
+        let defaultLogged = await waitUntil(timeout: .seconds(2)) {
+            (try? String(contentsOf: argvLog, encoding: .utf8).isEmpty) == false
+        }
+        XCTAssertTrue(defaultLogged)
+        let defaultArgs = try String(contentsOf: argvLog, encoding: .utf8)
+            .split(separator: "\n")
+            .map(String.init)
+        XCTAssertEqual(defaultArgs, ["serve", "--ip", "127.0.0.1", "--port", "0"])
+    }
+
+    func testMacRunSubprocessCancelsPromptly() async {
+        let started = ContinuousClock.now
+        let task = Task {
+            try await MacSSHTunnelConnector.runSubprocess(
+                executable: "/bin/sleep",
+                arguments: ["30"],
+                timeout: .seconds(30)
+            )
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+            let elapsed = started.duration(to: ContinuousClock.now)
+            XCTAssertLessThan(elapsed, .seconds(2), "Subprocess should terminate promptly on Task cancellation")
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
     }
 
     func testMacAllocateLoopbackPortAndControlSocketPath() throws {

@@ -846,16 +846,13 @@ struct ContentView: View {
             // forwards live only while the app is active (#707).
             if phase == .background {
                 openFiles.saveHidden()
+                model.beginBackgroundSave()
                 saveNotebookOnBackground {
-                    let anyActive = UIApplication.shared.connectedScenes.contains {
-                        $0.activationState == .foregroundActive
-                    }
-                    if !anyActive {
-                        model.suspendSSHTunnels()
-                    }
+                    model.endBackgroundSave()
                 }
             }
             if phase == .active {
+                model.sceneBecameActive()
                 (pageModel.webView?.navigationDelegate as? WebViewCoordinator)?.reloadIfTerminated()
                 Task { await model.resume() }
                 SpotlightSettings.shared.syncIfStale()

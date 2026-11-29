@@ -23,9 +23,26 @@ final class PlaceReachability {
     /// isn't running.
     @ObservationIgnored private var server: URL?
     @ObservationIgnored private let session: URLSession
+    @ObservationIgnored private let probe: @Sendable (String, URL) async -> Bool
+    @ObservationIgnored private let sleep: @Sendable (Double) async -> Void
 
     init(session: URLSession = .shared) {
         self.session = session
+        self.probe = { id, server in
+            await Self.check(id, server: server, session: session)
+        }
+        self.sleep = { seconds in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        }
+    }
+
+    init(
+        probe: @escaping @Sendable (String, URL) async -> Bool,
+        sleep: @escaping @Sendable (Double) async -> Void
+    ) {
+        self.session = .shared
+        self.probe = probe
+        self.sleep = sleep
     }
 
     /// Reachable, offline, or nil while unknown (shown as reachable).
@@ -64,15 +81,15 @@ final class PlaceReachability {
     private func poll(_ id: String, server: URL) async {
         var failures = 0
         while !Task.isCancelled {
-            let ok = await Self.check(id, server: server, session: session)
+            let ok = await probe(id, server)
             guard !Task.isCancelled else { return }
             failures = ok ? 0 : failures + 1
             recorded(ok, for: id)
-            if failures == 2 {
+            if failures >= 2 {
                 onUnreachable?(id)
             }
             let wait = ReachabilitySchedule.delay(afterFailures: failures)
-            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            await sleep(wait)
         }
     }
 

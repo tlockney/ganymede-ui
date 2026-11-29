@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 import Observation
 
@@ -66,6 +67,8 @@ struct SSHTunnelEndpoint: Equatable, Sendable, CustomStringConvertible, CustomDe
     var token: String
     /// Remote server's `root_dir`, if reported.
     var rootDir: String?
+    /// Remote user's `$HOME` directory, if reported during discovery.
+    var remoteHome: String? = nil
 
     /// The loopback URL mounted under `/machines/{id}/`. Always `127.0.0.1`.
     var localURL: String {
@@ -96,6 +99,8 @@ struct SSHTunnelDiscoveredServer: Equatable, Sendable, CustomStringConvertible, 
     var token: String
     /// Remote `root_dir`, when reported.
     var rootDir: String?
+    /// Remote user's `$HOME` directory, when reported.
+    var remoteHome: String? = nil
     /// Remote server PID, when reported.
     var pid: Int?
     /// Remote `ganymede_version`, when reported.
@@ -157,7 +162,6 @@ enum SSHTunnelError: LocalizedError, Equatable, Sendable {
     case serverStartTimedOut
     case invalidDiscoveryOutput(String)
     case nonLoopbackServer(String)
-    case missingSSHKey
     case connectionFailed(String)
     case forwardingFailed(String)
     case disconnected(String)
@@ -180,8 +184,6 @@ enum SSHTunnelError: LocalizedError, Equatable, Sendable {
             return "Could not read remote server info: \(detail)"
         case .nonLoopbackServer(let host):
             return "Refused remote server on non-loopback address “\(host)”; SSH tunnels only forward to loopback."
-        case .missingSSHKey:
-            return "No SSH key is configured. Generate or import one in Settings › Remotes."
         case .connectionFailed(let detail):
             return detail.isEmpty ? "Could not connect over SSH." : detail
         case .forwardingFailed(let detail):
@@ -199,54 +201,58 @@ enum SSHTunnelCommands {
     /// inside valid JSON strings (which escape newlines).
     static let serverSeparator = "---GANYMEDE-SERVER-INFO---"
 
-    /// Standard user install locations prepended to PATH for non-interactive SSH
-    /// sessions (which often omit `~/.local/bin` and Homebrew paths).
-    private static let pathExport =
-        #"PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:/Applications/Ganymede.app/Contents/Helpers:$PATH"; export PATH"#
+    /// Separator printed between `ganymede info --json` and the remote `$HOME`
+    /// directory so `effectiveStartFolder` can match exact `--root-dir` paths.
+    static let homeSeparator = "---GANYMEDE-HOME---"
 
-    /// Fixed read-only discovery command with zero dynamic interpolation and no
-    /// embedded single quotes (safe across sh, bash, zsh, dash, csh, tcsh, and fish).
+    /// Standard user install locations appended to PATH for non-interactive SSH
+    /// sessions (which often omit `~/.local/bin` and Homebrew paths) without
+    /// shadowing binaries already present in the user's explicit `$PATH`.
+    private static let pathExport =
+        #"PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:/Applications/Ganymede.app/Contents/Helpers"; export PATH"#
+
+    /// Fixed read-only discovery command with zero dynamic interpolation, no
+    /// embedded single quotes, no `!` (avoids `csh`/`tcsh` history expansion),
+    /// and single-line POSIX `sh` syntax (safe across sh, bash, zsh, dash, csh,
+    /// tcsh, and fish).
     ///
-    /// Runs `ganymede info --json`, then reads every live `jpserver-*.json` file
-    /// in `runtime_dir` (checking `kill -0 "$pid"` so stale files are skipped).
+    /// Runs `ganymede info --json`, prints `$HOME`, then reads every live
+    /// `jpserver-*.json` file in `runtime_dir` (checking `kill -0 "$pid"` so
+    /// stale files are skipped).
     static let discoverCommand: String = {
+        let loopBody = [
+            #"[ -f "$f" ] || continue"#,
+            #"base=${f##*/}"#,
+            #"pid=${base#jpserver-}"#,
+            #"pid=${pid%.json}"#,
+            #"[ "$pid" -gt 0 ] 2>/dev/null || continue"#,
+            #"kill -0 "$pid" 2>/dev/null || continue"#,
+            #"printf "\n\#(serverSeparator)\n""#,
+            #"cat "$f""#,
+            #"printf "\n""#,
+        ].joined(separator: "; ")
         let body = [
             pathExport,
             #"command -v ganymede >/dev/null 2>&1 || exit 127"#,
             #"info=$(ganymede info --json) || exit $?"#,
             #"printf "%s\n" "$info""#,
+            #"printf "\n\#(homeSeparator)\n%s\n" "$HOME""#,
             #"rdir=$(ganymede info | sed -n "s/^runtime dir[[:space:]]*//p" | head -n 1)"#,
-            #"if [ -n "$rdir" ] && [ -d "$rdir" ]; then"#,
-            #"  for f in "$rdir"/jpserver-*.json; do"#,
-            #"    [ -f "$f" ] || continue"#,
-            #"    base=${f##*/}"#,
-            #"    pid=${base#jpserver-}"#,
-            #"    pid=${pid%.json}"#,
-            #"    case "$pid" in ""|*[!0-9]*) continue ;; esac"#,
-            #"    kill -0 "$pid" 2>/dev/null || continue"#,
-            #"    printf "\n\#(serverSeparator)\n""#,
-            #"    cat "$f""#,
-            #"    printf "\n""#,
-            #"  done"#,
-            #"fi"#,
+            #"if [ -n "$rdir" ] && [ -d "$rdir" ]; then for f in "$rdir"/jpserver-*.json; do \#(loopBody); done; fi"#,
         ].joined(separator: "; ")
         return "sh -c '\(body)'"
     }()
 
     /// Fixed detached `ganymede serve` starter. When `startFolder` is provided,
     /// it is strictly validated and passed as positional argument `$1` (never
-    /// interpolated into the script body and never `eval`ed).
+    /// interpolated into the script body and never `eval`ed). Single-line POSIX
+    /// `sh` with no `!` or embedded single quotes (safe across sh, bash, zsh,
+    /// dash, csh, tcsh, and fish).
     static func startServerCommand(startFolder: String?) throws -> String {
         let body = [
             pathExport,
             #"command -v ganymede >/dev/null 2>&1 || exit 127"#,
-            #"extra="""#,
-            #"if ganymede serve --help 2>&1 | grep -q -- --path-from-login-shell; then extra="--path-from-login-shell"; fi"#,
-            #"if [ -n "$1" ] && [ -d "$HOME/$1" ]; then"#,
-            #"  nohup ganymede serve --ip 127.0.0.1 --port 0 $extra --root-dir "$HOME/$1" </dev/null >/dev/null 2>&1 &"#,
-            #"else"#,
-            #"  nohup ganymede serve --ip 127.0.0.1 --port 0 $extra </dev/null >/dev/null 2>&1 &"#,
-            #"fi"#,
+            #"if [ -n "$1" ] && [ -d "$HOME/$1" ]; then nohup ganymede serve --ip 127.0.0.1 --port 0 --root-dir "$HOME/$1" </dev/null >/dev/null 2>&1 & else nohup ganymede serve --ip 127.0.0.1 --port 0 </dev/null >/dev/null 2>&1 & fi"#,
         ].joined(separator: "; ")
         let raw = startFolder?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if raw.isEmpty {
@@ -263,9 +269,13 @@ enum SSHTunnelCommands {
     }
 
     /// Quotes `value` as a single literal argument safe in sh, bash, zsh, dash,
-    /// csh, tcsh, and fish. Rejects control characters and backslashes.
+    /// csh, tcsh, and fish. Rejects control characters, backslashes, and `!`
+    /// (which triggers history expansion inside single quotes in `csh`/`tcsh`).
     static func shellEscapeSingleQuoted(_ value: String) throws -> String {
-        guard !containsControlCharacters(value), !value.contains("\\") else {
+        guard !containsControlCharacters(value),
+              !value.contains("\\"),
+              !value.contains("!")
+        else {
             throw SSHTunnelError.invalidConfig("Value contains unsafe characters.")
         }
         let escaped = value.replacingOccurrences(of: "'", with: #"'"'"'"#)
@@ -292,10 +302,9 @@ enum SSHTunnelDiscovery {
     /// servers were advertised.
     static func parseDiscoveryOutput(_ output: String) throws -> SSHTunnelDiscoveredServer? {
         let normalized = output.replacingOccurrences(of: "\r\n", with: "\n")
-        let segments = splitSegments(normalized)
-        guard let firstSegment = segments.first?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !firstSegment.isEmpty
-        else {
+        let parsed = splitOutput(normalized)
+        let firstSegment = parsed.infoSegment.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !firstSegment.isEmpty else {
             throw SSHTunnelError.invalidDiscoveryOutput("empty output from ganymede info")
         }
         guard let infoData = firstSegment.data(using: .utf8),
@@ -304,12 +313,13 @@ enum SSHTunnelDiscovery {
             throw SSHTunnelError.invalidDiscoveryOutput("ganymede info did not return a JSON object")
         }
 
+        let remoteHome = parsed.remoteHome
         var validCandidates: [SSHTunnelDiscoveredServer] = []
         var rejectedNonLoopbackHost: String?
 
         func consider(_ dict: [String: Any]) {
-            if dict[embeddedAppMarker] as? Bool == true { return }
-            switch parseServerObject(dict) {
+            if strictBool(dict[embeddedAppMarker]) == true { return }
+            switch parseServerObject(dict, remoteHome: remoteHome) {
             case .valid(let server):
                 validCandidates.append(server)
             case .nonLoopback(let host):
@@ -333,7 +343,7 @@ enum SSHTunnelDiscovery {
         }
 
         // 2. Live `jpserver-<pid>.json` payloads appended after `serverSeparator`.
-        for segment in segments.dropFirst() {
+        for segment in parsed.serverSegments {
             let trimmed = segment.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty,
                   let data = trimmed.data(using: .utf8),
@@ -409,11 +419,13 @@ enum SSHTunnelDiscovery {
         case invalid
     }
 
-    private static func parseServerObject(_ dict: [String: Any]) -> CandidateOutcome {
+    private static func parseServerObject(
+        _ dict: [String: Any], remoteHome: String?
+    ) -> CandidateOutcome {
         guard let urlString = dict["url"] as? String, !urlString.isEmpty else {
             return .notAServer
         }
-        if dict["secure"] as? Bool == true {
+        if strictBool(dict["secure"]) == true {
             return .invalid
         }
         guard let components = URLComponents(string: urlString),
@@ -425,7 +437,7 @@ enum SSHTunnelDiscovery {
         guard let remoteHost = normalizeLoopbackHost(rawHost) else {
             return .nonLoopback(rawHost)
         }
-        let port = components.port ?? (dict["port"] as? Int)
+        let port = components.port ?? strictInt(dict["port"])
         guard let port, (1...65535).contains(port) else {
             return .invalid
         }
@@ -440,7 +452,7 @@ enum SSHTunnelDiscovery {
             ?? (tokenFromQuery?.isEmpty == false ? tokenFromQuery : nil)
             ?? ""
         let rootDir = (dict["root_dir"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        let pid = dict["pid"] as? Int
+        let pid = strictInt(dict["pid"])
         let ganymedeVersion = (dict["ganymede_version"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let hostname = (dict["hostname"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         return .valid(SSHTunnelDiscoveredServer(
@@ -449,10 +461,30 @@ enum SSHTunnelDiscovery {
             basePath: basePath,
             token: token,
             rootDir: rootDir,
+            remoteHome: remoteHome,
             pid: pid,
             ganymedeVersion: ganymedeVersion,
             hostname: hostname
         ))
+    }
+
+    /// Extracts a strict integer from a `JSONSerialization` value, rejecting
+    /// JSON booleans (`true`/`false`) which Foundation bridges as `NSNumber`.
+    private static func strictInt(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber else { return nil }
+        guard CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let doubleValue = number.doubleValue
+        guard doubleValue.isFinite, doubleValue.rounded() == doubleValue,
+              doubleValue >= Double(Int.min), doubleValue <= Double(Int.max)
+        else { return nil }
+        return number.intValue
+    }
+
+    /// Extracts a strict JSON boolean, rejecting numeric `0`/`1`.
+    private static func strictBool(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber else { return nil }
+        guard CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
     }
 
     private static func selectBestCandidate(
@@ -478,19 +510,55 @@ enum SSHTunnelDiscovery {
         return (isGanymede, explicitLoopback, hasToken, pid)
     }
 
-    private static func splitSegments(_ output: String) -> [String] {
-        var segments: [String] = []
-        var current: [String] = []
+    private struct SplitDiscoveryOutput {
+        var infoSegment: String
+        var remoteHome: String?
+        var serverSegments: [String]
+    }
+
+    private static func splitOutput(_ output: String) -> SplitDiscoveryOutput {
+        enum Section { case info, home, server }
+        var section: Section = .info
+        var infoLines: [String] = []
+        var homeLines: [String] = []
+        var serverSegments: [String] = []
+        var currentServer: [String] = []
+
         for line in output.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line == SSHTunnelCommands.serverSeparator {
-                segments.append(current.joined(separator: "\n"))
-                current = []
+            if line == SSHTunnelCommands.homeSeparator {
+                if section == .server {
+                    serverSegments.append(currentServer.joined(separator: "\n"))
+                    currentServer = []
+                }
+                section = .home
+            } else if line == SSHTunnelCommands.serverSeparator {
+                if section == .server {
+                    serverSegments.append(currentServer.joined(separator: "\n"))
+                    currentServer = []
+                }
+                section = .server
             } else {
-                current.append(String(line))
+                switch section {
+                case .info:
+                    infoLines.append(String(line))
+                case .home:
+                    homeLines.append(String(line))
+                case .server:
+                    currentServer.append(String(line))
+                }
             }
         }
-        segments.append(current.joined(separator: "\n"))
-        return segments
+        if section == .server {
+            serverSegments.append(currentServer.joined(separator: "\n"))
+        }
+        let rawHome = homeLines
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+        return SplitDiscoveryOutput(
+            infoSegment: infoLines.joined(separator: "\n"),
+            remoteHome: rawHome,
+            serverSegments: serverSegments
+        )
     }
 }
 
@@ -666,21 +734,31 @@ final class SSHTunnelManager {
     }
 
     /// The start folder for a tunneled remote's Files tab: `nil` when the
-    /// discovered remote server is already rooted at `remote.resolvedStartFolder`
+    /// discovered remote server is already rooted at `$HOME/<startFolder>`
     /// (for instance after auto-start with `--root-dir`), otherwise the
     /// configured relative `startFolder`.
     func effectiveStartFolder(for remote: Remote) -> String? {
         guard let configured = remote.resolvedStartFolder else { return nil }
         guard remote.usesSSHTunnel,
-              let rootDir = endpoints[remote.id]?.rootDir
+              let endpoint = endpoints[remote.id],
+              let rootDir = endpoint.rootDir,
+              let remoteHome = endpoint.remoteHome
         else { return configured }
-        let normalizedRoot = rootDir.hasSuffix("/") && rootDir.count > 1
-            ? String(rootDir.dropLast())
-            : rootDir
-        if normalizedRoot.hasSuffix("/" + configured) {
+        let normalizedRoot = Self.trimTrailingSlash(rootDir)
+        let normalizedHome = Self.trimTrailingSlash(remoteHome)
+        let expectedRoot = normalizedHome == "/" ? "/\(configured)" : "\(normalizedHome)/\(configured)"
+        if normalizedRoot == expectedRoot {
             return nil
         }
         return configured
+    }
+
+    private static func trimTrailingSlash(_ path: String) -> String {
+        var result = path
+        while result.count > 1 && result.hasSuffix("/") {
+            result.removeLast()
+        }
+        return result
     }
 
     /// Reconciles active tunnels with `remotes`: starts new tunnels, restarts
@@ -705,7 +783,10 @@ final class SSHTunnelManager {
             if let existing = workers[id] {
                 if existing.config == config {
                     if !isPaused && existing.task == nil {
-                        startWorkerTask(existing)
+                        nextGeneration += 1
+                        let fresh = Worker(config: config, generation: nextGeneration)
+                        workers[id] = fresh
+                        startWorkerTask(fresh)
                     }
                     continue
                 }
@@ -735,13 +816,16 @@ final class SSHTunnelManager {
     }
 
     /// Resumes all configured tunnels (iOS app became active), resetting backoff.
+    /// Allocates fresh `Worker` instances so stale tasks from before `pauseAll()`
+    /// can never mutate live worker state.
     func resumeAll() {
         guard isPaused else { return }
         isPaused = false
-        for worker in workers.values {
+        for (id, old) in workers {
             nextGeneration += 1
-            worker.generation = nextGeneration
-            startWorkerTask(worker)
+            let fresh = Worker(config: old.config, generation: nextGeneration)
+            workers[id] = fresh
+            startWorkerTask(fresh)
         }
     }
 
@@ -891,7 +975,8 @@ final class SSHTunnelManager {
                     remotePort: discovered.remotePort,
                     basePath: discovered.basePath,
                     token: discovered.token,
-                    rootDir: discovered.rootDir
+                    rootDir: discovered.rootDir,
+                    remoteHome: discovered.remoteHome
                 )
                 let connectedAt = clock.now()
                 worker.connectedAt = connectedAt
@@ -903,12 +988,13 @@ final class SSHTunnelManager {
                 // 4. Wait until the tunnel drops, reports unhealthy, or is torn down.
                 let dropReason = await signal.wait()
                 let elapsed = clock.now() - connectedAt
-                worker.connectedAt = nil
-                worker.disconnectSignal = nil
 
-                // Unmount BEFORE closing local forward!
+                // Unmount BEFORE closing local forward! Guard every worker mutation
+                // with `isCurrent` so a stale generation can never affect a live worker.
                 let wasCurrent = isCurrent(worker, generation: generation)
                 if wasCurrent {
+                    worker.connectedAt = nil
+                    worker.disconnectSignal = nil
                     clearEndpoint(id)
                     onTunnelDropped?(id)
                 }
@@ -934,8 +1020,9 @@ final class SSHTunnelManager {
                     failures: consecutiveFailures
                 )
             } catch {
+                let stillCurrent = isCurrent(worker, generation: generation)
                 if let active = session {
-                    if isCurrent(worker, generation: generation) {
+                    if stillCurrent {
                         clearEndpoint(id)
                     }
                     if worker.session === active {
@@ -943,10 +1030,12 @@ final class SSHTunnelManager {
                     }
                     active.close()
                 }
-                worker.disconnectSignal = nil
-                worker.connectedAt = nil
+                if stillCurrent {
+                    worker.disconnectSignal = nil
+                    worker.connectedAt = nil
+                }
 
-                guard isCurrent(worker, generation: generation) else { return }
+                guard stillCurrent else { return }
 
                 consecutiveFailures += 1
                 let message = SSHTunnelDiscovery.scrub(
@@ -1031,18 +1120,194 @@ final class SSHTunnelManager {
                     return
                 }
                 worker.retryWaiter = cont
-                sleeper = Task { [clock] in
+                sleeper = Task { [weak self, clock] in
                     try? await clock.sleep(for: delay)
                     await MainActor.run {
+                        guard let self, self.isCurrent(worker, generation: generation) else { return }
                         worker.wakeRetry()
                     }
                 }
             }
         } onCancel: {
             Task { @MainActor in
+                // Safe because each generation owns a distinct `Worker` instance.
                 worker.wakeRetry()
             }
         }
         sleeper?.cancel()
+    }
+}
+
+/// Thread-safe lifecycle coordinator for an in-process SSH tunnel session
+/// (used by `IOSSSHTunnelSession` on iOS, #707).
+///
+/// Guarantees:
+/// - `handleParentClosed(reason:)` signals disconnect and aborts active `exec`
+///   calls while keeping the local `127.0.0.1` listener bound until `close()`
+///   is called (which `SSHTunnelManager` invokes strictly *after* unmounting
+///   `/machines/{id}/` from `ServerHost`).
+/// - New local connections immediately observe `isParentActive == false` and
+///   are rejected without releasing the bound ephemeral port prematurely.
+/// - Active `exec` abort handlers are unregistered upon completion rather than
+///   accumulating on the parent channel's `closeFuture`.
+final class IOSSessionLifecycle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var parentClosed = false
+    private var closed = false
+    private var disconnectHandler: (@Sendable (String?) -> Void)?
+    private var releaseListener: (@Sendable () -> Void)?
+    private var nextExecID: UInt64 = 0
+    private var activeExecs: [UInt64: @Sendable (Error) -> Void] = [:]
+
+    var onDisconnect: (@Sendable (String?) -> Void)? {
+        get { lock.withLock { disconnectHandler } }
+        set { lock.withLock { disconnectHandler = newValue } }
+    }
+
+    var isParentActive: Bool {
+        lock.withLock { !parentClosed && !closed }
+    }
+
+    var isClosed: Bool {
+        lock.withLock { closed }
+    }
+
+    var activeExecCount: Int {
+        lock.withLock { activeExecs.count }
+    }
+
+    /// Registers an in-flight `exec` abort callback. Returns `nil` if the
+    /// session or parent SSH channel is already closed.
+    func registerExec(_ abort: @escaping @Sendable (Error) -> Void) -> UInt64? {
+        lock.withLock {
+            guard !parentClosed, !closed else { return nil }
+            nextExecID += 1
+            activeExecs[nextExecID] = abort
+            return nextExecID
+        }
+    }
+
+    func unregisterExec(_ id: UInt64) {
+        lock.withLock {
+            _ = activeExecs.removeValue(forKey: id)
+        }
+    }
+
+    /// Stores the closure that closes the bound `127.0.0.1` listener. Returns
+    /// `false` if the parent channel or session already closed (caller should
+    /// immediately release the new listener).
+    func setListener(_ release: @escaping @Sendable () -> Void) -> Bool {
+        let (accepted, previous): (Bool, (@Sendable () -> Void)?) = lock.withLock {
+            guard !parentClosed, !closed else { return (false, nil) }
+            let old = releaseListener
+            releaseListener = release
+            return (true, old)
+        }
+        guard accepted else { return false }
+        previous?()
+        return true
+    }
+
+    /// Called when the underlying SSH TCP channel closes unexpectedly. Keeps
+    /// `releaseListener` bound until `close(closeParent:)` runs after unmount.
+    func handleParentClosed(reason: String?) {
+        let (execs, handler): ([@Sendable (Error) -> Void], (@Sendable (String?) -> Void)?) = lock.withLock {
+            guard !parentClosed else { return ([], nil) }
+            parentClosed = true
+            let pending = Array(activeExecs.values)
+            activeExecs.removeAll()
+            let h = closed ? nil : disconnectHandler
+            disconnectHandler = nil
+            return (pending, h)
+        }
+        let scrubbed = reason.map { SSHTunnelDiscovery.scrub($0) }
+        let error = SSHTunnelError.connectionFailed(scrubbed ?? "Disconnected.")
+        for abort in execs {
+            abort(error)
+        }
+        handler?(scrubbed)
+    }
+
+    /// Tears down the local listener and parent SSH channel idempotently.
+    /// Called by `SSHTunnelManager` strictly after unmounting `/machines/{id}/`.
+    func close(closeParent: () -> Void) {
+        let (release, execs): ((@Sendable () -> Void)?, [@Sendable (Error) -> Void]) = lock.withLock {
+            guard !closed else { return (nil, []) }
+            closed = true
+            disconnectHandler = nil
+            let r = releaseListener
+            releaseListener = nil
+            let pending = Array(activeExecs.values)
+            activeExecs.removeAll()
+            return (r, pending)
+        }
+        let error = SSHTunnelError.disconnected("SSH session closed.")
+        for abort in execs {
+            abort(error)
+        }
+        release?()
+        closeParent()
+    }
+}
+
+/// Coordinates multi-window iPad background saves before suspending shared
+/// SSH tunnels (#707): defers suspension until every in-flight scene save
+/// finishes (including sibling scenes entering `.background` in the same
+/// runloop turn) and skips suspension if any scene becomes `.active` first.
+@MainActor
+final class BackgroundTunnelSuspendCoordinator {
+    private var pendingSaves = 0
+    private var suspendRequested = false
+    private var drainScheduled = false
+    private let hasActiveScene: () -> Bool
+    private let suspendTunnels: () -> Void
+    private let scheduleDrain: (@escaping @MainActor () -> Void) -> Void
+
+    init(
+        hasActiveScene: @escaping () -> Bool,
+        suspendTunnels: @escaping () -> Void,
+        scheduleDrain: @escaping (@escaping @MainActor () -> Void) -> Void = { work in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { work() }
+            }
+        }
+    ) {
+        self.hasActiveScene = hasActiveScene
+        self.suspendTunnels = suspendTunnels
+        self.scheduleDrain = scheduleDrain
+    }
+
+    /// Marks the start of one scene's background save pass. Must be paired with
+    /// exactly one `endBackgroundSave()` call.
+    func beginBackgroundSave() {
+        pendingSaves += 1
+        suspendRequested = true
+    }
+
+    /// Marks the completion of one scene's background save pass. Schedules a
+    /// next-turn drain when `pendingSaves` hits 0 so sibling scenes entering
+    /// `.background` in the same runloop pass can register their saves first.
+    func endBackgroundSave() {
+        guard pendingSaves > 0 else { return }
+        pendingSaves -= 1
+        guard pendingSaves == 0, suspendRequested, !drainScheduled else { return }
+        drainScheduled = true
+        scheduleDrain { [weak self] in
+            self?.drain()
+        }
+    }
+
+    /// Cancels any pending tunnel suspension when any scene returns to `.active`.
+    func sceneBecameActive() {
+        suspendRequested = false
+    }
+
+    private func drain() {
+        drainScheduled = false
+        guard pendingSaves == 0, suspendRequested else { return }
+        suspendRequested = false
+        if !hasActiveScene() {
+            suspendTunnels()
+        }
     }
 }

@@ -43,7 +43,16 @@ URL or token by hand.
   `ganymede info --json` with reading live non-app `jpserver-*.json` entries in
   one fixed SSH command works against current `ganymede` releases and remains
   compatible if a future `ganymede info --json` embeds server entries directly.
-- On macOS, passing `-o ClearAllForwardings=yes` on the ControlMaster and
-  `-o ControlPath=<private-0700-socket> -o ControlPersist=no` isolates the
-  app's tunnel from user `~/.ssh/config` `ControlMaster auto` / `LocalForward`
-  settings while reusing one SSH session for discovery and forwarding.
+- On macOS, passing `-o ClearAllForwardings=yes -o GatewayPorts=no` on both the
+  ControlMaster (`-M -N`) and `exec` calls (alongside `-o ControlPersist=no`,
+  `-o ConnectTimeout=15`, and an owner-only `0700` control socket), plus
+  `-F /dev/null -o GatewayPorts=no` on `-O forward` and `-O check` mux client
+  requests, keeps `~/.ssh/config` `HostName`/`ProxyJump`/agent support on the
+  master connection while preventing `~/.ssh/config` `LocalForward`,
+  `RemoteForward`, `DynamicForward`, or `GatewayPorts yes` from leaking into
+  Ganymede's tunnel.
+- On iOS, `IOSSSHTunnelConnector` shares the `swift-nio-ssh` authentication,
+  host-key TOFU, and error handlers with `SSHTerminalTransport`, keeps its
+  `127.0.0.1:0` listener bound across unexpected parent channel drops until
+  `SSHTunnelManager` unmounts `/machines/{id}/`, and waits for all iPad scenes'
+  background saves to finish before pausing shared tunnels.

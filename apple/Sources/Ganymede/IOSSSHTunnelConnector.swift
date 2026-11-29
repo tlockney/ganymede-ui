@@ -24,6 +24,7 @@ final class IOSSSHTunnelConnector: SSHTunnelConnector, @unchecked Sendable {
     }
 
     func openSession(config: SSHTunnelConfig) async throws -> any SSHTunnelSession {
+        try Task.checkCancellation()
         guard config.isValid else {
             throw SSHTunnelError.invalidConfig("Invalid SSH host, user, port, or start folder.")
         }
@@ -31,24 +32,30 @@ final class IOSSSHTunnelConnector: SSHTunnelConnector, @unchecked Sendable {
             throw SSHTunnelError.invalidConfig("Set an SSH user in Settings › Remotes.")
         }
         let key = await MainActor.run { keyProvider() }
+        try Task.checkCancellation()
         let sshKey = key.map { NIOSSHPrivateKey(ed25519Key: $0) }
-        let problem = TunnelProblem()
+        let problem = SSHConnectionProblem()
         let user = config.user
         let remoteID = config.remoteID
         let hostKeys = self.hostKeys
         let port = config.port ?? 22
+        let cancelState = ConnectCancellation()
 
         let bootstrap = ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .connectTimeout(.seconds(15))
             .channelOption(ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SO_KEEPALIVE), value: 1)
             .channelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), TCP_NODELAY), value: 1)
             .channelInitializer { channel in
-                channel.eventLoop.makeCompletedFuture {
+                guard cancelState.register(channel) else {
+                    channel.close(promise: nil)
+                    return channel.eventLoop.makeFailedFuture(CancellationError())
+                }
+                return channel.eventLoop.makeCompletedFuture {
                     let refuse = { channel.close(promise: nil) }
-                    let auth = TunnelSignInOffers(
+                    let auth = SSHSignInOffers(
                         user: user, key: sshKey, problem: problem, refuse: refuse
                     )
-                    let hosts = TunnelHostKeyCheck(
+                    let hosts = SSHHostKeyCheck(
                         remote: remoteID, store: hostKeys, problem: problem, refuse: refuse
                     )
                     let ssh = NIOSSHHandler(
@@ -57,16 +64,64 @@ final class IOSSSHTunnelConnector: SSHTunnelConnector, @unchecked Sendable {
                         inboundChildChannelInitializer: nil
                     )
                     try channel.pipeline.syncOperations.addHandler(ssh)
-                    try channel.pipeline.syncOperations.addHandler(TunnelCloseOnError(problem: problem))
+                    try channel.pipeline.syncOperations.addHandler(SSHCloseOnError(problem: problem))
                 }
             }
 
         do {
-            let channel = try await bootstrap.connect(host: config.host, port: port).get()
+            let channel: Channel = try await withTaskCancellationHandler {
+                try await bootstrap.connect(host: config.host, port: port).get()
+            } onCancel: {
+                cancelState.cancel()
+            }
+            if cancelState.isCancelled || Task.isCancelled {
+                channel.close(promise: nil)
+                throw CancellationError()
+            }
+            cancelState.clear()
             return IOSSSHTunnelSession(channel: channel, problem: problem)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
+            if cancelState.isCancelled || Task.isCancelled {
+                throw CancellationError()
+            }
             let message = problem.value ?? "Could not connect to \(config.host): \(error)"
             throw SSHTunnelError.connectionFailed(SSHTunnelDiscovery.scrub(message))
+        }
+    }
+}
+
+/// Bridges Swift `Task` cancellation into an in-flight `ClientBootstrap.connect`
+/// by closing the connecting `Channel` immediately.
+private final class ConnectCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var channel: Channel?
+
+    var isCancelled: Bool { lock.withLock { cancelled } }
+
+    func register(_ ch: Channel) -> Bool {
+        lock.withLock {
+            guard !cancelled else { return false }
+            channel = ch
+            return true
+        }
+    }
+
+    func cancel() {
+        let ch: Channel? = lock.withLock {
+            cancelled = true
+            let existing = channel
+            channel = nil
+            return existing
+        }
+        ch?.close(promise: nil)
+    }
+
+    func clear() {
+        lock.withLock {
+            channel = nil
         }
     }
 }
@@ -75,22 +130,20 @@ final class IOSSSHTunnelConnector: SSHTunnelConnector, @unchecked Sendable {
 /// local `127.0.0.1:0` `direct-tcpip` port forward on the same SSH connection.
 private final class IOSSSHTunnelSession: SSHTunnelSession, @unchecked Sendable {
     private let channel: Channel
-    private let problem: TunnelProblem
-    private let lock = NSLock()
-    private var serverChannel: Channel?
-    private var closed = false
-    private var disconnectHandler: (@Sendable (String?) -> Void)?
+    private let problem: SSHConnectionProblem
+    private let lifecycle = IOSSessionLifecycle()
 
     var onDisconnect: (@Sendable (String?) -> Void)? {
-        get { lock.withLock { disconnectHandler } }
-        set { lock.withLock { disconnectHandler = newValue } }
+        get { lifecycle.onDisconnect }
+        set { lifecycle.onDisconnect = newValue }
     }
 
-    init(channel: Channel, problem: TunnelProblem) {
+    init(channel: Channel, problem: SSHConnectionProblem) {
         self.channel = channel
         self.problem = problem
         channel.closeFuture.whenComplete { [weak self] _ in
-            self?.handleParentClosed()
+            guard let self else { return }
+            self.lifecycle.handleParentClosed(reason: self.problem.value)
         }
     }
 
@@ -99,60 +152,136 @@ private final class IOSSSHTunnelSession: SSHTunnelSession, @unchecked Sendable {
     }
 
     func exec(_ command: String) async throws -> SSHTunnelExecResult {
-        guard !isClosed else {
+        try Task.checkCancellation()
+        guard lifecycle.isParentActive else {
             throw SSHTunnelError.disconnected("SSH session closed.")
         }
         let channel = self.channel
         let problem = self.problem
-        return try await channel.eventLoop.flatSubmit {
-            let resultPromise = channel.eventLoop.makePromise(of: SSHTunnelExecResult.self)
+        let lifecycle = self.lifecycle
+
+        final class ExecState: @unchecked Sendable {
+            let resultPromise: EventLoopPromise<SSHTunnelExecResult>
             var completed = false
+            var childChannel: Channel?
+
+            init(eventLoop: EventLoop) {
+                self.resultPromise = eventLoop.makePromise(of: SSHTunnelExecResult.self)
+            }
+
             func complete(_ outcome: Result<SSHTunnelExecResult, Error>) {
                 guard !completed else { return }
                 completed = true
                 resultPromise.completeWith(outcome)
             }
+        }
 
-            let timeout = channel.eventLoop.scheduleTask(in: .seconds(30)) {
-                problem.set("Timed out waiting for SSH command to finish.")
-                complete(.failure(SSHTunnelError.connectionFailed(problem.value ?? "SSH command timed out.")))
-                channel.close(promise: nil)
-            }
-            resultPromise.futureResult.whenComplete { _ in timeout.cancel() }
+        final class ExecCancellation: @unchecked Sendable {
+            private let lock = NSLock()
+            private var cancelled = false
+            private var abort: (@Sendable () -> Void)?
 
-            channel.closeFuture.whenComplete { _ in
-                let message = problem.value ?? "Disconnected."
-                complete(.failure(SSHTunnelError.connectionFailed(SSHTunnelDiscovery.scrub(message))))
-            }
-
-            do {
-                let ssh = try channel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
-                let childPromise = channel.eventLoop.makePromise(of: Channel.self)
-                childPromise.futureResult.whenFailure { error in
-                    let message = problem.value ?? "SSH session error: \(error)"
-                    complete(.failure(SSHTunnelError.connectionFailed(SSHTunnelDiscovery.scrub(message))))
+            func setAbort(_ fn: @escaping @Sendable () -> Void) -> Bool {
+                lock.withLock {
+                    guard !cancelled else { return false }
+                    abort = fn
+                    return true
                 }
-                ssh.createChannel(childPromise, channelType: .session) { child, type in
-                    guard case .session = type else {
-                        return child.eventLoop.makeFailedFuture(
-                            SSHTunnelError.connectionFailed("Unexpected SSH channel type.")
-                        )
+            }
+
+            func cancel() {
+                let fn: (@Sendable () -> Void)? = lock.withLock {
+                    cancelled = true
+                    let a = abort
+                    abort = nil
+                    return a
+                }
+                fn?()
+            }
+
+            func clear() {
+                lock.withLock { abort = nil }
+            }
+        }
+
+        let execCancel = ExecCancellation()
+        return try await withTaskCancellationHandler {
+            try await channel.eventLoop.flatSubmit {
+                let state = ExecState(eventLoop: channel.eventLoop)
+
+                guard let execID = lifecycle.registerExec({ error in
+                    channel.eventLoop.execute {
+                        state.childChannel?.close(promise: nil)
+                        state.complete(.failure(error))
                     }
-                    return child.eventLoop.makeCompletedFuture {
-                        try child.pipeline.syncOperations.addHandler(
-                            TunnelExecHandler(command: command, problem: problem, complete: complete)
-                        )
+                }) else {
+                    state.complete(.failure(SSHTunnelError.disconnected("SSH session closed.")))
+                    return state.resultPromise.futureResult
+                }
+
+                let timeout = channel.eventLoop.scheduleTask(in: .seconds(30)) {
+                    problem.set("Timed out waiting for SSH command to finish.")
+                    state.complete(.failure(SSHTunnelError.connectionFailed(problem.value ?? "SSH command timed out.")))
+                    channel.close(promise: nil)
+                }
+                state.resultPromise.futureResult.whenComplete { _ in
+                    timeout.cancel()
+                    lifecycle.unregisterExec(execID)
+                    execCancel.clear()
+                }
+
+                let cancelRegistered = execCancel.setAbort {
+                    channel.eventLoop.execute {
+                        state.childChannel?.close(promise: nil)
+                        state.complete(.failure(CancellationError()))
                     }
                 }
-            } catch {
-                complete(.failure(SSHTunnelError.connectionFailed(SSHTunnelDiscovery.scrub("\(error)"))))
-            }
-            return resultPromise.futureResult
-        }.get()
+                if !cancelRegistered {
+                    state.complete(.failure(CancellationError()))
+                    return state.resultPromise.futureResult
+                }
+
+                do {
+                    let ssh = try channel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+                    let childPromise = channel.eventLoop.makePromise(of: Channel.self)
+                    childPromise.futureResult.whenComplete { outcome in
+                        switch outcome {
+                        case .success(let child):
+                            if state.completed {
+                                child.close(promise: nil)
+                            } else {
+                                state.childChannel = child
+                            }
+                        case .failure(let error):
+                            let message = problem.value ?? "SSH session error: \(error)"
+                            state.complete(.failure(SSHTunnelError.connectionFailed(SSHTunnelDiscovery.scrub(message))))
+                        }
+                    }
+                    ssh.createChannel(childPromise, channelType: .session) { child, type in
+                        guard case .session = type else {
+                            return child.eventLoop.makeFailedFuture(
+                                SSHTunnelError.connectionFailed("Unexpected SSH channel type.")
+                            )
+                        }
+                        return child.eventLoop.makeCompletedFuture {
+                            try child.pipeline.syncOperations.addHandler(
+                                TunnelExecHandler(command: command, problem: problem, complete: state.complete)
+                            )
+                        }
+                    }
+                } catch {
+                    state.complete(.failure(SSHTunnelError.connectionFailed(SSHTunnelDiscovery.scrub("\(error)"))))
+                }
+                return state.resultPromise.futureResult
+            }.get()
+        } onCancel: {
+            execCancel.cancel()
+        }
     }
 
     func startForward(remoteHost: String, remotePort: Int) async throws -> Int {
-        guard !isClosed else {
+        try Task.checkCancellation()
+        guard lifecycle.isParentActive else {
             throw SSHTunnelError.disconnected("SSH session closed.")
         }
         guard (1...65535).contains(remotePort) else {
@@ -166,12 +295,13 @@ private final class IOSSSHTunnelSession: SSHTunnelSession, @unchecked Sendable {
         // `TunnelGlueHandler` pairs share one EventLoop with zero cross-thread races.
         let loop = channel.eventLoop
         let sshChannel = channel
+        let lifecycle = self.lifecycle
         let bootstrap = ServerBootstrap(group: loop, childGroup: loop)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), TCP_NODELAY), value: 1)
             .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
             .childChannelInitializer { inboundChannel in
-                guard sshChannel.isActive else {
+                guard sshChannel.isActive, lifecycle.isParentActive else {
                     return inboundChannel.eventLoop.makeFailedFuture(
                         SSHTunnelError.disconnected("SSH tunnel is closed.")
                     )
@@ -227,13 +357,10 @@ private final class IOSSSHTunnelSession: SSHTunnelSession, @unchecked Sendable {
             throw SSHTunnelError.forwardingFailed("Local listener did not bind a valid 127.0.0.1 port.")
         }
 
-        let shouldCloseListener: Bool = lock.withLock {
-            if closed { return true }
-            serverChannel?.close(promise: nil)
-            serverChannel = listener
-            return false
+        let accepted = lifecycle.setListener {
+            listener.close(promise: nil)
         }
-        if shouldCloseListener {
+        if !accepted {
             listener.close(promise: nil)
             throw SSHTunnelError.disconnected("SSH session closed while binding forward.")
         }
@@ -241,157 +368,9 @@ private final class IOSSSHTunnelSession: SSHTunnelSession, @unchecked Sendable {
     }
 
     func close() {
-        let listener: Channel? = lock.withLock {
-            guard !closed else { return nil }
-            closed = true
-            disconnectHandler = nil
-            let existing = serverChannel
-            serverChannel = nil
-            return existing
+        lifecycle.close {
+            channel.close(promise: nil)
         }
-        listener?.close(promise: nil)
-        channel.close(promise: nil)
-    }
-
-    private var isClosed: Bool { lock.withLock { closed } }
-
-    private func handleParentClosed() {
-        let (listener, handler): (Channel?, (@Sendable (String?) -> Void)?) = lock.withLock {
-            let l = serverChannel
-            serverChannel = nil
-            guard !closed else { return (l, nil) }
-            closed = true
-            let h = disconnectHandler
-            disconnectHandler = nil
-            return (l, h)
-        }
-        listener?.close(promise: nil)
-        if let handler {
-            let reason = problem.value.map { SSHTunnelDiscovery.scrub($0) }
-            handler(reason)
-        }
-    }
-}
-
-private final class TunnelProblem: @unchecked Sendable {
-    private let lock = NSLock()
-    private var reason: String?
-
-    var value: String? { lock.withLock { reason } }
-
-    func set(_ reason: String) {
-        lock.withLock {
-            if self.reason == nil { self.reason = reason }
-        }
-    }
-}
-
-/// Reuses `SSHSignIn.next` (none first for Tailscale SSH, then ed25519 key if configured).
-private final class TunnelSignInOffers: NIOSSHClientUserAuthenticationDelegate, @unchecked Sendable {
-    private let user: String
-    private let key: NIOSSHPrivateKey?
-    private let problem: TunnelProblem
-    private let refuse: () -> Void
-    private var offered: [SSHSignIn.Offer] = []
-
-    init(
-        user: String,
-        key: NIOSSHPrivateKey?,
-        problem: TunnelProblem,
-        refuse: @escaping () -> Void
-    ) {
-        self.user = user
-        self.key = key
-        self.problem = problem
-        self.refuse = refuse
-    }
-
-    func nextAuthenticationType(
-        availableMethods: NIOSSHAvailableUserAuthenticationMethods,
-        nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
-    ) {
-        let keysAccepted = availableMethods.contains(.publicKey)
-        guard let next = SSHSignIn.next(offered: offered, keysAccepted: keysAccepted) else {
-            problem.set(SSHSignIn.refusal(user: user, offered: offered))
-            nextChallengePromise.succeed(nil)
-            refuse()
-            return
-        }
-        if next == .key, key == nil {
-            problem.set(
-                "No SSH key is configured for \(user). Generate or import one in Settings › Remotes, "
-                    + "or check that Tailscale SSH allows \(user)."
-            )
-            nextChallengePromise.succeed(nil)
-            refuse()
-            return
-        }
-        offered.append(next)
-        let offer: NIOSSHUserAuthenticationOffer.Offer
-        switch next {
-        case .none:
-            offer = .none
-        case .key:
-            guard let key else {
-                nextChallengePromise.succeed(nil)
-                refuse()
-                return
-            }
-            offer = .privateKey(.init(privateKey: key))
-        }
-        nextChallengePromise.succeed(
-            NIOSSHUserAuthenticationOffer(username: user, serviceName: "", offer: offer)
-        )
-    }
-}
-
-/// Trust on first use against `HostKeyStore`, matching `SSHTerminalTransport`.
-private final class TunnelHostKeyCheck: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
-    private let remote: UUID
-    private let store: HostKeyStore
-    private let problem: TunnelProblem
-    private let refuse: () -> Void
-
-    init(
-        remote: UUID,
-        store: HostKeyStore,
-        problem: TunnelProblem,
-        refuse: @escaping () -> Void
-    ) {
-        self.remote = remote
-        self.store = store
-        self.problem = problem
-        self.refuse = refuse
-    }
-
-    func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
-        let line = String(openSSHPublicKey: hostKey)
-        switch store.check(line, for: remote) {
-        case .known, .new:
-            validationCompletePromise.succeed(())
-        case .changed(let stored):
-            let message = "The host key changed. It was \(HostKeyStore.fingerprint(stored)) and is now "
-                + "\(HostKeyStore.fingerprint(line)). If you expected this, forget the old key in "
-                + "the remote's settings."
-            problem.set(message)
-            validationCompletePromise.fail(SSHTunnelError.connectionFailed(message))
-            refuse()
-        }
-    }
-}
-
-private final class TunnelCloseOnError: ChannelInboundHandler {
-    typealias InboundIn = Any
-
-    private let problem: TunnelProblem
-
-    init(problem: TunnelProblem) {
-        self.problem = problem
-    }
-
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
-        problem.set("The SSH connection failed: \(error)")
-        context.close(promise: nil)
     }
 }
 
@@ -406,7 +385,7 @@ private final class TunnelExecHandler: ChannelDuplexHandler {
     private static let maxStderrBytes = 65_536
 
     private let command: String
-    private let problem: TunnelProblem
+    private let problem: SSHConnectionProblem
     private var complete: ((Result<SSHTunnelExecResult, Error>) -> Void)?
     private var stdout = Data()
     private var stderr = Data()
@@ -415,7 +394,7 @@ private final class TunnelExecHandler: ChannelDuplexHandler {
 
     init(
         command: String,
-        problem: TunnelProblem,
+        problem: SSHConnectionProblem,
         complete: @escaping (Result<SSHTunnelExecResult, Error>) -> Void
     ) {
         self.command = command

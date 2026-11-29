@@ -58,6 +58,7 @@ struct MacSSHTunnelConnector: SSHTunnelConnector {
             "-o", "ControlPersist=no",
             "-o", "BatchMode=yes",
             "-o", "ClearAllForwardings=yes",
+            "-o", "GatewayPorts=no",
             "-o", "RequestTTY=no",
             "-o", "RemoteCommand=none",
             "-o", "ExitOnForwardFailure=yes",
@@ -70,6 +71,8 @@ struct MacSSHTunnelConnector: SSHTunnelConnector {
     }
 
     /// Arguments to execute a fixed command over the existing ControlMaster.
+    /// Explicitly disables config-file forwardings and sets `ConnectTimeout`
+    /// in case the master socket vanishes right before `ssh` opens it.
     static func execArguments(
         config: SSHTunnelConfig, controlPath: String, command: String
     ) throws -> [String] {
@@ -82,6 +85,9 @@ struct MacSSHTunnelConnector: SSHTunnelConnector {
             "-o", "ControlMaster=no",
             "-o", "ControlPersist=no",
             "-o", "BatchMode=yes",
+            "-o", "ClearAllForwardings=yes",
+            "-o", "GatewayPorts=no",
+            "-o", "ConnectTimeout=15",
             "-o", "RequestTTY=no",
             "-o", "RemoteCommand=none",
         ]
@@ -92,7 +98,9 @@ struct MacSSHTunnelConnector: SSHTunnelConnector {
 
     /// Arguments to add a local `127.0.0.1` port forward on the existing
     /// ControlMaster (`-O forward -L 127.0.0.1:<local>:<remote>:<port>`).
-    /// Always binds strictly to `127.0.0.1` and only forwards to loopback.
+    /// Passes `-F /dev/null` and `-o GatewayPorts=no` so `~/.ssh/config`
+    /// `LocalForward`/`RemoteForward`/`DynamicForward`/`GatewayPorts` can never
+    /// be merged into the mux request, and always binds strictly to `127.0.0.1`.
     static func forwardArguments(
         config: SSHTunnelConfig,
         controlPath: String,
@@ -115,12 +123,14 @@ struct MacSSHTunnelConnector: SSHTunnelConnector {
         let remoteSpec = normalizedRemote == "::1" ? "[::1]:\(remotePort)" : "127.0.0.1:\(remotePort)"
         let forwardSpec = "127.0.0.1:\(localPort):\(remoteSpec)"
         var args = [
+            "-F", "/dev/null",
             "-S", controlPath,
             "-O", "forward",
             "-o", "ControlMaster=no",
             "-o", "ControlPersist=no",
             "-o", "BatchMode=yes",
             "-o", "ClearAllForwardings=no",
+            "-o", "GatewayPorts=no",
             "-o", "ExitOnForwardFailure=yes",
             "-L", forwardSpec,
         ]
@@ -129,6 +139,7 @@ struct MacSSHTunnelConnector: SSHTunnelConnector {
     }
 
     /// Arguments for `-O check` or `-O exit` on the ControlMaster.
+    /// Uses `-F /dev/null` since `-O` talks directly to the literal `controlPath`.
     static func controlArguments(
         config: SSHTunnelConfig, controlPath: String, controlCommand: String
     ) throws -> [String] {
@@ -136,11 +147,13 @@ struct MacSSHTunnelConnector: SSHTunnelConnector {
             throw SSHTunnelError.invalidConfig("Invalid SSH host, user, or port.")
         }
         var args = [
+            "-F", "/dev/null",
             "-S", controlPath,
             "-O", controlCommand,
             "-o", "ControlMaster=no",
             "-o", "ControlPersist=no",
             "-o", "BatchMode=yes",
+            "-o", "GatewayPorts=no",
         ]
         args += targetArguments(config)
         return args
@@ -309,7 +322,9 @@ private final class MacSSHTunnelSession: SSHTunnelSession, @unchecked Sendable {
                 )
             }
             if FileManager.default.fileExists(atPath: controlPath) {
-                let check = try await runSubprocess(arguments: checkArgs, timeout: .seconds(5))
+                let check = try await MacSSHTunnelConnector.runSubprocess(
+                    executable: executable, arguments: checkArgs, timeout: .seconds(5)
+                )
                 if check.exitCode == 0 {
                     lock.withLock { ready = true }
                     return
@@ -324,22 +339,21 @@ private final class MacSSHTunnelSession: SSHTunnelSession, @unchecked Sendable {
     }
 
     func exec(_ command: String) async throws -> SSHTunnelExecResult {
-        guard !isClosed else {
-            throw SSHTunnelError.disconnected("SSH session closed.")
-        }
+        try ensureMasterAlive()
         let args = try MacSSHTunnelConnector.execArguments(
             config: config, controlPath: controlPath, command: command
         )
-        return try await runSubprocess(arguments: args, timeout: .seconds(20))
+        return try await MacSSHTunnelConnector.runSubprocess(
+            executable: executable, arguments: args, timeout: .seconds(20)
+        )
     }
 
     func startForward(remoteHost: String, remotePort: Int) async throws -> Int {
-        guard !isClosed else {
-            throw SSHTunnelError.disconnected("SSH session closed.")
-        }
+        try ensureMasterAlive()
         var lastError = ""
         for _ in 0..<5 {
             try Task.checkCancellation()
+            try ensureMasterAlive()
             let localPort = try MacSSHTunnelConnector.allocateLoopbackPort()
             let args = try MacSSHTunnelConnector.forwardArguments(
                 config: config,
@@ -348,7 +362,9 @@ private final class MacSSHTunnelSession: SSHTunnelSession, @unchecked Sendable {
                 remoteHost: remoteHost,
                 remotePort: remotePort
             )
-            let result = try await runSubprocess(arguments: args, timeout: .seconds(10))
+            let result = try await MacSSHTunnelConnector.runSubprocess(
+                executable: executable, arguments: args, timeout: .seconds(10)
+            )
             if result.exitCode == 0 {
                 return localPort
             }
@@ -360,6 +376,15 @@ private final class MacSSHTunnelSession: SSHTunnelSession, @unchecked Sendable {
             break
         }
         throw SSHTunnelError.forwardingFailed(lastError)
+    }
+
+    private func ensureMasterAlive() throws {
+        let alive: Bool = lock.withLock {
+            !closed && (masterProcess?.isRunning ?? false)
+        }
+        guard alive, FileManager.default.fileExists(atPath: controlPath) else {
+            throw SSHTunnelError.disconnected("SSH ControlMaster is no longer running.")
+        }
     }
 
     func close() {
@@ -376,8 +401,6 @@ private final class MacSSHTunnelSession: SSHTunnelSession, @unchecked Sendable {
         }
         try? FileManager.default.removeItem(atPath: controlPath)
     }
-
-    private var isClosed: Bool { lock.withLock { closed } }
 
     private func appendStderr(_ chunk: Data) {
         lock.withLock {
@@ -409,25 +432,135 @@ private final class MacSSHTunnelSession: SSHTunnelSession, @unchecked Sendable {
             : detail
         handler(reason)
     }
+}
 
-    private func runSubprocess(
-        arguments: [String], timeout: Duration
+extension MacSSHTunnelConnector {
+    /// Runs a short-lived subprocess asynchronously without blocking a GCD
+    /// thread in `waitUntilExit()`, terminating it promptly on Swift `Task`
+    /// cancellation or timeout.
+    static func runSubprocess(
+        executable: String,
+        arguments: [String],
+        timeout: Duration,
+        environment: [String: String]? = nil
     ) async throws -> SSHTunnelExecResult {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async { [executable] in
+        final class State: @unchecked Sendable {
+            static let maxStdoutBytes = 1_048_576
+            static let maxStderrBytes = 65_536
+
+            let lock = NSLock()
+            let ioLock = NSLock()
+            var process: Process?
+            var continuation: CheckedContinuation<SSHTunnelExecResult, Error>?
+            var finished = false
+            var cancelled = false
+            var timedOut = false
+            var timeoutWork: DispatchWorkItem?
+            var forceKillWork: DispatchWorkItem?
+            var outData = Data()
+            var errData = Data()
+
+            func appendStdout(_ chunk: Data) {
+                ioLock.withLock {
+                    if outData.count < Self.maxStdoutBytes {
+                        outData.append(chunk.prefix(Self.maxStdoutBytes - outData.count))
+                    }
+                }
+            }
+
+            func appendStderr(_ chunk: Data) {
+                ioLock.withLock {
+                    if errData.count < Self.maxStderrBytes {
+                        errData.append(chunk.prefix(Self.maxStderrBytes - errData.count))
+                    }
+                }
+            }
+
+            func finalizeOutput(tailOut: Data, tailErr: Data) -> (Data, Data) {
+                ioLock.withLock {
+                    if !tailOut.isEmpty, outData.count < Self.maxStdoutBytes {
+                        outData.append(tailOut.prefix(Self.maxStdoutBytes - outData.count))
+                    }
+                    if !tailErr.isEmpty, errData.count < Self.maxStderrBytes {
+                        errData.append(tailErr.prefix(Self.maxStderrBytes - errData.count))
+                    }
+                    return (outData, errData)
+                }
+            }
+
+            func finish(_ outcome: Result<SSHTunnelExecResult, Error>) {
+                let cont: CheckedContinuation<SSHTunnelExecResult, Error>? = lock.withLock {
+                    guard !finished else { return nil }
+                    finished = true
+                    timeoutWork?.cancel()
+                    timeoutWork = nil
+                    forceKillWork?.cancel()
+                    forceKillWork = nil
+                    process = nil
+                    let c = continuation
+                    continuation = nil
+                    return c
+                }
+                cont?.resume(with: outcome)
+            }
+
+            func terminateProcess() {
+                let proc: Process? = lock.withLock {
+                    guard !finished else { return nil }
+                    return process
+                }
+                guard let proc, proc.isRunning else { return }
+                proc.terminate()
+                let pid = proc.processIdentifier
+                let killWork = DispatchWorkItem { [weak self] in
+                    let stillRunning: Bool = self?.lock.withLock {
+                        !(self?.finished ?? true) && (self?.process?.isRunning ?? false)
+                    } ?? false
+                    if stillRunning, pid > 0 {
+                        Darwin.kill(pid, SIGKILL)
+                    }
+                }
+                lock.withLock {
+                    forceKillWork?.cancel()
+                    forceKillWork = killWork
+                }
+                DispatchQueue.global(qos: .utility).asyncAfter(
+                    deadline: .now() + .milliseconds(250),
+                    execute: killWork
+                )
+            }
+        }
+
+        try Task.checkCancellation()
+        let state = State()
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let shouldAbortImmediately: Bool = state.lock.withLock {
+                    if state.cancelled || Task.isCancelled {
+                        state.cancelled = true
+                        state.finished = true
+                        return true
+                    }
+                    state.continuation = continuation
+                    return false
+                }
+                if shouldAbortImmediately {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: executable)
                 process.arguments = arguments
+                if let environment {
+                    process.environment = environment
+                }
                 process.standardInput = FileHandle.nullDevice
                 let outPipe = Pipe()
                 let errPipe = Pipe()
                 process.standardOutput = outPipe
                 process.standardError = errPipe
-
-                let maxBytes = 1_048_576
-                let ioLock = NSLock()
-                var outData = Data()
-                var errData = Data()
 
                 outPipe.fileHandleForReading.readabilityHandler = { handle in
                     let chunk = handle.availableData
@@ -435,11 +568,7 @@ private final class MacSSHTunnelSession: SSHTunnelSession, @unchecked Sendable {
                         handle.readabilityHandler = nil
                         return
                     }
-                    ioLock.withLock {
-                        if outData.count < maxBytes {
-                            outData.append(chunk.prefix(maxBytes - outData.count))
-                        }
-                    }
+                    state.appendStdout(chunk)
                 }
                 errPipe.fileHandleForReading.readabilityHandler = { handle in
                     let chunk = handle.availableData
@@ -447,20 +576,63 @@ private final class MacSSHTunnelSession: SSHTunnelSession, @unchecked Sendable {
                         handle.readabilityHandler = nil
                         return
                     }
-                    ioLock.withLock {
-                        if errData.count < 65_536 {
-                            errData.append(chunk.prefix(65_536 - errData.count))
-                        }
+                    state.appendStderr(chunk)
+                }
+
+                process.terminationHandler = { proc in
+                    outPipe.fileHandleForReading.readabilityHandler = nil
+                    errPipe.fileHandleForReading.readabilityHandler = nil
+                    let (wasCancelled, wasTimedOut): (Bool, Bool) = state.lock.withLock {
+                        (state.cancelled, state.timedOut)
+                    }
+                    if wasCancelled {
+                        try? outPipe.fileHandleForReading.close()
+                        try? errPipe.fileHandleForReading.close()
+                        state.finish(.failure(CancellationError()))
+                        return
+                    }
+                    if wasTimedOut {
+                        try? outPipe.fileHandleForReading.close()
+                        try? errPipe.fileHandleForReading.close()
+                        state.finish(.failure(SSHTunnelError.connectionFailed("SSH command timed out.")))
+                        return
+                    }
+                    let tailOut = (try? outPipe.fileHandleForReading.readToEnd()) ?? Data()
+                    let tailErr = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
+                    try? outPipe.fileHandleForReading.close()
+                    try? errPipe.fileHandleForReading.close()
+                    let (stdoutBytes, stderrBytes) = state.finalizeOutput(tailOut: tailOut, tailErr: tailErr)
+                    state.finish(.success(SSHTunnelExecResult(
+                        exitCode: Int(proc.terminationStatus),
+                        stdout: String(decoding: stdoutBytes, as: UTF8.self),
+                        stderr: String(decoding: stderrBytes, as: UTF8.self)
+                    )))
+                }
+
+                let timeoutWork = DispatchWorkItem {
+                    let shouldTimeout: Bool = state.lock.withLock {
+                        guard !state.finished else { return false }
+                        state.timedOut = true
+                        return true
+                    }
+                    if shouldTimeout {
+                        state.terminateProcess()
                     }
                 }
 
-                let doneLock = NSLock()
-                var finished = false
-                let timeoutWork = DispatchWorkItem {
-                    let shouldKill = doneLock.withLock { !finished }
-                    if shouldKill, process.isRunning {
-                        process.terminate()
-                    }
+                let cancelledBeforeLaunch: Bool = state.lock.withLock {
+                    if state.cancelled { return true }
+                    state.process = process
+                    state.timeoutWork = timeoutWork
+                    return false
+                }
+                if cancelledBeforeLaunch {
+                    outPipe.fileHandleForReading.readabilityHandler = nil
+                    errPipe.fileHandleForReading.readabilityHandler = nil
+                    try? outPipe.fileHandleForReading.close()
+                    try? errPipe.fileHandleForReading.close()
+                    state.finish(.failure(CancellationError()))
+                    return
                 }
 
                 do {
@@ -468,42 +640,28 @@ private final class MacSSHTunnelSession: SSHTunnelSession, @unchecked Sendable {
                 } catch {
                     outPipe.fileHandleForReading.readabilityHandler = nil
                     errPipe.fileHandleForReading.readabilityHandler = nil
-                    continuation.resume(throwing: SSHTunnelError.connectionFailed(error.localizedDescription))
+                    try? outPipe.fileHandleForReading.close()
+                    try? errPipe.fileHandleForReading.close()
+                    state.finish(.failure(SSHTunnelError.connectionFailed(error.localizedDescription)))
+                    return
+                }
+
+                let cancelledDuringLaunch: Bool = state.lock.withLock { state.cancelled }
+                if cancelledDuringLaunch {
+                    state.terminateProcess()
                     return
                 }
 
                 let timeoutSeconds = Double(timeout.components.seconds)
                     + Double(timeout.components.attoseconds) / 1e18
                 DispatchQueue.global(qos: .utility).asyncAfter(
-                    deadline: .now() + max(1.0, timeoutSeconds),
+                    deadline: .now() + max(0.1, timeoutSeconds),
                     execute: timeoutWork
                 )
-
-                process.waitUntilExit()
-                timeoutWork.cancel()
-                doneLock.withLock { finished = true }
-
-                outPipe.fileHandleForReading.readabilityHandler = nil
-                errPipe.fileHandleForReading.readabilityHandler = nil
-                let tailOut = (try? outPipe.fileHandleForReading.readToEnd()) ?? Data()
-                let tailErr = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
-                let (stdoutBytes, stderrBytes): (Data, Data) = ioLock.withLock {
-                    if !tailOut.isEmpty, outData.count < maxBytes {
-                        outData.append(tailOut.prefix(maxBytes - outData.count))
-                    }
-                    if !tailErr.isEmpty, errData.count < 65_536 {
-                        errData.append(tailErr.prefix(65_536 - errData.count))
-                    }
-                    return (outData, errData)
-                }
-
-                let result = SSHTunnelExecResult(
-                    exitCode: Int(process.terminationStatus),
-                    stdout: String(decoding: stdoutBytes, as: UTF8.self),
-                    stderr: String(decoding: stderrBytes, as: UTF8.self)
-                )
-                continuation.resume(returning: result)
             }
+        } onCancel: {
+            state.lock.withLock { state.cancelled = true }
+            state.terminateProcess()
         }
     }
 }
