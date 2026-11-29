@@ -15,7 +15,7 @@ the TypeScript package, the app's Swift side, and the
 Today it covers device details, the clipboard (text and images), haptics,
 opening URLs, dialogs, share, Quick Look, file and photo pickers, saving
 files and photos, sounds, notifications, location, motion, contacts,
-camera, reminders, Bluetooth LE, persistent folders, widgets, Shortcuts,
+camera, reminders, calendar, Bluetooth LE, persistent folders, widgets, Shortcuts,
 and host events (`device.on`).
 
 > [!IMPORTANT]
@@ -201,6 +201,11 @@ browser yet.
 | `device.reminders.complete(id)`                                           | `true`, or `false` when there was none                     | yes          | reminders     | no            | no            |
 | `device.reminders.uncomplete(id)`                                         | `true`, or `false` when there was none                     | yes          | reminders     | no            | no            |
 | `device.reminders.delete(id)`                                             | `true`, or `false` when there was none                     | yes          | reminders     | no            | no            |
+| `device.calendar.calendars()`                                             | `EventCalendar[]`                                          | yes          | calendar      | no            | no            |
+| `device.calendar.events({ start, end, calendar, limit })`                 | `CalendarEvent[]`                                          | yes          | calendar      | no            | no            |
+| `device.calendar.add(event)`                                              | the new `CalendarEvent`                                    | yes          | calendar      | no            | no            |
+| `device.calendar.update(id, patch)`                                       | the updated `CalendarEvent`                                | yes          | calendar      | no            | no            |
+| `device.calendar.delete(id)`                                              | `true`, or `false` when there was none                     | yes          | calendar      | no            | no            |
 | `device.bluetooth.scan({ services, allowDuplicates })`                    | a stream of `Advertisement`s                               | yes          | bluetooth     | no            | no            |
 | `device.bluetooth.known(ids)`                                             | `KnownPeripheral[]`                                        | yes          | bluetooth     | no            | no            |
 | `device.bluetooth.connect(id, { timeout })`                               | a `Peripheral`                                             | yes          | bluetooth     | no            | no            |
@@ -247,6 +252,8 @@ browser yet.
 - `device.contacts.add(contact)`: To the default account; groups and accounts aren't wrapped.
 - `device.camera.capture()`: The system camera screen. A Mac has none in the app; a browser would need its own camera view.
 - `device.reminders.add(reminder)`: No recurrence or alarms.
+- `device.calendar.events({ start, end, calendar, limit })`: ISO 8601 date range; EventKit returns at most four years per query. At most 1,000 events (200 by default).
+- `device.calendar.add(event)`: No recurrence, alarms or attendees.
 - `device.bluetooth.scan({ services, allowDuplicates })`: Bluetooth LE only. A browser would need Web Bluetooth, which Safari doesn't have.
 - `device.bluetooth.connect(id, { timeout })`: Services, read, write, notify and RSSI; close it, or hold it with `await using`. At most 8 per kernel.
 - `device.folders.pick({ write })`: The system folder picker, which is the consent; the folder stays the notebook's until revoked in Settings. A browser would need the File System Access API, which Safari doesn't have.
@@ -326,6 +333,10 @@ list what comes next.
 
 ### Methods behind a permission
 
+> [!NOTE]
+> **Unreleased.** `device.calendar` is available only from a build of
+> `main` (HEAD), not in the latest release.
+
 These need your permission ("Permissions and the ledger" below), and
 work only in kernels in the app:
 
@@ -342,6 +353,8 @@ work only in kernels in the app:
 - `device.contacts`: search, read, add and delete contacts.
 - `device.reminders`: your reminder lists; list, add, complete and
   delete reminders.
+- `device.calendar`: your calendars; list events in a date range, add,
+  update and delete events.
 - `device.bluetooth`: scan for Bluetooth LE peripherals, connect to
   one, and read, write and subscribe to its characteristics.
 
