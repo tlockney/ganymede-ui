@@ -105,5 +105,13 @@ final class ShareNotebooksTests: XCTestCase {
     func testNoGroupInATestBundle() {
         XCTAssertNil(AppGroup.id)
         XCTAssertNil(AppGroup.ledgerStore())
+        XCTAssertNil(AppGroup.keychainAccessGroup)
+    }
+
+    func testKeychainAccessGroupRequiresTeamPrefix() {
+        XCTAssertNil(AppGroup.usableKeychainGroup(nil))
+        XCTAssertNil(AppGroup.usableKeychainGroup(""))
+        XCTAssertNil(AppGroup.usableKeychainGroup("ganymede.device"))
+        XCTAssertEqual(AppGroup.usableKeychainGroup("ABCDE12345.ganymede.device"), "ABCDE12345.ganymede.device")
     }
 }

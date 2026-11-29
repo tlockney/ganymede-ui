@@ -423,58 +423,73 @@ shares the bridge's store.
 
 ## Secrets
 
-This section describes the per-notebook store as built (#113), which
-the apps don't register. It is being replaced by one shared set of
-named secrets with access granted per notebook and per name:
-[secrets.md](secrets.md).
-
-`device.secrets` keeps strings a notebook saved, such as an API token,
-in the keychain. The app turns it on with `DeviceBridge.addSecrets()`; a
-Settings screen lists names (never values) and deletes them with its own
-`NotebookSecrets()`, which shares the bridge's store.
+`device.secrets` provides one shared set of named secrets kept in the
+system keychain on this device, with read and change access granted per
+notebook and per name ([secrets.md](secrets.md)). The app turns it on
+with `DeviceBridge.addSecrets()`; Settings › Device manages secrets and
+reviews access through `SharedSecrets`.
 
 | Call | Params | Result |
 | --- | --- | --- |
-| `secrets.get` | `{ name }` | the value, or `null` when the notebook has none by that name |
-| `secrets.set` | `{ name, value }` | `null` once saved, in place of one by the same name |
+| `secrets.get` | `{ name }` | the value, or `null` when no secret with that name is saved |
+| `secrets.set` | `{ name, value }` | `null` once an existing secret is replaced; fails `failed` if the name isn't saved yet |
 | `secrets.delete` | `{ name }` | `true`, or `false` when there was none |
-| `secrets.list` | `{}` | the notebook's names, sorted |
+| `secrets.list` | `{}` | the existing secret names this notebook has a kept read "always" for, sorted |
 
-- Capability `secrets`, with no system permission: the ledger's prompt
-  is the only consent, and `secrets.authorizationStatus` reads the
-  ledger alone. A headless run needs a kept "always".
-- Per notebook: the keychain account is `<notebook path>\0<name>`, so a
-  notebook never sees another's names. `notebookMoved` re-keys them. A
-  rename the keychain refuses (locked before the first unlock) is kept,
-  in UserDefaults so it survives a relaunch, and applied before the
-  next secrets call or Settings listing; until it applies, secrets calls
-  fail, so a notebook later saved at the old path can't read what was
-  under it. Only the two paths a stuck rename names wait; other
-  notebooks' calls go on. `NotebookSecrets.pendingMoves` and `settle()`
-  show and retry them, and `forgetPendingMoves()` drops one the keychain
-  keeps refusing, leaving the secrets under the old path for Settings
-  to delete.
-- Names are 1 to 128 UTF-16 code units without NUL; values are strings
-  up to 64 KiB as UTF-8. Anything else fails `failed`.
-- `KeychainSecretStore`: generic passwords under service
-  `ganymede.device.secrets`, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`,
-  never synced; on the Mac in the data protection keychain, which needs
-  a signed app. All `SecItem*` calls run off the main actor on a shared
-  serial background queue (`SecretStore` and `NotebookSecrets`'s store
-  methods are asynchronous, and `NotebookSecrets` serializes operations
-  per `pendingKey` across instances — including separate
-  `UserDefaults(suiteName:)` handles to the same suite — so renames and
-  concurrent calls don't interleave). So a headless run can read them while the device is
-  locked, once it has been unlocked since it started; before that a call
-  fails `unavailable`. `KeychainSecretStore(accessGroup:)` shares them
-  with the app's extensions (phase-4.md, part 2), which needs
-  `keychain-access-groups` on the app and each extension. Items saved
-  without a group sit in the app's default one and queries with a group
-  don't find them, so an app that starts passing the group copies its
-  existing items into it once, as for the ledger's App Group suite.
-  Pass the same suite as `NotebookSecrets(defaults:)` then, so an
-  extension sees the app's pending renames and doesn't read under a path
-  the app hasn't settled.
+- Names are 1 to 64 ASCII letters, digits, `.`, `_` and `-`, matched
+  without regard to case (`"GitHub"` and `"github"` are one secret); the
+  keychain account is the lowercase form and the label keeps the spelling
+  first saved. Values are strings up to 64 KiB as UTF-8. Invalid names or
+  values fail `failed` before any prompt.
+- Capability namespace `secrets`, with no system permission: the ledger's
+  prompts are the only consent, keyed per name via `setLedgerCapability`:
+  - `secrets:<lower-name>` for `get` (read access);
+  - `secrets.set:<lower-name>` for `set` (change access, separate from
+    read access);
+  - `secrets.delete:<lower-name>` for `delete` (always asks; nothing is
+    ever kept, and Don't Allow answers nil).
+  A kept "deny" for `secrets` refuses every secret call (including
+  `list`); a kept "always" for bare `secrets` lets nothing through.
+- `get` prompts before the notebook learns whether the name exists. When
+  the name isn't saved and the call runs in a window, the prompt also
+  offers a secure field ("enter it now") so the person can save the
+  credential directly into the keychain without passing it through cell
+  source or output.
+- `set` replaces an existing secret for every notebook that reads it and
+  names the other reading notebooks in its prompt; it fails `failed`
+  (`no secret named “<name>”: add it in Settings › Device`) before any
+  prompt if the secret does not exist (only the person creates names, in
+  Settings or in `get`'s prompt).
+- `list` never prompts and never reveals names the notebook has not been
+  granted kept read "always" for.
+- `secrets.requestAuthorization` asks nothing, as for `shortcuts`. A
+  notebook can declare `secrets:<name>` in `metadata.ganymede.device` so
+  `DeviceBridge.undecided` asks for read access at open; a bare
+  `"secrets"` declaration asks nothing.
+- Headless runs (no prompter): `hello` lists the secrets methods only
+  when the notebook has a kept "always" for at least one secret name (and
+  no kept "deny" for `secrets`); `get` and `set` check the specific name
+  against kept grants (`get` on a missing name with a kept "always"
+  answers `null`), `delete` always fails `denied`, and `list` returns
+  kept existing names.
+- `KeychainSecretStore`: one generic password per secret under service
+  `ganymede.device.secrets`, account the lowercase name, label
+  `Ganymede secret “<label>”` (set on `SecItemAdd`, preserved on
+  `SecItemUpdate`), `kSecAttrSynchronizable` false,
+  `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, and on the Mac
+  `kSecUseDataProtectionKeychain` true. All `SecItem*` calls run off the
+  main actor on a shared serial background queue. `accessGroup` shares
+  items with the app's extensions.
+- Metadata index in the App Group's `UserDefaults`:
+  `ganymede.device.secrets.meta.<lower-name>` holds label, saved/changed
+  timestamps and last changer (notebook path or `"Settings"`);
+  `ganymede.device.secrets.read.<lower-name>\u{1F}<notebook>` holds that
+  notebook's last read date (updated at most once an hour, keeping the
+  later date). `notebookMoved` moves a notebook's read-time keys with its
+  ledger rows (nothing about notebooks lives in the keychain); deleting a
+  secret removes its index keys. The keychain is the source of truth:
+  index entries with no keychain item are dropped, and keychain items
+  with no index entry list as never read.
 - On-device only: none of these is in the remote subset.
 
 ## Shortcuts

@@ -41,15 +41,20 @@ test("get, set, delete and list send the name and value and read the replies", a
 test("bad names and values fail before asking the host", async () => {
   const { device, sent } = host({});
   await assert.rejects(device.secrets.get(""), isCode("failed"));
-  await assert.rejects(device.secrets.get("x".repeat(129)), isCode("failed"));
+  await assert.rejects(device.secrets.get("x".repeat(65)), isCode("failed"));
   await assert.rejects(device.secrets.get("a\0b"), isCode("failed"));
+  await assert.rejects(device.secrets.get("a b"), isCode("failed"));
+  await assert.rejects(device.secrets.get("a/b"), isCode("failed"));
+  await assert.rejects(device.secrets.get("a:b"), isCode("failed"));
+  await assert.rejects(device.secrets.get("g\u0456thub"), isCode("failed"), "non-ASCII lookalike");
+  await assert.rejects(device.secrets.get("😀"), isCode("failed"), "emoji outside ASCII rule");
   await assert.rejects(device.secrets.get("a\uD800"), isCode("failed"), "a lone surrogate");
-  await assert.rejects(device.secrets.get("\uDC00a"), isCode("failed"));
   await assert.rejects(device.secrets.delete(1 as unknown as string), isCode("failed"));
   await assert.rejects(device.secrets.set("a", 1 as unknown as string), isCode("failed"));
   await assert.rejects(device.secrets.set("a", "é".repeat(32 * 1024 + 1)), isCode("failed"), "64 KiB counts UTF-8 bytes");
   assert.equal(sent.length, 0);
-  await assert.rejects(device.secrets.get("😀"), isCode("unavailable"), "a pair is fine");
+  await assert.rejects(device.secrets.get("GitHub_1.2-rc"), isCode("unavailable"), "ASCII letters, digits, ., _, - are fine");
+  await assert.rejects(device.secrets.get("x".repeat(64)), isCode("unavailable"), "64 ASCII chars reaches the host");
   await assert.rejects(device.secrets.set("a", "x".repeat(64 * 1024)), isCode("unavailable"), "exactly 64 KiB reaches the host");
 });
 

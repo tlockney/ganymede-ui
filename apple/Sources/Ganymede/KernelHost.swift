@@ -23,6 +23,9 @@ final class KernelHost: NSObject {
     /// The folders notebooks picked, in the store the bridge and Settings
     /// share: a rename moves them even for a notebook with no kept answer.
     private let folders: FolderGrants
+    /// Shared named secrets, in the store the bridge and Settings share:
+    /// a rename moves read-time keys and last-changer metadata with the ledger.
+    private let secrets: SharedSecrets
     /// The kernels the page's notebooks run on: told of renames.
     private let kernels: AppKernels
     private weak var ui: WKWebView?
@@ -52,15 +55,17 @@ final class KernelHost: NSObject {
     /// bridge was given, and `kernels`, the app's kernels.
     init(
         device: DeviceBridge? = nil, prompts: DialogPresenter? = nil, folders: FolderGrants? = nil,
-        kernels: AppKernels? = nil
+        secrets: SharedSecrets? = nil, kernels: AppKernels? = nil
     ) {
         // Every window's bridge keeps its answers in one store, which
         // Settings reads too (ganymede-device#86).
         let folders = folders ?? FolderGrants()
+        let secrets = secrets ?? AppGroup.sharedSecrets()
         self.folders = folders
-        self.device = device ?? Self.systemBridge(folders: folders)
+        self.secrets = secrets
+        self.device = device ?? Self.systemBridge(folders: folders, secrets: secrets)
         self.kernels = kernels ?? AppKernels.shared
-        prompter = AppLedgerPrompter(presenter: prompts, host: { nil })
+        prompter = AppLedgerPrompter(presenter: prompts, ledger: self.device.ledger, secrets: secrets, host: { nil })
         super.init()
         prompter.host = { [weak self] in self?.ui }
         if self.device.ledgerPrompter == nil {
@@ -85,7 +90,7 @@ final class KernelHost: NSObject {
     /// (`device.folders`). Each permissioned one asks the
     /// app's ledger, then the system, on first use; one the device lacks
     /// (motion and the camera on a Mac) stays out of `hello`.
-    static func systemBridge(folders: FolderGrants) -> DeviceBridge {
+    static func systemBridge(folders: FolderGrants, secrets: SharedSecrets? = nil) -> DeviceBridge {
         // The ledger is shared with the share extension (#449).
         let bridge = DeviceBridge(ledger: PermissionLedger(store: AppGroup.ledgerStore()))
         // The notification center throws outside an app bundle, such as
@@ -103,6 +108,7 @@ final class KernelHost: NSObject {
         bridge.addFolders(folders)
         bridge.addHostEvents()
         bridge.addShortcuts(shortcuts)
+        bridge.addSecrets(secrets ?? AppGroup.sharedSecrets())
         // Notebook widgets (#436), off until Settings › Device turns them
         // on: what a run publishes goes to the App Group, where the
         // widget reads it. The switch is read on each call (#494), so it
@@ -274,7 +280,9 @@ final class KernelHost: NSObject {
             if path.hasPrefix(old + "/") { return new + path.dropFirst(old.count) }
             return nil
         }
-        let paths = Set(device.ledger.grants.map(\.notebook)).union(folders.grants.map(\.notebook))
+        let paths = Set(device.ledger.grants.map(\.notebook))
+            .union(folders.grants.map(\.notebook))
+            .union(secrets.trackedNotebooks())
         for path in paths.sorted() {
             if let to = rename(path) { device.notebookMoved(from: path, to: to) }
         }

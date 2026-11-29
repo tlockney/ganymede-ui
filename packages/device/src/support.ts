@@ -505,7 +505,7 @@ export const SUPPORT = {
     remote: "no",
     browser: "no",
     permission: "secrets",
-    note: "The keychain, this device only. A notebook sees only its own secrets; the app's prompt is the only consent.",
+    note: "Shared named secrets in the keychain, this device only, granted per notebook and per name. Names are 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched without regard to case; when a name isn't saved in a window, the prompt lets you enter and save it.",
   },
   "secrets.set": {
     call: "secrets.set(name, value)",
@@ -514,7 +514,7 @@ export const SUPPORT = {
     remote: "no",
     browser: "no",
     permission: "secrets",
-    note: "Values up to 64 KiB; names 1 to 128 characters.",
+    note: "Replaces an existing secret for every notebook that reads it; fails `failed` if the name isn't saved yet. Change access is granted separately from read access. Values up to 64 KiB as UTF-8.",
   },
   "secrets.delete": {
     call: "secrets.delete(name)",
@@ -523,6 +523,7 @@ export const SUPPORT = {
     remote: "no",
     browser: "no",
     permission: "secrets",
+    note: "Removes the secret for every notebook. Always asks and never keeps a grant, so it always fails `denied` in a headless run.",
   },
   "secrets.list": {
     call: "secrets.list()",
@@ -531,6 +532,7 @@ export const SUPPORT = {
     remote: "no",
     browser: "no",
     permission: "secrets",
+    note: "Never prompts; returns only existing names this notebook has a kept read “Always” for.",
   },
   on: {
     call: "on(event, handler)",

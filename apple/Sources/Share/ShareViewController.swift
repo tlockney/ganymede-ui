@@ -96,6 +96,7 @@ final class ShareModel: ObservableObject {
         bridge.addMotion()
         bridge.addContacts()
         bridge.addReminders()
+        bridge.addSecrets(AppGroup.sharedSecrets())
         return bridge
     }()
 }

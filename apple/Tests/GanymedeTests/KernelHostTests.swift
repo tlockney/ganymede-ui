@@ -1037,6 +1037,89 @@ final class KernelHostTests: XCTestCase {
         let (deleted, _) = try await request(server, "DELETE", "/api/kernels/\(id)")
         XCTAssertEqual(deleted, 204)
     }
+
+    /// `KernelHost.systemBridge` wires shared named secrets while `deviceRemote`
+    /// never exposes them, and declared `secrets:<name>` asks at open with the
+    /// saved display label (#1020).
+    @MainActor
+    func testSystemBridgeWiresSecretsWhileRemoteExcludesThemAndDeclarationsPromptAtOpen() async throws {
+        let secretStore = TestDeviceSecretStore()
+        let suite = "KernelHostTests-secrets-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sharedSecrets = SharedSecrets(store: secretStore, defaults: defaults, gateKey: suite)
+        try await sharedSecrets.add("ghp_tok", name: "GitHub")
+
+        let system = KernelHost.systemBridge(folders: FolderGrants(store: MemoryFolderStore()), secrets: sharedSecrets)
+        for method in ["secrets.get", "secrets.set", "secrets.delete", "secrets.list", "secrets.authorizationStatus", "secrets.requestAuthorization"] {
+            XCTAssertTrue(system.capabilities.contains(method), "systemBridge should register \(method)")
+        }
+        let remoteReply: [String: Any] = await withCheckedContinuation { done in
+            system.respondRemote(to: ["id": 1, "owner": 1, "method": "secrets.get", "params": ["name": "github"]]) {
+                done.resume(returning: $0)
+            }
+        }
+        XCTAssertEqual((remoteReply["error"] as? [String: Any])?["code"] as? String, "unavailable")
+
+        let server = try server()
+        defer { server.stop() }
+        let store = MemoryLedgerStore()
+        let ledger = PermissionLedger(store: store)
+        let device = DeviceBridge(presenter: SilentPresenter(), ledger: ledger)
+        device.addSecrets(sharedSecrets)
+        let prompts = RecordingPresenter()
+        let host = KernelHost(
+            device: device,
+            prompts: prompts,
+            folders: FolderGrants(store: MemoryFolderStore()),
+            secrets: sharedSecrets,
+            kernels: AppKernels(device: DeviceBridge(presenter: SilentPresenter(), ledger: PermissionLedger(store: MemoryLedgerStore())))
+        )
+        host.notebookRoot = URL(fileURLWithPath: "/root", isDirectory: true)
+        let ui = uiView()
+        host.attach(to: ui)
+        host.uiWillLoad(server.url)
+        ui.load(URLRequest(url: server.url))
+        try await waitFor(ui, "document.title === 'ui' && document.readyState === 'complete'")
+
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage(
+              { op: 'declared', path: 'Report.ipynb', capabilities: ['secrets', 'secrets:GitHub'] }); true
+            """)
+        try await eventually("the declared secret prompt") { !prompts.shown.isEmpty }
+        XCTAssertEqual(prompts.shown.count, 1, "bare 'secrets' asks nothing; 'secrets:GitHub' asks once")
+        if case let .actionSheet(title, _, _, _, _) = prompts.shown[0] {
+            XCTAssertEqual(title, "“Report.ipynb” wants to read the secret “GitHub”")
+        } else {
+            XCTFail("expected open-time action sheet")
+        }
+        prompts.answer(.option(0))
+        XCTAssertEqual(ledger.answer(notebook: "/root/Report.ipynb", capability: "secrets:github"), .always)
+
+        // Record a read timestamp, then rename the folder via kernelRelay and verify it follows.
+        sharedSecrets.recordRead("github", notebook: "/root/Report.ipynb")
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage(
+              { op: 'moved', from: 'Report.ipynb', to: 'Renamed.ipynb' }); true
+            """)
+        try await eventually("secret grant and read timestamp moved") {
+            ledger.answer(notebook: "/root/Renamed.ipynb", capability: "secrets:github") == .always
+        }
+        XCTAssertNil(defaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: "/root/Report.ipynb")))
+        XCTAssertNotNil(defaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: "/root/Renamed.ipynb")))
+    }
+}
+
+@MainActor
+private final class TestDeviceSecretStore: DeviceSecretStore {
+    var storage: [String: (value: String, label: String?)] = [:]
+    func read(_ account: String) async throws -> String? { storage[account]?.value }
+    func write(_ value: String, to account: String, label: String) async throws {
+        storage[account] = (value, storage[account]?.label ?? label)
+    }
+    func delete(_ account: String) async throws -> Bool { storage.removeValue(forKey: account) != nil }
+    func accounts() async throws -> [String] { Array(storage.keys) }
+    func items() async throws -> [StoredSecret] { storage.map { StoredSecret(account: $0.key, label: $0.value.label) } }
 }
 
 /// A system permission that is already granted.

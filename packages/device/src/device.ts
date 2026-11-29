@@ -1474,48 +1474,60 @@ export interface Widget {
 }
 
 /**
- * Strings this notebook saved, such as an API token, kept in the
- * system keychain on this device and never synced. Each notebook sees
- * only its own names; a renamed or moved notebook keeps them. There is
- * no system permission: the first call asks the app's prompt for this
- * notebook, and Settings lists and deletes each notebook's secrets.
+ * Shared named secrets kept in the system keychain on this device, never
+ * synced. Each secret is stored once by name and may be shared across
+ * notebooks, with separate per-notebook, per-name access for reading and
+ * changing. There is no system permission: the app's ledger prompts are
+ * the consent, and access drops if the notebook changes outside the app.
+ * Only the person creates a secret (in Settings › Device, or in `get()`'s
+ * prompt when a name isn't saved yet); `set()` only replaces an existing
+ * secret.
  */
 export interface Secrets extends Authorization {
   /**
-   * Reads a secret.
+   * Reads a shared secret by name. Asks for read access when this
+   * notebook has no kept answer for the name; if no secret by that name
+   * is saved yet and the call runs in a window, the prompt lets the
+   * person enter and save it without passing the credential through cell
+   * source or output.
    *
-   * @param name The secret's name: 1 to 128 characters, no NUL.
+   * @param name The secret's name: 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched without regard to case.
    * @param options The call's `signal`. Cancel rejects `cancelled`.
-   * @returns The value, or `null` when this notebook has no secret by that name.
-   * @throws {DeviceError} `denied` when the notebook may not use secrets; `unavailable` before the device's first unlock since it started; `failed` when the name isn't valid.
+   * @returns The value, or `null` when no secret by that name is saved.
+   * @throws {DeviceError} `denied` when the notebook may not read this secret (or any secret); `unavailable` before the device's first unlock since it started; `failed` when the name isn't valid.
    * @example
    * ```ts
    * const token = await device.secrets.get("github");
-   * if (!token) console.log("set it first: await device.secrets.set('github', '...')");
+   * if (!token) console.log("add a secret named 'github' in Settings › Device");
    * ```
    */
   get(name: string, options?: CallOptions): Promise<string | null>;
   /**
-   * Saves a secret, in place of one by the same name.
+   * Replaces an existing shared secret's value for every notebook that
+   * reads it. Needs change access, granted separately from read access;
+   * fails `failed` before any prompt when no secret by that name exists
+   * yet (only the person creates names, in Settings › Device or in
+   * `get()`'s prompt).
    *
-   * @param name The secret's name: 1 to 128 characters, no NUL.
-   * @param value The value: a string up to 64 KiB as UTF-8.
+   * @param name The existing secret's name: 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched without regard to case.
+   * @param value The new value: a string up to 64 KiB as UTF-8.
    * @param options The call's `signal`. Cancel rejects `cancelled`; a value already saved stays.
-   * @throws {DeviceError} `denied` when the notebook may not use secrets; `unavailable` before the device's first unlock since it started; `failed` when the name or value isn't valid.
+   * @throws {DeviceError} `denied` when the notebook may not change this secret (or any secret); `unavailable` before the device's first unlock since it started; `failed` when no secret by that name exists, or the name or value isn't valid.
    * @example
    * ```ts
-   * const token = await device.ui.prompt("GitHub token");
-   * if (token) await device.secrets.set("github", token);
+   * const refreshed = "tok_new";
+   * await device.secrets.set("github", refreshed);
    * ```
    */
   set(name: string, value: string, options?: CallOptions): Promise<void>;
   /**
-   * Deletes a secret.
+   * Deletes a shared secret from the keychain for every notebook. Always
+   * asks the person before deleting; delete access is never kept.
    *
-   * @param name The secret's name.
+   * @param name The secret's name: 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched without regard to case.
    * @param options The call's `signal`. Cancel rejects `cancelled`; a secret already deleted stays deleted.
    * @returns `true`, or `false` when there was no secret by that name.
-   * @throws {DeviceError} `denied` when the notebook may not use secrets; `unavailable` before the device's first unlock since it started; `failed` when the name isn't valid.
+   * @throws {DeviceError} `denied` when the person refuses or the notebook may not use secrets (always `denied` in a headless run); `unavailable` before the device's first unlock since it started; `failed` when the name isn't valid.
    * @example
    * ```ts
    * console.log(await device.secrets.delete("github"));
@@ -1523,11 +1535,13 @@ export interface Secrets extends Authorization {
    */
   delete(name: string, options?: CallOptions): Promise<boolean>;
   /**
-   * The names of this notebook's secrets, never their values.
+   * The names of existing secrets this notebook has kept read access
+   * ("Always Allow") for, never their values. Never prompts, and never
+   * reveals other saved names.
    *
    * @param options The call's `signal`. Cancel rejects `cancelled`.
-   * @returns The names, sorted, or `[]`.
-   * @throws {DeviceError} `denied` when the notebook may not use secrets; `unavailable` before the device's first unlock since it started.
+   * @returns The allowed names that currently exist, sorted, or `[]`.
+   * @throws {DeviceError} `denied` when the notebook has a kept deny for secrets or no notebook path; `unavailable` before the device's first unlock since it started.
    * @example
    * ```ts
    * console.log(await device.secrets.list()); // ["github"]
@@ -1873,7 +1887,7 @@ export interface Device {
    * ```
    */
   output(result: RunOutput, options?: CallOptions): Promise<void>;
-  /** Strings this notebook saved in the keychain: see `Secrets`. */
+  /** Shared named secrets in the keychain, granted per notebook and per name: see `Secrets`. */
   readonly secrets: Secrets;
   /** The person's Shortcuts, on iPad, iPhone and Mac: see `Shortcuts`. */
   readonly shortcuts: Shortcuts;
@@ -2612,9 +2626,8 @@ const MAX_SHORTCUT_INPUT_BYTES = 64 * 1024;
 const MAX_SECRET_BYTES = 64 * 1024;
 
 function checkSecretName(method: string, name: unknown): void {
-  // A lone surrogate would become U+FFFD in Swift, so two names could share one secret.
-  if (typeof name !== "string" || name.length < 1 || name.length > 128 || name.includes("\0") || /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(name)) {
-    throw new DeviceError("failed", `${method} needs a name of 1 to 128 characters, without NUL or a lone surrogate`);
+  if (typeof name !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(name)) {
+    throw new DeviceError("failed", `${method} needs a name of 1 to 64 ASCII letters, digits, '.', '_' or '-'`);
   }
 }
 

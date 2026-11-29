@@ -56,6 +56,7 @@ final class AppKernels: NSObject {
     /// ganymede-device's `device` handler, for cells.
     private let device: DeviceBridge
     private let folders: FolderGrants
+    private let secrets: SharedSecrets
     /// The permission ledger's prompt (#383); the bridge holds it weakly.
     let prompter: AppLedgerPrompter
     /// The notebook pages that can hold the kernel web view: WebKit
@@ -116,6 +117,7 @@ final class AppKernels: NSObject {
         device: DeviceBridge? = nil,
         prompts: DialogPresenter? = nil,
         folders: FolderGrants? = nil,
+        secrets: SharedSecrets? = nil,
         maxLostRestarts: Int = 3,
         lostRestartWindow: TimeInterval = 300,
         now: @escaping @MainActor () -> Date = Date.init
@@ -137,9 +139,11 @@ final class AppKernels: NSObject {
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: Self.kernelStore)
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
         let folders = folders ?? FolderGrants()
+        let secrets = secrets ?? AppGroup.sharedSecrets()
         self.folders = folders
-        self.device = device ?? KernelHost.systemBridge(folders: folders)
-        prompter = AppLedgerPrompter(presenter: prompts, host: { nil })
+        self.secrets = secrets
+        self.device = device ?? KernelHost.systemBridge(folders: folders, secrets: secrets)
+        prompter = AppLedgerPrompter(presenter: prompts, ledger: self.device.ledger, secrets: secrets, host: { nil })
         super.init()
         if self.device.dialogHost == nil {
             self.device.dialogHost = { [weak self] owner in
@@ -632,6 +636,7 @@ final class AppKernels: NSObject {
         }
         let paths = Set(device.ledger.grants.map(\.notebook))
             .union(folders.grants.map(\.notebook))
+            .union(secrets.trackedNotebooks())
             .union(notebooks.values)
         for path in paths.sorted() {
             if let to = rename(path) { device.notebookMoved(from: path, to: to) }
