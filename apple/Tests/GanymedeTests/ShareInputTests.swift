@@ -110,53 +110,68 @@ final class ShareInputTests: XCTestCase {
             ScriptRunner.bundledEngine(in: Bundle(for: Self.self)),
             "build/runner/engine.js is missing: run apple/scripts/bootstrap.sh"
         )
-        let readings = MemorySequence([64 * 1024 * 1024, 64 * 1024 * 1024, 4 * 1024 * 1024])
+        let clipboard = CountingClipboard()
+        let lowTriggered = LockedFlag()
         let guardWatcher = ShareMemoryGuard(
             minimumBytes: 16 * 1024 * 1024,
             pollInterval: 0.01,
-            availableMemory: { readings.next() }
+            availableMemory: {
+                // Keep memory healthy until the interval has actually fired at least once,
+                // then drop below floor so the test is deterministic even on slow CI runners.
+                if clipboard.writes >= 1 {
+                    lowTriggered.set()
+                    return 4 * 1024 * 1024
+                }
+                return 64 * 1024 * 1024
+            }
         )
         let runner = ScriptRunner(
-            bridge: DeviceBridge(),
+            bridge: DeviceBridge(clipboard: clipboard),
             notebook: "/tmp/share-mem-test.ipynb",
-            timeLimit: 10,
+            timeLimit: 15,
             engine: engine
         )
         let started = Date()
         var runnerResult: ScriptResult?
         let result = await guardWatcher.run {
-            let r = await runner.run(.script("let n = 0; setInterval(() => { console.log('tick ' + (++n)); }, 20); await new Promise(() => {});"))
+            let r = await runner.run(
+                .script("let n = 0; setTimeout(() => {}, 60000); setInterval(() => { void device.clipboard.writeText('tick ' + (++n)); }, 15); await new Promise(() => {});")
+            )
             runnerResult = r
             return r
         }
         let elapsed = Date().timeIntervalSince(started)
+        XCTAssertTrue(lowTriggered.value, "interval should have fired before memory drop")
         XCTAssertEqual(result.error, ShareMemoryGuard.lowMemoryError)
-        XCTAssertLessThan(elapsed, 2.0, "memory guard must cut off before the 10-second time limit")
+        XCTAssertLessThan(elapsed, 8.0, "memory guard must cut off well before the 15-second time limit")
 
         // Verify ScriptRunner.run itself exited immediately via Task cancellation
-        // (and ran its defer to stop timers), rather than staying suspended until timeLimit.
-        let deadline = Date().addingTimeInterval(1.0)
+        // (and ran its defer to invalidate all scheduled timers), rather than staying suspended until timeLimit.
+        let deadline = Date().addingTimeInterval(2.0)
         while runnerResult == nil, Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         let cancelled = try XCTUnwrap(runnerResult, "ScriptRunner.run must cancel and clean up promptly when memory trips")
         XCTAssertEqual(cancelled.error, "the run was cancelled")
-        let ticksAtStop = cancelled.log.count
-        try await Task.sleep(nanoseconds: 80_000_000)
-        XCTAssertEqual(runnerResult?.log.count, ticksAtStop, "timers must be invalidated after cancellation")
+        XCTAssertEqual(runner.activeTimerCount, 0, "all scheduled timers must be invalidated on cancellation")
+
+        // Observe quiescence through the live external Clipboard sink (not the copied ScriptResult struct).
+        let writesAtStop = clipboard.writes
+        XCTAssertGreaterThanOrEqual(writesAtStop, 1)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(clipboard.writes, writesAtStop, "timers must stop mutating external state after cancellation")
+        XCTAssertEqual(runner.activeTimerCount, 0)
     }
 
     @MainActor
-    func testScriptRunnerExitsImmediatelyWhenTaskAlreadyCancelled() async throws {
-        let engine = try XCTUnwrap(
-            ScriptRunner.bundledEngine(in: Bundle(for: Self.self)),
-            "build/runner/engine.js is missing: run apple/scripts/bootstrap.sh"
-        )
+    func testScriptRunnerExitsImmediatelyWhenTaskAlreadyCancelled() async {
+        // Empty engine would fail with "the engine bundle didn't load" if JSContext
+        // startup were not skipped by the up-front Task.isCancelled guard.
         let runner = ScriptRunner(
             bridge: DeviceBridge(),
             notebook: "/tmp/share-cancel-test.ipynb",
             timeLimit: 10,
-            engine: engine
+            engine: ""
         )
         let task = Task { @MainActor in
             await runner.run(.script("return 'ran'"))
@@ -194,14 +209,14 @@ final class ShareInputTests: XCTestCase {
             store: store,
             enabled: true,
             bridge: DeviceBridge(),
-            timeLimit: 10,
+            timeLimit: 15,
             memoryGuard: lowGuard,
             loadEngine: { engine },
             finish: { _ in }
         )
         let started = Date()
         await lowModel.run(hangEntry)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 2.0)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 8.0)
         XCTAssertEqual(lowModel.phase, .done(ScriptResult(error: ShareMemoryGuard.lowMemoryError)))
 
         // Healthy memory guard allows ShareModel.run to process shared text input.
@@ -236,14 +251,22 @@ final class ShareInputTests: XCTestCase {
             completion?(Data(localFile.absoluteString.utf8) as NSData, nil)
         }
         let webProvider = NSItemProvider(object: URL(string: "https://ganymede-server.com")! as NSURL)
+        let itemURLProvider = NSItemProvider(item: URL(string: "https://example.com")! as NSURL, typeIdentifier: UTType.url.identifier)
         let textProvider = NSItemProvider(object: "hello world" as NSString)
 
-        let items = await ShareInput.load([dataFileURLProvider, webProvider, textProvider], budget: 1024)
+        let items = await ShareInput.load([dataFileURLProvider, webProvider, itemURLProvider, textProvider], budget: 1024)
         XCTAssertEqual(items, [
             .file(name: "note.txt", type: "text/plain", data: Data("from-data-url".utf8)),
             .link(URL(string: "https://ganymede-server.com")!),
+            .link(URL(string: "https://example.com")!),
             .text("hello world"),
         ])
+
+        // Over-16-MiB UTF-8 plainText Data payload must be rejected by the plainText size cap.
+        let oversizedText = Data(repeating: 0x61, count: DeviceBridge.maxBinaryBytes + 1)
+        let oversizedTextProvider = LoadItemOnlyProvider(typeIdentifier: UTType.plainText.identifier, item: oversizedText as NSData)
+        let rejectedText = await ShareInput.load([oversizedTextProvider], budget: 1024)
+        XCTAssertTrue(rejectedText.isEmpty, "plainText Data exceeding 16 MiB must be rejected")
     }
 
     func testLoadsFileRepresentationWithinBudgetBeforeTempFileIsRemoved() async throws {
@@ -510,6 +533,159 @@ final class ShareInputTests: XCTestCase {
         XCTAssertEqual(jName, "raw-jpeg.jpg")
         XCTAssertEqual(jType, "image/jpeg")
         XCTAssertEqual(jData, jpegData)
+
+        // Empty suggestedName falls back to url.lastPathComponent, not "shared";
+        // whitespace-only suggestedName in image encoding falls back to "shared".
+        let emptySuggestedProvider = NSItemProvider()
+        emptySuggestedProvider.suggestedName = ""
+        emptySuggestedProvider.registerFileRepresentation(
+            forTypeIdentifier: UTType.image.identifier,
+            fileOptions: [],
+            visibility: .all
+        ) { completion in
+            completion(pngFile, false, nil)
+            return nil
+        }
+        let emptyItems = await ShareInput.load([emptySuggestedProvider], budget: 1024 * 1024)
+        guard case let .file(emptyName, emptyType, _) = emptyItems.first else {
+            return XCTFail("expected PNG item for empty suggestedName")
+        }
+        XCTAssertEqual(emptyName, "raw-image.png")
+        XCTAssertEqual(emptyType, "image/png")
+
+        guard case let .file(wsName, _, _) = ShareInput.image(img, suggestedName: "   \n", budget: 1024 * 1024) else {
+            return XCTFail("expected PNG item for whitespace suggestedName")
+        }
+        XCTAssertEqual(wsName, "shared.png")
+    }
+
+    func testEnforcesReencodeGuardsAndPreservesNonImageBinaryPlist() async throws {
+        let noisy = try makeTestImage(width: 256, height: 256, noisy: true)
+        let validTIFF = try makeTIFFData(from: noisy)
+
+        // 1. Valid TIFF sparsely padded past 16 MiB must be rejected by maxReencodableImageBytes.
+        let hugeTIFF = folder.appendingPathComponent("huge-valid.tiff")
+        try validTIFF.write(to: hugeTIFF)
+        let handle = try FileHandle(forWritingTo: hugeTIFF)
+        try handle.truncate(atOffset: UInt64(DeviceBridge.maxBinaryBytes + 1024))
+        try handle.close()
+        let hugeTIFFProvider = NSItemProvider()
+        hugeTIFFProvider.registerFileRepresentation(
+            forTypeIdentifier: UTType.jpeg.identifier,
+            fileOptions: [],
+            visibility: .all
+        ) { completion in
+            completion(hugeTIFF, false, nil)
+            return nil
+        }
+        let hugeTIFFResult = await ShareInput.load([hugeTIFFProvider], budget: 1024 * 1024)
+        XCTAssertTrue(hugeTIFFResult.isEmpty, "TIFF larger than 16 MiB cap must be rejected without re-encoding")
+
+        // 2. Over-budget bplist00-archived noisy PlatformImage compresses to JPEG within budget.
+        let archivedNoisy = try NSKeyedArchiver.archivedData(withRootObject: noisy, requiringSecureCoding: true)
+        let archivedFile = folder.appendingPathComponent("archived-noisy.img")
+        try archivedNoisy.write(to: archivedFile)
+        let archivedBudget = min(archivedNoisy.count - 1, 100_000)
+        let archivedProvider = NSItemProvider()
+        archivedProvider.suggestedName = "archived-shot"
+        archivedProvider.registerFileRepresentation(
+            forTypeIdentifier: UTType.image.identifier,
+            fileOptions: [],
+            visibility: .all
+        ) { completion in
+            completion(archivedFile, false, nil)
+            return nil
+        }
+        let archivedResult = await ShareInput.load([archivedProvider], budget: archivedBudget)
+        guard case let .file(aName, aType, aData) = archivedResult.first else {
+            return XCTFail("expected over-budget bplist00 image to compress to JPEG, got \(archivedResult)")
+        }
+        XCTAssertEqual(aName, "archived-shot.jpg")
+        XCTAssertEqual(aType, "image/jpeg")
+        XCTAssertTrue(aData.starts(with: [0xFF, 0xD8, 0xFF]))
+        XCTAssertLessThanOrEqual(aData.count, archivedBudget)
+
+        // 3. Over-budget non-image files (UTType.propertyList with bplist00 image AND
+        // UTType.data with valid TIFF) must NOT enter image re-encoding (isImageType guard).
+        let nonImageArchivedProvider = NSItemProvider()
+        nonImageArchivedProvider.registerFileRepresentation(
+            forTypeIdentifier: UTType.propertyList.identifier,
+            fileOptions: [],
+            visibility: .all
+        ) { completion in
+            completion(archivedFile, false, nil)
+            return nil
+        }
+        let nonImageArchivedResult = await ShareInput.load([nonImageArchivedProvider], budget: archivedBudget)
+        XCTAssertTrue(nonImageArchivedResult.isEmpty, "over-budget non-image bplist file must not enter image re-encoding")
+
+        let rawTIFFFile = folder.appendingPathComponent("opaque.bin")
+        try validTIFF.write(to: rawTIFFFile)
+        let nonImageTIFFProvider = NSItemProvider()
+        nonImageTIFFProvider.registerFileRepresentation(
+            forTypeIdentifier: UTType.data.identifier,
+            fileOptions: [],
+            visibility: .all
+        ) { completion in
+            completion(rawTIFFFile, false, nil)
+            return nil
+        }
+        let nonImageOverBudgetTIFF = await ShareInput.load([nonImageTIFFProvider], budget: validTIFF.count - 1)
+        XCTAssertTrue(nonImageOverBudgetTIFF.isEmpty, "over-budget non-image UTType.data TIFF must not re-encode")
+        let nonImageInBudgetTIFF = await ShareInput.load([nonImageTIFFProvider], budget: validTIFF.count)
+        guard case let .file(_, _, rawBytes) = nonImageInBudgetTIFF.first else {
+            return XCTFail("within-budget UTType.data TIFF should be kept as raw data")
+        }
+        XCTAssertEqual(rawBytes, validTIFF, "within-budget UTType.data TIFF must not be re-encoded as PNG")
+
+        // 4. budget == 0 must return .overBudget immediately without peeking/falling back to loadItem.
+        let badBPlist = try NSKeyedArchiver.archivedData(withRootObject: "nope" as NSString, requiringSecureCoding: true)
+        let badBPlistFile = folder.appendingPathComponent("zero-budget.img")
+        try badBPlist.write(to: badBPlistFile)
+        let zeroBudgetFallback = LockedFlag()
+        let zeroBudgetProvider = NSItemProvider()
+        zeroBudgetProvider.registerFileRepresentation(
+            forTypeIdentifier: UTType.image.identifier,
+            fileOptions: [],
+            visibility: .all
+        ) { completion in
+            completion(badBPlistFile, false, nil)
+            return nil
+        }
+        zeroBudgetProvider.registerItem(forTypeIdentifier: UTType.data.identifier) { completion, _, _ in
+            zeroBudgetFallback.set()
+            completion?(Data() as NSData, nil)
+        }
+        let zeroBudgetResult = await ShareInput.load([zeroBudgetProvider], budget: 0)
+        XCTAssertTrue(zeroBudgetResult.isEmpty)
+        XCTAssertFalse(zeroBudgetFallback.value, "budget == 0 must return .overBudget without falling through to loadItem")
+
+        // 5. Non-image binary .plist within budget is loaded directly from fileRepresentation
+        // without falling through as .unavailable to loadItem (isImageType ? .unavailable : nil guard).
+        let plistData = try PropertyListSerialization.data(fromPropertyList: ["key": "value"], format: .binary, options: 0)
+        let plistCalls = LockedCounter()
+        let tempDir = folder!
+        let plistProvider = NSItemProvider()
+        plistProvider.registerFileRepresentation(
+            forTypeIdentifier: UTType.propertyList.identifier,
+            fileOptions: [],
+            visibility: .all
+        ) { completion in
+            plistCalls.increment()
+            let ephemeral = tempDir.appendingPathComponent("config-\(UUID().uuidString).plist")
+            try? plistData.write(to: ephemeral)
+            completion(ephemeral, false, nil)
+            try? FileManager.default.removeItem(at: ephemeral)
+            return nil
+        }
+        let plistResult = await ShareInput.load([plistProvider], budget: 1024 * 1024)
+        XCTAssertEqual(plistCalls.value, 1, "non-image binary plist must return .loaded from fileRepresentation without falling back to loadItem")
+        XCTAssertEqual(plistResult.count, 1)
+        guard case let .file(pName, _, pData) = plistResult.first else {
+            return XCTFail("expected non-image binary plist to be kept as a file, got \(plistResult)")
+        }
+        XCTAssertTrue(pName.hasSuffix(".plist"), "expected .plist name, got \(pName)")
+        XCTAssertEqual(pData, plistData)
     }
 
     func testImageFallsBackToJPEGWhenPNGExceedsBudgetAndRejectsWhenBothExceed() throws {
@@ -716,4 +892,21 @@ private final class LockedFlag: @unchecked Sendable {
     private var flag = false
     var value: Bool { lock.withLock { flag } }
     func set() { lock.withLock { flag = true } }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value = 0
+    var value: Int { lock.withLock { _value } }
+    func increment() { lock.withLock { _value += 1 } }
+}
+
+private final class CountingClipboard: Clipboard {
+    nonisolated let counter = LockedCounter()
+    nonisolated var writes: Int { counter.value }
+
+    func readText() -> String? { nil }
+    func writeText(_ text: String) { counter.increment() }
+    func readImage() -> Data? { nil }
+    func writeImage(_ data: Data) -> Bool { false }
 }

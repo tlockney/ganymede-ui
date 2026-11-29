@@ -66,6 +66,11 @@ final class ScriptRunner {
     private let input: RunInput
     private let timeLimit: TimeInterval
     private let engineSource: String
+    private var timers: [Int: Timer] = [:]
+    private weak var activeContext: JSContext?
+
+    /// Timers from the current or most recent run that are still valid on the run loop.
+    var activeTimerCount: Int { timers.values.filter(\.isValid).count }
 
     /// `notebook` is the path that keys the ledger, folders and secrets,
     /// as `setNotebook` does for a kernel; `engine` is the bundle's text.
@@ -96,7 +101,9 @@ final class ScriptRunner {
         let device = bridge.engineDevice(headless: true)
         bridge.setNotebook(notebook, for: device.owner)
         device.attachRun(input) { result.output = $0 }
-        var timers: [Int: Timer] = [:]
+        timers.values.forEach { $0.invalidate() }
+        timers = [:]
+        activeContext = context
         // Set once `run` returns: a script still holding a timer or a
         // fetch can't start new ones, and late callbacks don't call in.
         var stopped = false
@@ -107,6 +114,7 @@ final class ScriptRunner {
             stopped = true
             session.invalidateAndCancel()
             timers.values.forEach { $0.invalidate() }
+            activeContext = nil
             device.release()
             bridge.setNotebook(nil, for: device.owner)
         }
@@ -119,23 +127,24 @@ final class ScriptRunner {
         }
         // Weak: the block is stored in the context, so a strong capture
         // would keep the context, and its VM, alive for good.
-        let setTimer: @convention(block) (Int, Double) -> Void = { [weak context] id, ms in
+        let setTimer: @convention(block) (Int, Double) -> Void = { [weak self] id, ms in
             MainActor.assumeIsolated {
-                timers[id]?.invalidate()
+                guard let self else { return }
+                self.timers[id]?.invalidate()
                 guard !stopped else { return }
-                timers[id] = Timer.scheduledTimer(withTimeInterval: ms / 1000, repeats: false) { _ in
+                self.timers[id] = Timer.scheduledTimer(withTimeInterval: ms / 1000, repeats: false) { [weak self] _ in
                     MainActor.assumeIsolated {
-                        timers[id] = nil
+                        self?.timers[id] = nil
                         guard !stopped else { return }
-                        context?.objectForKeyedSubscript("__ganymedeFire")?.call(withArguments: [id])
+                        self?.activeContext?.objectForKeyedSubscript("__ganymedeFire")?.call(withArguments: [id])
                     }
                 }
             }
         }
-        let clearTimer: @convention(block) (Int) -> Void = { id in
+        let clearTimer: @convention(block) (Int) -> Void = { [weak self] id in
             MainActor.assumeIsolated {
-                timers[id]?.invalidate()
-                timers[id] = nil
+                self?.timers[id]?.invalidate()
+                self?.timers[id] = nil
             }
         }
         let fetch: @convention(block) (String) -> JSValue = { request in

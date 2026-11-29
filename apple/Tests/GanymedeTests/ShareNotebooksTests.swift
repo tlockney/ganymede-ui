@@ -309,7 +309,19 @@ final class ShareNotebooksTests: XCTestCase {
         ) { _, _ in firedWithoutRoot = true }
         XCTAssertFalse(firedWithoutRoot)
 
-        // Remote machine (.machine) never fires local moves.
+        // Remote machine (.machine) never fires local moves — even if given a file:// URL.
+        XCTAssertNil(
+            Place.machine("remote").localMovePath(
+                url: root.appendingPathComponent("travel/Plan.ipynb"),
+                serverPath: "travel/Plan.ipynb",
+                thisMacRoot: root
+            )
+        )
+        // .thisMac with empty or root-only serverPath returns nil.
+        let machineRoot = try XCTUnwrap(FolderEntry.machineURL("this-mac", path: ""))
+        XCTAssertNil(Place.thisMac("this-mac").localMovePath(url: machineRoot, serverPath: "", thisMacRoot: root))
+        XCTAssertNil(Place.thisMac("this-mac").localMovePath(url: machineRoot, serverPath: "/", thisMacRoot: root))
+
         let remoteOld = try XCTUnwrap(FolderEntry.machineURL("remote", path: "travel"))
         let remoteNew = try XCTUnwrap(FolderEntry.machineURL("remote", path: "elsewhere"))
         Place.notifyLocalMove(
@@ -352,16 +364,24 @@ final class ShareNotebooksTests: XCTestCase {
         let pageRoot = PageRoot(url: root)
 
         try Data("v2".utf8).write(to: notebook)
-        // Clean->clean or dirty->dirty does not trigger.
-        DocumentEffects.notifyLocalSave(wasDirty: false, isDirty: false, path: "Saved.ipynb", in: .thisDevice, pageRoot: pageRoot) {
-            _ = try? store.refresh(at: $0)
+        // Clean->clean, dirty->dirty, empty/nil path, and remote machine saves do not trigger.
+        var called = false
+        DocumentEffects.notifyLocalSave(wasDirty: false, isDirty: false, path: "Saved.ipynb", in: .thisDevice, pageRoot: pageRoot) { _ in
+            called = true
         }
-        XCTAssertEqual(try store.data(for: entry), Data("v1".utf8))
-
-        // Remote machine dirty->clean does not trigger.
-        DocumentEffects.notifyLocalSave(wasDirty: true, isDirty: false, path: "Saved.ipynb", in: .machine("remote"), pageRoot: pageRoot) {
-            _ = try? store.refresh(at: $0)
+        DocumentEffects.notifyLocalSave(wasDirty: true, isDirty: true, path: "Saved.ipynb", in: .thisDevice, pageRoot: pageRoot) { _ in
+            called = true
         }
+        DocumentEffects.notifyLocalSave(wasDirty: true, isDirty: false, path: "", in: .thisDevice, pageRoot: pageRoot) { _ in
+            called = true
+        }
+        DocumentEffects.notifyLocalSave(wasDirty: true, isDirty: false, path: nil, in: .thisDevice, pageRoot: pageRoot) { _ in
+            called = true
+        }
+        DocumentEffects.notifyLocalSave(wasDirty: true, isDirty: false, path: "Saved.ipynb", in: .machine("remote"), pageRoot: pageRoot) { _ in
+            called = true
+        }
+        XCTAssertFalse(called)
         XCTAssertEqual(try store.data(for: entry), Data("v1".utf8))
 
         // Local dirty->clean refreshes the copy.
