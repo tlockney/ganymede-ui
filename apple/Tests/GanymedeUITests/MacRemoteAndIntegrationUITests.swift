@@ -217,6 +217,10 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         XCTAssertTrue(newTermItem.waitForExistence(timeout: 5))
         newTermItem.click()
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        // Collapse the terminal panel before opening Notebook Access and links.ipynb
+        // so the web view is not squeezed into half the window height (#920).
+        element("bottom-panel-hide").click()
+        waitForDisappear(element("bottom-panel"), timeout: 5)
 
         // Open Notebook Access dialog on the machine (#868).
         let accessItem = app.menuBars.menuBarItems["Kernel"].menuItems["Notebook Access…"]
@@ -253,10 +257,10 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         waitForNotebookOpen(timeout: 20)
         waitForTextInWebView("jupyter.display", timeout: 20)
         element("run-button").click()
-        let web = app.webViews.firstMatch
-        waitFor(web.links["RefusedRun"], timeout: 25)
+        let refusedRunLink = app.webViews.links["RefusedRun"].firstMatch
+        waitFor(refusedRunLink, timeout: 25)
 
-        web.links["RefusedRun"].click()
+        refusedRunLink.click()
         let refusedNotice = app.sheets.staticTexts.containing(
             NSPredicate(format: "label CONTAINS 'another computer' OR value CONTAINS 'another computer'")
         ).firstMatch
@@ -264,12 +268,16 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         app.sheets.buttons["OK"].firstMatch.click()
         waitForDisappear(refusedNotice, timeout: 5)
 
-        web.links["RefusedClimb"].click()
+        let refusedClimbLink = app.webViews.links["RefusedClimb"].firstMatch
+        waitFor(refusedClimbLink, timeout: 10)
+        refusedClimbLink.click()
         waitFor(refusedNotice, timeout: 10)
         app.sheets.buttons["OK"].firstMatch.click()
         waitForDisappear(refusedNotice, timeout: 5)
 
-        web.links["OpenTarget"].click()
+        let openTargetLink = app.webViews.links["OpenTarget"].firstMatch
+        waitFor(openTargetLink, timeout: 10)
+        openTargetLink.click()
         waitForTextInWebView("machine-target-opened", timeout: 25)
 
         // Enable "Let this machine's notebooks use this device" in Settings > Remotes (#877),
@@ -338,7 +346,7 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
             NSPredicate(format: "label CONTAINS 'A cell on Lab Server asks to use this device' OR value CONTAINS 'A cell on Lab Server asks to use this device'")
         ).firstMatch
         waitFor(deviceAlertText, timeout: 20)
-        app.buttons["OK"].firstMatch.click()
+        app.sheets.buttons["OK"].firstMatch.click()
         waitForTextInWebView("DEVICE_OK", timeout: 15)
 
         // Run second cell (clipboard.readText) and test Don't Allow prompt (#877).

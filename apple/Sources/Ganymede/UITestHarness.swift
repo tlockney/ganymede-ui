@@ -283,7 +283,10 @@ enum UITestHarness {
 
     static func isTransientWindowStateKey(_ key: String) -> Bool {
         key.hasPrefix("NSSplitView")
-            || key.hasPrefix("NSWindow")
+            || key.hasPrefix("NSWindow ")
+            || key.hasPrefix("NSWindow.")
+            || key.hasPrefix("NSWindowAutosave")
+            || key.hasPrefix("NSWindowRestorable")
             || key.hasPrefix("NSToolbar")
             || key.hasPrefix("com.apple.SwiftUI")
             || key.hasPrefix("SwiftUI.")
@@ -295,14 +298,20 @@ enum UITestHarness {
     }
     #endif
 
-    private static func prepare(config: Config, defaults: UserDefaults, secrets: FileSecretStore) {
+    static func prepare(
+        config: Config,
+        defaults: UserDefaults,
+        secrets: FileSecretStore,
+        standard: UserDefaults = .standard,
+        standardDomainName: String? = Bundle.main.bundleIdentifier
+    ) {
         let fm = FileManager.default
         try? fm.createDirectory(at: config.root, withIntermediateDirectories: true)
         if !config.keepState {
             defaults.removePersistentDomain(forName: config.suiteName)
             try? fm.removeItem(at: config.stateDirectory)
             #if os(macOS)
-            clearMacWindowState(fm: fm)
+            clearMacWindowState(standard: standard, domainName: standardDomainName, fm: fm)
             #endif
         }
         try? fm.createDirectory(
@@ -329,10 +338,11 @@ enum UITestHarness {
             defaults.set(true, forKey: "examplesAdded")
         }
         defaults.set(false, forKey: "NSQuitAlwaysKeepsWindows")
-        UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
-        #if os(macOS)
-        UserDefaults.standard.set(true, forKey: "ApplePersistenceIgnoreState")
-        #endif
+        standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
+        // Do not write ApplePersistenceIgnoreState to the persistent app domain:
+        // UI tests share the app bundle ID on developer Macs, so persisting it
+        // would disable window restoration for normal launches. UITestCase passes
+        // -ApplePersistenceIgnoreState YES in the launch-argument domain instead.
 
         // Seed `--uitest-remote` / `--uitest-token` so connected-machine tests
         // can target a local `ganymede serve` without UI setup boilerplate.

@@ -122,6 +122,8 @@ struct SidebarGlassTint: NSViewRepresentable {
         private weak var tintedGlass: NSGlassEffectView?
         private var lastAppearance: NSAppearance.Name?
 
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
         override func viewDidMoveToSuperview() {
             super.viewDidMoveToSuperview()
             applyTintSoon()

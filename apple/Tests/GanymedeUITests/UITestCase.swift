@@ -170,9 +170,15 @@ class GanymedeUITestCase: XCTestCase {
     func waitForTextInWebView(_ text: String, timeout: TimeInterval = 30, file: StaticString = #filePath, line: UInt = #line) {
         let web = app.webViews.firstMatch
         waitFor(web, timeout: timeout, file: file, line: line)
+        let predicate = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)
         let found = waitUntil(timeout: timeout) {
-            web.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).firstMatch.exists
-                || app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).firstMatch.exists
+            // CodeMirror syntax-highlights identifiers/punctuation into separate
+            // StaticText spans, while the enclosing AX TextView holds the full
+            // unsplit source string (#920).
+            web.staticTexts.containing(predicate).firstMatch.exists
+                || web.textViews.matching(predicate).firstMatch.exists
+                || app.staticTexts.containing(predicate).firstMatch.exists
+                || app.textViews.matching(predicate).firstMatch.exists
         }
         XCTAssertTrue(found, "Timed out waiting for text '\(text)' in web view", file: file, line: line)
     }
