@@ -6,7 +6,7 @@ import {
   ServerConnection,
   ServiceManager,
 } from '@jupyterlab/services';
-import { relayAvailable, reportMoved } from './kernel-relay';
+import { relayAvailable, reportDeleted, reportMoved } from './kernel-relay';
 
 /**
  * Where notebooks, kernels and sessions come from.
@@ -200,6 +200,7 @@ function reportRename(_: unknown, change: Contents.IChangedArgs): void {
   const from = change.oldValue?.path;
   const to = change.newValue?.path;
   if (change.type === 'rename' && from && to) reportMoved(from, to);
+  if (change.type === 'delete' && from) reportDeleted(from);
 }
 
 async function connectTo(config: BackendConfig): Promise<Backend> {

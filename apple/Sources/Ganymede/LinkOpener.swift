@@ -76,7 +76,14 @@ final class LinkOpener {
     /// `root` is the folder the app serves, as last asked for; `served`
     /// the folder its running server was started on (nil while none is
     /// up). They differ during a restart.
-    func handle(_ url: URL, root: URL, served: URL?, openFiles: () -> [String], show: (String) -> Void) {
+    func handle(
+        _ url: URL,
+        root: URL,
+        served: URL?,
+        openFiles: () -> [String],
+        openSettings: (SettingsTab?) -> Void = { _ in },
+        show: (String) -> Void
+    ) {
         pending = nil
         let request: AppURL
         do {
@@ -85,18 +92,29 @@ final class LinkOpener {
             fail(error)
             return
         }
-        open(request, root: root, served: served, openFiles: openFiles, deferNotices: false, show: show)
+        open(
+            request, root: root, served: served, openFiles: openFiles,
+            openSettings: openSettings, deferNotices: false, show: show
+        )
     }
 
     private func open(
-        _ request: AppURL, root: URL, served: URL?, openFiles: () -> [String], deferNotices: Bool, show: (String) -> Void
+        _ request: AppURL,
+        root: URL,
+        served: URL?,
+        openFiles: () -> [String],
+        openSettings: (SettingsTab?) -> Void = { _ in },
+        deferNotices: Bool,
+        show: (String) -> Void
     ) {
+        if request.dispatchSettings(openSettings) { return }
         let target: LinkFolders.Target
         switch request.command {
         case .open(let path): target = .path(path)
         case .openInFolder(let folder, let file): target = .inFolder(folder: folder, file: file)
         case .new: return fail(AppURLError.macOnly("new"), deferred: deferNotices)
         case .run: return fail(AppURLError.macOnly("run"), deferred: deferNotices)
+        case .settings: return
         }
 
         // The open folder first, with no bookmark resolved: a file in it

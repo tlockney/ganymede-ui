@@ -191,6 +191,9 @@ enum FileChanges {
 
 /// The device's disk, through `FileManager`.
 struct LocalFileSource: FileSource {
+    typealias DeletedHandler = @Sendable (URL, String) async -> Void
+    typealias MovedHandler = @Sendable (URL, URL, String) async -> Void
+
     /// The folder the app's server is rooted at, when it isn't `/`: the
     /// iPad's is its notebook folder (#208), so server paths are relative
     /// to it. Nil: the Mac's, rooted at `/`.
@@ -199,10 +202,23 @@ struct LocalFileSource: FileSource {
     /// the Trash: the iPad's sidebar always has, and its alert says "This
     /// can't be undone".
     let deletesForGood: Bool
+    private let onDeleted: DeletedHandler
+    private let onMoved: MovedHandler
 
-    init(root: URL? = nil, deletesForGood: Bool = false) {
+    init(
+        root: URL? = nil,
+        deletesForGood: Bool = false,
+        onDeleted: @escaping DeletedHandler = { url, resolved in
+            await WidgetCleanup.notebookDeleted(at: url, resolvedPath: resolved)
+        },
+        onMoved: @escaping MovedHandler = { oldURL, newURL, oldResolved in
+            await WidgetCleanup.notebookMoved(from: oldURL, to: newURL, oldResolvedPath: oldResolved)
+        }
+    ) {
         self.root = root
         self.deletesForGood = deletesForGood
+        self.onDeleted = onDeleted
+        self.onMoved = onMoved
     }
 
     /// The iPad's and iPhone's: its server is rooted at the notebook folder,
@@ -230,7 +246,9 @@ struct LocalFileSource: FileSource {
     func rename(_ url: URL, to name: String) async throws -> URL {
         guard FileSourceError.isValidName(name) else { throw FileSourceError.badName(name) }
         let target = url.deletingLastPathComponent().appendingPathComponent(name)
+        let oldResolved = WidgetCleanup.parentResolvedPath(for: url)
         try FileManager.default.moveItem(at: url, to: target)
+        await onMoved(url, target, oldResolved)
         return target
     }
 
@@ -243,11 +261,15 @@ struct LocalFileSource: FileSource {
 
     @discardableResult
     func delete(_ url: URL) async throws -> URL? {
+        let resolved = WidgetCleanup.parentResolvedPath(for: url)
         if deletesForGood {
             try FileManager.default.removeItem(at: url)
+            await onDeleted(url, resolved)
             return nil
         }
-        return try trash(url)
+        let trashed = try trash(url)
+        await onDeleted(url, resolved)
+        return trashed
     }
 
     /// Moves the item to the Trash and returns where it went, when the

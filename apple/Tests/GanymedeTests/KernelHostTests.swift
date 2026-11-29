@@ -1037,6 +1037,64 @@ final class KernelHostTests: XCTestCase {
         let (deleted, _) = try await request(server, "DELETE", "/api/kernels/\(id)")
         XCTAssertEqual(deleted, 204)
     }
+
+    /// `kernelRelay` moves published widgets on rename even for notebooks with
+    /// no permission or folder grant, and drops them on delete with a strict
+    /// `/` folder boundary (#494).
+    @MainActor
+    func testKernelRelayMovesAndDeletesPublishedWidgets() async throws {
+        let server = try server()
+        defer { server.stop() }
+
+        let suite = "KernelHostTests.widgets.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let widgetStore = UserDefaultsWidgetStore(defaults: defaults, widgetKind: nil, reloadsTimelines: false)
+        let published = PublishedWidgets(store: widgetStore)
+
+        let device = DeviceBridge(presenter: SilentPresenter(), ledger: PermissionLedger(store: MemoryLedgerStore()))
+        device.addWidgets(published, enabled: { true })
+        let kernelDevice = DeviceBridge(presenter: SilentPresenter(), ledger: PermissionLedger(store: MemoryLedgerStore()))
+        kernelDevice.addWidgets(published, enabled: { true })
+        let kernels = AppKernels(device: kernelDevice)
+        kernels.notebookRoot = URL(fileURLWithPath: "/root", isDirectory: true)
+        let host = KernelHost(
+            device: device, prompts: SilentPresenter(),
+            folders: FolderGrants(store: MemoryFolderStore()), kernels: kernels
+        )
+        host.notebookRoot = URL(fileURLWithPath: "/root", isDirectory: true)
+        let ui = uiView()
+        host.attach(to: ui)
+        host.uiWillLoad(server.url)
+        ui.load(URLRequest(url: server.url))
+        try await waitFor(ui, "document.title === 'ui' && document.readyState === 'complete'")
+
+        // Publish widgets for notebooks that have NO ledger or folder grants.
+        device.setNotebook("/root/trips/Trip.ipynb", for: 1)
+        device.setNotebook("/root/trips2/Other.ipynb", for: 2)
+        for owner in [1, 2] {
+            device.respond(
+                to: ["id": owner, "owner": owner, "method": "widget.update", "params": ["kind": "k", "content": ["title": "T"]]]
+            ) { _ in }
+        }
+        XCTAssertEqual(Set(widgetStore.load().map(\.notebook)), ["/root/trips/Trip.ipynb", "/root/trips2/Other.ipynb"])
+
+        // Folder rename through kernelRelay moves `trips/Trip.ipynb` and leaves `trips2/Other.ipynb`.
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'moved', from: 'trips', to: 'travel' }); true
+            """)
+        try await eventually("widget moved") {
+            Set(widgetStore.load().map(\.notebook)) == ["/root/travel/Trip.ipynb", "/root/trips2/Other.ipynb"]
+        }
+
+        // Delete through kernelRelay drops `travel` widgets and leaves `trips2/Other.ipynb`.
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'deleted', path: 'travel' }); true
+            """)
+        try await eventually("widget deleted") {
+            widgetStore.load().map(\.notebook) == ["/root/trips2/Other.ipynb"]
+        }
+    }
 }
 
 /// A system permission that is already granted.

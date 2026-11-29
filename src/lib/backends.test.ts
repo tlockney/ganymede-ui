@@ -175,11 +175,19 @@ describe('connect: ganymede', () => {
       oldValue: { path: 'a.ipynb' },
       newValue: { path: 'b.ipynb' },
     });
+    contents._fileChanged.emit({
+      type: 'delete',
+      oldValue: { path: 'b.ipynb' },
+      newValue: null,
+    });
     contents._fileChanged.emit({ type: 'save', oldValue: null, newValue: { path: 'b.ipynb' } });
-    expect(posted).toEqual([{ op: 'moved', from: 'a.ipynb', to: 'b.ipynb' }]);
+    expect(posted).toEqual([
+      { op: 'moved', from: 'a.ipynb', to: 'b.ipynb' },
+      { op: 'deleted', path: 'b.ipynb' },
+    ]);
   });
 
-  it("doesn't report renames on a remote server, which may hold a local notebook's path", async () => {
+  it("doesn't report renames or deletes on a remote server, which may hold a local notebook's path", async () => {
     fakeServer();
     const posted: unknown[] = [];
     vi.stubGlobal('webkit', {
@@ -195,6 +203,11 @@ describe('connect: ganymede', () => {
       type: 'rename',
       oldValue: { path: 'a.ipynb' },
       newValue: { path: 'b.ipynb' },
+    });
+    contents._fileChanged.emit({
+      type: 'delete',
+      oldValue: { path: 'b.ipynb' },
+      newValue: null,
     });
     expect(posted).toEqual([]);
   });

@@ -632,6 +632,7 @@ final class AppKernels: NSObject {
         }
         let paths = Set(device.ledger.grants.map(\.notebook))
             .union(folders.grants.map(\.notebook))
+            .union(device.publishedWidgetNotebooks)
             .union(notebooks.values)
         for path in paths.sorted() {
             if let to = rename(path) { device.notebookMoved(from: path, to: to) }
@@ -642,6 +643,12 @@ final class AppKernels: NSObject {
                 hosts[i].notebook = to
             }
         }
+    }
+
+    /// A file or folder was deleted: drop any published widget entries held
+    /// by the kernel bridge (#494).
+    func deleted(_ path: String) {
+        device.notebookDeleted(path)
     }
 
     /// A notebook path from the server as the ledger keeps it.
