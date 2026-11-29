@@ -21,6 +21,7 @@ import localforage from 'localforage';
 import { WebSocket } from 'mock-socket';
 import { CDP_KERNEL_SPEC, CdpBrowserKernel } from './cdp-kernel';
 import { ServiceWorkerBridge } from './lite-sw';
+import { createPyodideKernel, PYODIDE_KERNEL_SPEC } from './pyodide-kernel';
 
 /**
  * JupyterLite's in-page server, assembled by hand.
@@ -131,6 +132,23 @@ export async function createLiteParts(
     spec: CDP_KERNEL_SPEC,
     create: async options => new CdpBrowserKernel(options),
   });
+  kernelSpecs.register({
+    spec: PYODIDE_KERNEL_SPEC,
+    create: async options => {
+      // Wait briefly for the service worker to claim this page before spawning
+      // the Pyodide Worker so synchronous DriveFS and stdin XHRs are intercepted.
+      const mountDrive =
+        typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated
+          ? true
+          : await waitForServiceWorker(bridge);
+      return createPyodideKernel({
+        ...options,
+        contentsManager: contents,
+        browsingContextId: bridge.browsingContextId,
+        mountDrive,
+      });
+    },
+  });
 
   let disposed = false;
   return {
@@ -153,6 +171,34 @@ export async function createLiteParts(
 /** LiteKernelClient's private map of running kernels, by id. */
 function runningKernels(client: LiteKernelClient): Map<string, unknown> {
   return (client as unknown as { _kernels: Map<string, unknown> })._kernels;
+}
+
+/**
+ * Waits briefly for the page's service worker to claim this window so a newly
+ * created Worker inherits it for synchronous DriveFS and stdin XHRs. Bounded
+ * so browsers with service workers disabled or blocked don't stall kernel start.
+ */
+async function waitForServiceWorker(
+  bridge: ServiceWorkerBridge,
+  timeoutMs = 5_000,
+): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !navigator.serviceWorker) return false;
+  if (navigator.serviceWorker.controller) return true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const ok = await Promise.race([
+      bridge.ready.then(
+        () => true,
+        () => false,
+      ),
+      new Promise<boolean>(resolve => {
+        timer = setTimeout(() => resolve(false), timeoutMs);
+      }),
+    ]);
+    return ok && Boolean(navigator.serviceWorker.controller);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function browserContents(serverSettings: ServerConnection.ISettings) {
