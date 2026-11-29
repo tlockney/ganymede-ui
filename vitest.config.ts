@@ -2,19 +2,25 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import { kernelModules } from './scripts/kernel-modules.ts';
 import { kernelTypescript } from './scripts/kernel-typescript.ts';
+import { referenceDocs } from './scripts/reference-docs.ts';
 import { sqlPreload } from './scripts/sql-preload.ts';
 
 // Unit tests for the app in src/ and the agent package. Separate from
 // vite.config.ts so the PWA and build plugins stay out of the test run.
 export default defineConfig({
-  plugins: [react(), kernelModules(), kernelTypescript(), sqlPreload()],
+  plugins: [react(), kernelModules(), kernelTypescript(), referenceDocs(), sqlPreload()],
   // One React, as in vite.config.ts.
   resolve: {
     dedupe: ['react', 'react-dom'],
   },
   test: {
     environment: 'jsdom',
-    include: ['src/**/*.test.{ts,tsx}', 'packages/agent/src/**/*.test.ts', 'scripts/**/*.test.mjs'],
+    include: [
+      'src/**/*.test.{ts,tsx}',
+      'packages/agent/src/**/*.test.ts',
+      'scripts/**/*.test.mjs',
+      'e2e/**/*.test.ts',
+    ],
     setupFiles: ['src/test/setup.ts'],
     restoreMocks: true,
     unstubGlobals: true,

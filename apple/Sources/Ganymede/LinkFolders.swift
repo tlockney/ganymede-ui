@@ -288,6 +288,14 @@ final class LinkFolderStore {
         return try body(urls)
     }
 
+    /// Async counterpart to `withAccess(_:)`, holding security-scoped access
+    /// across suspension points until `body` finishes or throws.
+    func withAccess<T>(_ body: ([URL]) async throws -> T) async rethrows -> T {
+        let (urls, scope) = acquireAccess()
+        defer { scope.end() }
+        return try await body(urls)
+    }
+
     private func save() {
         defaults.set(bookmarks, forKey: Self.defaultsKey)
         folders = bookmarks.map { Self.describe($0) }
