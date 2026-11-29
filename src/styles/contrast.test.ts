@@ -733,3 +733,58 @@ describe('secondary metadata text and native palettes (#814, #856)', () => {
     });
   }
 });
+
+describe('device dialogs (#568, #856)', () => {
+  for (const theme of THEMES) {
+    for (const scheme of schemes) {
+      it(`destructive button, destructive action-sheet option, and asker text read at ${AA}:1 in ${theme.id} ${scheme}`, () => {
+        const vars = variables(scheme, theme);
+        const page = color(resolve('var(--window-bg)', vars));
+        const sheet = over(color(resolve('var(--sheet-bg)', vars)), page);
+
+        // Destructive primary push button (.push-button.destructive).
+        const btnBg = color(
+          resolve(decl(app, '.push-button.destructive', 'background', scheme)!, vars),
+        );
+        const btnFg = color(resolve(decl(app, '.push-button.destructive', 'color', scheme)!, vars));
+        expect(btnBg[3]).toBe(1);
+        const btnRatio = contrast(over(btnFg, btnBg), btnBg);
+        expect(
+          btnRatio,
+          `${theme.id} ${scheme} .push-button.destructive ${btnRatio.toFixed(2)}`,
+        ).toBeGreaterThanOrEqual(AA);
+
+        // Destructive actionSheet option on resting and hover backgrounds.
+        const optionRest = over(
+          color(resolve(decl(app, '.device-dialog-option', 'background', scheme)!, vars)),
+          sheet,
+        );
+        const optionHover = over(
+          color(resolve(decl(app, '.device-dialog-option:hover', 'background', scheme)!, vars)),
+          sheet,
+        );
+        const optionFg = color(
+          resolve(decl(app, '.device-dialog-option.destructive', 'color', scheme)!, vars),
+        );
+        for (const [label, bg] of [
+          ['resting', optionRest],
+          ['hover', optionHover],
+        ] as const) {
+          const ratio = contrast(over(optionFg, bg), bg);
+          expect(
+            ratio,
+            `${theme.id} ${scheme} .device-dialog-option.destructive (${label}) ${ratio.toFixed(2)}`,
+          ).toBeGreaterThanOrEqual(AA);
+        }
+
+        // Asker attribution text on the dialog sheet.
+        const askerFg = color(resolve(decl(app, '.device-dialog-asker', 'color', scheme)!, vars));
+        const askerRatio = contrast(over(askerFg, sheet), sheet);
+        expect(
+          askerRatio,
+          `${theme.id} ${scheme} .device-dialog-asker ${askerRatio.toFixed(2)}`,
+        ).toBeGreaterThanOrEqual(AA);
+      });
+    }
+  }
+});
