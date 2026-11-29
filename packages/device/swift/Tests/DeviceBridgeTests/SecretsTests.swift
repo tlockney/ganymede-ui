@@ -1671,9 +1671,14 @@ final class SecretsTests: XCTestCase {
     func testCoalescedEnterItNowWaiterAfterExternalEditCannotBypassFileStampAndPreservesPromptLabel() async throws {
         // Medium #1: If the file changes externally while an "Enter it now" prompt is open
         // (S1 -> S2) and a second concurrent secrets.get joins the open prompt after the edit,
-        // neither waiter may persist `.always` against S2.
+        // neither waiter may persist `.always` against S2 — and `.always` recording is only
+        // attempted once across coalesced waiters (`!save.recordedAlways`).
         var stamp = "10:1:100"
-        let stampedLedger = PermissionLedger(store: MemoryLedgerStore(), stamp: { _ in stamp }, log: nil)
+        var stampCalls = 0
+        let stampedLedger = PermissionLedger(store: MemoryLedgerStore(), stamp: { _ in
+            stampCalls += 1
+            return stamp
+        }, log: nil)
         let stampedPrompter = RecordingSecretPrompter()
         let stampedBridge = DeviceBridge(clipboard: nil, ledger: stampedLedger, appVersion: "")
         stampedBridge.ledgerPrompter = stampedPrompter
@@ -1699,17 +1704,27 @@ final class SecretsTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(40))
         XCTAssertEqual(stampedPrompter.asked.count, 1, "second call joins the open prompt")
 
+        stampCalls = 0
         stampedPrompter.answerLast(.always, enteredValue: "sk-entered")
         await fulfillment(of: [d1, d2], timeout: 5)
         XCTAssertEqual(r1?["result"] as? String, "sk-entered")
         XCTAssertEqual(r2?["result"] as? String, "sk-entered")
+        XCTAssertEqual(
+            stampCalls,
+            1,
+            "coalesced waiters must attempt .always persistence only once (!save.recordedAlways)"
+        )
         XCTAssertNil(
             stampedLedger.answer(notebook: "/n/Report.ipynb", capability: "secrets:openai"),
             "waiter joining after external edit must not bypass the opening prompt's FileStamp"
         )
 
-        // Related edge case: Call 1 ("MyToken") opens the prompt, Call 2 ("mytoken") joins,
-        // Call 1 cancels while Call 2 stays -> saving preserves the prompt's label ("MyToken").
+        // Part 2 (isolates `unlessChangedSince: resolution.seen` AND `resolution.label`):
+        // Call 1 ("MyToken") opens the prompt at 10:1:101, external edit advances the stamp
+        // to 10:1:102, Call 2 ("mytoken") joins at 10:1:102, and Call 1 CANCELS so Call 2
+        // is the sole surviving waiter reaching `ledger.record(.always, ...)`. Answering
+        // Save and Always Allow must preserve "MyToken" as the label AND drop `.always`
+        // because the opening prompt's stamp (10:1:101) no longer matches 10:1:102.
         var labelReply1: [String: Any]?
         var labelReply2: [String: Any]?
         let ld1 = expectation(description: "cancelled initiator")
@@ -1719,6 +1734,7 @@ final class SecretsTests: XCTestCase {
             ld1.fulfill()
         }
         await waitForPrompt(count: 2, in: stampedPrompter)
+        stamp = "10:1:102"
         _ = startCall("secrets.get", ["name": "mytoken"], owner: 1, on: stampedBridge) {
             labelReply2 = $0
             ld2.fulfill()
@@ -1728,11 +1744,15 @@ final class SecretsTests: XCTestCase {
         await fulfillment(of: [ld1], timeout: 5)
         XCTAssertEqual(code(labelReply1), "cancelled")
 
-        stampedPrompter.answerLast(.once, enteredValue: "tok-val")
+        stampedPrompter.answerLast(.always, enteredValue: "tok-val")
         await fulfillment(of: [ld2], timeout: 5)
         XCTAssertEqual(labelReply2?["result"] as? String, "tok-val")
         XCTAssertEqual(secrets.label(for: "mytoken"), "MyToken")
         XCTAssertEqual(store.itemsMap["mytoken"]?.label, "MyToken")
+        XCTAssertNil(
+            stampedLedger.answer(notebook: "/n/Report.ipynb", capability: "secrets:mytoken"),
+            "surviving waiter joined after external edit must still check opening prompt's resolution.seen"
+        )
     }
 
     func testNamespaceDenyFiltersAllSummaryAndAllowedNamesDirectly() async throws {
