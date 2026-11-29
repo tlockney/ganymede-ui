@@ -169,7 +169,8 @@ final class WindowLayoutTests: XCTestCase {
             window.firstResponder === insideSibling,
             "Expected firstResponder to be insideSibling, got \(String(describing: window.firstResponder))"
         )
-        let siblingRect = insideSibling.visibleRect.isEmpty ? insideSibling.bounds : insideSibling.visibleRect
+        let visibleInBounds = insideSibling.visibleRect.intersection(insideSibling.bounds)
+        let siblingRect = (visibleInBounds.isNull || visibleInBounds.isEmpty) ? insideSibling.bounds : visibleInBounds
         XCTAssertTrue(
             inspectorHasKeyboard(in: window),
             """

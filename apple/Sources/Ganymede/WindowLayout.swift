@@ -112,10 +112,13 @@ enum InspectorFocus {
               responderView.isDescendant(of: contentView),
               let region = visibleRegion(in: contentView)
         else { return false }
-        // Off-screen windows (such as headless unit-test NSWindows) report an
-        // empty visibleRect even for laid-out, non-hidden views; fall back to
-        // bounds so geometric containment works in both live and test windows.
-        let rect = responderView.visibleRect.isEmpty ? responderView.bounds : responderView.visibleRect
+        // Since macOS 14 (`clipsToBounds == false` by default), `visibleRect`
+        // can expand beyond `bounds` out to the nearest clipping ancestor (such
+        // as the entire window frame). Intersect with `bounds` so non-clipping
+        // controls keep their own rect while tall scrollable views still clamp
+        // to their clip viewport; fall back to `bounds` when off-screen/empty.
+        let visibleInBounds = responderView.visibleRect.intersection(responderView.bounds)
+        let rect = (visibleInBounds.isNull || visibleInBounds.isEmpty) ? responderView.bounds : visibleInBounds
         guard !rect.isEmpty, !region.bounds.isEmpty else { return false }
         let responderInContent = responderView.convert(rect, to: contentView).standardized
         let regionInContent = region.convert(region.bounds, to: contentView).standardized
