@@ -223,4 +223,23 @@ describe('sharedModelBinding (#940)', () => {
       vi.resetModules();
     }
   });
+
+  it('ignores non-matching modifier combinations, composing keydowns, and non-history beforeinput', () => {
+    const { shared, view } = createBoundMarkdownEditor();
+    view.dispatch({ changes: { from: 0, insert: 'one' } });
+    view.contentDOM.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    view.dispatch({ changes: { from: 3, insert: ' two' } });
+
+    expect(pressKey(view, { key: 'z', ctrlKey: true, isComposing: true }).defaultPrevented).toBe(
+      false,
+    );
+    expect(pressKey(view, { key: 'z', ctrlKey: true, altKey: true }).defaultPrevented).toBe(false);
+    expect(pressKey(view, { key: 'z', ctrlKey: true, metaKey: true }).defaultPrevented).toBe(false);
+    expect(pressKey(view, { key: 'z', metaKey: true }).defaultPrevented).toBe(false);
+    expect(pressKey(view, { key: 'y', ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(
+      false,
+    );
+    expect(dispatchBeforeInput(view, 'insertText').defaultPrevented).toBe(false);
+    expect(shared.getSource()).toBe('one two');
+  });
 });
