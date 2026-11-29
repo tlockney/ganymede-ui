@@ -81,11 +81,18 @@ export interface FrameOptions {
  * that fits again shows no scrollbar anyway.
  */
 export function frameDocument(body: string, options?: FrameOptions, host?: Element): string {
-  const source = host?.closest('.notebook-page') ?? host ?? document.body;
+  const source =
+    host?.closest('.notebook-page') ??
+    document.querySelector('.notebook-page') ??
+    (host?.isConnected ? host : null) ??
+    document.body;
   const style = getComputedStyle(source);
   const bodyStyle = source === document.body ? style : getComputedStyle(document.body);
   const theme = THEME_VARS.map(([prop, v]) => {
-    const value = style.getPropertyValue(v).trim() || bodyStyle.getPropertyValue(v).trim();
+    const value =
+      prop === 'color'
+        ? textColor(host)
+        : style.getPropertyValue(v).trim() || bodyStyle.getPropertyValue(v).trim();
     return value ? `${prop}:${value.replace(/[<>;{}]/g, '')};` : '';
   }).join('');
   const scheme = colorScheme();
@@ -237,12 +244,19 @@ export class SanitizedMarkdown extends RenderedMarkdown {
  * presentation attributes have the lowest priority.
  */
 function textColor(node?: Element): string {
-  for (const el of [node, node?.closest('.notebook-page'), document.body]) {
+  const page = node?.closest('.notebook-page') ?? document.querySelector('.notebook-page');
+  if (page) {
+    const value = getComputedStyle(page).getPropertyValue('--jp-content-font-color1').trim();
+    if (value && !value.startsWith('var(')) return value;
+  }
+  const themeText = getComputedStyle(document.documentElement).getPropertyValue('--text').trim();
+  if (themeText && !themeText.startsWith('var(')) return themeText;
+  for (const el of [node?.isConnected ? node : null, document.body]) {
     if (!el) continue;
     const value = getComputedStyle(el).getPropertyValue('--jp-content-font-color1').trim();
     if (value && !value.startsWith('var(')) return value;
   }
-  return getComputedStyle(document.documentElement).getPropertyValue('--text').trim();
+  return '';
 }
 
 /** `source` with `color` on its root `<svg>`, or unchanged if it has one or doesn't parse. */

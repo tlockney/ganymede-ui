@@ -127,6 +127,41 @@ describe('output frames', () => {
     }
   });
 
+  it('prefers the active theme --text over JupyterLab body defaults even when rendering detached (#856)', async () => {
+    document.body.style.setProperty('--jp-content-font-color1', '#000000de');
+    document.documentElement.style.setProperty('--text', '#1d1d1f');
+    const renderer = rendermime.createRenderer('image/svg+xml');
+    renderers.push(renderer);
+    try {
+      // Rendered BEFORE attaching to the DOM, just as JupyterLab OutputArea does.
+      await renderer.renderModel(
+        new MimeModel({
+          data: {
+            'image/svg+xml':
+              '<svg xmlns="http://www.w3.org/2000/svg" fill="currentColor"><text>Axes</text></svg>',
+          },
+          trusted: true,
+        }),
+      );
+      expect(decodeURIComponent(renderer.node.querySelector('img')!.src)).toContain(
+        'color="#1d1d1f"',
+      );
+      expect(frameDocument('<p>Hi</p>', undefined, renderer.node)).toContain('color:#1d1d1f;');
+
+      document.body.appendChild(renderer.node);
+      document.documentElement.style.setProperty('--text', '#eceff4');
+      document.documentElement.dataset.theme = 'nord';
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(decodeURIComponent(renderer.node.querySelector('img')!.src)).toContain(
+        'color="#eceff4"',
+      );
+    } finally {
+      document.body.style.removeProperty('--jp-content-font-color1');
+      document.documentElement.style.removeProperty('--text');
+      delete document.documentElement.dataset.theme;
+    }
+  });
+
   it('uses the forced document color scheme in frameDocument (#856)', () => {
     document.documentElement.dataset.scheme = 'dark';
     try {

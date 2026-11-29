@@ -108,12 +108,13 @@ test('switches themes and forced appearance, recolors SVGs, and persists across 
     .poll(async () => decodeURIComponent((await svgImg.getAttribute('src')) ?? ''))
     .toContain('color="#eceff4"');
 
-  await dialog.getByRole('button', { name: 'Save' }).click();
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
   // Persists across reload despite OS staying light.
   await page.reload();
-  await expect(page.locator('.jp-Cell').first()).toBeVisible();
+  await openWithToken(page);
+  await openNotebook(page, SVG_NOTEBOOK);
   expect(await rootVars()).toEqual({
     theme: 'nord',
     scheme: 'dark',
@@ -121,13 +122,17 @@ test('switches themes and forced appearance, recolors SVGs, and persists across 
     text: '#eceff4',
     jpLight: 'false',
   });
+  const reloadedSvg = page.locator('[data-mime-type="image/svg+xml"] img').first();
+  await expect(reloadedSvg).toBeVisible();
+  const reloadedSvgSrc = await reloadedSvg.getAttribute('src');
+  expect(decodeURIComponent(reloadedSvgSrc ?? '')).toContain('color="#eceff4"');
 
   // Cancel rolls back an unsaved preview.
   await page.getByRole('button', { name: 'Settings' }).click();
   await dialog.getByRole('radio', { name: /Tahoe/ }).click();
   await dialog.getByRole('radio', { name: 'Light' }).click();
   expect((await rootVars()).theme).toBe('tahoe');
-  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   expect(await rootVars()).toEqual({
     theme: 'nord',
     scheme: 'dark',
