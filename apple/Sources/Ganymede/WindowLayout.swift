@@ -107,21 +107,23 @@ enum InspectorFocus {
             if view.identifier == viewIdentifier { return true }
             current = view.superview
         }
-        guard responderView !== window.contentView,
-              let region = visibleRegion(in: window.contentView)
+        guard let contentView = window.contentView,
+              responderView !== contentView,
+              responderView.isDescendant(of: contentView),
+              let region = visibleRegion(in: contentView)
         else { return false }
         // Off-screen windows (such as headless unit-test NSWindows) report an
         // empty visibleRect even for laid-out, non-hidden views; fall back to
         // bounds so geometric containment works in both live and test windows.
         let rect = responderView.visibleRect.isEmpty ? responderView.bounds : responderView.visibleRect
         guard !rect.isEmpty, !region.bounds.isEmpty else { return false }
-        let responderInWindow = responderView.convert(rect, to: nil).standardized
-        let regionInWindow = region.convert(region.bounds, to: nil).standardized
-        return regionInWindow.insetBy(dx: -1, dy: -1).contains(responderInWindow)
+        let responderInContent = responderView.convert(rect, to: contentView).standardized
+        let regionInContent = region.convert(region.bounds, to: contentView).standardized
+        return regionInContent.insetBy(dx: -1, dy: -1).contains(responderInContent)
     }
 
     @MainActor
-    private static func visibleRegion(in view: NSView?) -> RegionView? {
+    static func visibleRegion(in view: NSView?) -> RegionView? {
         guard let view, !view.isHiddenOrHasHiddenAncestor else { return nil }
         if let region = view as? RegionView, !region.frame.isEmpty { return region }
         for child in view.subviews {
