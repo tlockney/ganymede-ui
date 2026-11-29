@@ -77,6 +77,20 @@ function contentLength(headers: Headers): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
+function linkSignal(
+  caller: AbortSignal | null | undefined,
+  controller: AbortController,
+): () => void {
+  if (!caller) return () => {};
+  if (caller.aborted) {
+    controller.abort(caller.reason);
+    return () => {};
+  }
+  const onAbort = () => controller.abort(caller.reason);
+  caller.addEventListener('abort', onAbort, { once: true });
+  return () => caller.removeEventListener('abort', onAbort);
+}
+
 function requestInit(
   settings: ServerConnection.ISettings,
   rangeLimit: number | undefined,
@@ -132,61 +146,76 @@ export async function readBytes(
     // when the contents model already reports a 0-byte file to avoid a 416.
     const sendRange = !whole && size !== 0;
     const controller = new AbortController();
-    const res = await ServerConnection.makeRequest(
-      url,
-      requestInit(settings, sendRange ? limit : undefined, controller.signal),
-      settings,
-    );
-    if (sendRange && res.status === 416) {
-      const range = parseContentRange(res.headers.get('content-range'));
-      if (range?.kind === 'unsatisfied' && range.total === 0) {
-        await res.body?.cancel();
-        return { bytes: new Uint8Array(0), truncated: false };
+    const unlink = linkSignal(settings.init?.signal, controller);
+    try {
+      const res = await ServerConnection.makeRequest(
+        url,
+        requestInit(settings, sendRange ? limit : undefined, controller.signal),
+        settings,
+      );
+      if (sendRange && res.status === 416) {
+        const range = parseContentRange(res.headers.get('content-range'));
+        if (range?.kind === 'unsatisfied' && range.total === 0) {
+          await res.body?.cancel();
+          return { bytes: new Uint8Array(0), truncated: false };
+        }
       }
-    }
-    if (!res.ok) throw new Error(await failure(res));
-    if (res.status === 206) {
-      const range = parseContentRange(res.headers.get('content-range'));
-      if (range?.kind === 'range' && range.start !== 0) {
-        await res.body?.cancel();
+      if (!res.ok) throw new Error(await failure(res));
+      if (res.status === 206) {
+        const rawRange = res.headers.get('content-range');
+        const range = parseContentRange(rawRange);
+        if (rawRange !== null && (range?.kind !== 'range' || range.start !== 0)) {
+          await res.body?.cancel();
+          controller.abort();
+          throw new Error('The server returned an unexpected byte range.');
+        }
+        if (
+          whole &&
+          range?.kind === 'range' &&
+          range.total !== undefined &&
+          range.total > wholeCap
+        ) {
+          await res.body?.cancel();
+          controller.abort();
+          throw new TooLarge(range.total, wholeCap);
+        }
+        let stream: Bytes;
+        try {
+          stream = await readStream(res, limit, whole, ceiling);
+        } catch (e) {
+          controller.abort();
+          throw e;
+        }
+        if (stream.truncated) controller.abort();
+        if (
+          whole &&
+          (range?.kind !== 'range' ||
+            range.total === undefined ||
+            range.total > stream.bytes.length)
+        ) {
+          throw new Error('The server returned only part of the file.');
+        }
+        const truncated =
+          stream.truncated ||
+          (range?.kind === 'range' &&
+            range.total !== undefined &&
+            range.total > stream.bytes.length);
+        return { bytes: stream.bytes, truncated };
+      }
+      if (!res.body && typeof size === 'number' && size > (whole ? wholeCap : ceiling)) {
         controller.abort();
-        throw new Error('The server returned an unexpected byte range.');
+        throw new TooLarge(size, whole ? wholeCap : ceiling);
       }
-      if (whole && range?.kind === 'range' && range.total !== undefined && range.total > wholeCap) {
-        await res.body?.cancel();
-        controller.abort();
-        throw new TooLarge(range.total, wholeCap);
-      }
-      let stream: Bytes;
       try {
-        stream = await readStream(res, limit, whole, ceiling);
+        const stream = await readStream(res, limit, whole, ceiling);
+        if (stream.truncated) controller.abort();
+        return stream;
       } catch (e) {
         controller.abort();
         throw e;
       }
-      if (stream.truncated) controller.abort();
-      if (
-        whole &&
-        (range?.kind !== 'range' || range.total === undefined || range.total > stream.bytes.length)
-      ) {
-        throw new Error('The server returned only part of the file.');
-      }
-      const truncated =
-        stream.truncated ||
-        (range?.kind === 'range' && range.total !== undefined && range.total > stream.bytes.length);
-      return { bytes: stream.bytes, truncated };
-    }
-    if (!res.body && typeof size === 'number' && size > (whole ? wholeCap : ceiling)) {
-      controller.abort();
-      throw new TooLarge(size, whole ? wholeCap : ceiling);
-    }
-    try {
-      const stream = await readStream(res, limit, whole, ceiling);
-      if (stream.truncated) controller.abort();
-      return stream;
-    } catch (e) {
-      controller.abort();
-      throw e;
+    } finally {
+      unlink();
     }
   }
   const browserCap = whole ? wholeCap : ceiling;

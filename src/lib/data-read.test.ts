@@ -357,6 +357,47 @@ describe('readBytes on a Ganymede backend', () => {
     expect(h.get('X-Custom')).toBe('1');
   });
 
+  it('forwards settings.init.signal aborts to the request signal', async () => {
+    const caller = new AbortController();
+    const reason = new Error('cancelled by caller');
+    const get = vi.fn(async () => ({ size: 8 }));
+    let seenSignal: AbortSignal | undefined;
+    vi.spyOn(ServerConnection, 'makeRequest').mockImplementation(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          seenSignal = init.signal ?? undefined;
+          seenSignal?.addEventListener('abort', () => reject(seenSignal?.reason), { once: true });
+        }),
+    );
+    const backend = {
+      config: { kind: 'ganymede', url: '', token: '' },
+      services: {
+        contents: { get },
+        serverSettings: { baseUrl: 'http://x/', init: { signal: caller.signal } },
+      },
+    } as never;
+
+    const pending = readBytes(backend, 'slow.csv', 100);
+    await vi.waitFor(() => expect(seenSignal).toBeDefined());
+    expect(seenSignal?.aborted).toBe(false);
+    caller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    expect(seenSignal?.aborted).toBe(true);
+    expect(seenSignal?.reason).toBe(reason);
+
+    // Already-aborted caller signal arrives aborted before makeRequest starts.
+    vi.restoreAllMocks();
+    const already = new AbortController();
+    already.abort(reason);
+    const { makeRequest, backend: b2 } = ganymede(8, () => new Response('a'), {
+      init: { signal: already.signal },
+    });
+    await readBytes(b2, 'pre-aborted.csv', 100);
+    const init = makeRequest.mock.calls[0]?.[1] as RequestInit;
+    expect(init.signal?.aborted).toBe(true);
+    expect(init.signal?.reason).toBe(reason);
+  });
+
   it('uses contents.serverSettings when present (kernels: page mode)', async () => {
     const get = vi.fn(async () => ({ size: 4 }));
     const makeRequest = vi
@@ -512,6 +553,87 @@ describe('readBytes on a Ganymede backend', () => {
       expect(cancelled).toBe(true);
       const init = makeRequest.mock.calls[0]?.[1] as RequestInit;
       expect(init.signal?.aborted).toBe(true);
+    });
+
+    it('rejects a 206 response with malformed, non-bytes, or unsatisfied Content-Range', async () => {
+      for (const header of ['items 0-9/10', 'bytes 10-5/100', 'bytes */100', '']) {
+        vi.restoreAllMocks();
+        let cancelled = false;
+        const body = new ReadableStream<Uint8Array>({
+          cancel() {
+            cancelled = true;
+          },
+        });
+        const { makeRequest, backend } = ganymede(
+          100,
+          () =>
+            new Response(body, {
+              status: 206,
+              headers: { 'content-range': header },
+            }),
+        );
+        await expect(readBytes(backend, 'bad-range.csv', 10), header).rejects.toThrow(
+          /unexpected byte range/,
+        );
+        expect(cancelled, header).toBe(true);
+        const init = makeRequest.mock.calls[0]?.[1] as RequestInit;
+        expect(init.signal?.aborted, header).toBe(true);
+      }
+    });
+
+    it('handles an unsolicited 206 on whole reads: accepts complete, rejects partial or oversized', async () => {
+      const complete = ganymede(
+        4,
+        () =>
+          new Response('abcd', {
+            status: 206,
+            headers: { 'content-range': 'bytes 0-3/4', 'content-length': '4' },
+          }),
+      );
+      const ok = await readBytes(complete.backend, 'a.json', 10, true);
+      expect(decodeText(ok.bytes)).toBe('abcd');
+      expect(ok.truncated).toBe(false);
+
+      vi.restoreAllMocks();
+      const partial = ganymede(
+        8,
+        () =>
+          new Response('abcd', {
+            status: 206,
+            headers: { 'content-range': 'bytes 0-3/8', 'content-length': '4' },
+          }),
+      );
+      await expect(readBytes(partial.backend, 'a.json', 10, true)).rejects.toThrow(
+        /only part of the file/,
+      );
+
+      vi.restoreAllMocks();
+      let cancelled = false;
+      const oversizedBody = new ReadableStream<Uint8Array>({
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const oversized = ganymede(
+        4,
+        () =>
+          new Response(oversizedBody, {
+            status: 206,
+            headers: { 'content-range': 'bytes 0-3/20', 'content-length': '4' },
+          }),
+      );
+      await expect(readBytes(oversized.backend, 'a.json', 6, true)).rejects.toBeInstanceOf(
+        TooLarge,
+      );
+      expect(cancelled).toBe(true);
+      const init = oversized.makeRequest.mock.calls[0]?.[1] as RequestInit;
+      expect(init.signal?.aborted).toBe(true);
+
+      vi.restoreAllMocks();
+      const missingHeader = ganymede(4, () => new Response('abcd', { status: 206 }));
+      await expect(readBytes(missingHeader.backend, 'a.json', 10, true)).rejects.toThrow(
+        /only part of the file/,
+      );
     });
   });
 
