@@ -143,4 +143,63 @@ describe('pyodide-kernel', () => {
     expect(terminated).toHaveBeenCalledTimes(1);
     expect(parts.hasKernel(model.id)).toBe(false);
   });
+
+  it('does not attach worker message listeners to window when imported', async () => {
+    vi.resetModules();
+    const addListener = vi.spyOn(window, 'addEventListener');
+    await import('./pyodide-kernel');
+    const messageCalls = addListener.mock.calls.filter(([type]) => type === 'message');
+    expect(messageCalls).toEqual([]);
+  });
+
+  it('aborts pending service-worker wait and never spawns a Worker when createLiteParts is disposed mid-start', async () => {
+    const { createLiteParts } = await import('./lite');
+    const workerCtor = vi.fn();
+
+    class SpyWorker extends EventTarget {
+      constructor(...args: unknown[]) {
+        super();
+        workerCtor(...args);
+      }
+      postMessage() {}
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', SpyWorker);
+    vi.stubGlobal('crossOriginIsolated', false);
+
+    const prevSw = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        controller: null,
+        register: vi.fn(() => Promise.resolve()),
+        ready: new Promise(() => {}),
+        addEventListener: vi.fn(),
+      },
+    });
+
+    try {
+      const parts = await createLiteParts();
+      const startPromise = parts.kernelClient.startNew({ name: 'python', location: '' });
+      // Allow `create` to enter `waitForServiceWorker`.
+      await new Promise(resolve => setTimeout(resolve, 10));
+
+      const t0 = Date.now();
+      parts.dispose();
+      await expect(startPromise).rejects.toThrow(/disposed/i);
+      expect(Date.now() - t0).toBeLessThan(1_000);
+      expect(workerCtor).not.toHaveBeenCalled();
+      expect(await parts.kernelClient.listRunning()).toEqual([]);
+
+      // Starting after dispose also rejects immediately without creating a Worker.
+      await expect(parts.kernelClient.startNew({ name: 'python', location: '' })).rejects.toThrow(
+        /disposed/i,
+      );
+      expect(workerCtor).not.toHaveBeenCalled();
+    } finally {
+      if (prevSw) Object.defineProperty(navigator, 'serviceWorker', prevSw);
+      else delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+    }
+  });
 });

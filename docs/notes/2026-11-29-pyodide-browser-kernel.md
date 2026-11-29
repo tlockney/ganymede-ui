@@ -44,15 +44,22 @@ or PyPI.
 
 - [`src/lib/pyodide-kernel.ts`](../../src/lib/pyodide-kernel.ts) defines
   `PYODIDE_KERNEL_SPEC` (`python`, `"Python (Pyodide)"`) and
-  `GanymedePyodideKernel`, which deduplicates `pipliteUrls` and attaches a
-  rejection handler to `this.ready` (upstream `PyodideKernel.dispose()` rejects
-  `_ready` if disposed before Pyodide finishes loading).
+  `GanymedePyodideKernel`, importing `PyodideKernel` directly from
+  `@jupyterlite/pyodide-kernel/lib/kernel` (rather than the package barrel
+  `lib/index.js`, which re-exports `comlink.worker.js` and
+  `coincident.worker.js` and would attach a wildcard-origin Comlink RPC
+  listener to `window` in dev/test builds). It deduplicates `pipliteUrls` and
+  attaches a rejection handler to `this.ready` (upstream
+  `PyodideKernel.dispose()` rejects `_ready` if disposed before Pyodide
+  finishes loading).
 - [`src/lib/lite.ts`](../../src/lib/lite.ts) registers `python` alongside
   `cdp-browser` (still the default) and `javascript`. Before constructing the
   Pyodide Worker when not `crossOriginIsolated`, it waits briefly (up to 5 s)
   for `ServiceWorkerBridge.ready` so the Worker inherits the service worker on
   a cold visit and synchronous DriveFS (`open()`) and stdin (`input()`) XHRs
-  are intercepted.
+  are intercepted. An `AbortController` tied to `LiteParts.dispose()` cancels
+  the wait immediately and aborts kernel creation so disposing a backend
+  mid-start never leaks a timer or spawns an orphaned Pyodide Worker.
 - [`vite.config.ts`](../../vite.config.ts) excludes `pyodide/**` from Workbox's
   precache (keeping precache at ~9.5 MB), adds a `CacheFirst` runtime caching
   rule for `/pyodide/` (directories versioned by package version, lockfile and
@@ -63,8 +70,13 @@ or PyPI.
 
 - Unit tests: [`scripts/pyodide-assets.test.mjs`](../../scripts/pyodide-assets.test.mjs)
   (lockfile trimming, PEP 503 normalization, SHA-256 verification, cache hit /
-  corruption repair / retry, real package plan, unused quicklook guard),
-  [`src/lib/pyodide-kernel.test.ts`](../../src/lib/pyodide-kernel.test.ts), and
+  corruption repair / tampered-download preservation / retry, real package
+  plan, unused quicklook guard, and `configureServer` allowlist / MIME /
+  traversal / malformed-encoding middleware),
+  [`src/lib/pyodide-kernel.test.ts`](../../src/lib/pyodide-kernel.test.ts)
+  (including regression checks that importing `pyodide-kernel.ts` attaches no
+  `window` `message` listeners and disposing `LiteParts` mid-start aborts
+  immediately without constructing a `Worker`), and
   [`src/lib/backends.test.ts`](../../src/lib/backends.test.ts).
 - Playwright E2E ([`e2e/pyodide-kernel.spec.ts`](../../e2e/pyodide-kernel.spec.ts))
   ran against `vite preview` in Chromium with external Pyodide/PyPI hosts
@@ -76,5 +88,6 @@ or PyPI.
   `CacheFirst` population in Cache Storage, and zero requests to
   `cdn.jsdelivr.net`, `pypi.org`, or `files.pythonhosted.org`.
 - Verified `npm run dev` serves `/pyodide/...` core, lockfile, wheels, and
-  `all.json` with expected MIME types, and `npm run build:quicklook` emits no
-  `pyodide/` files.
+  `all.json` with expected MIME types and transforms `src/lib/pyodide-kernel.ts`
+  directly against `lib/kernel.js` (not `lib/index.js`), and
+  `npm run build:quicklook` emits no `pyodide/` files.

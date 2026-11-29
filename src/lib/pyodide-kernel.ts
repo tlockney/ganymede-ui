@@ -1,6 +1,9 @@
 import type { Contents } from '@jupyterlab/services';
 import type { IKernel } from '@jupyterlite/services';
-import { PyodideKernel } from '@jupyterlite/pyodide-kernel';
+// Import the kernel module directly rather than the package barrel (`lib/index.js`),
+// which re-exports `comlink.worker.js` and `coincident.worker.js` and would
+// execute their top-level worker RPC handlers on `window` in dev/test builds.
+import { PyodideKernel } from '@jupyterlite/pyodide-kernel/lib/kernel';
 import assets from 'virtual:pyodide-assets';
 
 export const PYODIDE_KERNEL_NAME = 'python';

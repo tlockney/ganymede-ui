@@ -1,5 +1,5 @@
 // Bundled Pyodide assets, lockfile trimmer, SHA-256 verification and cache (#291).
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -191,13 +191,29 @@ describe('pyodide-assets', () => {
     expect(repaired.equals(payload)).toBe(true);
     expect(fetcher).toHaveBeenCalledTimes(2);
 
-    // Tampered response fails hard and never overwrites cache.
+    // Tampered response fails hard, writes nothing to cache, and leaves no temp files.
     const badCache = makeTmpDir();
     const badFetch = vi
       .fn()
-      .mockResolvedValue(new Response(Buffer.from('tampered'), { status: 200 }));
+      .mockImplementation(() =>
+        Promise.resolve(new Response(Buffer.from('tampered'), { status: 200 })),
+      );
     await expect(ensureCachedWheel(wheel, badCache, badFetch)).rejects.toThrow(/SHA-256 mismatch/);
     expect(badFetch).toHaveBeenCalledTimes(1);
+    expect(existsSync(join(badCache, wheel.fileName))).toBe(false);
+    expect(readdirSync(badCache)).toEqual([]);
+
+    // Pre-existing valid cached wheel is preserved and served without invoking a tampered fetcher.
+    const preserved = await ensureCachedWheel(wheel, cacheDir, badFetch);
+    expect(preserved.equals(payload)).toBe(true);
+    expect(readFileSync(join(cacheDir, wheel.fileName)).equals(payload)).toBe(true);
+    expect(badFetch).toHaveBeenCalledTimes(1);
+
+    // Even when a cached entry is stale/corrupted, a tampered re-download never overwrites it.
+    writeFileSync(join(cacheDir, wheel.fileName), Buffer.from('stale'));
+    await expect(ensureCachedWheel(wheel, cacheDir, badFetch)).rejects.toThrow(/SHA-256 mismatch/);
+    expect(readFileSync(join(cacheDir, wheel.fileName)).equals(Buffer.from('stale'))).toBe(true);
+    expect(readdirSync(cacheDir)).toEqual([wheel.fileName]);
   });
 
   it('retries transient 5xx responses and fails immediately on 404', async () => {
@@ -292,5 +308,81 @@ describe('pyodide-assets', () => {
     expect(shimCode).toContain('export const allJSONUrl');
     expect(shimCode).toContain('export const pipliteWheelUrl');
     expect(shimCode).toContain('/app/pyodide/pypi-');
+  });
+
+  it('serves allowlisted assets with expected MIME types and rejects traversal/malformed URLs in configureServer', () => {
+    const plugin = pyodideAssets();
+    plugin.configResolved({ base: '/app/' });
+    const plan = buildPyodidePlan();
+
+    let middleware;
+    plugin.configureServer({
+      middlewares: {
+        use(fn) {
+          middleware = fn;
+        },
+      },
+    });
+    expect(typeof middleware).toBe('function');
+
+    const invoke = url => {
+      const headers = new Map();
+      let body;
+      let nextCalled = false;
+      let nextArg;
+      const res = {
+        setHeader(k, v) {
+          headers.set(k.toLowerCase(), v);
+        },
+        end(data) {
+          body = data;
+        },
+      };
+      const next = err => {
+        nextCalled = true;
+        nextArg = err;
+      };
+      middleware({ url }, res, next);
+      return { headers, body, nextCalled, nextArg };
+    };
+
+    const mjs = invoke(`/app/pyodide/${plan.pyodideSubdir}/pyodide.mjs`);
+    expect(mjs.nextCalled).toBe(false);
+    expect(mjs.headers.get('content-type')).toBe('text/javascript');
+    expect(Buffer.isBuffer(mjs.body) && mjs.body.length > 0).toBe(true);
+
+    const wasm = invoke(`/app/pyodide/${plan.pyodideSubdir}/pyodide.asm.wasm`);
+    expect(wasm.nextCalled).toBe(false);
+    expect(wasm.headers.get('content-type')).toBe('application/wasm');
+    expect(Buffer.isBuffer(wasm.body) && wasm.body.length > 0).toBe(true);
+
+    const lock = invoke(`/app/pyodide/${plan.pyodideSubdir}/pyodide-lock.json?v=12345678`);
+    expect(lock.nextCalled).toBe(false);
+    expect(lock.headers.get('content-type')).toBe('application/json');
+    expect(lock.body).toBe(plan.lockJson);
+
+    const allJson = invoke(`/app/pyodide/${plan.pypiSubdir}/all.json?v=deadbeef`);
+    expect(allJson.nextCalled).toBe(false);
+    expect(allJson.headers.get('content-type')).toBe('application/json');
+    expect(JSON.parse(allJson.body.toString('utf8')).piplite).toBeDefined();
+
+    const pipliteWhl = invoke(`/app/pyodide/${plan.pypiSubdir}/${plan.pipliteWheelFile}`);
+    expect(pipliteWhl.nextCalled).toBe(false);
+    expect(pipliteWhl.headers.get('content-type')).toBe('application/octet-stream');
+    expect(Buffer.isBuffer(pipliteWhl.body) && pipliteWhl.body.length > 0).toBe(true);
+
+    for (const badUrl of [
+      '/app/pyodide/../../package.json',
+      '/app/pyodide/%2e%2e/%2e%2e/package.json',
+      `/app/pyodide/${plan.pyodideSubdir}/../package.json`,
+      '/app/pyodide/%E0%A4%A',
+      '/app/pyodide/does-not-exist.whl',
+      '/assets/index.js',
+    ]) {
+      const result = invoke(badUrl);
+      expect(result.nextCalled, badUrl).toBe(true);
+      expect(result.nextArg, badUrl).toBeUndefined();
+      expect(result.body, badUrl).toBeUndefined();
+    }
   });
 });

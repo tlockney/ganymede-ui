@@ -132,15 +132,20 @@ export async function createLiteParts(
     spec: CDP_KERNEL_SPEC,
     create: async options => new CdpBrowserKernel(options),
   });
+  let disposed = false;
+  const disposeController = new AbortController();
+
   kernelSpecs.register({
     spec: PYODIDE_KERNEL_SPEC,
     create: async options => {
+      if (disposed) throw new Error('Lite backend has been disposed');
       // Wait briefly for the service worker to claim this page before spawning
       // the Pyodide Worker so synchronous DriveFS and stdin XHRs are intercepted.
       const mountDrive =
         typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated
           ? true
-          : await waitForServiceWorker(bridge);
+          : await waitForServiceWorker(bridge, 5_000, disposeController.signal);
+      if (disposed) throw new Error('Lite backend has been disposed');
       return createPyodideKernel({
         ...options,
         contentsManager: contents,
@@ -150,7 +155,6 @@ export async function createLiteParts(
     },
   });
 
-  let disposed = false;
   return {
     serverSettings,
     contents,
@@ -161,6 +165,7 @@ export async function createLiteParts(
     dispose() {
       if (disposed) return;
       disposed = true;
+      disposeController.abort();
       // Synchronous underneath: each kernel is disposed on the spot.
       void kernelClient.shutdownAll();
       bridge.dispose();
@@ -176,15 +181,19 @@ function runningKernels(client: LiteKernelClient): Map<string, unknown> {
 /**
  * Waits briefly for the page's service worker to claim this window so a newly
  * created Worker inherits it for synchronous DriveFS and stdin XHRs. Bounded
- * so browsers with service workers disabled or blocked don't stall kernel start.
+ * and abortable so browsers with service workers blocked or a disposed backend
+ * never stall kernel start or leak a timer/Worker.
  */
 async function waitForServiceWorker(
   bridge: ServiceWorkerBridge,
   timeoutMs = 5_000,
+  signal?: AbortSignal,
 ): Promise<boolean> {
+  if (signal?.aborted) return false;
   if (typeof navigator === 'undefined' || !navigator.serviceWorker) return false;
   if (navigator.serviceWorker.controller) return true;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   try {
     const ok = await Promise.race([
       bridge.ready.then(
@@ -193,11 +202,16 @@ async function waitForServiceWorker(
       ),
       new Promise<boolean>(resolve => {
         timer = setTimeout(() => resolve(false), timeoutMs);
+        if (signal) {
+          onAbort = () => resolve(false);
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
       }),
     ]);
-    return ok && Boolean(navigator.serviceWorker.controller);
+    return !signal?.aborted && ok && Boolean(navigator.serviceWorker.controller);
   } finally {
     clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
   }
 }
 
