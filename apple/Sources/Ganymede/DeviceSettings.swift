@@ -133,6 +133,9 @@ struct ShareSheetSettings: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { reload() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: ShareNotebooks.didChangeNotification)) { _ in
+            reload()
+        }
         #if os(macOS)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             reload()

@@ -21,6 +21,10 @@ struct ShareNotebook: Codable, Equatable, Identifiable {
 
 /// The offered notebooks: copies in one folder, listed in notebooks.json.
 struct ShareNotebooks {
+    /// Posted whenever `notebooks.json` or an offered copy is updated in this
+    /// process so open Settings windows reload live (#476).
+    static let didChangeNotification = Notification.Name("ShareNotebooksDidChange")
+
     let folder: URL
 
     /// The App Group's, or nil when this build isn't entitled to it.
@@ -71,11 +75,16 @@ struct ShareNotebooks {
         guard !matching.isEmpty else { return false }
         let data = try Data(contentsOf: url)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var updated = false
         for entry in matching {
             let copy = folder.appendingPathComponent(entry.id)
             if (try? Data(contentsOf: copy)) != data {
                 try data.write(to: copy, options: .atomic)
+                updated = true
             }
+        }
+        if updated {
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
         }
         return true
     }
@@ -96,7 +105,7 @@ struct ShareNotebooks {
     func move(from oldPath: String, to newPath: String) throws -> Bool {
         let old = Self.trimTrailingSlash(oldPath)
         let new = Self.trimTrailingSlash(newPath)
-        guard !old.isEmpty, old != "/", old != new else { return false }
+        guard !old.isEmpty, old != "/", !new.isEmpty, new != "/", old != new else { return false }
         var notebooks = list()
         guard !notebooks.isEmpty else { return false }
 
@@ -134,11 +143,19 @@ struct ShareNotebooks {
         }
 
         guard !movedIDs.isEmpty else { return false }
-        // Drop any stale entry previously occupying a moved destination path.
-        for displaced in notebooks where !movedIDs.contains(displaced.id) && movedDestinations.contains(displaced.path) {
+        // Drop any stale entry previously occupying a moved destination path
+        // (matching canonical spellings too so symlinked duplicates are removed).
+        let canonicalDestinations = Set(movedDestinations.map { Self.canonicalResolvingAncestors($0) })
+        let isDisplaced: (ShareNotebook) -> Bool = { entry in
+            !movedIDs.contains(entry.id) && (
+                movedDestinations.contains(entry.path)
+                    || canonicalDestinations.contains(Self.canonicalResolvingAncestors(entry.path))
+            )
+        }
+        for displaced in notebooks where isDisplaced(displaced) {
             try? FileManager.default.removeItem(at: folder.appendingPathComponent(displaced.id))
         }
-        notebooks.removeAll { !movedIDs.contains($0.id) && movedDestinations.contains($0.path) }
+        notebooks.removeAll(where: isDisplaced)
         try save(notebooks)
         return true
     }
@@ -152,6 +169,7 @@ struct ShareNotebooks {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try JSONEncoder().encode(notebooks.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
             .write(to: index, options: .atomic)
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
     }
 
     private static func movedPath(_ path: String, from old: String, to new: String) -> String? {

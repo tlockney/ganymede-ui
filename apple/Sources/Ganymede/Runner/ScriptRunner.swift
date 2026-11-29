@@ -85,6 +85,10 @@ final class ScriptRunner {
 
     func run(_ source: ScriptSource) async -> ScriptResult {
         var result = ScriptResult()
+        if Task.isCancelled {
+            result.error = "the run was cancelled"
+            return result
+        }
         guard let context = JSContext() else {
             result.error = "JavaScriptCore didn't start"
             return result
@@ -159,24 +163,51 @@ final class ScriptRunner {
 
         let job: [String: Any] = ["language": source.language, "sources": source.sources]
         let jobText = String(data: (try? JSONSerialization.data(withJSONObject: job)) ?? Data(), encoding: .utf8) ?? "{}"
-        let reply = await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
-            var finished = false
-            var limit: Timer?
-            let finish: (String?) -> Void = { text in
-                guard !finished else { return }
-                finished = true
-                limit?.invalidate()
-                done.resume(returning: text)
-            }
-            let settle: @convention(block) (String) -> Void = { text in MainActor.assumeIsolated { finish(text) } }
-            limit = Timer.scheduledTimer(withTimeInterval: timeLimit, repeats: false) { _ in
-                MainActor.assumeIsolated { finish(nil) }
-            }
-            let promise = runFunction.call(withArguments: [jobText])
-            promise?.invokeMethod("then", withArguments: [JSValue(object: settle, in: context) as Any])
+        enum RunOutcome {
+            case settled(String)
+            case timedOut
+            case cancelled
         }
-        guard let reply else {
+        let waiter = RunWaiter()
+        let outcome = await withTaskCancellationHandler {
+            await withCheckedContinuation { (done: CheckedContinuation<RunOutcome, Never>) in
+                var finished = false
+                var limit: Timer?
+                let finish: @MainActor (RunOutcome) -> Void = { outcome in
+                    guard !finished else { return }
+                    finished = true
+                    limit?.invalidate()
+                    waiter.onCancel = nil
+                    done.resume(returning: outcome)
+                }
+                waiter.onCancel = { finish(.cancelled) }
+                if Task.isCancelled || waiter.cancelled {
+                    finish(.cancelled)
+                    return
+                }
+                let settle: @convention(block) (String) -> Void = { text in
+                    MainActor.assumeIsolated { finish(.settled(text)) }
+                }
+                limit = Timer.scheduledTimer(withTimeInterval: timeLimit, repeats: false) { _ in
+                    MainActor.assumeIsolated { finish(.timedOut) }
+                }
+                let promise = runFunction.call(withArguments: [jobText])
+                promise?.invokeMethod("then", withArguments: [JSValue(object: settle, in: context) as Any])
+            }
+        } onCancel: {
+            Task { @MainActor in
+                waiter.cancel()
+            }
+        }
+        let reply: String
+        switch outcome {
+        case let .settled(text):
+            reply = text
+        case .timedOut:
             result.error = "the run took longer than \(String(format: "%g", timeLimit)) seconds and was stopped"
+            return result
+        case .cancelled:
+            result.error = "the run was cancelled"
             return result
         }
         guard let answer = (try? JSONSerialization.jsonObject(with: Data(reply.utf8))) as? [String: Any] else {
@@ -226,5 +257,16 @@ final class ScriptRunner {
         } catch {
             return reply(["error": error.localizedDescription])
         }
+    }
+}
+
+@MainActor
+private final class RunWaiter {
+    var cancelled = false
+    var onCancel: (@MainActor () -> Void)?
+
+    func cancel() {
+        cancelled = true
+        onCancel?()
     }
 }

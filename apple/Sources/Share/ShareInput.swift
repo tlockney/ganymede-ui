@@ -11,7 +11,8 @@ import UIKit
 // web link, and every file, each up to the bridge's 16 MiB. Non-URL items are
 // loaded through `loadFileRepresentation` first so large attachments are sized
 // on disk before reading their bytes into memory; image providers that yield a
-// `UIImage` or `NSImage` are encoded as PNG (or JPEG if PNG exceeds budget).
+// `UIImage` or `NSImage` (directly, as a keyed archive, or coerced to TIFF)
+// are encoded as PNG (or JPEG if PNG exceeds budget).
 
 enum ShareInput {
     #if os(macOS)
@@ -19,6 +20,17 @@ enum ShareInput {
     #else
     typealias PlatformImage = UIImage
     #endif
+
+    /// Upper bound on raw TIFF / keyed-archive temp files read for PNG/JPEG
+    /// re-encoding when their uncompressed size exceeds `budget`. Files larger
+    /// than this are rejected on size alone without opening.
+    private static let maxReencodableImageBytes = DeviceBridge.maxBinaryBytes
+
+    private static let bplistMagic = Data("bplist00".utf8)
+    private static let tiffLittleEndianMagic = Data([0x49, 0x49, 0x2A, 0x00])
+    private static let tiffBigEndianMagic = Data([0x4D, 0x4D, 0x00, 0x2A])
+    private static let pngMagic = Data([0x89, 0x50, 0x4E, 0x47])
+    private static let jpegMagic = Data([0xFF, 0xD8, 0xFF])
 
     /// One shared item, once loaded.
     enum Item: Equatable {
@@ -84,20 +96,41 @@ enum ShareInput {
             }
         }
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
-           let url = try? await provider.loadItem(forTypeIdentifier: UTType.url.identifier) as? URL {
-            return url.isFileURL ? file(at: url, budget: budget) : .link(url)
+           let loaded = try? await provider.loadItem(forTypeIdentifier: UTType.url.identifier) {
+            if let url = loaded as? URL {
+                return url.isFileURL ? file(at: url, budget: budget) : .link(url)
+            }
+            if let data = loaded as? Data,
+               let url = URL(dataRepresentation: data, relativeTo: nil),
+               url.scheme != nil {
+                return url.isFileURL ? file(at: url, budget: budget) : .link(url)
+            }
         }
         if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
-           let text = try? await provider.loadItem(forTypeIdentifier: UTType.plainText.identifier) as? String {
-            return .text(text)
+           let loaded = try? await provider.loadItem(forTypeIdentifier: UTType.plainText.identifier) {
+            if let text = loaded as? String {
+                return .text(text)
+            }
+            if let data = loaded as? Data,
+               data.count <= DeviceBridge.maxBinaryBytes,
+               let text = String(data: data, encoding: .utf8) {
+                return .text(text)
+            }
         }
+
+        let canLoadImage = provider.canLoadObject(ofClass: PlatformImage.self)
 
         // Load non-URL items through `loadFileRepresentation` first so the
         // temporary file's size is checked before reading its bytes into RAM.
         // Stop immediately on `.overBudget` so we never fall back to loading an
         // oversized attachment into memory via another representation or `loadItem`.
         for typeID in provider.registeredTypeIdentifiers {
-            switch await fileRepresentation(from: provider, typeIdentifier: typeID, budget: budget) {
+            switch await fileRepresentation(
+                from: provider,
+                typeIdentifier: typeID,
+                canLoadImage: canLoadImage,
+                budget: budget
+            ) {
             case let .loaded(item): return item
             case .overBudget: return nil
             case .unavailable: continue
@@ -114,21 +147,23 @@ enum ShareInput {
             }
             if let data = loaded as? Data {
                 let type = UTType(typeID)
-                if type?.conforms(to: .image) == true, let img = unarchivedImage(from: data) {
+                let isImageType = type?.conforms(to: .image) == true || canLoadImage
+                if data.starts(with: bplistMagic) {
+                    if let img = unarchivedImage(from: data) {
+                        return image(img, suggestedName: provider.suggestedName, budget: budget)
+                    }
+                    if isImageType { continue }
+                }
+                if isImageType, isTIFF(data), let img = PlatformImage(data: data) {
                     return image(img, suggestedName: provider.suggestedName, budget: budget)
                 }
                 guard data.count <= budget else { return nil }
-                return .file(
-                    name: fileName(suggested: provider.suggestedName, url: nil, type: type),
-                    type: mimeType(url: nil, type: type),
-                    data: data
-                )
+                return fileItem(data: data, suggested: provider.suggestedName, url: nil, type: type)
             }
         }
 
         // Object-only image providers (`NSItemProviderReading`).
-        if provider.canLoadObject(ofClass: PlatformImage.self),
-           let img = await loadImage(from: provider) {
+        if canLoadImage, let img = await loadImage(from: provider) {
             return image(img, suggestedName: provider.suggestedName, budget: budget)
         }
         return nil
@@ -139,9 +174,11 @@ enum ShareInput {
     private static func fileRepresentation(
         from provider: NSItemProvider,
         typeIdentifier: String,
+        canLoadImage: Bool,
         budget: Int
     ) async -> FileRepresentationOutcome {
         let type = UTType(typeIdentifier)
+        let isImageType = type?.conforms(to: .image) == true || canLoadImage
         let suggestedName = provider.suggestedName
         return await withCheckedContinuation { continuation in
             provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in
@@ -153,7 +190,20 @@ enum ShareInput {
                     continuation.resume(returning: .unavailable)
                     return
                 }
-                guard size <= budget else {
+                if size > budget {
+                    // Uncompressed TIFF or keyed-archive image coercions (e.g. macOS
+                    // `NSItemProvider(object: nsImage)` writing TIFF under `public.jpeg`)
+                    // may compress cleanly into `budget` as PNG or JPEG. Peek only the
+                    // first 8 bytes and cap the raw size so large files are never read.
+                    if budget > 0, isImageType, size <= maxReencodableImageBytes,
+                       let header = peekHeader(at: url),
+                       isTIFF(header) || header.starts(with: bplistMagic),
+                       let data = try? Data(contentsOf: url) {
+                        if let outcome = reencodeImageData(data, isImageType: isImageType, suggestedName: suggestedName, budget: budget) {
+                            continuation.resume(returning: outcome)
+                            return
+                        }
+                    }
                     continuation.resume(returning: .overBudget)
                     return
                 }
@@ -165,38 +215,34 @@ enum ShareInput {
                     continuation.resume(returning: .overBudget)
                     return
                 }
-                let mime = mimeType(url: url, type: type)
-                // Foundation bridges `NSItemProvider(item: image, typeIdentifier:)`
-                // to a keyed-archive (`bplist00`) temp file for `loadFileRepresentation`.
-                // Unarchive and encode as PNG/JPEG (#476).
-                if type?.conforms(to: .image) == true {
-                    if let img = unarchivedImage(from: data) {
-                        if let encoded = image(img, suggestedName: suggestedName, budget: budget) {
-                            continuation.resume(returning: .loaded(encoded))
-                        } else {
-                            continuation.resume(returning: .overBudget)
-                        }
-                        return
-                    }
-                    if data.starts(with: bplistMagic) {
-                        continuation.resume(returning: .unavailable)
-                        return
-                    }
-                    if type == .image,
-                       mime == "image/tiff" || mime.isEmpty,
-                       let img = PlatformImage(data: data) {
-                        if let encoded = image(img, suggestedName: suggestedName, budget: budget) {
-                            continuation.resume(returning: .loaded(encoded))
-                        } else {
-                            continuation.resume(returning: .overBudget)
-                        }
-                        return
-                    }
+                if let outcome = reencodeImageData(data, isImageType: isImageType, suggestedName: suggestedName, budget: budget) {
+                    continuation.resume(returning: outcome)
+                    return
                 }
-                let name = fileName(suggested: suggestedName, url: url, type: type)
-                continuation.resume(returning: .loaded(.file(name: name, type: mime, data: data)))
+                continuation.resume(returning: .loaded(fileItem(data: data, suggested: suggestedName, url: url, type: type)))
             }
         }
+    }
+
+    /// Re-encodes keyed-archive (`bplist00`) or raw TIFF image payloads as PNG
+    /// or JPEG within `budget`. Returns `nil` when `data` is not an archived
+    /// or TIFF image and should be returned as-is.
+    private static func reencodeImageData(
+        _ data: Data,
+        isImageType: Bool,
+        suggestedName: String?,
+        budget: Int
+    ) -> FileRepresentationOutcome? {
+        if data.starts(with: bplistMagic) {
+            if let img = unarchivedImage(from: data) {
+                return image(img, suggestedName: suggestedName, budget: budget).map { .loaded($0) } ?? .overBudget
+            }
+            return isImageType ? .unavailable : nil
+        }
+        if isImageType, isTIFF(data), let img = PlatformImage(data: data) {
+            return image(img, suggestedName: suggestedName, budget: budget).map { .loaded($0) } ?? .overBudget
+        }
+        return nil
     }
 
     private static func loadImage(from provider: NSItemProvider) async -> PlatformImage? {
@@ -251,6 +297,22 @@ enum ShareInput {
         return .file(name: url.lastPathComponent, type: type, data: data)
     }
 
+    private static func fileItem(data: Data, suggested: String?, url: URL?, type: UTType?) -> Item {
+        let mime = mimeType(url: url, type: type)
+        if mime.isEmpty {
+            if data.starts(with: pngMagic) {
+                let base = imageBaseName(suggested ?? url?.lastPathComponent)
+                return .file(name: "\(base).png", type: "image/png", data: data)
+            }
+            if data.starts(with: jpegMagic) {
+                let base = imageBaseName(suggested ?? url?.lastPathComponent)
+                return .file(name: "\(base).jpg", type: "image/jpeg", data: data)
+            }
+        }
+        let name = fileName(suggested: suggested, url: url, type: type)
+        return .file(name: name, type: mime, data: data)
+    }
+
     private static func fileName(suggested: String?, url: URL?, type: UTType?) -> String {
         let base: String
         if let suggested, !suggested.isEmpty {
@@ -283,7 +345,15 @@ enum ShareInput {
         return ""
     }
 
-    private static let bplistMagic = Data("bplist00".utf8)
+    private static func peekHeader(at url: URL) -> Data? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        return try? handle.read(upToCount: 8)
+    }
+
+    private static func isTIFF(_ data: Data) -> Bool {
+        data.starts(with: tiffLittleEndianMagic) || data.starts(with: tiffBigEndianMagic)
+    }
 
     private static func unarchivedImage(from data: Data) -> PlatformImage? {
         guard data.starts(with: bplistMagic) else { return nil }

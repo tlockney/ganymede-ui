@@ -1054,8 +1054,9 @@ Terminals and text files cover the screen.
   update it. As with Run Script on Device, it can't show a prompt, so a
   permissioned call works only if the notebook was allowed with Always;
   location, motion, contacts and reminders are the namespaces it has. The
-  time limit is 20 seconds, and on iPhone and iPad a run stops early if the
-  extension runs low on memory.
+  time limit is 20 seconds, and on iPhone and iPad a run is cancelled early
+  if the extension runs low on memory (as with the time limit, a synchronous
+  loop that never yields cannot be interrupted).
 
   > [!NOTE]
   > **Unreleased.** Automatic copy refresh on save, path tracking across

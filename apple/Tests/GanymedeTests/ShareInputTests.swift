@@ -7,7 +7,7 @@ import AppKit
 import UIKit
 #endif
 
-// Share extension memory guard and input loading tests (#476).
+// Share extension memory guard, ShareModel wiring, and input loading tests (#476).
 final class ShareInputTests: XCTestCase {
     private var folder: URL!
 
@@ -20,7 +20,7 @@ final class ShareInputTests: XCTestCase {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    // MARK: ShareMemoryGuard
+    // MARK: ShareMemoryGuard & ScriptRunner cancellation
 
     @MainActor
     func testMemoryGuardTriggersImmediatelyWhenAlreadyBelowFloor() async {
@@ -49,7 +49,6 @@ final class ShareInputTests: XCTestCase {
         let started = Date()
         var pending: CheckedContinuation<ScriptResult, Never>?
         defer { pending?.resume(returning: ScriptResult(value: "late")) }
-        // Operation that ignores cancellation (as ScriptRunner's continuation does).
         let result = await guardWatcher.run {
             await withCheckedContinuation { (continuation: CheckedContinuation<ScriptResult, Never>) in
                 pending = continuation
@@ -106,7 +105,7 @@ final class ShareInputTests: XCTestCase {
     }
 
     @MainActor
-    func testMemoryGuardCutsOffRealScriptRunnerRun() async throws {
+    func testMemoryGuardCutsOffAndCancelsRealScriptRunnerRun() async throws {
         let engine = try XCTUnwrap(
             ScriptRunner.bundledEngine(in: Bundle(for: Self.self)),
             "build/runner/engine.js is missing: run apple/scripts/bootstrap.sh"
@@ -124,15 +123,128 @@ final class ShareInputTests: XCTestCase {
             engine: engine
         )
         let started = Date()
+        var runnerResult: ScriptResult?
         let result = await guardWatcher.run {
-            await runner.run(.script("await new Promise(() => {})"))
+            let r = await runner.run(.script("let n = 0; setInterval(() => { console.log('tick ' + (++n)); }, 20); await new Promise(() => {});"))
+            runnerResult = r
+            return r
         }
         let elapsed = Date().timeIntervalSince(started)
         XCTAssertEqual(result.error, ShareMemoryGuard.lowMemoryError)
         XCTAssertLessThan(elapsed, 2.0, "memory guard must cut off before the 10-second time limit")
+
+        // Verify ScriptRunner.run itself exited immediately via Task cancellation
+        // (and ran its defer to stop timers), rather than staying suspended until timeLimit.
+        let deadline = Date().addingTimeInterval(1.0)
+        while runnerResult == nil, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let cancelled = try XCTUnwrap(runnerResult, "ScriptRunner.run must cancel and clean up promptly when memory trips")
+        XCTAssertEqual(cancelled.error, "the run was cancelled")
+        let ticksAtStop = cancelled.log.count
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(runnerResult?.log.count, ticksAtStop, "timers must be invalidated after cancellation")
     }
 
-    // MARK: ShareInput loadFileRepresentation
+    @MainActor
+    func testScriptRunnerExitsImmediatelyWhenTaskAlreadyCancelled() async throws {
+        let engine = try XCTUnwrap(
+            ScriptRunner.bundledEngine(in: Bundle(for: Self.self)),
+            "build/runner/engine.js is missing: run apple/scripts/bootstrap.sh"
+        )
+        let runner = ScriptRunner(
+            bridge: DeviceBridge(),
+            notebook: "/tmp/share-cancel-test.ipynb",
+            timeLimit: 10,
+            engine: engine
+        )
+        let task = Task { @MainActor in
+            await runner.run(.script("return 'ran'"))
+        }
+        task.cancel()
+        let result = await task.value
+        XCTAssertEqual(result.error, "the run was cancelled")
+    }
+
+    // MARK: ShareModel wiring (ShareViewController.swift)
+
+    @MainActor
+    func testShareModelRunRoutesThroughMemoryGuardAndSurfacesOutput() async throws {
+        let engine = try XCTUnwrap(
+            ScriptRunner.bundledEngine(in: Bundle(for: Self.self)),
+            "build/runner/engine.js is missing: run apple/scripts/bootstrap.sh"
+        )
+        let store = ShareNotebooks(folder: folder.appendingPathComponent("Share"))
+        let hangFile = folder.appendingPathComponent("Hang.ipynb")
+        let hangNotebook = """
+        {"cells":[{"cell_type":"code","source":["await new Promise(() => {})"]}],"metadata":{"language_info":{"name":"typescript"}},"nbformat":4,"nbformat_minor":5}
+        """
+        try Data(hangNotebook.utf8).write(to: hangFile)
+        let hangEntry = try store.add(hangFile)
+
+        // Low-memory guard trips during ShareModel.run and surfaces lowMemoryError.
+        let lowReadings = MemorySequence([64 * 1024 * 1024, 4 * 1024 * 1024])
+        let lowGuard = ShareMemoryGuard(
+            minimumBytes: 16 * 1024 * 1024,
+            pollInterval: 0.01,
+            availableMemory: { lowReadings.next() }
+        )
+        let lowModel = ShareModel(
+            providers: [],
+            store: store,
+            enabled: true,
+            bridge: DeviceBridge(),
+            timeLimit: 10,
+            memoryGuard: lowGuard,
+            loadEngine: { engine },
+            finish: { _ in }
+        )
+        let started = Date()
+        await lowModel.run(hangEntry)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2.0)
+        XCTAssertEqual(lowModel.phase, .done(ScriptResult(error: ShareMemoryGuard.lowMemoryError)))
+
+        // Healthy memory guard allows ShareModel.run to process shared text input.
+        let upperFile = folder.appendingPathComponent("Upper.ipynb")
+        let upperNotebook = """
+        {"cells":[{"cell_type":"code","source":["return (device.input?.text ?? '').toUpperCase()"]}],"metadata":{"language_info":{"name":"typescript"}},"nbformat":4,"nbformat_minor":5}
+        """
+        try Data(upperNotebook.utf8).write(to: upperFile)
+        let upperEntry = try store.add(upperFile)
+        let okModel = ShareModel(
+            providers: [NSItemProvider(object: "hello safari" as NSString)],
+            store: store,
+            enabled: true,
+            bridge: DeviceBridge(),
+            timeLimit: 10,
+            memoryGuard: ShareMemoryGuard(minimumBytes: 16 * 1024 * 1024, pollInterval: 0.01, availableMemory: { 64 * 1024 * 1024 }),
+            loadEngine: { engine },
+            finish: { _ in }
+        )
+        await okModel.run(upperEntry)
+        XCTAssertEqual(okModel.phase, .done(ScriptResult(value: "HELLO SAFARI")))
+    }
+
+    // MARK: ShareInput URLs, text, and loadFileRepresentation
+
+    func testLoadsWebLinkPlainTextAndUTF8DataFileURL() async throws {
+        let localFile = folder.appendingPathComponent("note.txt")
+        try Data("from-data-url".utf8).write(to: localFile)
+
+        let dataFileURLProvider = NSItemProvider()
+        dataFileURLProvider.registerItem(forTypeIdentifier: UTType.fileURL.identifier) { completion, _, _ in
+            completion?(Data(localFile.absoluteString.utf8) as NSData, nil)
+        }
+        let webProvider = NSItemProvider(object: URL(string: "https://ganymede-server.com")! as NSURL)
+        let textProvider = NSItemProvider(object: "hello world" as NSString)
+
+        let items = await ShareInput.load([dataFileURLProvider, webProvider, textProvider], budget: 1024)
+        XCTAssertEqual(items, [
+            .file(name: "note.txt", type: "text/plain", data: Data("from-data-url".utf8)),
+            .link(URL(string: "https://ganymede-server.com")!),
+            .text("hello world"),
+        ])
+    }
 
     func testLoadsFileRepresentationWithinBudgetBeforeTempFileIsRemoved() async throws {
         let payload = Data("%PDF-1.4\nhello\n".utf8)
@@ -175,8 +287,6 @@ final class ShareInputTests: XCTestCase {
             completion(hugeFile, false, nil)
             return nil
         }
-        // A secondary loadItem handler that must NEVER be invoked once
-        // loadFileRepresentation already saw an over-budget file.
         provider.registerItem(forTypeIdentifier: UTType.image.identifier) { completion, _, _ in
             fallbackCalled.set()
             completion?(Data(count: 10) as NSData, nil)
@@ -215,7 +325,7 @@ final class ShareInputTests: XCTestCase {
         XCTAssertEqual(items.first, .file(name: "one.pdf", type: "application/pdf", data: Data(repeating: 1, count: 60)))
     }
 
-    // MARK: ShareInput PlatformImage (NSImage / UIImage)
+    // MARK: ShareInput PlatformImage (NSImage / UIImage), TIFF, and bplist00
 
     func testLoadsImageProviderYieldingPlatformImageAsPNG() async throws {
         let img = try makeTestImage(width: 24, height: 24, noisy: false)
@@ -232,28 +342,174 @@ final class ShareInputTests: XCTestCase {
         XCTAssertTrue(data.starts(with: [0x89, 0x50, 0x4E, 0x47]), "PNG header")
     }
 
-    func testLoadsLoadItemOnlyImageProviderYieldingPlatformImageAsPNG() async throws {
+    func testLoadsLoadItemOnlyImageProviderYieldingPlatformImageAndArchivedImage() async throws {
         let img = try makeTestImage(width: 24, height: 24, noisy: false)
-        let provider = NSItemProvider()
-        provider.suggestedName = "direct"
-        provider.registerItem(forTypeIdentifier: UTType.image.identifier) { completion, expectedClass, _ in
-            // Refuse URL/file coercion so loadFileRepresentation fails and ShareInput
-            // exercises the loadItem -> PlatformImage fallback path.
-            if expectedClass == NSURL.self {
-                completion?(nil, CocoaError(.fileNoSuchFile))
-            } else {
-                completion?(img, nil)
+
+        // Direct PlatformImage from loadItem when loadFileRepresentation fails.
+        let directProvider = LoadItemOnlyProvider(typeIdentifier: UTType.image.identifier, item: img)
+        directProvider.suggestedName = "direct"
+        let directItems = await ShareInput.load([directProvider], budget: 1024 * 1024)
+        guard case let .file(directName, directType, directData) = directItems.first else {
+            return XCTFail("expected encoded PNG from loadItem PlatformImage, got \(directItems)")
+        }
+        XCTAssertEqual(directName, "direct.png")
+        XCTAssertEqual(directType, "image/png")
+        XCTAssertTrue(directData.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+
+        // Keyed-archive (bplist00) PlatformImage Data from loadItem when loadFileRepresentation fails.
+        let archived = try NSKeyedArchiver.archivedData(withRootObject: img, requiringSecureCoding: true)
+        let archivedProvider = LoadItemOnlyProvider(typeIdentifier: UTType.image.identifier, item: archived as NSData)
+        archivedProvider.suggestedName = "archived"
+        let archivedItems = await ShareInput.load([archivedProvider], budget: 1024 * 1024)
+        guard case let .file(archivedName, archivedType, archivedData) = archivedItems.first else {
+            return XCTFail("expected encoded PNG from loadItem bplist00 image, got \(archivedItems)")
+        }
+        XCTAssertEqual(archivedName, "archived.png")
+        XCTAssertEqual(archivedType, "image/png")
+        XCTAssertTrue(archivedData.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+    }
+
+    func testRejectsNonImageBPlistInFileRepresentationAndLoadItem() async throws {
+        let notAnImage = try NSKeyedArchiver.archivedData(withRootObject: "not an image" as NSString, requiringSecureCoding: true)
+        let plistFile = folder.appendingPathComponent("bad.img")
+        try notAnImage.write(to: plistFile)
+
+        // Non-image bplist00 from loadFileRepresentation must be skipped, not returned as image data.
+        let fileProvider = NSItemProvider()
+        fileProvider.registerFileRepresentation(
+            forTypeIdentifier: UTType.image.identifier,
+            fileOptions: [],
+            visibility: .all
+        ) { completion in
+            completion(plistFile, false, nil)
+            return nil
+        }
+        let fileItems = await ShareInput.load([fileProvider], budget: 1024 * 1024)
+        XCTAssertTrue(fileItems.isEmpty, "non-image bplist00 under public.image must be rejected")
+
+        // Non-image bplist00 from loadItem fallback must also be rejected.
+        let loadItemProvider = LoadItemOnlyProvider(typeIdentifier: UTType.image.identifier, item: notAnImage as NSData)
+        let loadItems = await ShareInput.load([loadItemProvider], budget: 1024 * 1024)
+        XCTAssertTrue(loadItems.isEmpty, "non-image bplist00 from loadItem under public.image must be rejected")
+    }
+
+    func testReencodesRawTIFFFileRepresentationUnderJPEGTypeAndCompressesOversizedTIFF() async throws {
+        let noisy = try makeTestImage(width: 256, height: 256, noisy: true)
+        let tiffData = try makeTIFFData(from: noisy)
+        let tiffFile = folder.appendingPathComponent("coerced.jpeg")
+        try tiffData.write(to: tiffFile)
+
+        func makeTIFFProvider() -> NSItemProvider {
+            let provider = NSItemProvider()
+            provider.suggestedName = "photo.jpeg"
+            provider.registerFileRepresentation(
+                forTypeIdentifier: UTType.jpeg.identifier,
+                fileOptions: [],
+                visibility: .all
+            ) { completion in
+                completion(tiffFile, false, nil)
+                return nil
             }
+            return provider
         }
 
-        let items = await ShareInput.load([provider], budget: 1024 * 1024)
-        XCTAssertEqual(items.count, 1)
-        guard case let .file(name, type, data) = items.first else {
-            return XCTFail("expected encoded image file item, got \(items)")
+        // Within generous budget: re-encodes TIFF as PNG instead of mislabeling TIFF bytes as image/jpeg.
+        let pngItems = await ShareInput.load([makeTIFFProvider()], budget: 10 * 1024 * 1024)
+        guard case let .file(pngName, pngType, pngData) = pngItems.first else {
+            return XCTFail("expected PNG item, got \(pngItems)")
         }
-        XCTAssertEqual(name, "direct.png")
+        XCTAssertEqual(pngName, "photo.png")
+        XCTAssertEqual(pngType, "image/png")
+        XCTAssertTrue(pngData.starts(with: [0x89, 0x50, 0x4E, 0x47]), "must not return raw TIFF bytes")
+
+        // With budget smaller than uncompressed TIFF (and smaller than PNG) but larger than JPEG:
+        // peeks header, decodes TIFF, and compresses to JPEG within budget.
+        let tightBudget = min(tiffData.count, pngData.count) - 1
+        let jpegItems = await ShareInput.load([makeTIFFProvider()], budget: tightBudget)
+        guard case let .file(jpegName, jpegType, jpegData) = jpegItems.first else {
+            return XCTFail("expected JPEG item for oversized TIFF, got \(jpegItems)")
+        }
+        XCTAssertEqual(jpegName, "photo.jpg")
+        XCTAssertEqual(jpegType, "image/jpeg")
+        XCTAssertTrue(jpegData.starts(with: [0xFF, 0xD8, 0xFF]), "valid JPEG header")
+        XCTAssertLessThanOrEqual(jpegData.count, tightBudget)
+
+        // Raw TIFF Data from loadItem fallback also re-encodes to PNG/JPEG.
+        let loadItemTIFF = LoadItemOnlyProvider(typeIdentifier: UTType.jpeg.identifier, item: tiffData as NSData)
+        loadItemTIFF.suggestedName = "fallback.jpeg"
+        let loadItemResults = await ShareInput.load([loadItemTIFF], budget: 10 * 1024 * 1024)
+        guard case let .file(fName, fType, fData) = loadItemResults.first else {
+            return XCTFail("expected PNG from loadItem TIFF fallback, got \(loadItemResults)")
+        }
+        XCTAssertEqual(fName, "fallback.png")
+        XCTAssertEqual(fType, "image/png")
+        XCTAssertTrue(fData.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+    }
+
+    func testLoadsObjectOnlyImageProviderViaCanLoadObject() async throws {
+        let img = try makeTestImage(width: 20, height: 20, noisy: false)
+        let provider = ObjectOnlyImageProvider(image: img)
+        provider.suggestedName = "object-only"
+
+        let items = await ShareInput.load([provider], budget: 1024 * 1024)
+        guard case let .file(name, type, data) = items.first else {
+            return XCTFail("expected PNG from canLoadObject fallback, got \(items)")
+        }
+        XCTAssertEqual(name, "object-only.png")
         XCTAssertEqual(type, "image/png")
-        XCTAssertTrue(data.starts(with: [0x89, 0x50, 0x4E, 0x47]), "PNG header")
+        XCTAssertTrue(data.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+    }
+
+    func testInfersPNGAndJPEGMIMEFromMagicBytesWhenUTTypeHasNoMIME() async throws {
+        let img = try makeTestImage(width: 16, height: 16, noisy: false)
+        guard case let .file(_, _, pngData) = ShareInput.image(img, budget: 1024 * 1024) else {
+            return XCTFail("expected PNG data")
+        }
+        let pngFile = folder.appendingPathComponent("raw-image")
+        try pngData.write(to: pngFile)
+
+        let pngProvider = NSItemProvider()
+        pngProvider.registerFileRepresentation(
+            forTypeIdentifier: UTType.image.identifier,
+            fileOptions: [],
+            visibility: .all
+        ) { completion in
+            completion(pngFile, false, nil)
+            return nil
+        }
+
+        let items = await ShareInput.load([pngProvider], budget: 1024 * 1024)
+        guard case let .file(name, type, data) = items.first else {
+            return XCTFail("expected inferred PNG item, got \(items)")
+        }
+        XCTAssertEqual(name, "raw-image.png")
+        XCTAssertEqual(type, "image/png")
+        XCTAssertEqual(data, pngData)
+
+        let noisy = try makeTestImage(width: 256, height: 256, noisy: true)
+        guard case let .file(_, _, fullPNG) = ShareInput.image(noisy, budget: 10 * 1024 * 1024),
+              case let .file(_, _, jpegData) = ShareInput.image(noisy, budget: fullPNG.count - 1)
+        else {
+            return XCTFail("expected JPEG data")
+        }
+        let jpegFile = folder.appendingPathComponent("raw-jpeg")
+        try jpegData.write(to: jpegFile)
+        let jpegProvider = NSItemProvider()
+        jpegProvider.registerFileRepresentation(
+            forTypeIdentifier: UTType.image.identifier,
+            fileOptions: [],
+            visibility: .all
+        ) { completion in
+            completion(jpegFile, false, nil)
+            return nil
+        }
+        let jpegItems = await ShareInput.load([jpegProvider], budget: 1024 * 1024)
+        guard case let .file(jName, jType, jData) = jpegItems.first else {
+            return XCTFail("expected inferred JPEG item, got \(jpegItems)")
+        }
+        XCTAssertEqual(jName, "raw-jpeg.jpg")
+        XCTAssertEqual(jType, "image/jpeg")
+        XCTAssertEqual(jData, jpegData)
     }
 
     func testImageFallsBackToJPEGWhenPNGExceedsBudgetAndRejectsWhenBothExceed() throws {
@@ -287,20 +543,53 @@ final class ShareInputTests: XCTestCase {
         XCTAssertNil(ShareInput.image(noisy, suggestedName: "photo", budget: 0))
     }
 
-    func testLoadsNSItemProviderCreatedWithObjectImage() async throws {
-        let img = try makeTestImage(width: 16, height: 16, noisy: false)
+    func testLoadsNSItemProviderCreatedWithObjectImageAsValidPNGOrJPEG() async throws {
+        let img = try makeTestImage(width: 24, height: 24, noisy: false)
         let provider = NSItemProvider(object: img)
         let items = await ShareInput.load([provider], budget: 1024 * 1024)
         XCTAssertEqual(items.count, 1)
-        if case let .file(_, type, data) = items.first {
-            XCTAssertFalse(data.isEmpty)
-            XCTAssertTrue(type.hasPrefix("image/"), "expected image MIME type, got \(type)")
-        } else {
-            XCTFail("expected image file item")
+        guard case let .file(name, type, data) = items.first else {
+            return XCTFail("expected image file item, got \(items)")
         }
+        XCTAssertTrue(type == "image/png" || type == "image/jpeg", "expected PNG or JPEG MIME type, got \(type)")
+        if type == "image/png" {
+            XCTAssertTrue(name.hasSuffix(".png"), "expected .png filename, got \(name)")
+            XCTAssertTrue(data.starts(with: [0x89, 0x50, 0x4E, 0x47]), "expected PNG magic bytes")
+        } else {
+            XCTAssertTrue(name.hasSuffix(".jpg") || name.hasSuffix(".jpeg"), "expected .jpg/.jpeg filename, got \(name)")
+            XCTAssertTrue(data.starts(with: [0xFF, 0xD8, 0xFF]), "expected JPEG magic bytes")
+        }
+
+        #if os(macOS)
+        // On macOS, NSItemProvider(object: nsImage) writes ~262 KB uncompressed TIFF for a
+        // 256×256 image; verify it still compresses to JPEG within a 100 KB budget.
+        let noisy = try makeTestImage(width: 256, height: 256, noisy: true)
+        let noisyProvider = NSItemProvider(object: noisy)
+        let compressed = await ShareInput.load([noisyProvider], budget: 100_000)
+        guard case let .file(cName, cType, cData) = compressed.first else {
+            return XCTFail("expected JPEG compression for oversized macOS NSImage provider, got \(compressed)")
+        }
+        XCTAssertEqual(cType, "image/jpeg")
+        XCTAssertTrue(cName.hasSuffix(".jpg"))
+        XCTAssertTrue(cData.starts(with: [0xFF, 0xD8, 0xFF]))
+        XCTAssertLessThanOrEqual(cData.count, 100_000)
+        #endif
     }
 
     // MARK: Helpers
+
+    private func makeTIFFData(from image: ShareInput.PlatformImage) throws -> Data {
+        #if os(macOS)
+        return try XCTUnwrap(image.tiffRepresentation)
+        #else
+        let cgImage = try XCTUnwrap(image.cgImage)
+        let data = NSMutableData()
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithData(data, UTType.tiff.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        return data as Data
+        #endif
+    }
 
     private func makeTestImage(width: Int, height: Int, noisy: Bool) throws -> ShareInput.PlatformImage {
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
@@ -338,6 +627,69 @@ final class ShareInputTests: XCTestCase {
         #else
         return UIImage(cgImage: cgImage)
         #endif
+    }
+}
+
+/// Provider whose `loadFileRepresentation` fails so `ShareInput` exercises
+/// the `loadItem` fallback branch directly.
+private final class LoadItemOnlyProvider: NSItemProvider, @unchecked Sendable {
+    private let typeID: String
+    private let storedItem: any NSSecureCoding
+
+    init(typeIdentifier: String, item: any NSSecureCoding) {
+        self.typeID = typeIdentifier
+        self.storedItem = item
+        super.init()
+        registerItem(forTypeIdentifier: typeIdentifier) { completion, _, _ in
+            completion?(item, nil)
+        }
+    }
+
+    override func loadFileRepresentation(
+        forTypeIdentifier typeIdentifier: String,
+        completionHandler: @escaping @Sendable (URL?, (any Error)?) -> Void
+    ) -> Progress {
+        completionHandler(nil, CocoaError(.fileNoSuchFile))
+        return Progress()
+    }
+
+    override func loadItem(
+        forTypeIdentifier typeIdentifier: String,
+        options: [AnyHashable: Any]? = nil,
+        completionHandler: NSItemProvider.CompletionHandler? = nil
+    ) {
+        if typeIdentifier == typeID {
+            completionHandler?(storedItem, nil)
+        } else {
+            completionHandler?(nil, CocoaError(.fileNoSuchFile))
+        }
+    }
+}
+
+/// Provider whose `loadFileRepresentation` and `loadItem` both fail while
+/// `canLoadObject`/`loadObject` yields a `PlatformImage`.
+private final class ObjectOnlyImageProvider: NSItemProvider, @unchecked Sendable {
+    private let image: ShareInput.PlatformImage
+
+    init(image: ShareInput.PlatformImage) {
+        self.image = image
+        super.init()
+    }
+
+    override func canLoadObject(ofClass aClass: any NSItemProviderReading.Type) -> Bool {
+        aClass == ShareInput.PlatformImage.self
+    }
+
+    override func loadObject(
+        ofClass aClass: any NSItemProviderReading.Type,
+        completionHandler: @escaping @Sendable ((any NSItemProviderReading)?, (any Error)?) -> Void
+    ) -> Progress {
+        if aClass == ShareInput.PlatformImage.self {
+            completionHandler(image, nil)
+        } else {
+            completionHandler(nil, CocoaError(.fileReadUnknown))
+        }
+        return Progress()
     }
 }
 

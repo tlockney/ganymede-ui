@@ -185,6 +185,192 @@ final class ShareNotebooksTests: XCTestCase {
         XCTAssertThrowsError(try store.data(for: staleEntry), "displaced copy removed")
     }
 
+    func testMoveRejectsEmptyAndRootOldOrNewPaths() throws {
+        let dir = folder.appendingPathComponent("src")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let notebook = dir.appendingPathComponent("Keep.ipynb")
+        try Data("keep".utf8).write(to: notebook)
+
+        let store = ShareNotebooks(folder: folder.appendingPathComponent("Share"))
+        let entry = try store.add(notebook)
+        // Seed a synthetic root entry so deleting `old != "/"` alone fails this test.
+        let rootEntry = ShareNotebook(id: "root.ipynb", name: "Root", path: "/")
+        try Data("root".utf8).write(to: store.folder.appendingPathComponent(rootEntry.id))
+        try JSONEncoder().encode([entry, rootEntry]).write(to: store.folder.appendingPathComponent("notebooks.json"))
+
+        XCTAssertFalse(try store.move(from: "", to: "/moved"), "empty old path must be rejected")
+        XCTAssertFalse(try store.move(from: "/", to: "/moved"), "root old path must be rejected")
+        XCTAssertFalse(try store.move(from: entry.path, to: ""), "empty new path must be rejected")
+        XCTAssertFalse(try store.move(from: dir.standardizedFileURL.path, to: "/"), "root new path must be rejected")
+
+        let byID = Dictionary(uniqueKeysWithValues: store.list().map { ($0.id, $0.path) })
+        XCTAssertEqual(byID[entry.id], entry.path)
+        XCTAssertEqual(byID[rootEntry.id], "/")
+    }
+
+    func testMoveDisplacesStaleEntryStoredUnderSymlinkSpelling() throws {
+        let realRoot = folder.appendingPathComponent("real")
+        let linkRoot = folder.appendingPathComponent("link")
+        try FileManager.default.createDirectory(at: realRoot, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: linkRoot, withDestinationURL: realRoot)
+
+        let oldReal = realRoot.appendingPathComponent("Old.ipynb")
+        let newReal = realRoot.appendingPathComponent("New.ipynb")
+        let newLink = linkRoot.appendingPathComponent("New.ipynb")
+        try Data("old".utf8).write(to: oldReal)
+        try Data("stale".utf8).write(to: newReal)
+
+        let store = ShareNotebooks(folder: folder.appendingPathComponent("Share"))
+        let oldEntry = try store.add(oldReal)
+        let staleLinkEntry = try store.add(newLink)
+        XCTAssertEqual(store.list().count, 2)
+
+        try FileManager.default.removeItem(at: newReal)
+        try FileManager.default.moveItem(at: oldReal, to: newReal)
+        XCTAssertTrue(try store.move(from: oldReal, to: newReal))
+
+        XCTAssertEqual(store.list().count, 1)
+        XCTAssertEqual(store.list().first?.id, oldEntry.id)
+        XCTAssertThrowsError(try store.data(for: staleLinkEntry), "canonical duplicate at destination removed")
+    }
+
+    func testMutationsPostDidChangeNotification() throws {
+        let dir = folder.appendingPathComponent("src")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let original = dir.appendingPathComponent("Notify.ipynb")
+        let renamed = dir.appendingPathComponent("Renamed.ipynb")
+        try Data("v1".utf8).write(to: original)
+
+        let store = ShareNotebooks(folder: folder.appendingPathComponent("Share"))
+        var notifications = 0
+        let token = NotificationCenter.default.addObserver(
+            forName: ShareNotebooks.didChangeNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notifications += 1
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        let entry = try store.add(original)
+        XCTAssertEqual(notifications, 1, "add posts notification")
+
+        try Data("v2".utf8).write(to: original)
+        XCTAssertTrue(try store.refresh(at: original))
+        XCTAssertEqual(notifications, 2, "refresh with changed bytes posts notification")
+
+        // No-op refresh with identical bytes does not spam notifications.
+        XCTAssertTrue(try store.refresh(at: original))
+        XCTAssertEqual(notifications, 2)
+
+        try FileManager.default.moveItem(at: original, to: renamed)
+        XCTAssertTrue(try store.move(from: original, to: renamed))
+        XCTAssertEqual(notifications, 3, "move posts notification")
+
+        try store.remove(entry.id)
+        XCTAssertEqual(notifications, 4, "remove posts notification")
+    }
+
+    @MainActor
+    func testSidebarLocalMoveResolvesThisDeviceThisMacAndIgnoresRemoteMachines() throws {
+        let root = folder.appendingPathComponent("Notebooks")
+        let trips = root.appendingPathComponent("trips")
+        try FileManager.default.createDirectory(at: trips, withIntermediateDirectories: true)
+        let notebook = trips.appendingPathComponent("Plan.ipynb")
+        try Data("plan".utf8).write(to: notebook)
+
+        let store = ShareNotebooks(folder: folder.appendingPathComponent("Share"))
+        let entry = try store.add(notebook)
+
+        // Background Server (.thisMac): sidebar uses ganymede-machine:// URLs; localMovePath
+        // joins serverPath onto thisMacRoot so closed-notebook and folder renames sync.
+        let machineOld = try XCTUnwrap(FolderEntry.machineURL("this-mac", path: "trips"))
+        let machineNew = try XCTUnwrap(FolderEntry.machineURL("this-mac", path: "travel"))
+        Place.notifyLocalMove(
+            in: .thisMac("this-mac"),
+            from: machineOld, oldServerPath: "trips",
+            to: machineNew, newServerPath: "travel",
+            thisMacRoot: root
+        ) { old, new in
+            _ = try? store.move(from: old, to: new)
+        }
+        XCTAssertEqual(
+            store.list().first?.path,
+            root.appendingPathComponent("travel/Plan.ipynb").standardizedFileURL.path
+        )
+
+        // .thisMac without a known root does not fire.
+        var firedWithoutRoot = false
+        Place.notifyLocalMove(
+            in: .thisMac("this-mac"),
+            from: machineOld, oldServerPath: "trips",
+            to: machineNew, newServerPath: "travel",
+            thisMacRoot: nil
+        ) { _, _ in firedWithoutRoot = true }
+        XCTAssertFalse(firedWithoutRoot)
+
+        // Remote machine (.machine) never fires local moves.
+        let remoteOld = try XCTUnwrap(FolderEntry.machineURL("remote", path: "travel"))
+        let remoteNew = try XCTUnwrap(FolderEntry.machineURL("remote", path: "elsewhere"))
+        Place.notifyLocalMove(
+            in: .machine("remote"),
+            from: remoteOld, oldServerPath: "travel",
+            to: remoteNew, newServerPath: "elsewhere",
+            thisMacRoot: root
+        ) { old, new in
+            _ = try? store.move(from: old, to: new)
+        }
+        XCTAssertEqual(
+            store.list().first?.path,
+            root.appendingPathComponent("travel/Plan.ipynb").standardizedFileURL.path
+        )
+
+        // .thisDevice with file URLs resolves directly.
+        let localOld = root.appendingPathComponent("travel/Plan.ipynb")
+        let localNew = root.appendingPathComponent("travel/Final.ipynb")
+        Place.notifyLocalMove(
+            in: .thisDevice,
+            from: localOld, oldServerPath: "travel/Plan.ipynb",
+            to: localNew, newServerPath: "travel/Final.ipynb"
+        ) { old, new in
+            _ = try? store.move(from: old, to: new)
+        }
+        XCTAssertEqual(store.list().first?.id, entry.id)
+        XCTAssertEqual(store.list().first?.path, localNew.standardizedFileURL.path)
+        XCTAssertEqual(store.list().first?.name, "Final")
+    }
+
+    @MainActor
+    func testLocalSaveNotificationRefreshesOfferedShareNotebookLocallyOnly() throws {
+        let root = folder.appendingPathComponent("Local")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let notebook = root.appendingPathComponent("Saved.ipynb")
+        try Data("v1".utf8).write(to: notebook)
+
+        let store = ShareNotebooks(folder: folder.appendingPathComponent("Share"))
+        let entry = try store.add(notebook)
+        let pageRoot = PageRoot(url: root)
+
+        try Data("v2".utf8).write(to: notebook)
+        // Clean->clean or dirty->dirty does not trigger.
+        DocumentEffects.notifyLocalSave(wasDirty: false, isDirty: false, path: "Saved.ipynb", in: .thisDevice, pageRoot: pageRoot) {
+            _ = try? store.refresh(at: $0)
+        }
+        XCTAssertEqual(try store.data(for: entry), Data("v1".utf8))
+
+        // Remote machine dirty->clean does not trigger.
+        DocumentEffects.notifyLocalSave(wasDirty: true, isDirty: false, path: "Saved.ipynb", in: .machine("remote"), pageRoot: pageRoot) {
+            _ = try? store.refresh(at: $0)
+        }
+        XCTAssertEqual(try store.data(for: entry), Data("v1".utf8))
+
+        // Local dirty->clean refreshes the copy.
+        DocumentEffects.notifyLocalSave(wasDirty: true, isDirty: false, path: "Saved.ipynb", in: .thisDevice, pageRoot: pageRoot) {
+            _ = try? store.refresh(at: $0)
+        }
+        XCTAssertEqual(try store.data(for: entry), Data("v2".utf8))
+    }
+
     func testInputTakesTheFirstTextAndLinkAndEveryFile() {
         let input = ShareInput.input([
             .text("first"), .link(URL(string: "https://a.test")!), .text("second"),
