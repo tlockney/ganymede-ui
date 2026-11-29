@@ -441,7 +441,7 @@ JupyterLab on its own server counts as outside.
 
 Each namespace with a permission also has `authorizationStatus()` and
 `requestAuthorization()`, to check or ask before the first call. Only
-kernels in the app (TypeScript, in app) reach these methods. A
+kernels in the app (TypeScript, in the app) reach these methods. A
 server kernel's `device` has only the methods that need no permission.
 
 Answers are kept per notebook on trust in the notebook page itself: it

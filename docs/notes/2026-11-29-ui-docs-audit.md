@@ -10,8 +10,8 @@ Audited `README.md`, `CONTRIBUTING.md`, `apple/README.md`, `docs/*.md`,
   it contradicted `ContentView.swift`/`InspectorController.showsNotebook`
   on connected-machine notebook tabs; added the missing `Device` tab to
   Mac Settings and missing sections to iPad/iPhone Settings; updated the
-  `ganymede#973` Notebook Access note to name Ganymede v0.18.0+; noted the
-  tab strip's `+` button alongside `File > New Notebook`.
+  `ganymede#973` Notebook Access note to name Ganymede v0.18.0+; clarified
+  the tab strip's `+` menu vs `File > New Notebook`.
 - **`README.md`**: Corrected Known gaps for saved widget state
   (`src/lib/widgets.ts` restores saved widget state without a kernel),
   added iPhone alongside Mac and iPad for terminals/text editor, and
