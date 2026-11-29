@@ -26,12 +26,16 @@ final class LinkOpener {
         var action: Action
     }
 
-    /// A notebook in a granted folder other than the open one.
+    /// A notebook in a granted folder (or the app's own Documents folder)
+    /// other than the open one.
     struct FolderSwitch {
-        /// The granted folder.
+        /// The target folder.
         var folder: URL
         /// The notebook's path in it, as the server rooted there takes it.
         var apiPath: String
+        /// True for the app's built-in Documents folder, which needs no
+        /// `LinkFolderStore` bookmark grant to switch back to (#1002).
+        var isBuiltIn = false
     }
 
     var notice: Notice?
@@ -101,11 +105,45 @@ final class LinkOpener {
             show: show)
     }
 
+    /// Multi-root variant of `openIntent` (#1002, #465): opens `fileURL` directly
+    /// when it lives in any active mount (`Ganymede` or a mounted sidebar folder),
+    /// or dynamically attaches a granted folder without restarting the server.
+    func openIntent(
+        _ fileURL: URL,
+        mounts: @escaping @MainActor () -> [MountMapping],
+        serverReady: @escaping @MainActor () -> Bool,
+        attachFolder: @escaping @MainActor (URL) async -> MountedFolder?,
+        show: @escaping @MainActor (String) -> Void
+    ) {
+        pending = nil
+        pendingApiPath = nil
+        let resolved = AppURL.resolvedURL(fileURL)
+        if let apiPath = FolderMounts.apiPath(for: resolved, in: mounts()) {
+            do {
+                try LinkFolders.checkNotebook(
+                    resolved, isUbiquitous: isUbiquitous, startDownload: startDownload)
+                showWhenReady(apiPath, serverReady: serverReady(), show: show)
+            } catch {
+                fail(error, title: Self.notebookFailureTitle)
+            }
+            return
+        }
+        openMultiRoot(
+            AppURL(command: .open(path: fileURL.standardizedFileURL.path)),
+            mounts: mounts,
+            serverReady: serverReady,
+            deferNotices: false,
+            failureTitle: Self.notebookFailureTitle,
+            attachFolder: attachFolder,
+            show: show)
+    }
+
     private func openMultiRoot(
         _ request: AppURL,
         mounts: @escaping @MainActor () -> [MountMapping],
         serverReady: @escaping @MainActor () -> Bool,
         deferNotices: Bool,
+        failureTitle: String = LinkOpener.linkFailureTitle,
         attachFolder: @escaping @MainActor (URL) async -> MountedFolder?,
         show: @escaping @MainActor (String) -> Void
     ) {
@@ -113,8 +151,8 @@ final class LinkOpener {
         switch request.command {
         case .open(let path): target = .path(path)
         case .openInFolder(let folder, let file): target = .inFolder(folder: folder, file: file)
-        case .new: return fail(AppURLError.macOnly("new"), deferred: deferNotices)
-        case .run: return fail(AppURLError.macOnly("run"), deferred: deferNotices)
+        case .new: return fail(AppURLError.macOnly("new"), title: failureTitle, deferred: deferNotices)
+        case .run: return fail(AppURLError.macOnly("run"), title: failureTitle, deferred: deferNotices)
         }
 
         let activeMounts = mounts()
@@ -135,7 +173,7 @@ final class LinkOpener {
             } catch LinkFolderError.notGranted {
                 // Not in an already-mounted folder: try granted folders below.
             } catch {
-                fail(error, deferred: deferNotices)
+                fail(error, title: failureTitle, deferred: deferNotices)
                 return
             }
         }
@@ -170,7 +208,7 @@ final class LinkOpener {
             ), deferred: deferNotices)
             return
         } catch {
-            fail(error, deferred: deferNotices)
+            fail(error, title: failureTitle, deferred: deferNotices)
             return
         }
 
@@ -252,15 +290,74 @@ final class LinkOpener {
         open(request, root: root, served: served, openFiles: openFiles, deferNotices: false, show: show)
     }
 
+    nonisolated static let linkFailureTitle = "Ganymede couldn’t open the link"
+    nonisolated static let notebookFailureTitle = "Ganymede couldn’t open the notebook"
+
+    /// Opens a local notebook URL requested by an App Intent (`OpenNotebookIntent`
+    /// or `NewNotebookIntent`, #1002): opens directly when inside `root`, asks to
+    /// switch when inside the app's `documents` folder (if different from `root`),
+    /// or delegates to `open(_:...)` for granted `LinkFolderStore` folders.
+    func openIntent(
+        _ fileURL: URL,
+        root: URL,
+        served: URL?,
+        documents: URL?,
+        openFiles: () -> [String],
+        show: (String) -> Void
+    ) {
+        pending = nil
+        let resolved = AppURL.resolvedURL(fileURL)
+        if let path = LinkFolders.relativePath(of: resolved, in: root) {
+            do {
+                try LinkFolders.checkNotebook(resolved, isUbiquitous: isUbiquitous, startDownload: startDownload)
+                showWhenServed(path, root: root, served: served, show: show)
+            } catch {
+                fail(error, title: Self.notebookFailureTitle)
+            }
+            return
+        }
+        if let documents, let relative = LinkFolders.relativePath(of: resolved, in: documents) {
+            do {
+                try LinkFolders.checkNotebook(resolved, isUbiquitous: isUbiquitous, startDownload: startDownload)
+            } catch {
+                fail(error, title: Self.notebookFailureTitle)
+                return
+            }
+            if let openFile = openFiles().first {
+                fail(LinkFolderError.openFile(URL(fileURLWithPath: openFile).lastPathComponent), title: Self.notebookFailureTitle)
+                return
+            }
+            let name = resolved.deletingPathExtension().lastPathComponent
+            let folder = documents.lastPathComponent
+            let current = root.lastPathComponent
+            post(Notice(
+                title: "Open “\(name)” from “\(folder)”?",
+                message: "Ganymede will switch from the folder “\(current)” to “\(folder)”. Kernels running in “\(current)” stop.",
+                action: .switchFolder(FolderSwitch(folder: documents, apiPath: relative, isBuiltIn: true))
+            ), deferred: false)
+            return
+        }
+        open(
+            AppURL(command: .open(path: fileURL.standardizedFileURL.path)),
+            root: root,
+            served: served,
+            openFiles: openFiles,
+            deferNotices: false,
+            failureTitle: Self.notebookFailureTitle,
+            show: show
+        )
+    }
+
     private func open(
-        _ request: AppURL, root: URL, served: URL?, openFiles: () -> [String], deferNotices: Bool, show: (String) -> Void
+        _ request: AppURL, root: URL, served: URL?, openFiles: () -> [String], deferNotices: Bool,
+        failureTitle: String = LinkOpener.linkFailureTitle, show: (String) -> Void
     ) {
         let target: LinkFolders.Target
         switch request.command {
         case .open(let path): target = .path(path)
         case .openInFolder(let folder, let file): target = .inFolder(folder: folder, file: file)
-        case .new: return fail(AppURLError.macOnly("new"), deferred: deferNotices)
-        case .run: return fail(AppURLError.macOnly("run"), deferred: deferNotices)
+        case .new: return fail(AppURLError.macOnly("new"), title: failureTitle, deferred: deferNotices)
+        case .run: return fail(AppURLError.macOnly("run"), title: failureTitle, deferred: deferNotices)
         }
 
         // The open folder first, with no bookmark resolved: a file in it
@@ -275,7 +372,7 @@ final class LinkOpener {
             } catch LinkFolderError.notGranted {
                 // Not in the open folder: the granted ones, below.
             } catch {
-                return fail(error, deferred: deferNotices)
+                return fail(error, title: failureTitle, deferred: deferNotices)
             }
         }
         if let found = inRoot {
@@ -284,7 +381,7 @@ final class LinkOpener {
                 guard let path = LinkFolders.relativePath(of: found.file, in: root) else { throw LinkFolderError.notGranted }
                 showWhenServed(path, root: root, served: served, show: show)
             } catch {
-                fail(error, deferred: deferNotices)
+                fail(error, title: failureTitle, deferred: deferNotices)
             }
             return
         }
@@ -306,7 +403,7 @@ final class LinkOpener {
             ), deferred: deferNotices)
             return
         } catch {
-            fail(error, deferred: deferNotices)
+            fail(error, title: failureTitle, deferred: deferNotices)
             return
         }
 
@@ -316,13 +413,13 @@ final class LinkOpener {
             return
         }
         guard let relative = found.relative else {
-            fail(LinkFolderError.notGranted, deferred: deferNotices)
+            fail(LinkFolderError.notGranted, title: failureTitle, deferred: deferNotices)
             return
         }
         // A switch restarts the server on the other folder, and an open
         // editor would save into it.
         if let openFile = openFiles().first {
-            fail(LinkFolderError.openFile(URL(fileURLWithPath: openFile).lastPathComponent), deferred: deferNotices)
+            fail(LinkFolderError.openFile(URL(fileURLWithPath: openFile).lastPathComponent), title: failureTitle, deferred: deferNotices)
             return
         }
         let name = found.file.deletingPathExtension().lastPathComponent
@@ -341,6 +438,11 @@ final class LinkOpener {
     /// one commits, and would take the command. A folder revoked since
     /// the question isn't opened.
     func confirm(_ change: FolderSwitch, openFolder: (URL) -> Void) {
+        if change.isBuiltIn {
+            pending = change
+            openFolder(change.folder)
+            return
+        }
         // Resolved again, in case the folder was revoked since the question.
         let switched = store.withAccess { granted -> Bool in
             guard let folder = granted.first(where: { AppURL.isSame($0, change.folder) }) else { return false }
@@ -441,9 +543,9 @@ final class LinkOpener {
         }
     }
 
-    private func fail(_ error: Error, deferred: Bool = false) {
+    private func fail(_ error: Error, title: String = LinkOpener.linkFailureTitle, deferred: Bool = false) {
         post(
-            Notice(title: "Ganymede couldn’t open the link", message: error.localizedDescription, action: .dismiss),
+            Notice(title: title, message: error.localizedDescription, action: .dismiss),
             deferred: deferred
         )
     }

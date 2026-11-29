@@ -570,4 +570,43 @@ final class LinkOpenerTests: XCTestCase {
         XCTAssertEqual(shown.last, "Ganymede/Start.ipynb")
         XCTAssertNil(f.opener.pendingApiPath)
     }
+
+    @MainActor
+    func testMultiRootOpenIntentOpensMountedAndAttachesGranted() async throws {
+        let f = try fixture()
+        try f.store.add(f.vault)
+        let startNb = f.root.appendingPathComponent("Start.ipynb")
+        try Data("{}".utf8).write(to: startNb)
+        let mounts = [MountMapping(name: "Ganymede", given: f.root)]
+
+        // Already mounted: opens directly without restarting or prompting.
+        var shown: [String] = []
+        f.opener.openIntent(
+            startNb,
+            mounts: { mounts },
+            serverReady: { true },
+            attachFolder: { _ in XCTFail("already mounted"); return nil },
+            show: { shown.append($0) }
+        )
+        XCTAssertEqual(shown, ["Ganymede/Start.ipynb"])
+        XCTAssertNil(f.opener.notice)
+
+        // Granted but not yet mounted: attaches dynamically without switch-folder alert.
+        let attached = expectation(description: "intent attached")
+        f.opener.openIntent(
+            f.note,
+            mounts: { mounts },
+            serverReady: { true },
+            attachFolder: { url in
+                MountedFolder(id: UUID(), name: "Vault", url: url, bookmark: nil, isAppFolder: false)
+            },
+            show: { path in
+                shown.append(path)
+                attached.fulfill()
+            }
+        )
+        await fulfillment(of: [attached], timeout: 5)
+        XCTAssertEqual(shown, ["Ganymede/Start.ipynb", "Vault/n/a.ipynb"])
+        XCTAssertNil(f.opener.notice)
+    }
 }
