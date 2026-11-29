@@ -23,5 +23,8 @@ now links to its entry on the site's `device` reference
   site URLs untouched).
 - `scripts/device-table.test.mjs` verifies that `scripts/device-table.mjs`'s
   `slugify` agrees with `packages/device/scripts/reference.ts` on every heading
-  and index link in `reference.md`, and that every method link emitted in
-  `docs/device.md` targets a real heading anchor.
+  and index link in `reference.md`, covers CRLF and tab-indented fence edge
+  cases, and asserts that every method link emitted in `docs/device.md` targets
+  a real heading anchor. When editing `packages/device/src/support.ts`, rebuild
+  the workspace (`npm --workspace @tlockney/ganymede-device run build`) before
+  running `node scripts/device-table.mjs --write`.

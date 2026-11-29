@@ -3,9 +3,10 @@
 // (packages/device/docs/reference.md): the table and its notes between the
 // device-table markers are what `supportTable()` renders with each method
 // linked to its entry on the site's `device` reference, formatted with
-// Prettier. `npm run check` fails when they differ; run
-// `node scripts/device-table.mjs --write` after changing that matrix or the
-// reference.
+// Prettier. `npm run check` fails when they differ; after changing
+// packages/device/src/support.ts, rebuild the workspace first
+// (`npm --workspace @tlockney/ganymede-device run build`) before running
+// `node scripts/device-table.mjs --write`.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SUPPORT, supportTable } from '@tlockney/ganymede-device';
@@ -47,15 +48,10 @@ export function referenceAnchors(markdown) {
   const anchors = new Map();
   const slugs = new Set();
   let fence = null;
-  for (const line of markdown.split('\n')) {
+  for (const line of markdown.split(/\r?\n/)) {
     if (fence) {
-      const trimmed = line.trim();
-      const indent = line.length - line.trimStart().length;
-      if (
-        indent <= 3 &&
-        trimmed.length >= fence.length &&
-        [...trimmed].every(ch => ch === fence[0])
-      ) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) {
         fence = null;
       }
       continue;
@@ -124,7 +120,7 @@ async function main() {
     console.log('docs/device.md: method table updated');
   } else {
     console.error(
-      "docs/device.md: the method table differs from ganymede-device's SUPPORT or reference.md; run node scripts/device-table.mjs --write",
+      "docs/device.md: the method table differs from ganymede-device's SUPPORT or reference.md; run npm --workspace @tlockney/ganymede-device run build (if packages/device changed) and node scripts/device-table.mjs --write",
     );
     process.exit(1);
   }

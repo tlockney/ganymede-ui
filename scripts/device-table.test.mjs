@@ -42,6 +42,33 @@ describe('referenceAnchors', () => {
     ]);
   });
 
+  it('ignores headings inside CRLF fenced code blocks and does not close fences on tab-indented delimiters', () => {
+    const crlf = [
+      '### `device.info(options?)`',
+      '```md',
+      '### `device.inCrlfFence(x)`',
+      '```',
+      '### `device.openURL(url, options?)`',
+    ].join('\r\n');
+    expect([...referenceAnchors(crlf).entries()]).toEqual([
+      ['info', 'device-info-options'],
+      ['openURL', 'device-openurl-url-options'],
+    ]);
+
+    const tabClose = [
+      '### `device.info(options?)`',
+      '```md',
+      '\t```',
+      '### `device.stillInFence(x)`',
+      '```',
+      '### `device.openURL(url, options?)`',
+    ].join('\n');
+    expect([...referenceAnchors(tabClose).entries()]).toEqual([
+      ['info', 'device-info-options'],
+      ['openURL', 'device-openurl-url-options'],
+    ]);
+  });
+
   it('rejects duplicate method headings', () => {
     const md = ['### `device.info(options?)`', '### `device.info(other?)`'].join('\n');
     expect(() => referenceAnchors(md)).toThrow(/duplicate heading for device\.info/);
