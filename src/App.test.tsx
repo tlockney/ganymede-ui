@@ -3984,4 +3984,79 @@ describe('multi-root mounts (#465)', () => {
     );
     vi.unstubAllGlobals();
   });
+
+  it('exits a removed mount in Sidebar even when another mount is added in the same resync batch', async () => {
+    const { tree, setActiveMounts } = setupMultiRootApp('/?kernels=server');
+    render(<App />);
+    const files = await screen.findByRole('list', { name: 'Files' });
+    expect(await within(files).findByText('Notes')).toBeInTheDocument();
+    await waitFor(() => expect(MultiRootEventSocket.instances).toHaveLength(1));
+
+    // Walk into Notes and start renaming Plan so menu/rename state is active.
+    await userEvent.click(within(files).getByText('Notes'));
+    expect(await within(files).findByText('Plan')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for Plan' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    expect(screen.getByRole('textbox', { name: 'New name for Plan' })).toBeInTheDocument();
+
+    // While disconnected, Notes is removed AND Work is added in a single resync diff:
+    // diffMounts emits [removed Notes, added Work] synchronously.
+    tree[''] = [
+      { name: 'Ganymede', type: 'directory' },
+      { name: 'Work', type: 'directory' },
+    ];
+    delete tree.Notes;
+    tree.Work = [{ name: 'Report.ipynb', type: 'notebook' }];
+    setActiveMounts([
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: true },
+    ]);
+
+    act(() => window.dispatchEvent(new Event('online')));
+
+    // Sidebar must leave deleted Notes, close inline rename, show Folders, and list Work.
+    await waitFor(() => expect(screen.getByText('Folders')).toBeInTheDocument());
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(within(files).queryByText('Notes')).toBeNull();
+    expect(within(files).getByText('Work')).toBeInTheDocument();
+  });
+
+  it('keeps the user inside an unrelated folder when the launch ?dir= mount is removed', async () => {
+    const { tree, setActiveMounts } = setupMultiRootApp('/?kernels=server&dir=Notes');
+    tree.Ganymede = [{ name: 'Sub', type: 'directory' }];
+    tree['Ganymede/Sub'] = [{ name: 'Deep.ipynb', type: 'notebook' }];
+
+    render(<App />);
+    const files = await screen.findByRole('list', { name: 'Files' });
+    expect(await within(files).findByText('Plan')).toBeInTheDocument();
+    await waitFor(() => expect(MultiRootEventSocket.instances).toHaveLength(1));
+
+    // Navigate out of launch mount Notes into Ganymede/Sub.
+    await userEvent.click(screen.getByRole('button', { name: 'Notes' }));
+    expect(await within(files).findByText('Ganymede')).toBeInTheDocument();
+    await userEvent.click(within(files).getByText('Ganymede'));
+    expect(await within(files).findByText('Sub')).toBeInTheDocument();
+    await userEvent.click(within(files).getByText('Sub'));
+    expect(await within(files).findByText('Deep')).toBeInTheDocument();
+
+    // Now remove the original launch mount Notes: Sidebar must stay in Ganymede/Sub.
+    tree[''] = tree[''].filter(i => i.name !== 'Notes');
+    delete tree.Notes;
+    setActiveMounts([{ name: 'Ganymede', writable: true }]);
+    act(() => {
+      MultiRootEventSocket.instances[0]!.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'removed',
+        name: 'Notes',
+        writable: true,
+      });
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(within(files).getByText('Deep')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sub' })).toBeInTheDocument();
+  });
 });

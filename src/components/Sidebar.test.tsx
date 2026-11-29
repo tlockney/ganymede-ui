@@ -1105,4 +1105,58 @@ describe('Sidebar multi-root mounts (#465)', () => {
       expect(within(results).queryByText('Io')).toBeNull();
     });
   });
+
+  it('refreshes active sidebar search results when controlled mounts change via HTTP resync', async () => {
+    const fake = fakeServices({
+      '': [
+        { name: 'Ganymede', type: 'directory', writable: true },
+        { name: 'Work', type: 'directory', writable: true },
+      ],
+      Ganymede: [],
+      Work: [{ name: 'Io.ipynb', type: 'notebook', writable: true }],
+    });
+    const origGet = fake.contents.get;
+    fake.contents.get = vi.fn(async (path: string) => {
+      const model = await origGet(path);
+      return path === '' ? { ...model, writable: false } : model;
+    });
+    const backend = fakeBackend(fake.services);
+    const props = {
+      backend,
+      connecting: false,
+      onOpen: vi.fn(),
+      onNew: vi.fn(),
+      onConnect: vi.fn(),
+    };
+    const { rerender } = render(
+      <Sidebar
+        {...props}
+        mounts={[
+          { name: 'Ganymede', writable: true },
+          { name: 'Work', writable: true },
+        ]}
+      />,
+    );
+    expect(await screen.findByText('Folders')).toBeInTheDocument();
+
+    const searchBox = screen.getByRole('searchbox', { name: 'Search files' });
+    await userEvent.type(searchBox, 'io');
+    const results = await screen.findByRole('list', { name: 'Search results' });
+    expect(await within(results).findByText('Io')).toBeInTheDocument();
+
+    // Controlled mounts prop changes without mountEvents (HTTP resync): search invalidates and finds Io2.
+    fake.tree['']!.push({ name: 'Notes', type: 'directory', writable: true });
+    fake.tree.Notes = [{ name: 'Io2.ipynb', type: 'notebook', writable: true }];
+    rerender(
+      <Sidebar
+        {...props}
+        mounts={[
+          { name: 'Ganymede', writable: true },
+          { name: 'Work', writable: true },
+          { name: 'Notes', writable: true },
+        ]}
+      />,
+    );
+    expect(await within(results).findByText('Io2')).toBeInTheDocument();
+  });
 });

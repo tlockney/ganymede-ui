@@ -47,8 +47,8 @@ type Props = {
   onMountsChange?(mounts: readonly Mount[] | null): void;
   /** Externally managed mounts from `App`; omit to subscribe inside `Sidebar`. */
   mounts?: readonly Mount[] | null;
-  /** Latest live mount add/remove event on a multi-root server (#465). */
-  mountEvent?: { seq: number; event: MountEvent };
+  /** Sequenced mount add/remove events from `App` (preserves multi-event batches, #465). */
+  mountEvents?: readonly { seq: number; event: MountEvent }[];
   onConnect(): void;
   /** Opens the Settings sheet; no Settings button without it. */
   onSettings?(): void;
@@ -145,7 +145,7 @@ export function Sidebar({
   onDirWritableChange,
   onMountsChange,
   mounts: mountsProp,
-  mountEvent,
+  mountEvents,
   onConnect,
   onSettings,
   actions,
@@ -221,7 +221,7 @@ export function Sidebar({
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
   const [mountRev, setMountRev] = useState(0);
-  const handledMountEventInCommit = useRef(false);
+  const refreshedInCommit = useRef(false);
   const handleMountEvent = useCallback((event: MountEvent) => {
     setMountRev(n => n + 1);
     if (event.action === 'removed') {
@@ -243,13 +243,18 @@ export function Sidebar({
   const isMultiRoot = (mounts?.length ?? 0) > 0;
   const effectiveDirWritable = dirWritable && !(dir === '' && isMultiRoot);
 
-  const lastMountEventSeq = useRef<number>(undefined);
+  const lastMountEventSeq = useRef(0);
   useEffect(() => {
-    if (!mountEvent || mountEvent.seq === lastMountEventSeq.current) return;
-    lastMountEventSeq.current = mountEvent.seq;
-    handledMountEventInCommit.current = true;
-    handleMountEvent(mountEvent.event);
-  }, [mountEvent, handleMountEvent]);
+    if (!mountEvents?.length) return;
+    let processed = false;
+    for (const entry of mountEvents) {
+      if (entry.seq <= lastMountEventSeq.current) continue;
+      lastMountEventSeq.current = entry.seq;
+      processed = true;
+      handleMountEvent(entry.event);
+    }
+    if (processed) refreshedInCommit.current = true;
+  }, [mountEvents, handleMountEvent]);
 
   // Reconcile mount list changes from resyncs/reconnects (e.g. tab return or
   // missed events): if a previously active mount containing `dir` disappeared,
@@ -262,9 +267,9 @@ export function Sidebar({
   useEffect(() => {
     const prev = prevMounts.current;
     prevMounts.current = { backend, mounts };
-    const handled = handledMountEventInCommit.current;
-    handledMountEventInCommit.current = false;
-    if (handled || prev.backend !== backend || prev.mounts === null || mounts === null) return;
+    const alreadyRefreshed = refreshedInCommit.current;
+    refreshedInCommit.current = false;
+    if (prev.backend !== backend || prev.mounts === null || mounts === null) return;
     if (sameMounts(prev.mounts, mounts)) return;
 
     setMountRev(n => n + 1);
@@ -286,17 +291,27 @@ export function Sidebar({
       !!currentMount &&
       prev.mounts.find(m => m.name === currentMount)?.writable !==
         mounts.find(m => m.name === currentMount)?.writable;
-    if (dirRef.current === '' || currentMountChanged) {
+    if (!alreadyRefreshed && (dirRef.current === '' || currentMountChanged)) {
       void refreshRef.current();
     }
   }, [backend, mounts]);
 
   // The first connection starts in `root`, later ones at the server's root,
-  // where another backend's folder may not exist.
+  // where another backend's folder may not exist. Changing `root` while still
+  // on the same `services` (e.g. removing the launch `?dir=` mount after the
+  // user navigated to another folder) must not reset `dir` (#465).
   const started = useRef(false);
+  const lastServices = useRef<typeof services>(undefined);
   useEffect(() => {
-    if (!services) return;
-    setDir(started.current ? '' : root);
+    if (!services) {
+      lastServices.current = undefined;
+      return;
+    }
+    if (started.current && lastServices.current === services) return;
+    lastServices.current = services;
+    const next = started.current ? '' : root;
+    dirRef.current = next;
+    setDir(next);
     started.current = true;
   }, [services, root]);
   useEffect(() => void refresh(), [refresh]);

@@ -228,24 +228,41 @@ export async function resolveWritableRoot(
   return pickWritableMount(candidates, preferred);
 }
 
+export type MountEventsSocketOptions = {
+  /**
+   * When true, keep retrying with exponential backoff even if the very first
+   * WebSocket handshake closes before opening (safe once `GET /api/mounts`
+   * already confirmed the server supports Ganymede v0.19+ mounts).
+   */
+  retryInitial?: boolean;
+  /** Called if the socket stops trying (e.g. constructor threw or `!retryInitial` before open). */
+  onGiveUp?: () => void;
+};
+
 /**
  * Opens a direct WebSocket to `/api/events/subscribe` and forwards parsed
  * mount-change events to `onEvent`. Used when `ServiceManager`'s built-in
  * `events` stream is not connected to the Ganymede server (for example
  * `kernels: 'page'` mode).
  *
- * Fails silently without reconnecting if the endpoint never opens (e.g. 404 or
- * unavailable); if an established connection drops (such as close 1011
- * `missed events`), reconnects with capped exponential backoff and calls
- * `onReconnect` once open again.
+ * By default fails silently without reconnecting if the endpoint never opens
+ * (e.g. 404 or unavailable); with `retryInitial: true` (used after
+ * `GET /api/mounts` returned 200 OK), retries initial transient handshake
+ * failures with capped exponential backoff too. Whenever an established or
+ * retried connection opens after a drop/failure, calls `onReconnect`.
  */
 export function openMountEventsSocket(
   settings: ServerConnection.ISettings,
   onEvent: (event: MountEvent) => void,
   onReconnect?: () => void,
   timers: Pick<typeof globalThis, 'setTimeout' | 'clearTimeout'> = globalThis,
+  options: MountEventsSocketOptions = {},
 ): () => void {
-  if (typeof settings.WebSocket !== 'function') return () => {};
+  const { retryInitial = false, onGiveUp } = options;
+  if (typeof settings.WebSocket !== 'function') {
+    onGiveUp?.();
+    return () => {};
+  }
   const wsBase = settings.wsUrl || settings.baseUrl.replace(/^http/, 'ws');
   let url = URLExt.join(wsBase, 'api/events/subscribe');
   if (settings.appendToken && settings.token) {
@@ -254,6 +271,7 @@ export function openMountEventsSocket(
 
   let disposed = false;
   let everOpened = false;
+  let needsReconnect = false;
   let failures = 0;
   let socket: WebSocket | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -266,28 +284,21 @@ export function openMountEventsSocket(
   };
 
   const connect = () => {
+    retryTimer = undefined;
     if (disposed) return;
-    if (socket) {
-      const prev = socket;
-      socket = null;
-      detach(prev);
-      try {
-        prev.close();
-      } catch {
-        // Ignore close errors on already-closing sockets.
-      }
-    }
     let ws: WebSocket;
     try {
       ws = new settings.WebSocket(url);
     } catch {
+      onGiveUp?.();
       return;
     }
     socket = ws;
     ws.onopen = () => {
       if (disposed || socket !== ws) return;
-      const reconnected = everOpened;
+      const reconnected = everOpened || needsReconnect;
       everOpened = true;
+      needsReconnect = false;
       failures = 0;
       if (reconnected) onReconnect?.();
     };
@@ -308,7 +319,12 @@ export function openMountEventsSocket(
       if (socket !== ws) return;
       detach(ws);
       socket = null;
-      if (disposed || !everOpened) return;
+      if (disposed) return;
+      if (!everOpened && !retryInitial) {
+        onGiveUp?.();
+        return;
+      }
+      needsReconnect = true;
       const delay = Math.min(RECONNECT_MAX_MS, RECONNECT_INITIAL_MS * 2 ** failures);
       failures += 1;
       retryTimer = timers.setTimeout(connect, delay);
@@ -397,9 +413,23 @@ export function useMounts(
             : { backend, mounts: result.mounts },
         );
         if (!stream && !closeFallbackSocket) {
-          closeFallbackSocket = openMountEventsSocket(settings, handleEvent, () => {
-            if (!stopped) void load();
-          });
+          let gaveUp = false;
+          const close = openMountEventsSocket(
+            settings,
+            handleEvent,
+            () => {
+              if (!stopped) void load();
+            },
+            globalThis,
+            {
+              retryInitial: true,
+              onGiveUp: () => {
+                gaveUp = true;
+                closeFallbackSocket = undefined;
+              },
+            },
+          );
+          closeFallbackSocket = gaveUp ? undefined : close;
         }
         for (const change of changes) {
           onEventRef.current?.(change);

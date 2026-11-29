@@ -243,9 +243,12 @@ export function App() {
       f === undefined || !within(f, from) ? f : to === null ? undefined : to + f.slice(from.length),
     );
   }, []);
-  const [lastMountEvent, setLastMountEvent] = useState<{ seq: number; event: MountEvent }>();
+  const [mountEvents, setMountEvents] = useState<Array<{ seq: number; event: MountEvent }>>([]);
   const mounts = useMounts(backend, event => {
-    setLastMountEvent(prev => ({ seq: (prev?.seq ?? 0) + 1, event }));
+    setMountEvents(prev => {
+      const nextSeq = (prev.at(-1)?.seq ?? 0) + 1;
+      return [...prev.slice(-63), { seq: nextSeq, event }];
+    });
     if (event.action === 'removed') {
       if (within(openPathRef.current, event.name)) {
         closeTry.current++;
@@ -1226,7 +1229,7 @@ export function App() {
     nativeSearch.dir ?? '',
     nativeSearch.query,
     !!nativeSearch.contents,
-    lastMountEvent?.seq ?? 0,
+    mountEvents.at(-1)?.seq ?? 0,
   );
   // The hook's state belongs to the last request until its effect has
   // seen this one: until then this is searching, not the old matches
@@ -1428,7 +1431,7 @@ export function App() {
             onClose={sidebarFloats ? () => setSidebarOpen(false) : undefined}
             onConnect={openConnect}
             onSettings={openSettings}
-            mountEvent={lastMountEvent}
+            mountEvents={mountEvents}
             actions={
               backend &&
               fileActions({

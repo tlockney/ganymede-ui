@@ -56,6 +56,8 @@ final class AppKernels: NSObject {
     /// ganymede-device's `device` handler, for cells.
     private let device: DeviceBridge
     private let folders: FolderGrants
+    /// Offered share-sheet notebooks, updated alongside the ledger on rename (#476).
+    private let shareNotebooks: ShareNotebooks?
     /// The permission ledger's prompt (#383); the bridge holds it weakly.
     let prompter: AppLedgerPrompter
     /// The notebook pages that can hold the kernel web view: WebKit
@@ -120,6 +122,7 @@ final class AppKernels: NSObject {
         device: DeviceBridge? = nil,
         prompts: DialogPresenter? = nil,
         folders: FolderGrants? = nil,
+        shareNotebooks: ShareNotebooks? = nil,
         maxLostRestarts: Int = 3,
         lostRestartWindow: TimeInterval = 300,
         now: @escaping @MainActor () -> Date = Date.init
@@ -142,6 +145,7 @@ final class AppKernels: NSObject {
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
         let folders = folders ?? FolderGrants()
         self.folders = folders
+        self.shareNotebooks = shareNotebooks ?? ShareNotebooks.shared()
         self.device = device ?? KernelHost.systemBridge(folders: folders)
         prompter = AppLedgerPrompter(presenter: prompts, host: { nil })
         super.init()
@@ -650,6 +654,7 @@ final class AppKernels: NSObject {
                 hosts[i].notebook = to
             }
         }
+        _ = try? shareNotebooks?.move(from: old, to: new)
     }
 
     /// A notebook path from the server as the ledger keeps it, or `nil` in
