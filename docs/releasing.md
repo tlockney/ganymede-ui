@@ -215,12 +215,16 @@ the app (`scripts/ci-changes.sh` prints `macos=true`), and on a manual
 run on `main` (#539, #966). It runs `release-app.sh` with `MAIN_BUILD=1`, in
 the same `release` environment with the signing, notary and Sparkle update
 secrets: signed, notarized and stapled, zipped as `Ganymede-macOS.zip`, with
-a signed `appcast.xml` pointing at the `main-build` download URL. The
-`publish` job attests the zip and replaces `Ganymede-macOS.zip`,
-`SHA256SUMS-macOS` and `appcast.xml` (in that order, so the feed never
-points at an older zip) on the `main-build` prerelease, so
+a signed `appcast.xml` whose enclosure points at a per-build copy
+(`Ganymede-macOS-<build>.zip`). The `publish` job attests both zips, uploads
+`Ganymede-macOS-<build>.zip`, `Ganymede-macOS.zip`, `SHA256SUMS-macOS` and
+`appcast.xml` (in that order, so the feed never points at a missing or
+mismatched zip) on the `main-build` prerelease, and prunes older per-build
+zips beyond the latest five.
 `https://github.com/tlockney/ganymede-ui/releases/download/main-build/Ganymede-macOS.zip`
-is always the latest. A newer push cancels an older build, not its
+stays the permanent direct download link, while the per-build enclosure keeps
+clients that read an older feed across a push from hitting a signature
+mismatch. A newer push cancels an older build, not its
 upload. The `main-build` tag moves to the commit when the workflow token
 may move it (not across commits that change workflow files); the notes
 name the commit either way.

@@ -209,7 +209,10 @@ if $main_build; then
     notes="Built from \`main\` (build $build_number). See the [\`main-build\` notes](https://github.com/$repo/releases/tag/main-build)."
   fi
   item_link="https://github.com/$repo/releases/tag/main-build"
-  enclosure_url="https://github.com/$repo/releases/download/main-build/$(basename "$zip")"
+  # Point the appcast enclosure at a per-build filename (uploaded alongside
+  # Ganymede-macOS.zip by main-build.yml) so a client that read an older feed
+  # across a push still downloads a zip matching its EdDSA signature.
+  enclosure_url="https://github.com/$repo/releases/download/main-build/Ganymede-macOS-$build_number.zip"
 else
   item_title="Ganymede $VERSION"
   short_version="$VERSION"

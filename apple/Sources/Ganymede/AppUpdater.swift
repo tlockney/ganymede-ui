@@ -3,6 +3,64 @@ import AppKit
 import Sparkle
 import SwiftUI
 
+/// Minimal surface `AppUpdater` uses on `SPUStandardUpdaterController`, so
+/// unit tests can exercise `AppUpdater`'s channel-switching and lifecycle
+/// wiring without starting background network checks.
+@MainActor
+protocol UpdaterBackend: AnyObject {
+    var canCheckForUpdates: Bool { get }
+    var automaticallyChecksForUpdates: Bool { get set }
+    var automaticallyDownloadsUpdates: Bool { get set }
+    var sessionInProgress: Bool { get }
+    func checkForUpdates()
+    func checkForUpdatesInBackground()
+    func resetUpdateCycleAfterShortDelay()
+    func observeState(
+        onCanCheck: @escaping @MainActor (Bool) -> Void,
+        onChecksAutomatically: @escaping @MainActor (Bool) -> Void,
+        onDownloadsAutomatically: @escaping @MainActor (Bool) -> Void
+    ) -> [NSKeyValueObservation]
+}
+
+extension SPUStandardUpdaterController: UpdaterBackend {
+    var canCheckForUpdates: Bool { updater.canCheckForUpdates }
+    var automaticallyChecksForUpdates: Bool {
+        get { updater.automaticallyChecksForUpdates }
+        set { updater.automaticallyChecksForUpdates = newValue }
+    }
+    var automaticallyDownloadsUpdates: Bool {
+        get { updater.automaticallyDownloadsUpdates }
+        set { updater.automaticallyDownloadsUpdates = newValue }
+    }
+    var sessionInProgress: Bool { updater.sessionInProgress }
+    func checkForUpdates() { checkForUpdates(nil) }
+    func checkForUpdatesInBackground() { updater.checkForUpdatesInBackground() }
+    func resetUpdateCycleAfterShortDelay() { updater.resetUpdateCycleAfterShortDelay() }
+
+    func observeState(
+        onCanCheck: @escaping @MainActor (Bool) -> Void,
+        onChecksAutomatically: @escaping @MainActor (Bool) -> Void,
+        onDownloadsAutomatically: @escaping @MainActor (Bool) -> Void
+    ) -> [NSKeyValueObservation] {
+        // Sparkle changes these itself too: its update window has an
+        // "Automatically download and install" checkbox.
+        [
+            updater.observe(\.canCheckForUpdates, options: [.initial, .new]) { updater, _ in
+                let value = updater.canCheckForUpdates
+                Task { @MainActor in onCanCheck(value) }
+            },
+            updater.observe(\.automaticallyChecksForUpdates, options: [.initial, .new]) { updater, _ in
+                let value = updater.automaticallyChecksForUpdates
+                Task { @MainActor in onChecksAutomatically(value) }
+            },
+            updater.observe(\.automaticallyDownloadsUpdates, options: [.initial, .new]) { updater, _ in
+                let value = updater.automaticallyDownloadsUpdates
+                Task { @MainActor in onDownloadsAutomatically(value) }
+            },
+        ]
+    }
+}
+
 /// Finds and installs new builds of the Mac app (#411, #966), with Sparkle.
 ///
 /// Only signed release and main builds update themselves: `release-app.sh`
@@ -34,7 +92,7 @@ final class AppUpdater: NSObject {
     private(set) var downloadsAutomatically = false
     /// Selected release channel (#966): persisted in UserDefaults, defaults to
     /// Releases on all installs.
-    private(set) var channel: UpdateChannel = UpdateChannel.load()
+    private(set) var channel: UpdateChannel
     /// Whether this build embeds a bleeding-edge feed URL.
     private(set) var supportsBleedingEdge = false
 
@@ -44,18 +102,47 @@ final class AppUpdater: NSObject {
         var downloaded: Bool
     }
 
-    @ObservationIgnored private var controller: SPUStandardUpdaterController?
+    @ObservationIgnored private let infoProvider: () -> [String: Any]
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let controllerFactory: ((AppUpdater) -> any UpdaterBackend)?
+    @ObservationIgnored private var controller: (any UpdaterBackend)?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
 
     /// Whether this build updates itself: it has a feed and a key, and
     /// the updater started.
     private(set) var isEnabled = false
 
+    init(
+        infoProvider: @escaping () -> [String: Any] = { Bundle.main.infoDictionary ?? [:] },
+        defaults: UserDefaults = .standard,
+        makeController: ((AppUpdater) -> any UpdaterBackend)? = nil
+    ) {
+        self.infoProvider = infoProvider
+        self.defaults = defaults
+        self.controllerFactory = makeController
+        self.channel = UpdateChannel.load(from: defaults)
+        super.init()
+    }
+
+    /// Creates the real Sparkle controller wired to this `AppUpdater` as both
+    /// `updaterDelegate` and `userDriverDelegate`.
+    func makeStandardController(startingUpdater: Bool) -> SPUStandardUpdaterController {
+        SPUStandardUpdaterController(
+            startingUpdater: startingUpdater, updaterDelegate: self, userDriverDelegate: self
+        )
+    }
+
+    #if GANYMEDE_TESTS
+    func setAvailableForTesting(_ value: Available?) {
+        available = value
+    }
+    #endif
+
     /// At launch: starts the updater when this build has a feed.
     func start() {
-        let info = Bundle.main.infoDictionary ?? [:]
+        let info = infoProvider()
         guard controller == nil, UpdateFeed.url(in: info) != nil else { return }
-        channel = UpdateChannel.load()
+        channel = UpdateChannel.load(from: defaults)
         supportsBleedingEdge = UpdateFeed.supportsBleedingEdge(in: info)
         startController()
         isEnabled = true
@@ -67,27 +154,14 @@ final class AppUpdater: NSObject {
         observations.forEach { $0.invalidate() }
         observations = []
         controller = nil
-        let controller = SPUStandardUpdaterController(
-            startingUpdater: true, updaterDelegate: self, userDriverDelegate: self
-        )
+        let controller: any UpdaterBackend = controllerFactory?(self)
+            ?? makeStandardController(startingUpdater: true)
         self.controller = controller
-        let updater = controller.updater
-        // Sparkle changes these itself too: its update window has an
-        // "Automatically download and install" checkbox.
-        observations = [
-            updater.observe(\.canCheckForUpdates, options: [.initial, .new]) { [weak self] updater, _ in
-                let value = updater.canCheckForUpdates
-                Task { @MainActor in self?.canCheck = value }
-            },
-            updater.observe(\.automaticallyChecksForUpdates, options: [.initial, .new]) { [weak self] updater, _ in
-                let value = updater.automaticallyChecksForUpdates
-                Task { @MainActor in self?.checksAutomatically = value }
-            },
-            updater.observe(\.automaticallyDownloadsUpdates, options: [.initial, .new]) { [weak self] updater, _ in
-                let value = updater.automaticallyDownloadsUpdates
-                Task { @MainActor in self?.downloadsAutomatically = value }
-            },
-        ]
+        observations = controller.observeState(
+            onCanCheck: { [weak self] value in self?.canCheck = value },
+            onChecksAutomatically: { [weak self] value in self?.checksAutomatically = value },
+            onDownloadsAutomatically: { [weak self] value in self?.downloadsAutomatically = value }
+        )
     }
 
     /// Check for Updates…, Check Now, and the toolbar button: Sparkle's
@@ -98,46 +172,46 @@ final class AppUpdater: NSObject {
     /// reads the feed. An installer already running is resumed by the new
     /// updater too.
     func checkForUpdates() {
-        guard let updater = controller?.updater else { return }
+        guard let controller else { return }
         if UpdateCheck.startsFresh(
-            sessionInProgress: updater.sessionInProgress,
+            sessionInProgress: controller.sessionInProgress,
             toolbarUpdateDownloaded: available?.downloaded
         ) {
             available = nil
             startController()
         }
-        controller?.checkForUpdates(nil)
+        self.controller?.checkForUpdates()
     }
 
     func setChecksAutomatically(_ on: Bool) {
-        guard let updater = controller?.updater else { return }
-        updater.automaticallyChecksForUpdates = on
-        checksAutomatically = updater.automaticallyChecksForUpdates
-        downloadsAutomatically = updater.automaticallyDownloadsUpdates
+        guard let controller else { return }
+        controller.automaticallyChecksForUpdates = on
+        checksAutomatically = controller.automaticallyChecksForUpdates
+        downloadsAutomatically = controller.automaticallyDownloadsUpdates
     }
 
     func setDownloadsAutomatically(_ on: Bool) {
-        guard let updater = controller?.updater else { return }
-        updater.automaticallyDownloadsUpdates = on
-        downloadsAutomatically = updater.automaticallyDownloadsUpdates
+        guard let controller else { return }
+        controller.automaticallyDownloadsUpdates = on
+        downloadsAutomatically = controller.automaticallyDownloadsUpdates
     }
 
     func setChannel(_ newChannel: UpdateChannel) {
         guard newChannel != channel else { return }
         channel = newChannel
-        newChannel.save()
-        guard let updater = controller?.updater else { return }
+        newChannel.save(to: defaults)
+        guard let controller else { return }
         if UpdateCheck.resetsControllerOnChannelChange(
-            sessionInProgress: updater.sessionInProgress,
+            sessionInProgress: controller.sessionInProgress,
             toolbarUpdateDownloaded: available?.downloaded
         ) {
             available = nil
             startController()
             if checksAutomatically {
-                controller?.updater.checkForUpdatesInBackground()
+                self.controller?.checkForUpdatesInBackground()
             }
         } else {
-            updater.resetUpdateCycleAfterShortDelay()
+            controller.resetUpdateCycleAfterShortDelay()
         }
     }
 
@@ -149,7 +223,7 @@ final class AppUpdater: NSObject {
 
 extension AppUpdater: SPUUpdaterDelegate {
     func feedURLString(for updater: SPUUpdater) -> String? {
-        UpdateFeed.feedURL(in: Bundle.main.infoDictionary ?? [:], channel: channel)?.absoluteString
+        UpdateFeed.feedURL(in: infoProvider(), channel: channel)?.absoluteString
     }
 }
 
@@ -237,8 +311,8 @@ struct UpdateSettings: View {
                         Text("Bleeding edge").tag(UpdateChannel.bleedingEdge)
                     }
                     Text(updater.channel == .bleedingEdge
-                        ? "Bleeding edge installs the latest build of main, which may be less stable. Switching back to Releases waits for the next release rather than downgrading."
-                        : "Releases installs published versions from GitHub. Bleeding edge tracks the latest build of main.")
+                        ? "Bleeding edge installs the latest build of main, which may be less stable. Switching back to Releases waits for the next release rather than downgrading; an update already staged to install on quit still finishes."
+                        : "Releases installs published versions from GitHub. Bleeding edge tracks the latest build of main. An update already staged to install on quit still finishes.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

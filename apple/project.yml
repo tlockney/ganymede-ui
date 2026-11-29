@@ -687,6 +687,7 @@ targets:
       - path: Sources/Ganymede/HelpLinks.swift
       - path: Sources/Ganymede/Terminal/ProcessTerminalTransport.swift
       - path: Sources/Ganymede/UpdateFeed.swift
+      - path: Sources/Ganymede/AppUpdater.swift
       - path: Sources/Ganymede/NotebookIndex.swift
       - path: Sources/Ganymede/HostDefaults.swift
       - path: Sources/Ganymede/SharedConfig.swift
@@ -706,6 +707,7 @@ targets:
       - framework: build/GanymedeFFI.xcframework
         embed: false
       - package: SwiftTerm
+      - package: Sparkle
       - package: GanymedeDevice
         product: DeviceBridge
     settings:

@@ -88,14 +88,15 @@ enum UpdateCheck {
     }
 
     /// Whether switching the release channel needs a fresh updater (#966):
-    /// only when an un-downloaded toolbar update from the old channel is
-    /// holding a session open. With no session open, keeping the updater lets
+    /// when a toolbar update from the old channel (downloaded or not) is
+    /// holding a session open, so the toolbar stops offering the other
+    /// channel's build. With no session open, keeping the updater lets
     /// `resetUpdateCycleAfterShortDelay()` see the feed URL changed and check
     /// the new channel right away.
     static func resetsControllerOnChannelChange(
         sessionInProgress: Bool, toolbarUpdateDownloaded: Bool?
     ) -> Bool {
-        sessionInProgress && toolbarUpdateDownloaded == false
+        sessionInProgress && toolbarUpdateDownloaded != nil
     }
 }
 #endif
