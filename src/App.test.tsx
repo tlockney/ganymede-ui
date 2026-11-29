@@ -3496,4 +3496,63 @@ describe('remote start folder (#827)', () => {
       'Ganymede/Examples 2/01 Start Here.ipynb',
     );
   });
+
+  it('resolves Open Sample Notebook to the Ganymede mount on multi-root in chrome=native (#465)', async () => {
+    const fake = fakeServices({
+      '': [
+        { name: 'Archive', type: 'directory', writable: false },
+        { name: 'Ganymede', type: 'directory', writable: true },
+      ],
+      Archive: [],
+      Ganymede: [],
+    });
+    const origGet = fake.contents.get;
+    fake.contents.get = vi.fn(async (path: string) => {
+      const model = await origGet(path);
+      return path === '' || path === 'Archive' ? { ...model, writable: false } : model;
+    });
+    fake.contents.save = vi.fn(async (path: string) => {
+      if (!path.includes('/')) {
+        throw Object.assign(new Error('Forbidden'), { response: { status: 403 } });
+      }
+      return entry({ name: path.split('/').pop() ?? path, path, type: 'notebook' });
+    });
+    (fake.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        WebSocket: class {
+          close() {}
+        } as unknown as typeof WebSocket,
+        fetch: (async (r: Request) => {
+          const url = r.url.split('?')[0]!;
+          if (url.endsWith('/api/mounts')) {
+            return new Response(
+              JSON.stringify([
+                { name: 'Archive', writable: false },
+                { name: 'Ganymede', writable: true },
+              ]),
+              { status: 200 },
+            );
+          }
+          return new Response('{}', { status: 404 });
+        }) as unknown as typeof fetch,
+      });
+
+    // In chrome=native, Sidebar is unmounted and folderWritable stays true;
+    // Open Sample Notebook must still resolve "" to the writable Ganymede mount.
+    history.replaceState(null, '', '/?kernels=server&chrome=native');
+    mocks.connect.mockResolvedValue(
+      fakeBackend(fake.services, { kind: 'ganymede', url: '', token: '' }),
+    );
+    render(<App />);
+
+    await userEvent.click(await screen.findByRole('button', { name: /Open Sample Notebook/ }));
+    await waitFor(() =>
+      expect(screen.getByTestId('pane')).toHaveTextContent('Ganymede/Ganymede Tour.ipynb'),
+    );
+    expect(fake.contents.save).toHaveBeenCalledWith(
+      'Ganymede/Ganymede Tour.ipynb',
+      expect.objectContaining({ type: 'notebook' }),
+    );
+  });
 });

@@ -897,4 +897,161 @@ describe('Sidebar multi-root mounts (#465)', () => {
     expect(within(menu).getByRole('menuitem', { name: 'Rename' })).toBeInTheDocument();
     expect(within(menu).getByRole('menuitem', { name: 'Delete…' })).toBeInTheDocument();
   });
+
+  it('closes open menu/rename and returns to root when removing a nested mount, without affecting sibling prefix Work2', async () => {
+    const { fake, stream, setMounts } = renderMultiRoot({
+      mounts: [
+        { name: 'Ganymede', writable: true },
+        { name: 'Work', writable: true },
+        { name: 'Work2', writable: true },
+      ],
+      readOnlyDirs: [''],
+      tree: {
+        '': [
+          { name: 'Ganymede', type: 'directory' as const, writable: true },
+          { name: 'Work', type: 'directory' as const, writable: true },
+          { name: 'Work2', type: 'directory' as const, writable: true },
+        ],
+        Ganymede: [],
+        Work: [{ name: 'sub', type: 'directory' as const, writable: true }],
+        'Work/sub': [{ name: 'Deep.ipynb', type: 'notebook' as const, writable: true }],
+        Work2: [{ name: 'Sibling.ipynb', type: 'notebook' as const, writable: true }],
+      } as never,
+    });
+    expect(await screen.findByText('Folders')).toBeInTheDocument();
+
+    // Navigate into Work/sub and open the context menu on Deep.ipynb.
+    await userEvent.click(screen.getByText('Work'));
+    await userEvent.click(await screen.findByText('sub'));
+    expect(await screen.findByText('Deep')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for Deep' }));
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+
+    // Remove Work while viewing Work/sub: closes menu and returns cleanly to "".
+    setMounts([
+      { name: 'Ganymede', writable: true },
+      { name: 'Work2', writable: true },
+    ]);
+    fake.tree[''] = fake.tree['']!.filter(e => e.name !== 'Work');
+    delete fake.tree.Work;
+    delete fake.tree['Work/sub'];
+    act(() => {
+      stream.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'removed',
+        name: 'Work',
+        writable: true,
+      });
+    });
+    expect(await screen.findByText('Folders')).toBeInTheDocument();
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(screen.queryByText('Work')).not.toBeInTheDocument();
+
+    // Prefix-collision check: re-add Work, enter Work2, then remove Work -> stays in Work2!
+    setMounts([
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: true },
+      { name: 'Work2', writable: true },
+    ]);
+    await userEvent.click(screen.getByText('Work2'));
+    expect(await screen.findByText('Sibling')).toBeInTheDocument();
+
+    setMounts([
+      { name: 'Ganymede', writable: true },
+      { name: 'Work2', writable: true },
+    ]);
+    act(() => {
+      stream.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'removed',
+        name: 'Work',
+        writable: true,
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText('Sibling')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Work2' })).toBeInTheDocument();
+  });
+
+  it('recovers from a mount removed while disconnected when resyncing on window focus', async () => {
+    const { fake, setMounts } = renderMultiRoot();
+    expect(await screen.findByText('Folders')).toBeInTheDocument();
+
+    // Navigate into Work/sub and start renaming Io or open menu.
+    await userEvent.click(screen.getByText('Work'));
+    expect(await screen.findByText('Io')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for Io' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    expect(screen.getByRole('textbox', { name: 'New name for Io' })).toBeInTheDocument();
+
+    // Mount Work is removed while events socket missed the frame (no stream.emit!).
+    setMounts([
+      { name: 'Archive', writable: false },
+      { name: 'Ganymede', writable: true },
+    ]);
+    fake.tree[''] = fake.tree['']!.filter(e => e.name !== 'Work');
+    delete fake.tree.Work;
+
+    // Tab regains focus: useMounts resyncs GET /api/mounts and Sidebar returns to "".
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+
+    expect(await screen.findByText('Folders')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.queryByText('Work')).not.toBeInTheDocument();
+  });
+
+  it('ignores stale directory listings when navigating rapidly (refreshSeq guard)', async () => {
+    let resolveRoot!: () => void;
+    let firstRoot = true;
+    const fake = fakeServices({
+      '': [{ name: 'Work', type: 'directory' as const, writable: true }],
+      Work: [{ name: 'Io.ipynb', type: 'notebook' as const, writable: true }],
+    });
+    const origGet = fake.contents.get;
+    fake.contents.get = vi.fn(async (path: string) => {
+      if (path === '' && !firstRoot) {
+        await new Promise<void>(r => {
+          resolveRoot = r;
+        });
+      }
+      if (path === '') firstRoot = false;
+      const model = await origGet(path);
+      return path === '' ? { ...model, writable: false } : model;
+    });
+
+    render(
+      <Sidebar
+        backend={fakeBackend(fake.services)}
+        connecting={false}
+        onOpen={vi.fn()}
+        onNew={vi.fn()}
+        onConnect={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText('Work')).toBeInTheDocument();
+
+    // Trigger a slow root refresh via fileChanged, then immediately navigate into Work.
+    act(() => {
+      fake.contents.fileChanged.emit({
+        type: 'new',
+        oldValue: null,
+        newValue: entry({ name: 'Late.ipynb', type: 'notebook' }),
+      });
+    });
+    await userEvent.click(screen.getByText('Work'));
+    expect(await screen.findByText('Io')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New Notebook' })).toBeEnabled();
+
+    // Now the older slow root listing resolves; Work's listing and enabled state must stay.
+    await act(async () => {
+      resolveRoot();
+      await Promise.resolve();
+    });
+    expect(screen.getByText('Io')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New Notebook' })).toBeEnabled();
+  });
 });

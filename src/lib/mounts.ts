@@ -101,6 +101,30 @@ export function mountsSettings(
   return backend.services.contents?.serverSettings ?? backend.services.serverSettings;
 }
 
+type FetchMountsResult =
+  { kind: 'ok'; mounts: Mount[] } | { kind: 'unsupported' } | { kind: 'error' };
+
+async function fetchMountsResult(
+  settings: ServerConnection.ISettings,
+  signal?: AbortSignal,
+): Promise<FetchMountsResult> {
+  const url = URLExt.join(settings.baseUrl, 'api/mounts');
+  try {
+    const res = await ServerConnection.makeRequest(
+      url,
+      signal ? { method: 'GET', signal } : { method: 'GET' },
+      settings,
+    );
+    if (res.status === 404) return { kind: 'unsupported' };
+    if (!res.ok) return { kind: 'error' };
+    const body: unknown = await res.json();
+    const mounts = parseMounts(body);
+    return mounts ? { kind: 'ok', mounts } : { kind: 'error' };
+  } catch {
+    return { kind: 'error' };
+  }
+}
+
 /**
  * Fetches `GET /api/mounts`. Returns `null` on 404 (older Ganymede or
  * non-Ganymede servers), non-OK statuses, network failures, aborts, or
@@ -110,19 +134,16 @@ export async function fetchMounts(
   settings: ServerConnection.ISettings,
   signal?: AbortSignal,
 ): Promise<Mount[] | null> {
-  const url = URLExt.join(settings.baseUrl, 'api/mounts');
-  try {
-    const res = await ServerConnection.makeRequest(
-      url,
-      signal ? { method: 'GET', signal } : { method: 'GET' },
-      settings,
-    );
-    if (!res.ok) return null;
-    const body: unknown = await res.json();
-    return parseMounts(body);
-  } catch {
-    return null;
-  }
+  const result = await fetchMountsResult(settings, signal);
+  return result.kind === 'ok' ? result.mounts : null;
+}
+
+/** Whether two mount lists have the same names and writability in the same order. */
+export function sameMounts(a: readonly Mount[], b: readonly Mount[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((m, i) => m.name === b[i]?.name && m.writable === b[i]?.writable)
+  );
 }
 
 /**
@@ -279,41 +300,85 @@ export function openMountEventsSocket(
 
 /**
  * Fetches `GET /api/mounts` for `backend` and keeps the list up to date via
- * `/api/events/subscribe`. Returns `null` for single-root non-Ganymede /
- * browser / older backends or while loading; returns `Mount[]` (`[]` on
- * single-root Ganymede v0.19+ or 0-mount multi-root, non-empty on multi-root
- * with active mounts).
+ * `/api/events/subscribe`, resyncing on tab visibility/focus return (which also
+ * catches silent `EventManager` reconnects after standby or `1011 missed
+ * events`). Returns `null` for single-root non-Ganymede / browser / older
+ * backends or while loading; returns `Mount[]` (`[]` on single-root Ganymede
+ * v0.19+ or 0-mount multi-root, non-empty on multi-root with active mounts).
+ *
+ * State is keyed by `backend` so switching backends never leaks the previous
+ * backend's mounts into the new backend's first render. Transient fetch errors
+ * (e.g. 502/network blip) preserve an already-established mount list instead
+ * of flickering multi-root mode off, while a genuine 404 clears it to `null`.
  */
 export function useMounts(
   backend: Backend | undefined,
   onEvent?: (event: MountEvent) => void,
-  onReconnect?: () => void,
 ): Mount[] | null {
-  const [mounts, setMounts] = useState<Mount[] | null>(null);
+  const [state, setState] = useState<{ backend?: Backend; mounts: Mount[] | null }>({
+    backend,
+    mounts: null,
+  });
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
-  const onReconnectRef = useRef(onReconnect);
-  onReconnectRef.current = onReconnect;
 
   useEffect(() => {
-    setMounts(null);
     const settings = mountsSettings(backend);
-    if (!backend || backend.config.kind !== 'ganymede' || !settings) return;
+    if (!backend || backend.config.kind !== 'ganymede' || !settings) {
+      setState({ backend, mounts: null });
+      return;
+    }
 
     let stopped = false;
     let seq = 0;
     let controller = new AbortController();
     let closeFallbackSocket: (() => void) | undefined;
+    let established = false;
+    let supported = true;
 
-    const load = async (): Promise<Mount[] | null> => {
+    // Reuse ServiceManager's existing `/api/events/subscribe` stream when
+    // connected to the server; only open a dedicated socket when `events` is
+    // absent or local-only (`kernels: 'page'`) and `/api/mounts` answered.
+    const stream = backend.config.kernels !== 'page' ? backend.services.events?.stream : undefined;
+
+    const load = async (): Promise<FetchMountsResult | null> => {
       controller.abort();
       const current = new AbortController();
       controller = current;
       const id = ++seq;
-      const list = await fetchMounts(settings, current.signal);
+      const result = await fetchMountsResult(settings, current.signal);
       if (stopped || current.signal.aborted || id !== seq) return null;
-      setMounts(list);
-      return list;
+
+      if (result.kind === 'ok') {
+        established = true;
+        setState(prev =>
+          prev.backend === backend && prev.mounts && sameMounts(prev.mounts, result.mounts)
+            ? prev
+            : { backend, mounts: result.mounts },
+        );
+        if (!stream && !closeFallbackSocket) {
+          closeFallbackSocket = openMountEventsSocket(settings, handleEvent, () => {
+            if (!stopped) void load();
+          });
+        }
+        return result;
+      }
+
+      if (result.kind === 'unsupported') {
+        established = false;
+        supported = false;
+        closeFallbackSocket?.();
+        closeFallbackSocket = undefined;
+        setState({ backend, mounts: null });
+        return result;
+      }
+
+      // Transient network / 5xx error: keep established mounts for this
+      // backend instead of flickering multi-root off.
+      if (!established) {
+        setState({ backend, mounts: null });
+      }
+      return result;
     };
 
     const handleEvent = (event: MountEvent) => {
@@ -322,10 +387,11 @@ export function useMounts(
       onEventRef.current?.(event);
     };
 
-    // Reuse ServiceManager's existing `/api/events/subscribe` stream when
-    // connected to the server; only open a dedicated socket when `events` is
-    // absent or local-only (`kernels: 'page'`) and `/api/mounts` answered.
-    const stream = backend.config.kernels !== 'page' ? backend.services.events?.stream : undefined;
+    const onReturn = () => {
+      if (stopped || !supported || document.visibilityState === 'hidden') return;
+      void load();
+    };
+
     const onEmission = (_sender: unknown, emission: unknown) => {
       const event = parseMountEvent(emission);
       if (event) handleEvent(event);
@@ -334,14 +400,10 @@ export function useMounts(
       stream.connect(onEmission);
     }
 
-    void load().then(list => {
-      if (stopped || stream || list === null) return;
-      closeFallbackSocket = openMountEventsSocket(settings, handleEvent, () => {
-        if (stopped) return;
-        void load();
-        onReconnectRef.current?.();
-      });
-    });
+    window.addEventListener('focus', onReturn);
+    document.addEventListener('visibilitychange', onReturn);
+
+    void load();
 
     return () => {
       stopped = true;
@@ -349,8 +411,10 @@ export function useMounts(
       controller.abort();
       if (stream) stream.disconnect(onEmission);
       closeFallbackSocket?.();
+      window.removeEventListener('focus', onReturn);
+      document.removeEventListener('visibilitychange', onReturn);
     };
   }, [backend]);
 
-  return mounts;
+  return state.backend === backend ? state.mounts : null;
 }

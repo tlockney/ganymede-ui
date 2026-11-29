@@ -11,7 +11,7 @@ import { useFileDrop } from '../lib/file-drop';
 import { ContextMenu, type MenuItem } from './ContextMenu';
 import { useReachable } from '../lib/places';
 import { type Journal, journalStatus, journalsOf, useRooms } from '../lib/journals';
-import { type Mount, type MountEvent, useMounts } from '../lib/mounts';
+import { type Mount, type MountEvent, sameMounts, useMounts } from '../lib/mounts';
 import { RecentList, SearchField, SearchResults } from './SidebarSearch';
 import type { OutlineItem } from '../lib/outline';
 import { formatMemory, useKernelMemory } from '../lib/kernel-usage';
@@ -227,15 +227,46 @@ export function Sidebar({
       void refreshRef.current();
     }
   }, []);
-  const handleMountReconnect = useCallback(() => {
-    if (dirRef.current === '') {
-      void refreshRef.current();
-    }
-  }, []);
-  const mounts = useMounts(backend, handleMountEvent, handleMountReconnect);
+  const mounts = useMounts(backend, handleMountEvent);
   const mountByName = useMemo(() => new Map((mounts ?? []).map(m => [m.name, m])), [mounts]);
   const isMultiRoot = (mounts?.length ?? 0) > 0;
   const effectiveDirWritable = dirWritable && !(dir === '' && isMultiRoot);
+
+  // Reconcile mount list changes from resyncs/reconnects (e.g. tab return or
+  // missed events): if a previously active mount containing `dir` disappeared,
+  // close its menus/rename and return to virtual root `""`; if mounts changed
+  // while viewing `""` (or the current mount's writability changed), refresh.
+  const prevMounts = useRef<{ backend?: Backend; mounts: readonly Mount[] | null }>({
+    backend,
+    mounts: null,
+  });
+  useEffect(() => {
+    const prev = prevMounts.current;
+    prevMounts.current = { backend, mounts };
+    if (prev.backend !== backend || prev.mounts === null || mounts === null) return;
+    if (sameMounts(prev.mounts, mounts)) return;
+
+    const nextNames = new Set(mounts.map(m => m.name));
+    const removed = prev.mounts.map(m => m.name).filter(name => !nextNames.has(name));
+    let leftDir = false;
+    for (const name of removed) {
+      setMenu(m => (m && within(m.item.path, name) ? undefined : m));
+      setRenaming(r => (r && within(r, name) ? undefined : r));
+      if (within(dirRef.current, name)) leftDir = true;
+    }
+    if (leftDir) {
+      setDir('');
+      return;
+    }
+    const currentMount = dirRef.current.split('/')[0];
+    const currentMountChanged =
+      !!currentMount &&
+      prev.mounts.find(m => m.name === currentMount)?.writable !==
+        mounts.find(m => m.name === currentMount)?.writable;
+    if (dirRef.current === '' || currentMountChanged) {
+      void refreshRef.current();
+    }
+  }, [backend, mounts]);
 
   // The first connection starts in `root`, later ones at the server's root,
   // where another backend's folder may not exist.

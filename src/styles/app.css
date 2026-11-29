@@ -1851,6 +1851,8 @@ button {
   }
   .file-item .source-item {
     height: 36px;
+  }
+  .file-item:has(.row-more) .source-item {
     padding-right: 38px;
   }
 }

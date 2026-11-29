@@ -419,4 +419,224 @@ describe('useMounts', () => {
     });
     expect(events).toHaveLength(1);
   });
+
+  it('uses fallback WebSocket in kernels: page mode, and skips it on 404', async () => {
+    let list: Mount[] = [{ name: 'Ganymede', writable: true }];
+    const makePageBackend = (status: number) => {
+      const fake = fakeServices({ '': [] });
+      const localStream = new Stream<unknown, unknown>({});
+      (fake.services as unknown as { events: { stream: typeof localStream } }).events = {
+        stream: localStream,
+      };
+      (fake.contents as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+        ServerConnection.makeSettings({
+          baseUrl: 'http://127.0.0.1:8888/',
+          wsUrl: 'ws://127.0.0.1:8888/',
+          WebSocket: FakeSocket as unknown as typeof WebSocket,
+          fetch: (async () =>
+            status === 200
+              ? new Response(JSON.stringify(list), { status: 200 })
+              : new Response('not found', { status })) as typeof fetch,
+        });
+      return fakeBackend(fake.services, {
+        kind: 'ganymede',
+        url: 'http://127.0.0.1:8888',
+        token: '',
+        kernels: 'page',
+      });
+    };
+
+    // 404: never opens fallback WebSocket.
+    const seen404: (Mount[] | null)[] = [];
+    const first = render(
+      createElement(Probe, {
+        backend: makePageBackend(404),
+        onValue: (m: Mount[] | null) => seen404.push(m),
+      }),
+    );
+    await waitFor(() => expect(seen404.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(FakeSocket.instances).toHaveLength(0);
+    first.unmount();
+
+    // 200 in kernels: 'page' mode: opens fallback WebSocket and reloads on events + reconnect.
+    const seen: (Mount[] | null)[] = [];
+    const events: MountEvent[] = [];
+    const { unmount } = render(
+      createElement(Probe, {
+        backend: makePageBackend(200),
+        onEvent: (e: MountEvent) => events.push(e),
+        onValue: (m: Mount[] | null) => seen.push(m),
+      }),
+    );
+    await waitFor(() => expect(FakeSocket.instances).toHaveLength(1));
+    const ws = FakeSocket.instances[0]!;
+    ws.open();
+
+    list = [
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: true },
+    ];
+    act(() => {
+      ws.receive({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'added',
+        name: 'Work',
+        writable: true,
+      });
+    });
+    await waitFor(() => expect(seen.at(-1)).toHaveLength(2));
+    expect(events).toEqual([{ action: 'added', name: 'Work', writable: true }]);
+
+    unmount();
+    expect(ws.closed).toBe(true);
+  });
+
+  it('aborts in-flight fetch on backend switch and never leaks prior backend mounts', async () => {
+    let resolveA!: (res: Response) => void;
+    let signalA: AbortSignal | undefined;
+    const fakeA = fakeServices({ '': [] });
+    (fakeA.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://a.local/',
+        WebSocket: FakeSocket as unknown as typeof WebSocket,
+        fetch: ((input: RequestInfo, init?: RequestInit) => {
+          signalA = input instanceof Request ? input.signal : (init?.signal ?? undefined);
+          return new Promise<Response>(r => {
+            resolveA = r;
+          });
+        }) as typeof fetch,
+      });
+    const backendA = fakeBackend(fakeA.services, {
+      kind: 'ganymede',
+      url: 'http://a.local',
+      token: '',
+    });
+
+    const fakeB = fakeServices({ '': [] });
+    (fakeB.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://b.local/',
+        WebSocket: FakeSocket as unknown as typeof WebSocket,
+        fetch: (async () =>
+          new Response(JSON.stringify([{ name: 'OnlyB', writable: true }]), {
+            status: 200,
+          })) as typeof fetch,
+      });
+    const backendB = fakeBackend(fakeB.services, {
+      kind: 'ganymede',
+      url: 'http://b.local',
+      token: '',
+    });
+
+    // 1. Switch while A's fetch is still in-flight: signalA aborts and A's late response is ignored.
+    const seen: (Mount[] | null)[] = [];
+    const { rerender, unmount } = render(
+      createElement(Probe, { backend: backendA, onValue: (m: Mount[] | null) => seen.push(m) }),
+    );
+    await waitFor(() => expect(signalA).toBeDefined());
+    rerender(
+      createElement(Probe, { backend: backendB, onValue: (m: Mount[] | null) => seen.push(m) }),
+    );
+    expect(signalA?.aborted).toBe(true);
+    act(() => {
+      resolveA(new Response(JSON.stringify([{ name: 'StaleA', writable: true }]), { status: 200 }));
+    });
+    await waitFor(() => expect(seen.at(-1)).toEqual([{ name: 'OnlyB', writable: true }]));
+
+    // 2. Switch from settled B to a fresh backend C: very first render for C sees null, not B's mounts.
+    const fakeC = fakeServices({ '': [] });
+    const backendC = fakeBackend(fakeC.services, { kind: 'browser' });
+    seen.length = 0;
+    rerender(
+      createElement(Probe, { backend: backendC, onValue: (m: Mount[] | null) => seen.push(m) }),
+    );
+    expect(seen[0]).toBeNull();
+    unmount();
+  });
+
+  it('resyncs on focus and visible visibilitychange, preserves mounts on transient 502, and clears on 404', async () => {
+    let status = 200;
+    let list: Mount[] = [{ name: 'Ganymede', writable: true }];
+    let calls = 0;
+    const fake = fakeServices({ '': [] });
+    const stream = new Stream<unknown, unknown>({});
+    (fake.services as unknown as { events: { stream: typeof stream } }).events = { stream };
+    (fake.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        fetch: (async () => {
+          calls += 1;
+          return status === 200
+            ? new Response(JSON.stringify(list), { status: 200 })
+            : new Response('err', { status });
+        }) as typeof fetch,
+      });
+    const backend = fakeBackend(fake.services);
+    const seen: (Mount[] | null)[] = [];
+
+    const { unmount } = render(
+      createElement(Probe, { backend, onValue: (m: Mount[] | null) => seen.push(m) }),
+    );
+    await waitFor(() => expect(seen.at(-1)).toEqual([{ name: 'Ganymede', writable: true }]));
+    expect(calls).toBe(1);
+
+    // Transient 502 on focus keeps established mounts instead of wiping to null.
+    status = 502;
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await waitFor(() => expect(calls).toBe(2));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(seen.at(-1)).toEqual([{ name: 'Ganymede', writable: true }]);
+
+    // Recovery on visible visibilitychange picks up new mount list.
+    status = 200;
+    list = [
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: true },
+    ];
+    const origVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    try {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(calls).toBe(2); // ignored while hidden
+
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await waitFor(() =>
+        expect(seen.at(-1)).toEqual([
+          { name: 'Ganymede', writable: true },
+          { name: 'Work', writable: true },
+        ]),
+      );
+      expect(calls).toBe(3);
+
+      // Genuine 404 clears mounts to null and stops further focus resyncs.
+      status = 404;
+      act(() => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      await waitFor(() => expect(seen.at(-1)).toBeNull());
+      expect(calls).toBe(4);
+      act(() => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      expect(calls).toBe(4);
+    } finally {
+      if (origVisibility) Object.defineProperty(document, 'visibilityState', origVisibility);
+      else delete (document as unknown as Record<string, unknown>).visibilityState;
+    }
+
+    // Cleanup on unmount removes listeners cleanly.
+    unmount();
+  });
 });

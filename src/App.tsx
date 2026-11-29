@@ -1519,7 +1519,7 @@ export function App() {
                   (async () => {
                     const { contents, kernelspecs } = backend.services;
                     let target = folder;
-                    if (folder === '' && !folderWritable) {
+                    if (folder === '') {
                       const mounts = await resolveMountsFor(backend);
                       if (backendRef.current !== backend) return;
                       const picked = await resolveWritableRoot(contents, mounts);
