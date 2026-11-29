@@ -94,7 +94,9 @@ test('lists mounts at a read-only virtual root without rename or delete on mount
   await expect(sidebarItem(page, 'Beta')).toBeVisible();
 
   // Virtual root "" is read-only: the sidebar's + button is disabled there.
-  await expect(page.locator('.sidebar').getByTitle('New Notebook')).toBeDisabled();
+  await expect(
+    page.locator('.sidebar').getByRole('button', { name: /New Notebook/ }),
+  ).toBeDisabled();
 
   // Mount roots only allow creating inside the mount, not renaming or deleting the mount itself.
   await page.getByRole('button', { name: 'Actions for Alpha' }).click();
@@ -107,7 +109,9 @@ test('lists mounts at a read-only virtual root without rename or delete on mount
   // Entering a writable mount re-enables the sidebar's New Notebook button.
   await sidebarItem(page, 'Alpha').click();
   await expect(sidebarItem(page, 'Alpha Notes')).toBeVisible();
-  await expect(page.locator('.sidebar').getByTitle('New Notebook')).toBeEnabled();
+  await expect(
+    page.locator('.sidebar').getByRole('button', { name: 'New Notebook' }),
+  ).toBeEnabled();
 });
 
 test('opens, runs a cell, and saves notebooks in both mounts', async ({ page }) => {
@@ -145,13 +149,28 @@ test('opens, runs a cell, and saves notebooks in both mounts', async ({ page }) 
     .toContain('Ganymede is the largest moon in the solar system');
 });
 
-test('routes EmptyState New Notebook to a writable mount instead of the read-only root', async ({
+test('disables EmptyState New Notebook at read-only root, enables it in a mount, and routes examples to a writable mount', async ({
   page,
 }) => {
   await page.goto(`${MULTI_URL}/?token=${MULTI_TOKEN}`);
   await expect(sidebarItem(page, 'Alpha')).toBeVisible();
 
-  await page.locator('.empty-state').getByRole('button', { name: 'New Notebook' }).click();
+  const emptyNew = page.locator('.empty-state').getByRole('button', { name: 'New Notebook' });
+  await expect(emptyNew).toBeDisabled();
+
+  // Open Example Notebooks from the virtual root resolves to the first writable mount (Alpha).
+  await page
+    .locator('.empty-state')
+    .getByRole('button', { name: 'Open Example Notebooks' })
+    .click();
+  await expect(page.locator('.jp-Cell').first()).toBeVisible();
+  await expect.poll(() => readdirSync(DIR_A).includes('Examples')).toBe(true);
+
+  // Entering Alpha enables EmptyState New Notebook and creates a notebook in Alpha.
+  await page.goto(`${MULTI_URL}/?token=${MULTI_TOKEN}`);
+  await sidebarItem(page, 'Alpha').click();
+  await expect(emptyNew).toBeEnabled();
+  await emptyNew.click();
   await expect(page.locator('.jp-Cell').first()).toBeVisible();
   await expect.poll(() => readdirSync(DIR_A).some(f => /^Untitled.*\.ipynb$/.test(f))).toBe(true);
 });

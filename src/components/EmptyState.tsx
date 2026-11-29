@@ -7,6 +7,10 @@ type Props = {
   backend?: Backend;
   connecting: boolean;
   onNew(): void;
+  /** Whether the current folder accepts new notebooks; false disables New Notebook (e.g. read-only root). */
+  canCreate?: boolean;
+  /** Tooltip explaining why New Notebook is disabled when `canCreate` is false. */
+  canCreateTitle?: string;
   /** Copies the example notebooks into the folder and opens the first (#414). */
   onOpenExamples?(): void;
   /** Connect to a Server… (the connection sheet), and, with a backend, Onboarding's Change…. */
@@ -27,14 +31,14 @@ type Props = {
   onShowFolder?(): void;
   /** Copies the sample notebook into the folder and opens it (#214). */
   onOpenSample?(): Promise<void>;
-  /** Whether notebooks can be created in the current target folder (false when all mounts are read-only). */
-  canCreate?: boolean;
 };
 
 export function EmptyState({
   backend,
   connecting,
   onNew,
+  canCreate = true,
+  canCreateTitle,
   onOpenExamples,
   onConnect,
   onTry,
@@ -43,7 +47,6 @@ export function EmptyState({
   folder = '',
   onShowFolder,
   onOpenSample,
-  canCreate = true,
 }: Props) {
   return (
     <div className="empty-state">
@@ -56,15 +59,20 @@ export function EmptyState({
       ) : backend ? (
         <>
           <p className="subtle">Choose a notebook in the sidebar, or start a new one.</p>
-          <button className="push-button primary" onClick={onNew} disabled={!canCreate}>
+          <button
+            className="push-button primary"
+            disabled={!canCreate}
+            title={
+              !canCreate
+                ? (canCreateTitle ?? 'Open a writable folder to create a notebook')
+                : undefined
+            }
+            onClick={onNew}
+          >
             <NotebookIcon width={16} height={16} /> New Notebook
           </button>
           {onOpenExamples && (
-            <button
-              className="push-button examples-button"
-              onClick={onOpenExamples}
-              disabled={!canCreate}
-            >
+            <button className="push-button examples-button" onClick={onOpenExamples}>
               Open Example Notebooks
             </button>
           )}

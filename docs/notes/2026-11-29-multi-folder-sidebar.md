@@ -2,11 +2,9 @@
 
 Implemented multi-root folder mounting across the iPad/iPhone app and web UI using `ganymede` v0.19.0's named mount FFI and HTTP/WebSocket APIs:
 
-- **Web UI multi-root support (`src/lib/mounts.ts`, `src/components/Sidebar.tsx`, `src/components/EmptyState.tsx`, `src/App.tsx`, `src/lib/search.ts`, `e2e/multi-root.spec.ts`):**
-  - Added `/api/mounts` client (`fetchMounts`), `https://ganymede-server.com/events/mounts/v1` WebSocket event parser, and `defaultWritableMount` helper (preferring writable `Ganymede`, else first writable mount).
-  - Respected read-only virtual root (`dir === '' && listing.writable === false`) in `Sidebar`: disabled top-level New Notebook and root drop target, omitted Rename/Delete on mount roots while retaining New Notebook/New Folder inside writable mounts, and subscribed to mount events to refresh listings or navigate back to root when a mounted directory is removed.
-  - Routed `EmptyState`, window drag-and-drop, and root commands (`new-notebook`, `open-examples`, `new-duckdb-console`) to `defaultWritableMount`, closed open notebooks/DuckDB consoles belonging to removed mounts, and invalidated `useFileSearch` cache on mount updates.
-  - Added Vitest unit tests and Playwright E2E coverage (`e2e/multi-root.spec.ts`) exercising `ganymede serve --mount Alpha=... --mount Beta=...`.
+- **Web UI multi-root follow-ups (`src/App.tsx`, `src/components/Sidebar.tsx`, `src/lib/search.ts`, `src/test/fakes.ts`, `e2e/multi-root.spec.ts`):**
+  - Built on top of `#1015`'s web multi-root support (`src/lib/mounts.ts`, `Sidebar`, `EmptyState`, `file-drop`, `examples`, `palette`) to close open notebooks and DuckDB consoles when their mount is removed (via live `MountEvent` or resync), subscribe to `/api/mounts` and `/api/events/subscribe` directly in `chrome=native` mode when `Sidebar` is unmounted, and invalidate `useFileSearch` caches (`revision` parameter) on mount changes.
+  - Added Vitest unit tests (`App.test.tsx`, `Sidebar.test.tsx`, `examples.test.ts`) and Playwright E2E coverage (`e2e/multi-root.spec.ts`) exercising `ganymede serve --mount Alpha=... --mount Beta=...`.
 - **Embedded server FFI & deadlock-safe mount lifecycle (`apple/Sources/Ganymede/ServerHost.swift`, `apple/Tests/GanymedeTests/ServerHostTests.swift`):**
   - Added `ServerMount` plus unconditional `addMount(name:path:readOnly:)`, `removeMount(name:)`, and `mounts()` backed by `HandleLifetime` (`NSCondition` borrow/stop guard) so `ganymede_server_remove_mount` never holds `RegisteredKernels.lock` while shutting down kernels.
 - **Pure multi-root mount model & persistence (`apple/Sources/Ganymede/FolderMounts.swift`, `apple/Tests/GanymedeTests/FolderMountsTests.swift`, `apple/project.yml`):**

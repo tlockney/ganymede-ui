@@ -175,6 +175,11 @@ test("the support matrix has a row for every method the device calls, and no oth
   await device.reminders.complete("x").catch(() => {});
   await device.reminders.uncomplete("x").catch(() => {});
   await device.reminders.delete("x").catch(() => {});
+  await device.calendar.calendars().catch(() => {}); // null isn't a list
+  await device.calendar.events({ start: "2026-12-01T00:00:00Z", end: "2026-12-02T00:00:00Z" }).catch(() => {});
+  await device.calendar.add({ title: "a", start: "2026-12-01T09:00:00Z", end: "2026-12-01T10:00:00Z" }).catch(() => {});
+  await device.calendar.update("x", { title: "b" }).catch(() => {});
+  await device.calendar.delete("x").catch(() => {});
   await device.bluetooth.scan().next().catch(() => {}); // null isn't a stream
   await device.bluetooth.known([]).catch(() => {}); // null isn't a list
   await device.bluetooth.connect("6E400001-B5A3-F393-E0A9-E50E24DCCA9E").catch(() => {}); // null isn't a peripheral
@@ -431,6 +436,27 @@ test("supportTable says what ships, what's planned and what can't work", () => {
       "| `device.b()` | nothing | planned | no | planned, after a click |",
       "",
       "- `device.b()`: Why.",
+    ].join("\n"),
+  );
+});
+
+test("supportTable links methods when given a link callback, leaving notes and unlinked methods plain", () => {
+  const table = supportTable(
+    {
+      "clipboard.readText": { call: "clipboard.readText()", returns: "text", onDevice: "yes", remote: "yes", browser: "yes", note: "Needs a click." },
+      planned: { call: "planned()", returns: "nothing", onDevice: "planned", remote: "no", browser: "no" },
+    },
+    { link: (method) => (method === "clipboard.readText" ? "https://example.com/ref#device-clipboard-readtext-options" : undefined) },
+  );
+  assert.equal(
+    table,
+    [
+      "| Method | Returns | In the app | Remote kernel | Browser |",
+      "| --- | --- | --- | --- | --- |",
+      "| [`device.clipboard.readText()`](https://example.com/ref#device-clipboard-readtext-options) | text | yes | yes | yes |",
+      "| `device.planned()` | nothing | planned | no | no |",
+      "",
+      "- `device.clipboard.readText()`: Needs a click.",
     ].join("\n"),
   );
 });

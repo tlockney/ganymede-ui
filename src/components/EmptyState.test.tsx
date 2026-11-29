@@ -94,20 +94,19 @@ describe('EmptyState', () => {
     expect(screen.queryByText('Welcome to Ganymede')).not.toBeInTheDocument();
   });
 
-  it('disables creation buttons when the target folder is read-only (#465)', () => {
+  it('disables New Notebook with a tooltip when the current folder is read-only (#465)', () => {
     render(
       <EmptyState
         backend={fakeBackend(fakeServices().services)}
         connecting={false}
         canCreate={false}
-        onNew={vi.fn()}
-        onOpenExamples={vi.fn()}
+        canCreateTitle="Open a folder in the sidebar to create a notebook"
+        {...rest}
         onConnect={vi.fn()}
-        onTry={vi.fn()}
-        onOpenFile={vi.fn()}
       />,
     );
-    expect(screen.getByRole('button', { name: 'New Notebook' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Open Example Notebooks' })).toBeDisabled();
+    const button = screen.getByRole('button', { name: /New Notebook/ });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('title', 'Open a folder in the sidebar to create a notebook');
   });
 });

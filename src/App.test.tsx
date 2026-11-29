@@ -720,6 +720,9 @@ describe('App', () => {
       journal: true,
       locked: true,
       saveAttention: true,
+      saving: true,
+      offlineEdits: true,
+      saveUnconfirmed: true,
       reviewRecovery: vi.fn(),
     };
     const fake = fakeServices({
@@ -756,6 +759,9 @@ describe('App', () => {
         // Saving locked by a change on disk, for the status line (#812).
         locked: true,
         saveAttention: true,
+        saving: true,
+        offlineEdits: true,
+        saveUnconfirmed: true,
         kernels: [
           { name: 'python3', displayName: 'Python 3', device: false },
           { name: 'cdp-browser', displayName: 'TypeScript (in app)', device: true },
@@ -3126,6 +3132,23 @@ describe('closing a notebook with unsaved edits (#808)', () => {
     expect(undo).not.toHaveBeenCalled();
   });
 
+  it('guards switching when saveUnconfirmed is true even if dirty is false (#808)', async () => {
+    const save = vi.fn(async () => false);
+    await openOnServer({
+      dirty: false,
+      saveUnconfirmed: true,
+      save,
+      download: vi.fn(),
+      discard: vi.fn(() => () => {}),
+    });
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Moons' }));
+    expect(save).toHaveBeenCalledTimes(1);
+    const dialog = await screen.findByRole('dialog', { name: 'Unsaved edits' });
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Couldn’t save “Orbits.ipynb”');
+    expect(screen.getByTestId('pane')).toHaveTextContent('work/Orbits.ipynb');
+  });
+
   it('shows the timeout reason when the save does not answer in time', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
@@ -3407,14 +3430,167 @@ describe('remote start folder (#827)', () => {
     expect(await window.ganymede!.command('set-dir', '/projects/sub/')).toBe(true);
     await waitFor(() => expect(window.location.search).toContain('dir=projects%2Fsub'));
   });
+
+  it('disables root-level creation and resolves examples to Ganymede mount on multi-root (#465)', async () => {
+    const files = new Map<string, unknown>();
+    const fake = fakeServices({
+      '': [
+        { name: 'Archive', type: 'directory', writable: false },
+        { name: 'Ganymede', type: 'directory', writable: true },
+      ],
+      Archive: [],
+      Ganymede: [],
+    });
+    const origGet = fake.contents.get;
+    fake.contents.get = vi.fn(async (path: string) => {
+      if (files.has(path)) {
+        return entry({
+          name: path.split('/').pop() ?? path,
+          path,
+          type: files.get(path) === null ? 'directory' : 'notebook',
+        });
+      }
+      const model = await origGet(path);
+      return path === '' || path === 'Archive' ? { ...model, writable: false } : model;
+    });
+    fake.contents.newUntitled = vi.fn(async ({ path }: { path?: string }) => {
+      if (!path) throw Object.assign(new Error('Forbidden'), { response: { status: 403 } });
+      const made = `${path}/Untitled Folder`;
+      files.set(made, null);
+      return entry({ name: 'Untitled Folder', path: made, type: 'directory' });
+    });
+    fake.contents.rename = vi.fn(async (from: string, to: string) => {
+      files.delete(from);
+      files.set(to, null);
+      return entry({ name: to.split('/').pop() ?? to, path: to, type: 'directory' });
+    });
+    fake.contents.save = vi.fn(async (path: string, model: { content?: unknown }) => {
+      files.set(path, model.content);
+      return entry({ name: path.split('/').pop() ?? path, path, type: 'notebook' });
+    });
+    (fake.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        WebSocket: class {
+          close() {}
+        } as unknown as typeof WebSocket,
+        fetch: (async (r: Request) => {
+          const url = r.url.split('?')[0]!;
+          if (url.endsWith('/api/mounts')) {
+            return new Response(
+              JSON.stringify([
+                { name: 'Archive', writable: false },
+                { name: 'Ganymede', writable: true },
+              ]),
+              { status: 200 },
+            );
+          }
+          return new Response('{}', { status: 404 });
+        }) as unknown as typeof fetch,
+      });
+
+    history.replaceState(null, '', '/?kernels=server');
+    mocks.connect.mockResolvedValue(
+      fakeBackend(fake.services, { kind: 'ganymede', url: '', token: '' }),
+    );
+    const { container } = render(<App />);
+    expect(await screen.findByText('Folders')).toBeInTheDocument();
+
+    // Both sidebar and empty-state New Notebook buttons are disabled at read-only "".
+    await waitFor(() => {
+      const newButtons = screen.getAllByRole('button', { name: /New Notebook/ });
+      expect(newButtons.length).toBeGreaterThanOrEqual(2);
+      for (const btn of newButtons) expect(btn).toBeDisabled();
+    });
+
+    // Main-pane drop is also disabled at read-only "".
+    const content = container.querySelector('.content')!;
+    const dropped = new File([JSON.stringify({ nbformat: 4, cells: [] })], 'Drop.ipynb');
+    fireEvent.dragEnter(content, { dataTransfer: { types: ['Files'], files: [dropped] } });
+    expect(content).not.toHaveClass('drop-active');
+
+    // `add-examples` with "" resolves to the writable Ganymede mount.
+    expect(await window.ganymede!.call('add-examples', '')).toBe('Ganymede/Examples');
+    expect(files.has('Ganymede/Examples/01 Start Here.ipynb')).toBe(true);
+
+    // `open-examples` with "" also resolves to the writable Ganymede mount (numbered next).
+    expect(await window.ganymede!.command('open-examples', '')).toBe(true);
+    expect(await screen.findByTestId('pane')).toHaveTextContent(
+      'Ganymede/Examples 2/01 Start Here.ipynb',
+    );
+  });
+
+  it('resolves Open Sample Notebook to the Ganymede mount on multi-root in chrome=native (#465)', async () => {
+    const fake = fakeServices({
+      '': [
+        { name: 'Archive', type: 'directory', writable: false },
+        { name: 'Ganymede', type: 'directory', writable: true },
+      ],
+      Archive: [],
+      Ganymede: [],
+    });
+    const origGet = fake.contents.get;
+    fake.contents.get = vi.fn(async (path: string) => {
+      const model = await origGet(path);
+      return path === '' || path === 'Archive' ? { ...model, writable: false } : model;
+    });
+    fake.contents.save = vi.fn(async (path: string) => {
+      if (!path.includes('/')) {
+        throw Object.assign(new Error('Forbidden'), { response: { status: 403 } });
+      }
+      return entry({ name: path.split('/').pop() ?? path, path, type: 'notebook' });
+    });
+    (fake.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        WebSocket: class {
+          close() {}
+        } as unknown as typeof WebSocket,
+        fetch: (async (r: Request) => {
+          const url = r.url.split('?')[0]!;
+          if (url.endsWith('/api/mounts')) {
+            return new Response(
+              JSON.stringify([
+                { name: 'Archive', writable: false },
+                { name: 'Ganymede', writable: true },
+              ]),
+              { status: 200 },
+            );
+          }
+          return new Response('{}', { status: 404 });
+        }) as unknown as typeof fetch,
+      });
+
+    // In chrome=native, Sidebar is unmounted and folderWritable stays true;
+    // Open Sample Notebook must still resolve "" to the writable Ganymede mount.
+    history.replaceState(null, '', '/?kernels=server&chrome=native');
+    mocks.connect.mockResolvedValue(
+      fakeBackend(fake.services, { kind: 'ganymede', url: '', token: '' }),
+    );
+    render(<App />);
+
+    await userEvent.click(await screen.findByRole('button', { name: /Open Sample Notebook/ }));
+    await waitFor(() =>
+      expect(screen.getByTestId('pane')).toHaveTextContent('Ganymede/Ganymede Tour.ipynb'),
+    );
+    expect(fake.contents.save).toHaveBeenCalledWith(
+      'Ganymede/Ganymede Tour.ipynb',
+      expect.objectContaining({ type: 'notebook' }),
+    );
+  });
 });
 
-describe('multi-root server (#465)', () => {
+describe('multi-root mount removal (#465)', () => {
   const SCHEMA = 'https://ganymede-server.com/events/mounts/v1';
 
-  function multiRootSetup(mounts: { name: string; writable: boolean }[]) {
+  function multiRootSetup(initialMounts: { name: string; writable: boolean }[]) {
+    let activeMounts = [...initialMounts];
     const fake = fakeServices({
-      '': mounts.map(m => ({ name: m.name, type: 'directory' as const, writable: m.writable })),
+      '': initialMounts.map(m => ({
+        name: m.name,
+        type: 'directory' as const,
+        writable: m.writable,
+      })),
       Ganymede: [{ name: 'Start.ipynb', type: 'notebook' as const }],
       Notes: [{ name: 'Lab.ipynb', type: 'notebook' as const }],
     });
@@ -3430,7 +3606,7 @@ describe('multi-root server (#465)', () => {
         const url =
           typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         if (url.includes('/api/mounts')) {
-          return new Response(JSON.stringify(mounts), { status: 200 });
+          return new Response(JSON.stringify(activeMounts), { status: 200 });
         }
         return new Response('{}', { status: 200 });
       }) as unknown as typeof fetch,
@@ -3439,52 +3615,74 @@ describe('multi-root server (#465)', () => {
       settings;
     (fake.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
       settings;
-    fake.contents.newUntitled = vi.fn(async (opts?: { path?: string }) =>
-      entry({
-        name: 'Untitled.ipynb',
-        path: opts?.path ? `${opts.path}/Untitled.ipynb` : 'Untitled.ipynb',
-        type: 'notebook',
-      }),
-    );
     mocks.connect.mockResolvedValue(
       fakeBackend(fake.services, { kind: 'ganymede', url: '', token: '' }),
     );
-    return fake;
+    return {
+      fake,
+      setMounts(next: { name: string; writable: boolean }[]) {
+        activeMounts = [...next];
+      },
+    };
   }
-
-  it('routes EmptyState New Notebook to the default writable mount when at virtual root', async () => {
-    history.replaceState(null, '', '/?token=test');
-    const fake = multiRootSetup([
-      { name: 'Notes', writable: true },
-      { name: 'Ganymede', writable: true },
-    ]);
-    render(<App />);
-    const emptyState = await waitFor(() => {
-      const el = document.querySelector('.empty-state') as HTMLElement | null;
-      expect(el).not.toBeNull();
-      return el!;
-    });
-    const btn = await within(emptyState).findByRole('button', { name: 'New Notebook' });
-    await waitFor(() => expect(btn).toBeEnabled());
-    // Wait for /api/mounts fetch to settle.
-    await new Promise(r => setTimeout(r, 20));
-    await userEvent.click(btn);
-    await waitFor(() =>
-      expect(fake.contents.newUntitled).toHaveBeenCalledWith({
-        type: 'notebook',
-        path: 'Ganymede',
-      }),
-    );
-  });
 
   it('closes the open notebook when its mount is removed', async () => {
     history.replaceState(null, '', '/?token=test&open=Notes%2FLab.ipynb');
-    const fake = multiRootSetup([
+    const { fake, setMounts } = multiRootSetup([
       { name: 'Ganymede', writable: true },
       { name: 'Notes', writable: true },
     ]);
     render(<App />);
     expect(await screen.findByTestId('pane')).toHaveTextContent('Notes/Lab.ipynb');
+    setMounts([{ name: 'Ganymede', writable: true }]);
+    fake.tree[''] = [{ name: 'Ganymede', type: 'directory', writable: true }];
+    delete fake.tree['Notes'];
+    await act(async () => {
+      fake.emitEvent({
+        __schema__: SCHEMA,
+        action: 'removed',
+        name: 'Notes',
+        writable: true,
+      });
+    });
+    await waitFor(() => expect(screen.queryByTestId('pane')).toBeNull());
+  });
+
+  it('closes an open DuckDB console when its mount is removed', async () => {
+    history.replaceState(null, '', '/?token=test');
+    const { fake, setMounts } = multiRootSetup([
+      { name: 'Ganymede', writable: true },
+      { name: 'Notes', writable: true },
+    ]);
+    render(<App />);
+    expect(await screen.findByText('Folders')).toBeInTheDocument();
+    expect(await window.ganymede!.command('new-duckdb-console', 'Notes')).toBe(true);
+    expect(await screen.findByTestId('duck-console')).toHaveAttribute('data-folder', 'Notes');
+
+    setMounts([{ name: 'Ganymede', writable: true }]);
+    fake.tree[''] = [{ name: 'Ganymede', type: 'directory', writable: true }];
+    delete fake.tree['Notes'];
+    await act(async () => {
+      fake.emitEvent({
+        __schema__: SCHEMA,
+        action: 'removed',
+        name: 'Notes',
+        writable: true,
+      });
+    });
+    await waitFor(() => expect(screen.queryByTestId('duck-console')).toBeNull());
+  });
+
+  it('closes the open notebook when its mount is removed in chrome=native', async () => {
+    history.replaceState(null, '', '/?token=test&chrome=native&open=Notes%2FLab.ipynb');
+    const { fake, setMounts } = multiRootSetup([
+      { name: 'Ganymede', writable: true },
+      { name: 'Notes', writable: true },
+    ]);
+    render(<App />);
+    expect(await screen.findByTestId('pane')).toHaveTextContent('Notes/Lab.ipynb');
+
+    setMounts([{ name: 'Ganymede', writable: true }]);
     fake.tree[''] = [{ name: 'Ganymede', type: 'directory', writable: true }];
     delete fake.tree['Notes'];
     await act(async () => {
