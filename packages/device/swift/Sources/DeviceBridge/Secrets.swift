@@ -38,7 +38,8 @@ public struct NotebookSecret: Hashable, Sendable {
 
 /// A FIFO asynchronous lock on the main actor. Operations wait their turn in
 /// submission order without blocking the main thread, and instances sharing
-/// the same `(UserDefaults, pendingKey)` share one gate so bridge calls,
+/// the same `pendingKey` share one gate (even across separate
+/// `UserDefaults(suiteName:)` handles to the same suite) so bridge calls,
 /// background renames, and Settings listings cannot interleave.
 @MainActor
 private final class SerialGate {
@@ -55,24 +56,18 @@ private final class SerialGate {
         let waiter = Waiter()
     }
 
-    private struct RegistryKey: Hashable {
-        let defaults: ObjectIdentifier
-        let pendingKey: String
-    }
-
     private final class WeakGate {
         weak var value: SerialGate?
         init(_ value: SerialGate) { self.value = value }
     }
 
-    private static var registry: [RegistryKey: WeakGate] = [:]
+    private static var registry: [String: WeakGate] = [:]
 
-    static func shared(for defaults: UserDefaults, pendingKey: String) -> SerialGate {
+    static func shared(for pendingKey: String) -> SerialGate {
         registry = registry.filter { $0.value.value != nil }
-        let key = RegistryKey(defaults: ObjectIdentifier(defaults), pendingKey: pendingKey)
-        if let existing = registry[key]?.value { return existing }
+        if let existing = registry[pendingKey]?.value { return existing }
         let gate = SerialGate()
-        registry[key] = WeakGate(gate)
+        registry[pendingKey] = WeakGate(gate)
         return gate
     }
 
@@ -144,7 +139,6 @@ private final class SerialGate {
             start()
         } else {
             call.waiter.onGrant = start
-            call.waiter.onCancel = {}
             waiters.append(call.waiter)
         }
         return {
@@ -216,8 +210,8 @@ private final class SerialGate {
 }
 
 /// The secrets notebooks saved. Instances on one store share them, as
-/// `FolderGrants` do: each read goes to the store, serialized per pending-move
-/// store so renames and calls cannot interleave.
+/// `FolderGrants` do: each read goes to the store, serialized per `pendingKey`
+/// so renames and calls cannot interleave.
 @MainActor
 public final class NotebookSecrets {
     private let store: SecretStore
@@ -231,7 +225,7 @@ public final class NotebookSecrets {
         self.store = store ?? KeychainSecretStore()
         self.defaults = defaults
         self.pendingKey = pendingKey
-        self.gate = SerialGate.shared(for: defaults, pendingKey: pendingKey)
+        self.gate = SerialGate.shared(for: pendingKey)
     }
 
     /// Renames not applied yet, oldest first.
@@ -278,9 +272,7 @@ public final class NotebookSecrets {
     /// `pendingMoves`), then lists the store's accounts.
     public func all() async throws -> [NotebookSecret] {
         try await gate.withLock {
-            _ = await Task { @MainActor in
-                await self.settlePendingUnlocked()
-            }.value
+            _ = await self.runUncancelledSettle()
             try Task.checkCancellation()
             return try await self.store.accounts()
                 .compactMap(Self.split)
@@ -341,16 +333,17 @@ public final class NotebookSecrets {
     }
 
     /// Reserves a FIFO slot synchronously on the main actor, resolves the
-    /// caller's current notebook (which may have moved while queued), settles
-    /// pending renames for it without aborting mid-move on cancellation, and
-    /// then runs `body` if still uncancelled.
+    /// caller's current notebook (which may have moved or been cleared while
+    /// queued), settles pending renames for it without aborting mid-move on
+    /// cancellation, and then runs `body` if still uncancelled.
     func enqueueSettled(
-        notebook currentNotebook: @escaping @MainActor () -> String,
+        notebook currentNotebook: @escaping @MainActor () -> String?,
+        noNotebookError: @escaping () -> DeviceCallError,
         _ body: @escaping @MainActor (String) async throws -> Any,
         done: @escaping @MainActor (Result<Any, Error>) -> Void
     ) -> () -> Void {
         gate.enqueue({
-            let notebook = currentNotebook()
+            guard let notebook = currentNotebook() else { throw noNotebookError() }
             try await self.runUncancelledSettle(for: notebook)
             try Task.checkCancellation()
             return try await body(notebook)
@@ -376,23 +369,37 @@ public final class NotebookSecrets {
 
     /// Runs `settlePendingUnlocked` in an uncancelled task so cancelling a
     /// caller never aborts a multi-step rename halfway through `applyUnlocked`.
-    private func runUncancelledSettle(for notebook: String?) async throws {
-        let failures = await Task { @MainActor in
+    @discardableResult
+    private func runUncancelledSettle() async -> [String: Error] {
+        await Task { @MainActor in
             await self.settlePendingUnlocked()
         }.value
+    }
+
+    private func runUncancelledSettle(for notebook: String?) async throws {
+        let failures = await runUncancelledSettle()
         if let notebook, let failure = failures[notebook] { throw failure }
     }
 
     /// Applies pending moves one at a time, removing each from `defaults` as
     /// soon as it succeeds so new moves appended while `applyUnlocked` is
-    /// awaiting are preserved, and `forgetPendingMoves()` stops further edits.
+    /// awaiting are preserved. If `forgetPendingMoves()` bumps `gate.generation`
+    /// mid-apply, the pre-forget move is discarded without editing `defaults`
+    /// and settling restarts under the new generation so any moves queued
+    /// afterward still settle before the active caller touches the store.
     @discardableResult
     private func settlePendingUnlocked() async -> [String: Error] {
-        let startGeneration = gate.generation
+        var startGeneration = gate.generation
         var cursor = 0
         var blocked: Set<String> = []
         var failures: [String: Error] = [:]
-        while gate.generation == startGeneration {
+        while true {
+            if gate.generation != startGeneration {
+                startGeneration = gate.generation
+                cursor = 0
+                blocked = []
+                failures = [:]
+            }
             let moves = pendingMoves
             guard cursor < moves.count else { break }
             let move = moves[cursor]
@@ -408,7 +415,7 @@ public final class NotebookSecrets {
             }
             do {
                 try await applyUnlocked(from: move.from, to: move.to)
-                guard gate.generation == startGeneration else { break }
+                if gate.generation != startGeneration { continue }
                 var current = pendingMoves
                 if cursor < current.count, current[cursor].from == move.from, current[cursor].to == move.to {
                     current.remove(at: cursor)
@@ -417,7 +424,7 @@ public final class NotebookSecrets {
                     break
                 }
             } catch {
-                guard gate.generation == startGeneration else { break }
+                if gate.generation != startGeneration { continue }
                 blocked.formUnion([move.from, move.to])
                 failures[move.from] = failures[move.from] ?? error
                 failures[move.to] = failures[move.to] ?? error
@@ -468,7 +475,14 @@ public struct KeychainSecretStore: SecretStore {
         )
     }
 
-    private static let defaultQueue = DispatchQueue(label: "ganymede.device.secrets", qos: .userInitiated)
+    static let queueKey = DispatchSpecificKey<String>()
+    static let defaultQueueLabel = "ganymede.device.secrets"
+
+    private static let defaultQueue: DispatchQueue = {
+        let queue = DispatchQueue(label: defaultQueueLabel, qos: .userInitiated)
+        queue.setSpecific(key: queueKey, value: defaultQueueLabel)
+        return queue
+    }()
     private let queue: DispatchQueue
     private let ops: Operations
 
@@ -583,13 +597,10 @@ extension DeviceBridge {
             reply: @escaping MethodReply,
             prepare: () throws -> (@MainActor (String) async throws -> Any)
         ) -> (() -> Void)? {
-            let initialNotebook: String
+            let noNotebook = { DeviceCallError("denied", "\(method): the app hasn't said which notebook this kernel runs") }
             let work: @MainActor (String) async throws -> Any
             do {
-                guard let current = context.notebook else {
-                    throw DeviceCallError("denied", "\(method): the app hasn't said which notebook this kernel runs")
-                }
-                initialNotebook = current
+                guard context.notebook != nil else { throw noNotebook() }
                 work = try prepare()
             } catch {
                 reply(.failure(error as? DeviceCallError ?? DeviceCallError("failed", "\(method): \(error.localizedDescription)")))
@@ -598,10 +609,12 @@ extension DeviceBridge {
             // A rename not applied yet goes first, so no notebook reads
             // under a path another's secrets haven't left. Re-read the
             // kernel's notebook once this call reaches the front of the queue,
-            // since a rename may have arrived while it waited.
+            // since a rename may have arrived or the notebook may have been
+            // cleared while it waited.
             let owner = context.owner
             return secrets.enqueueSettled(
-                notebook: { [weak self] in self?.ledger.notebook(for: owner) ?? initialNotebook },
+                notebook: { [weak self] in self?.ledger.notebook(for: owner) },
+                noNotebookError: noNotebook,
                 work
             ) { result in
                 switch result {

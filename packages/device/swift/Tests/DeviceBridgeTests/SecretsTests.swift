@@ -98,6 +98,7 @@ private final class GatedSecretStore: SecretStore, @unchecked Sendable {
     private var items: [String: String]
     private var locked = false
     private var failing: String?
+    private var respectCancellation = false
     private var pauses: [(predicate: @Sendable (Op, String) -> Bool, point: PausePoint)] = []
 
     init(initial: [String: String] = [:]) {
@@ -105,8 +106,11 @@ private final class GatedSecretStore: SecretStore, @unchecked Sendable {
     }
 
     func snapshot() -> [String: String] { lock.withLock { items } }
+    func setRaw(_ value: String, for account: String) { lock.withLock { items[account] = value } }
     func setLocked(_ value: Bool) { lock.withLock { locked = value } }
     func setFailing(_ notebook: String?) { lock.withLock { failing = notebook } }
+    func setRespectCancellation(_ value: Bool) { lock.withLock { respectCancellation = value } }
+    private func shouldRespectCancellation() -> Bool { lock.withLock { respectCancellation } }
 
     func pauseOnce(matching predicate: @escaping @Sendable (Op, String) -> Bool) -> PausePoint {
         let point = PausePoint()
@@ -124,7 +128,8 @@ private final class GatedSecretStore: SecretStore, @unchecked Sendable {
     }
 
     private func runOffMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
+        if shouldRespectCancellation() { try Task.checkCancellation() }
+        return try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 continuation.resume(with: Result { try work() })
             }
@@ -132,6 +137,7 @@ private final class GatedSecretStore: SecretStore, @unchecked Sendable {
     }
 
     func read(_ account: String) async throws -> String? {
+        if shouldRespectCancellation() { try Task.checkCancellation() }
         if let point = takePause(op: .read, account: account) {
             await point.pause(label: "read:\(account)")
         }
@@ -144,6 +150,7 @@ private final class GatedSecretStore: SecretStore, @unchecked Sendable {
     }
 
     func write(_ value: String, to account: String) async throws {
+        if shouldRespectCancellation() { try Task.checkCancellation() }
         if let point = takePause(op: .write, account: account) {
             await point.pause(label: "write:\(account)")
         }
@@ -159,6 +166,7 @@ private final class GatedSecretStore: SecretStore, @unchecked Sendable {
     }
 
     func delete(_ account: String) async throws -> Bool {
+        if shouldRespectCancellation() { try Task.checkCancellation() }
         if let point = takePause(op: .delete, account: account) {
             await point.pause(label: "delete:\(account)")
         }
@@ -171,6 +179,7 @@ private final class GatedSecretStore: SecretStore, @unchecked Sendable {
     }
 
     func accounts() async throws -> [String] {
+        if shouldRespectCancellation() { try Task.checkCancellation() }
         if let point = takePause(op: .accounts, account: "") {
             await point.pause(label: "accounts")
         }
@@ -198,6 +207,7 @@ private final class FakeKeychainBackend: @unchecked Sendable {
     private let lock = NSLock()
     private var storage: [String: Data] = [:]
     private var mainThreadFlags: [Bool] = []
+    private var queueLabels: [String?] = []
     private var lastAddQuery: QuerySnapshot?
     private var addCount = 0
     private var updateCount = 0
@@ -205,6 +215,7 @@ private final class FakeKeychainBackend: @unchecked Sendable {
     private var forcedAddStatus: OSStatus?
 
     func snapshotMainThreadFlags() -> [Bool] { lock.withLock { mainThreadFlags } }
+    func snapshotQueueLabels() -> [String?] { lock.withLock { queueLabels } }
     func snapshotLastAddQuery() -> QuerySnapshot? { lock.withLock { lastAddQuery } }
     func snapshotAddCount() -> Int { lock.withLock { addCount } }
     func snapshotUpdateCount() -> Int { lock.withLock { updateCount } }
@@ -212,11 +223,16 @@ private final class FakeKeychainBackend: @unchecked Sendable {
     func setForcedStatus(_ status: OSStatus?) { lock.withLock { forcedStatus = status } }
     func setForcedAddStatus(_ status: OSStatus?) { lock.withLock { forcedAddStatus = status } }
 
+    private func recordExecutionContextLocked() {
+        mainThreadFlags.append(Thread.isMainThread)
+        queueLabels.append(DispatchQueue.getSpecific(key: KeychainSecretStore.queueKey))
+    }
+
     var operations: KeychainSecretStore.Operations {
         KeychainSecretStore.Operations(
             copyMatching: { [self] query, result in
                 lock.withLock {
-                    mainThreadFlags.append(Thread.isMainThread)
+                    recordExecutionContextLocked()
                     let dict = query as? [String: Any] ?? [:]
                     if let forcedStatus { return forcedStatus }
                     if let account = dict[kSecAttrAccount as String] as? String {
@@ -232,7 +248,7 @@ private final class FakeKeychainBackend: @unchecked Sendable {
             },
             add: { [self] attributes, _ in
                 lock.withLock {
-                    mainThreadFlags.append(Thread.isMainThread)
+                    recordExecutionContextLocked()
                     addCount += 1
                     let dict = attributes as? [String: Any] ?? [:]
                     #if os(macOS)
@@ -259,7 +275,7 @@ private final class FakeKeychainBackend: @unchecked Sendable {
             },
             update: { [self] query, attributes in
                 lock.withLock {
-                    mainThreadFlags.append(Thread.isMainThread)
+                    recordExecutionContextLocked()
                     updateCount += 1
                     if let forcedStatus { return forcedStatus }
                     let q = query as? [String: Any] ?? [:]
@@ -274,7 +290,7 @@ private final class FakeKeychainBackend: @unchecked Sendable {
             },
             delete: { [self] query in
                 lock.withLock {
-                    mainThreadFlags.append(Thread.isMainThread)
+                    recordExecutionContextLocked()
                     if let forcedStatus { return forcedStatus }
                     let q = query as? [String: Any] ?? [:]
                     guard let account = q[kSecAttrAccount as String] as? String else { return errSecParam }
@@ -497,8 +513,146 @@ final class SecretsTests: XCTestCase {
         XCTAssertEqual(deleted["result"] as? Bool, true)
 
         let flags = backend.snapshotMainThreadFlags()
+        let queueLabels = backend.snapshotQueueLabels()
         XCTAssertGreaterThanOrEqual(flags.count, 8, "every SecItem* call was recorded")
         XCTAssertTrue(flags.allSatisfy { !$0 }, "every SecItem* call must run off the main thread, got: \(flags)")
+        XCTAssertTrue(
+            queueLabels.allSatisfy { $0 == KeychainSecretStore.defaultQueueLabel },
+            "every SecItem* call must execute on KeychainSecretStore's dedicated DispatchQueue, got: \(queueLabels)")
+    }
+
+    /// Proves two separate `KeychainSecretStore` instances serialize their
+    /// `SecItemUpdate` + `SecItemAdd` calls through the shared serial
+    /// `defaultQueue` (failing if `queue.async` is removed or `defaultQueue`
+    /// is made concurrent).
+    func testKeychainSecretStoreSerializesConcurrentCallsAcrossInstances() async throws {
+        final class SerialProbe: @unchecked Sendable {
+            private let lock = NSLock()
+            private var storage: [String: Data] = [:]
+            private var active = 0
+            private var maxActive = 0
+            private var addCount = 0
+            private var events: [String] = []
+            private var queueLabels: [String?] = []
+            private var mainFlags: [Bool] = []
+            private var s2Entered = false
+            private var s1EnteredContinuation: CheckedContinuation<Void, Never>?
+            private var s1HasEntered = false
+            private let allowS1Finish = DispatchSemaphore(value: 0)
+
+            func waitForS1UpdateEntry() async {
+                await withCheckedContinuation { continuation in
+                    let immediate: Bool = lock.withLock {
+                        if s1HasEntered { return true }
+                        s1EnteredContinuation = continuation
+                        return false
+                    }
+                    if immediate { continuation.resume() }
+                }
+            }
+
+            func releaseS1Update() { allowS1Finish.signal() }
+            func didS2Enter() -> Bool { lock.withLock { s2Entered } }
+            func snapshot() -> (events: [String], maxActive: Int, addCount: Int, value: String?, queueLabels: [String?], mainFlags: [Bool]) {
+                lock.withLock {
+                    let value = storage["/n/A.ipynb\0shared"].flatMap { String(data: $0, encoding: .utf8) }
+                    return (events, maxActive, addCount, value, queueLabels, mainFlags)
+                }
+            }
+
+            func operations(tag: String, blockFirstUpdate: Bool) -> KeychainSecretStore.Operations {
+                KeychainSecretStore.Operations(
+                    copyMatching: { _, _ in errSecItemNotFound },
+                    add: { [self] attributes, _ in
+                        lock.withLock {
+                            active += 1
+                            maxActive = max(maxActive, active)
+                            queueLabels.append(DispatchQueue.getSpecific(key: KeychainSecretStore.queueKey))
+                            mainFlags.append(Thread.isMainThread)
+                            events.append("\(tag):add")
+                            addCount += 1
+                            let dict = attributes as? [String: Any] ?? [:]
+                            let status: OSStatus
+                            if let account = dict[kSecAttrAccount as String] as? String,
+                               let data = dict[kSecValueData as String] as? Data {
+                                if storage[account] != nil {
+                                    status = errSecDuplicateItem
+                                } else {
+                                    storage[account] = data
+                                    status = errSecSuccess
+                                }
+                            } else {
+                                status = errSecParam
+                            }
+                            active -= 1
+                            return status
+                        }
+                    },
+                    update: { [self] query, attributes in
+                        let notify: CheckedContinuation<Void, Never>? = lock.withLock {
+                            active += 1
+                            maxActive = max(maxActive, active)
+                            queueLabels.append(DispatchQueue.getSpecific(key: KeychainSecretStore.queueKey))
+                            mainFlags.append(Thread.isMainThread)
+                            events.append("\(tag):update-start")
+                            if tag == "s2" { s2Entered = true }
+                            guard blockFirstUpdate else { return nil }
+                            s1HasEntered = true
+                            let c = s1EnteredContinuation
+                            s1EnteredContinuation = nil
+                            return c
+                        }
+                        notify?.resume()
+                        if blockFirstUpdate {
+                            _ = allowS1Finish.wait(timeout: .now() + .seconds(5))
+                        }
+                        return lock.withLock {
+                            events.append("\(tag):update-end")
+                            let q = query as? [String: Any] ?? [:]
+                            let a = attributes as? [String: Any] ?? [:]
+                            let status: OSStatus
+                            if let account = q[kSecAttrAccount as String] as? String,
+                               let data = a[kSecValueData as String] as? Data {
+                                if storage[account] == nil {
+                                    status = errSecItemNotFound
+                                } else {
+                                    storage[account] = data
+                                    status = errSecSuccess
+                                }
+                            } else {
+                                status = errSecParam
+                            }
+                            active -= 1
+                            return status
+                        }
+                    },
+                    delete: { _ in errSecItemNotFound }
+                )
+            }
+        }
+
+        let probe = SerialProbe()
+        let store1 = KeychainSecretStore(ops: probe.operations(tag: "s1", blockFirstUpdate: true))
+        let store2 = KeychainSecretStore(ops: probe.operations(tag: "s2", blockFirstUpdate: false))
+
+        let t1 = Task.detached { try await store1.write("v1", to: "/n/A.ipynb\0shared") }
+        await probe.waitForS1UpdateEntry()
+
+        let t2 = Task.detached { try await store2.write("v2", to: "/n/A.ipynb\0shared") }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(probe.didS2Enter(), "store2 must wait on the shared serial queue while store1 is mid-write")
+
+        probe.releaseS1Update()
+        try await t1.value
+        try await t2.value
+
+        let result = probe.snapshot()
+        XCTAssertEqual(result.maxActive, 1, "no SecItem* overlap across KeychainSecretStore instances")
+        XCTAssertEqual(result.addCount, 1, "store1 added; store2 then updated without racing SecItemAdd")
+        XCTAssertEqual(result.events, ["s1:update-start", "s1:update-end", "s1:add", "s2:update-start", "s2:update-end"])
+        XCTAssertEqual(result.value, "v2")
+        XCTAssertTrue(result.mainFlags.allSatisfy { !$0 })
+        XCTAssertTrue(result.queueLabels.allSatisfy { $0 == KeychainSecretStore.defaultQueueLabel })
     }
 
     /// Proves every Security framework error propagates cleanly and is never
@@ -707,14 +861,16 @@ final class SecretsTests: XCTestCase {
         XCTAssertEqual(inflightReplies.count, 1, "in-flight cancel must not double-reply after store completes")
 
         // 3. Cancel a `secrets.set` mid-`settle` of a multi-secret rename:
-        //    the rename must finish both secrets cleanly, while the cancelled
-        //    write itself is skipped.
+        //    enable cancellation checks inside `GatedSecretStore` so removing
+        //    `runUncancelledSettle`'s uncancelled `Task` wrapper would abort
+        //    `applyUnlocked` with `CancellationError` and fail this test.
         gated.setLocked(true)
         gatedBridge.notebookMoved(from: "/n/A.ipynb", to: "/n/C.ipynb")
         // Wait for move's failed settle to release the gate by observing a locked call.
         let stillLocked = await call("secrets.list", on: gatedBridge)
         XCTAssertEqual(code(stillLocked), "unavailable")
         gated.setLocked(false)
+        gated.setRespectCancellation(true)
 
         let midSettlePause = gated.pauseOnce { op, account in op == .write && account == "/n/C.ipynb\0first" }
         var midSettleReplies: [[String: Any]] = []
@@ -737,14 +893,16 @@ final class SecretsTests: XCTestCase {
         XCTAssertEqual(midSettleReplies.count, 1)
     }
 
-    /// Calling `forgetPendingMoves()` while a failing `settle` is in-flight
-    /// must not resurrect the forgotten move or erase a newly-queued move.
-    func testForgetPendingMovesDuringFailingSettleDoesNotResurrectMoves() async throws {
+    /// Calling `forgetPendingMoves()` and queuing a new move while an active
+    /// caller is mid-settle (on a failing pre-forget move) must discard the
+    /// forgotten move and settle the newly-queued move BEFORE the active
+    /// caller touches the store (e.g. `delete(notebook:)`).
+    func testForgetPendingMovesDuringFailingSettleStillSettlesNewMoveForActiveCaller() async throws {
         let gated = GatedSecretStore(initial: [
             "/n/A.ipynb\0a": "1",
             "/n/B.ipynb\0b": "2",
         ])
-        let suite = UserDefaults(suiteName: "secrets-forget-\(UUID().uuidString)")!
+        let suite = UserDefaults(suiteName: "secrets-forget-fail-\(UUID().uuidString)")!
         let secrets = NotebookSecrets(store: gated, defaults: suite)
 
         gated.setLocked(true)
@@ -754,8 +912,8 @@ final class SecretsTests: XCTestCase {
         gated.setFailing("/n/C.ipynb")
 
         let failPause = gated.pauseOnce { op, account in op == .write && account == "/n/C.ipynb\0a" }
-        let settleTask = Task { @MainActor in
-            try await secrets.settle(for: "/n/C.ipynb")
+        let deleteTask = Task { @MainActor in
+            try await secrets.delete(notebook: "/n/D.ipynb")
         }
         _ = await failPause.waitUntilPaused()
 
@@ -764,14 +922,101 @@ final class SecretsTests: XCTestCase {
         secrets.move(from: "/n/B.ipynb", to: "/n/D.ipynb")
 
         failPause.resume()
-        try await settleTask.value
+        try await deleteTask.value
 
         let all = try await secrets.all()
-        XCTAssertEqual(all, [
-            NotebookSecret(notebook: "/n/A.ipynb", name: "a"),
-            NotebookSecret(notebook: "/n/D.ipynb", name: "b"),
-        ])
+        XCTAssertEqual(all, [NotebookSecret(notebook: "/n/A.ipynb", name: "a")], "B -> D settled before delete(notebook: D) ran")
         XCTAssertTrue(secrets.pendingMoves.isEmpty)
+    }
+
+    /// Calling `forgetPendingMoves()` and re-queuing `(A -> C)` while an
+    /// earlier `applyUnlocked(A -> C)` is about to succeed must NOT drop the
+    /// newly re-queued move; `settle` restarts under the new generation so
+    /// secrets present after `forgetPendingMoves()` are moved too.
+    func testForgetPendingMovesDuringSucceedingSettleRestartsForRequeuedMove() async throws {
+        let gated = GatedSecretStore(initial: ["/n/A.ipynb\0first": "1"])
+        let suite = UserDefaults(suiteName: "secrets-forget-ok-\(UUID().uuidString)")!
+        let secrets = NotebookSecrets(store: gated, defaults: suite)
+
+        gated.setLocked(true)
+        secrets.move(from: "/n/A.ipynb", to: "/n/C.ipynb")
+        try await secrets.settle()
+        gated.setLocked(false)
+
+        let writePause = gated.pauseOnce { op, account in op == .write && account == "/n/C.ipynb\0first" }
+        let settleTask = Task { @MainActor in
+            try await secrets.settle(for: "/n/C.ipynb")
+        }
+        _ = await writePause.waitUntilPaused()
+
+        secrets.forgetPendingMoves()
+        gated.setRaw("2", for: "/n/A.ipynb\0fresh")
+        secrets.move(from: "/n/A.ipynb", to: "/n/C.ipynb")
+
+        writePause.resume()
+        try await settleTask.value
+
+        XCTAssertEqual(gated.snapshot(), [
+            "/n/C.ipynb\0first": "1",
+            "/n/C.ipynb\0fresh": "2",
+        ], "re-queued A -> C ran again under the new generation")
+        XCTAssertTrue(secrets.pendingMoves.isEmpty)
+    }
+
+    /// Two `NotebookSecrets` instances created via separate
+    /// `UserDefaults(suiteName:)` handles pointing at the same App Group suite
+    /// must share one `SerialGate` and one `generation` counter.
+    func testSeparateUserDefaultsHandlesForSameSuiteShareGateAndGeneration() async throws {
+        let suiteName = "secrets-two-handles-\(UUID().uuidString)"
+        let d1 = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let d2 = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        XCTAssertNotEqual(ObjectIdentifier(d1), ObjectIdentifier(d2), "UserDefaults(suiteName:) allocates distinct objects")
+
+        let gated = GatedSecretStore(initial: [
+            "/n/A.ipynb\0k": "v1",
+            "/n/B.ipynb\0b": "2",
+        ])
+        let s1 = NotebookSecrets(store: gated, defaults: d1)
+        let s2 = NotebookSecrets(store: gated, defaults: d2)
+
+        // 1. Serialization across distinct UserDefaults handles.
+        let savePause = gated.pauseOnce { op, account in op == .write && account == "/n/A.ipynb\0k" }
+        let saveTask = Task { @MainActor in try await s1.save("v2", name: "k", notebook: "/n/A.ipynb") }
+        _ = await savePause.waitUntilPaused()
+
+        var readFinished = false
+        let readTask = Task { @MainActor in
+            let value = try await s2.value("k", notebook: "/n/A.ipynb")
+            readFinished = true
+            return value
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertFalse(readFinished, "s2.value must wait behind s1.save on the shared gate")
+        savePause.resume()
+
+        try await saveTask.value
+        let readValue = try await readTask.value
+        XCTAssertEqual(readValue, "v2", "s2 waited for s1's paused write instead of reading stale v1")
+
+        // 2. Shared `generation` counter when `s2.forgetPendingMoves()` runs while `s1` is mid-settle.
+        gated.setLocked(true)
+        s1.move(from: "/n/A.ipynb", to: "/n/C.ipynb")
+        try await s1.settle()
+        gated.setLocked(false)
+        gated.setFailing("/n/C.ipynb")
+
+        let settlePause = gated.pauseOnce { op, account in op == .write && account == "/n/C.ipynb\0k" }
+        let deleteTask = Task { @MainActor in try await s1.delete(notebook: "/n/D.ipynb") }
+        _ = await settlePause.waitUntilPaused()
+
+        s2.forgetPendingMoves()
+        s2.move(from: "/n/B.ipynb", to: "/n/D.ipynb")
+        settlePause.resume()
+
+        try await deleteTask.value
+        let remaining = try await s2.all()
+        XCTAssertEqual(remaining, [NotebookSecret(notebook: "/n/A.ipynb", name: "k")], "s2.forgetPendingMoves() bumped s1's gate generation")
+        XCTAssertTrue(s1.pendingMoves.isEmpty)
     }
 
     /// Cancelling a direct `NotebookSecrets` async call while queued behind
@@ -847,5 +1092,113 @@ final class SecretsTests: XCTestCase {
         XCTAssertEqual(bReply?["result"] as? String, "2")
         XCTAssertEqual(aReply?["result"] as? String, "tok", "queued call settled A -> C and read under C")
         XCTAssertEqual(gated.snapshot()["/n/C.ipynb\0github"], "tok")
+    }
+
+    /// A queued `secrets.*` call whose kernel's notebook is cleared while
+    /// waiting must fail `denied` rather than falling back to the earlier
+    /// notebook path.
+    func testQueuedCallFailsDeniedWhenNotebookClearedWhileWaiting() async {
+        let gated = GatedSecretStore(initial: ["/n/B.ipynb\0other": "2"])
+        let suite = UserDefaults(suiteName: "secrets-queued-cleared-\(UUID().uuidString)")!
+        let gatedBridge = DeviceBridge(clipboard: nil, ledger: PermissionLedger(store: MemoryLedgerStore()), appVersion: "")
+        gatedBridge.addSecrets(NotebookSecrets(store: gated, defaults: suite))
+        for (owner, notebook) in [(1, "/n/A.ipynb"), (2, "/n/B.ipynb")] {
+            gatedBridge.setNotebook(notebook, for: owner)
+            gatedBridge.ledger.record(.always, notebook: notebook, capability: "secrets")
+        }
+
+        let bPause = gated.pauseOnce { op, account in op == .read && account == "/n/B.ipynb\0other" }
+        let bDone = expectation(description: "B read")
+        let setDone = expectation(description: "cleared set")
+        let getDone = expectation(description: "cleared get")
+        var bReply: [String: Any]?
+        var setReply: [String: Any]?
+        var getReply: [String: Any]?
+
+        gatedBridge.respond(to: ["id": 210, "owner": 2, "method": "secrets.get", "params": ["name": "other"]]) {
+            bReply = $0
+            bDone.fulfill()
+        }
+        _ = await bPause.waitUntilPaused()
+
+        gatedBridge.respond(to: ["id": 211, "owner": 1, "method": "secrets.set", "params": ["name": "k", "value": "nope"]]) {
+            setReply = $0
+            setDone.fulfill()
+        }
+        gatedBridge.respond(to: ["id": 212, "owner": 1, "method": "secrets.get", "params": ["name": "k"]]) {
+            getReply = $0
+            getDone.fulfill()
+        }
+        gatedBridge.setNotebook(nil, for: 1)
+
+        bPause.resume()
+        await fulfillment(of: [bDone, setDone, getDone], timeout: 5)
+
+        XCTAssertEqual(bReply?["result"] as? String, "2")
+        XCTAssertEqual(code(setReply), "denied")
+        XCTAssertEqual(code(getReply), "denied")
+        XCTAssertNil(gated.snapshot()["/n/A.ipynb\0k"], "cleared notebook call must not write under stale path")
+    }
+
+    /// Both `NotebookSecrets.all()` and `delete(notebook:)` settle pending
+    /// moves before reading or deleting from the store.
+    func testAllAndDeleteNotebookSettlePendingMovesBeforeTouchingStore() async throws {
+        _ = await call("secrets.set", ["name": "a", "value": "1"])
+        _ = await call("secrets.set", ["name": "b", "value": "2"], owner: 2)
+        store.locked = true
+        bridge.notebookMoved(from: "/n/A.ipynb", to: "/n/C.ipynb")
+        // Ensure move's background settle ran while locked before unlocking.
+        let lockedReply = await call("secrets.list")
+        XCTAssertEqual(code(lockedReply), "unavailable")
+        store.locked = false
+
+        let settings = NotebookSecrets(store: store, defaults: defaults)
+        let listed = try await settings.all()
+        XCTAssertEqual(listed, [
+            NotebookSecret(notebook: "/n/B.ipynb", name: "b"),
+            NotebookSecret(notebook: "/n/C.ipynb", name: "a"),
+        ], "all() settled A -> C before listing")
+        XCTAssertTrue(settings.pendingMoves.isEmpty)
+
+        store.locked = true
+        bridge.notebookMoved(from: "/n/B.ipynb", to: "/n/D.ipynb")
+        let lockedB = await call("secrets.list", owner: 2)
+        XCTAssertEqual(code(lockedB), "unavailable")
+        store.locked = false
+
+        try await settings.delete(notebook: "/n/D.ipynb")
+        XCTAssertNil(store.items["/n/B.ipynb\0b"])
+        XCTAssertNil(store.items["/n/D.ipynb\0b"], "delete(notebook:) settled B -> D before deleting D")
+        XCTAssertTrue(settings.pendingMoves.isEmpty)
+    }
+
+    /// A chained move (`A -> C`, then `C -> D`) stays blocked when `A -> C`
+    /// fails, preserving rename order without blocking an unrelated `B -> E`.
+    func testChainedBlockedRenamePreservesOrderAndBlocksDownstreamPath() async {
+        store.items["/n/A.ipynb\0a"] = "1"
+        store.items["/n/C.ipynb\0c"] = "2"
+        store.items["/n/B.ipynb\0b"] = "3"
+
+        store.locked = true
+        bridge.notebookMoved(from: "/n/A.ipynb", to: "/n/C.ipynb")
+        bridge.notebookMoved(from: "/n/C.ipynb", to: "/n/D.ipynb")
+        bridge.notebookMoved(from: "/n/B.ipynb", to: "/n/E.ipynb")
+        let lockedReply = await call("secrets.list")
+        XCTAssertEqual(code(lockedReply), "unavailable")
+
+        store.locked = false
+        store.failing = "/n/C.ipynb"
+
+        let dReply = await call("secrets.get", ["name": "c"])
+        XCTAssertEqual(code(dReply), "failed", "D is blocked because C -> D is chained on failing A -> C")
+        XCTAssertEqual(store.items["/n/C.ipynb\0c"], "2", "C -> D must not run out of order ahead of A -> C")
+        XCTAssertNil(store.items["/n/D.ipynb\0c"])
+
+        let eReply = await call("secrets.get", ["name": "b"], owner: 2)
+        XCTAssertEqual(eReply["result"] as? String, "3", "unrelated B -> E still settled")
+
+        let pending = NotebookSecrets(store: store, defaults: defaults).pendingMoves
+        XCTAssertEqual(pending.map(\.from), ["/n/A.ipynb", "/n/C.ipynb"])
+        XCTAssertEqual(pending.map(\.to), ["/n/C.ipynb", "/n/D.ipynb"])
     }
 }
