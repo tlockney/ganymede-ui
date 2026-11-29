@@ -28,16 +28,19 @@ falling back to `window.alert`, `window.confirm`, or `window.prompt`.
   `DeviceDialog` using `.sheet-backdrop`/`.sheet`, `role="dialog"`,
   `aria-modal="true"`, `useModalFocus`, Escape-to-cancel with capture-phase
   isolation, `type="password"` for `secure: true`, safe Cancel-first focus and
-  WCAG AA destructive button styling for destructive confirmations, arrow-key
+  WCAG AA destructive button styling for destructive confirmations and
+  destructive-first action sheets (guarded in
+  [`src/styles/contrast.test.ts`](../../src/styles/contrast.test.ts)), arrow-key
   navigation for action sheets, asker attribution naming the notebook and
   kernel, and local-time `<input type="date"|"time"|"datetime-local">` handling
-  with `min`/`max` bounds and initial clamping. `NotebookPane` disposes its
-  `attachDevice` handle immediately on unmount or notebook switch so open
-  dialogs close even while an async save is in flight.
+  with `min`/`max` bounds (same-day scoped in `time` mode) and initial clamping.
+  `NotebookPane` disposes its `attachDevice` handle immediately on unmount or
+  notebook switch so open dialogs close even while an async save is in flight.
 - **Support matrix and docs**: marked `ui.*` as `browser: "yes"` in
   [`packages/device/src/support.ts`](../../packages/device/src/support.ts),
   rebuilt `packages/device/dist/`, regenerated
   [`packages/device/docs/reference.md`](../../packages/device/docs/reference.md)
   and [`docs/device.md`](../device.md) (with an `**Unreleased.**` note), and
-  updated [`packages/device/docs/protocol.md`](../../packages/device/docs/protocol.md)
+  updated [`packages/device/README.md`](../../packages/device/README.md),
+  [`packages/device/docs/protocol.md`](../../packages/device/docs/protocol.md),
   and [`packages/device/docs/plan.md`](../../packages/device/docs/plan.md).

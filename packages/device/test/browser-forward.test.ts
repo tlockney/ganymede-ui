@@ -630,6 +630,13 @@ test("ui.* validates parameters before showing a dialog, and checks odd answers"
   answer = "not-iso";
   const badStr = (await forward({ id: 5, owner: 1, method: "ui.pickDate", params: {} })) as { error?: { code: string } };
   assert.equal(badStr.error?.code, "failed");
+
+  // Years 0..99 are valid ISO 8601 dates and must not map to 1900..1999.
+  answer = "0050-06-15T12:00:00.000Z";
+  assert.deepEqual(
+    await forward({ id: 6, owner: 1, method: "ui.pickDate", params: { mode: "date", value: "0050-06-15T12:00:00.000Z" } }),
+    { result: "0050-06-15T12:00:00.000Z" },
+  );
 });
 
 test("ui.* dialogs serialize in one queue with click prompts, and honor cancel while waiting or open", async () => {

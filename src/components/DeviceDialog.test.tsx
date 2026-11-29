@@ -60,6 +60,14 @@ describe('DeviceDialog', () => {
       await userEvent.keyboard('{Escape}');
       expect(resolve).toHaveBeenCalledWith(null);
     });
+
+    it('does not repeat askerId in both aria-labelledby and aria-describedby when heading is absent', () => {
+      const { dialog } = makeDialog({ kind: 'alert', message: '', signal: signal() });
+      render(<DeviceDialog dialog={dialog} />);
+      const modal = screen.getByRole('dialog');
+      expect(modal).toHaveAttribute('aria-labelledby');
+      expect(modal).not.toHaveAttribute('aria-describedby');
+    });
   });
 
   describe('confirm', () => {
@@ -192,6 +200,24 @@ describe('DeviceDialog', () => {
       await userEvent.click(cancel);
       expect(resolve).toHaveBeenCalledWith(null);
     });
+
+    it('focuses Cancel instead of option 0 when option 0 is destructive so Enter cancels safely', async () => {
+      const { dialog, resolve } = makeDialog({
+        kind: 'actionSheet',
+        title: 'Danger',
+        options: ['Delete everything', 'Keep'],
+        destructive: 0,
+        signal: signal(),
+      });
+      render(<DeviceDialog dialog={dialog} />);
+      const cancel = screen.getByRole('button', { name: 'Cancel' });
+      const del = screen.getByRole('button', { name: 'Delete everything' });
+      expect(del).toHaveClass('destructive');
+      expect(cancel).toHaveFocus();
+
+      await userEvent.keyboard('{Enter}');
+      expect(resolve).toHaveBeenCalledWith(null);
+    });
   });
 
   describe('pickDate', () => {
@@ -268,6 +294,65 @@ describe('DeviceDialog', () => {
 
       await userEvent.keyboard('{Escape}');
       expect(resolve).toHaveBeenCalledWith(null);
+    });
+
+    it('omits cross-day min/max attributes in time mode so valid times are not blocked', async () => {
+      // Cross-day bounds (yesterday 22:00 to tomorrow 06:00) with value today 12:00:
+      // stripping dates would create an inverted min="22:00" max="06:00" range.
+      const { dialog, resolve } = makeDialog({
+        kind: 'pickDate',
+        mode: 'time',
+        value: new Date(2026, 4, 20, 12, 0),
+        min: new Date(2026, 4, 19, 22, 0),
+        max: new Date(2026, 4, 21, 6, 0),
+        signal: signal(),
+      });
+      const { unmount } = render(<DeviceDialog dialog={dialog} />);
+      const input = screen.getByLabelText('Choose a time', {
+        selector: 'input',
+      }) as HTMLInputElement;
+      expect(input.value).toBe('12:00');
+      expect(input).not.toHaveAttribute('min');
+      expect(input).not.toHaveAttribute('max');
+      await userEvent.click(screen.getByRole('button', { name: 'OK' }));
+      expect(resolve).toHaveBeenCalledOnce();
+      const chosen = resolve.mock.calls[0][0] as Date;
+      expect(chosen.getHours()).toBe(12);
+      expect(chosen.getMinutes()).toBe(0);
+      unmount();
+
+      // Same-day min (09:00) with next-day max (06:00): emits min only.
+      const { dialog: sameMinDialog } = makeDialog({
+        kind: 'pickDate',
+        mode: 'time',
+        value: new Date(2026, 4, 20, 12, 0),
+        min: new Date(2026, 4, 20, 9, 0),
+        max: new Date(2026, 4, 21, 6, 0),
+        signal: signal(),
+      });
+      const { unmount: unmount2 } = render(<DeviceDialog dialog={sameMinDialog} />);
+      const input2 = screen.getByLabelText('Choose a time', {
+        selector: 'input',
+      }) as HTMLInputElement;
+      expect(input2).toHaveAttribute('min', '09:00');
+      expect(input2).not.toHaveAttribute('max');
+      unmount2();
+
+      // Same-day min and max: emits both.
+      const { dialog: sameBothDialog } = makeDialog({
+        kind: 'pickDate',
+        mode: 'time',
+        value: new Date(2026, 4, 20, 12, 0),
+        min: new Date(2026, 4, 20, 9, 0),
+        max: new Date(2026, 4, 20, 17, 0),
+        signal: signal(),
+      });
+      render(<DeviceDialog dialog={sameBothDialog} />);
+      const input3 = screen.getByLabelText('Choose a time', {
+        selector: 'input',
+      }) as HTMLInputElement;
+      expect(input3).toHaveAttribute('min', '09:00');
+      expect(input3).toHaveAttribute('max', '17:00');
     });
   });
 

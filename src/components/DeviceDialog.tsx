@@ -26,6 +26,14 @@ function defaultPickerTitle(mode: DateMode): string {
   return mode === 'time' ? 'Choose a time' : 'Choose a date';
 }
 
+function sameLocalDay(a: Date, b: Date): boolean {
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
 /**
  * Accessible modal dialog for `device.ui.*` calls in a browser (Phase R
  * browser fallback, #568): renders `alert`, `confirm`, `prompt`, `actionSheet`,
@@ -79,8 +87,12 @@ export function DeviceDialog({ dialog }: { dialog: DeviceDialogState }) {
         !e.metaKey &&
         (request.kind === 'alert' || (request.kind === 'confirm' && !request.destructive))
       ) {
-        const target = e.target as Element | null;
-        if (target?.closest('button, input, select, textarea, a[href]')) return;
+        if (
+          e.target instanceof Element &&
+          e.target.closest('button, input, select, textarea, a[href]')
+        ) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         dialog.resolve(request.kind === 'confirm' ? true : null);
@@ -116,7 +128,13 @@ export function DeviceDialog({ dialog }: { dialog: DeviceDialogState }) {
       break;
   }
 
-  const describedBy = bodyMessage ? `${askerId} ${messageId}` : askerId;
+  const describedBy = heading
+    ? bodyMessage
+      ? `${askerId} ${messageId}`
+      : askerId
+    : bodyMessage
+      ? messageId
+      : undefined;
 
   const submitPrompt = (e: FormEvent) => {
     e.preventDefault();
@@ -127,11 +145,17 @@ export function DeviceDialog({ dialog }: { dialog: DeviceDialogState }) {
     request.kind === 'pickDate' &&
     !(request.min && request.max && request.min.getTime() > request.max.getTime());
   const minAttr =
-    request.kind === 'pickDate' && validBounds && request.min
+    request.kind === 'pickDate' &&
+    validBounds &&
+    request.min &&
+    (request.mode !== 'time' || sameLocalDay(request.min, baseDate))
       ? formatDateInput(request.min, request.mode)
       : undefined;
   const maxAttr =
-    request.kind === 'pickDate' && validBounds && request.max
+    request.kind === 'pickDate' &&
+    validBounds &&
+    request.max &&
+    (request.mode !== 'time' || sameLocalDay(request.max, baseDate))
       ? formatDateInput(request.max, request.mode)
       : undefined;
   const parsedDate =
@@ -260,7 +284,7 @@ export function DeviceDialog({ dialog }: { dialog: DeviceDialogState }) {
                   key={index}
                   ref={el => {
                     optionRefs.current[index] = el;
-                    if (index === 0) setInitialRef(el);
+                    if (index === 0 && request.destructive !== 0) setInitialRef(el);
                   }}
                   type="button"
                   className={`device-dialog-option${index === request.destructive ? ' destructive' : ''}`}
@@ -272,7 +296,10 @@ export function DeviceDialog({ dialog }: { dialog: DeviceDialogState }) {
             </div>
             <div className="sheet-buttons">
               <button
-                ref={cancelButtonRef}
+                ref={el => {
+                  cancelButtonRef.current = el;
+                  if (request.destructive === 0) setInitialRef(el);
+                }}
                 type="button"
                 className="push-button device-dialog-cancel"
                 onClick={cancel}

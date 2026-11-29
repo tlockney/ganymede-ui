@@ -684,7 +684,8 @@ function parseIsoDate(text: string): Date | undefined {
   if (Number.isNaN(parsed.getTime())) return undefined;
   const [y, m, d] = text.slice(0, 10).split("-").map(Number);
   const [hh, mm, ss] = text.slice(11, 19).split(":").map(Number);
-  const check = new Date(Date.UTC(y, m - 1, d));
+  const check = new Date(0);
+  check.setUTCFullYear(y, m - 1, d);
   if (check.getUTCFullYear() !== y || check.getUTCMonth() !== m - 1 || check.getUTCDate() !== d || hh > 23 || mm > 59 || ss > 59) {
     return undefined;
   }
