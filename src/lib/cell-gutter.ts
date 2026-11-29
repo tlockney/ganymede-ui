@@ -32,15 +32,9 @@ const PLAY =
   '<svg viewBox="0 0 10 12" width="10" height="12" aria-hidden="true" fill="currentColor">' +
   '<path d="M1 1.2v9.6a.6.6 0 0 0 .9.5l7.6-4.8a.6.6 0 0 0 0-1L1.9.7A.6.6 0 0 0 1 1.2Z"/></svg>';
 
-/** Whether a cell carries agent attribution metadata (built-in agent or MCP agent). */
+/** Whether a cell carries built-in agent attribution metadata (`ganymede_agent: true`). */
 export function isAgentAuthored(model: ICellModel): boolean {
-  if (model.getMetadata(AGENT_CELL_METADATA_KEY) === true) return true;
-  const ganymede = model.getMetadata('ganymede');
-  if (ganymede && typeof ganymede === 'object' && !Array.isArray(ganymede)) {
-    const agent = (ganymede as Record<string, unknown>).agent;
-    return !!agent && typeof agent === 'object' && !Array.isArray(agent);
-  }
-  return false;
+  return model.getMetadata(AGENT_CELL_METADATA_KEY) === true;
 }
 
 type Options = {
