@@ -448,12 +448,20 @@ extension MacSSHTunnelConnector {
             private let lock = NSLock()
             private let handle: FileHandle
             private let maxBytes: Int
+            private let isNonBlocking: Bool
             private var data = Data()
             private var closed = false
 
             init(handle: FileHandle, maxBytes: Int) {
                 self.handle = handle
                 self.maxBytes = maxBytes
+                let fd = handle.fileDescriptor
+                let flags = Darwin.fcntl(fd, F_GETFL)
+                if flags >= 0, Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 {
+                    self.isNonBlocking = true
+                } else {
+                    self.isNonBlocking = false
+                }
             }
 
             func start() {
@@ -465,13 +473,9 @@ extension MacSSHTunnelConnector {
             private func readAvailableChunk() {
                 lock.withLock {
                     guard !closed else { return }
-                    let chunk = (try? handle.read(upToCount: 65_536)) ?? Data()
-                    if chunk.isEmpty {
+                    let reachedEOF = readAvailableLocked(drainAll: isNonBlocking)
+                    if reachedEOF {
                         handle.readabilityHandler = nil
-                        return
-                    }
-                    if data.count < maxBytes {
-                        data.append(chunk.prefix(maxBytes - data.count))
                     }
                 }
             }
@@ -490,15 +494,45 @@ extension MacSSHTunnelConnector {
                     guard !closed else { return data }
                     closed = true
                     handle.readabilityHandler = nil
-                    while true {
-                        let chunk = (try? handle.read(upToCount: 65_536)) ?? Data()
-                        if chunk.isEmpty { break }
-                        if data.count < maxBytes {
-                            data.append(chunk.prefix(maxBytes - data.count))
-                        }
-                    }
+                    _ = readAvailableLocked(drainAll: true)
                     try? handle.close()
                     return data
+                }
+            }
+
+            /// Reads immediately available bytes via non-blocking POSIX `read(2)`
+            /// without blocking a GCD thread (unlike `FileHandle.read(upToCount:)`,
+            /// which loops until `upToCount` bytes or EOF on Darwin).
+            /// Returns `true` when EOF or a non-transient read error is reached.
+            private func readAvailableLocked(drainAll: Bool) -> Bool {
+                let fd = handle.fileDescriptor
+                guard fd >= 0 else { return true }
+                var buffer = [UInt8](repeating: 0, count: 65_536)
+                while true {
+                    let count = buffer.withUnsafeMutableBytes { raw in
+                        Darwin.read(fd, raw.baseAddress, raw.count)
+                    }
+                    if count > 0 {
+                        if data.count < maxBytes {
+                            let take = min(count, maxBytes - data.count)
+                            data.append(buffer, count: take)
+                        }
+                        if !drainAll {
+                            return false
+                        }
+                        continue
+                    }
+                    if count == 0 {
+                        return true
+                    }
+                    let err = Darwin.errno
+                    if err == EINTR {
+                        continue
+                    }
+                    if err == EAGAIN || err == EWOULDBLOCK {
+                        return false
+                    }
+                    return true
                 }
             }
         }

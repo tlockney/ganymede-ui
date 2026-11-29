@@ -1,3 +1,6 @@
+#if os(macOS)
+import Darwin
+#endif
 import Foundation
 import XCTest
 
@@ -2036,6 +2039,52 @@ final class SSHTunnelTests: XCTestCase {
             let elapsed = started.duration(to: ContinuousClock.now)
             XCTAssertEqual(error, .connectionFailed("SSH command timed out."))
             XCTAssertLessThan(elapsed, .seconds(2), "Subprocess should terminate promptly on timeout")
+        } catch {
+            XCTFail("Expected SSHTunnelError.connectionFailed, got \(error)")
+        }
+    }
+
+    func testMacRunSubprocessTimesOutPromptlyWhenGrandchildHoldsPipeOpen() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gny-pipe-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let pidFile = tempDir.appendingPathComponent("grandchild.pid")
+        defer {
+            if let text = try? String(contentsOf: pidFile, encoding: .utf8),
+               let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+               pid > 0 {
+                Darwin.kill(pid, SIGKILL)
+            }
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        // Write partial stdout & stderr (far below 64 KiB), spawn a background
+        // grandchild that inherits both pipes open, then hang until timed out.
+        // Non-blocking POSIX read(2) in PipeCollector ensures abortAndClose()
+        // never wedges waiting for PipeCollector.lock.
+        let script = """
+        printf 'partial-stdout\\n'
+        printf 'partial-stderr\\n' >&2
+        sleep 30 &
+        echo $! > '\(pidFile.path)'
+        exec sleep 30
+        """
+        let started = ContinuousClock.now
+        do {
+            _ = try await MacSSHTunnelConnector.runSubprocess(
+                executable: "/bin/sh",
+                arguments: ["-c", script],
+                timeout: .milliseconds(200)
+            )
+            XCTFail("Expected timeout error")
+        } catch let error as SSHTunnelError {
+            let elapsed = started.duration(to: ContinuousClock.now)
+            XCTAssertEqual(error, .connectionFailed("SSH command timed out."))
+            XCTAssertLessThan(
+                elapsed,
+                .seconds(2),
+                "Timed-out subprocess with grandchild holding pipe open must not wedge PipeCollector"
+            )
         } catch {
             XCTFail("Expected SSHTunnelError.connectionFailed, got \(error)")
         }
