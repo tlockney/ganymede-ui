@@ -608,4 +608,53 @@ final class LinkOpenerTests: XCTestCase {
         XCTAssertEqual(f.opener.notice?.title, "Ganymede couldn’t open the link")
         guard case .dismiss? = f.opener.notice?.action else { return XCTFail("expected dismiss notice for overlap") }
     }
+
+    @MainActor
+    func testMultiRootColdLaunchGrantedParentWrappingMountOpensOnPageReady() throws {
+        let f = try fixture(granting: false)
+        // Granted parent folder `base` wraps already-mounted child `Vault`.
+        try f.store.add(base)
+        let mounts = MountTable([
+            .init(name: "Ganymede", url: f.root),
+            .init(name: "Vault", url: f.vault),
+        ])
+        var shown: [String] = []
+        // Cold launch (`served == nil`) link via the wrapping parent grant.
+        f.opener.handle(
+            try link("open", ["folder": base.lastPathComponent, "file": "Vault/n/a.ipynb"]),
+            root: f.root, served: nil, mounts: mounts,
+            openFiles: { [] }
+        ) { shown.append($0) }
+        XCTAssertEqual(shown, [])
+        XCTAssertNotNil(f.opener.pending)
+
+        // Once the multi-root server comes up, pageReady matches the mounted virtual path.
+        f.opener.pageReady(served: f.root, mounts: mounts) { shown.append($0) }
+        XCTAssertEqual(shown, ["Vault/n/a.ipynb"])
+        XCTAssertNil(f.opener.pending)
+    }
+
+    @MainActor
+    func testMultiRootColdLaunchServerStartFailureClearsPickedMountPendingLink() throws {
+        let f = try fixture(granting: false)
+        let mounts = MountTable([
+            .init(name: "Ganymede", url: f.root),
+            .init(name: "Vault", url: f.vault),
+        ])
+        var shown: [String] = []
+        // Cold launch link targeting picked mount `Vault` while multi-root server is starting.
+        f.opener.handle(
+            try link("open", ["folder": "Vault", "file": "n/a.ipynb"]),
+            root: f.root, served: nil, mounts: mounts,
+            openFiles: { [] }
+        ) { shown.append($0) }
+        XCTAssertNotNil(f.opener.pending)
+
+        // Server boot fails reporting `model.failedRoot = f.root` (Ganymede, not Vault).
+        f.opener.startFailed(on: f.root, reason: "Port unavailable.")
+        XCTAssertNil(f.opener.pending, "pending multi-root link must clear on server start failure")
+        XCTAssertEqual(f.opener.notice?.message, "Port unavailable.")
+        f.opener.pageReady(served: f.root, mounts: mounts) { shown.append($0) }
+        XCTAssertEqual(shown, [])
+    }
 }

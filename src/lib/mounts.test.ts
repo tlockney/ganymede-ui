@@ -5,6 +5,7 @@ import {
   MOUNTS_EVENT_SCHEMA,
   applyMountEvent,
   defaultWritableDir,
+  diffMounts,
   eventsSubscribeUrl,
   fetchMounts,
   parseMountEvent,
@@ -16,14 +17,15 @@ class FakeEventSocket {
   static instances: FakeEventSocket[] = [];
   readonly url: string;
   closed = false;
-  private listeners = new Map<string, Set<(ev: MessageEvent) => void>>();
+  readyState: number = WebSocket.CONNECTING;
+  private listeners = new Map<string, Set<(ev: Event) => void>>();
 
   constructor(url: string) {
     this.url = url;
     FakeEventSocket.instances.push(this);
   }
 
-  addEventListener(type: string, cb: (ev: MessageEvent) => void) {
+  addEventListener(type: string, cb: (ev: Event) => void) {
     let set = this.listeners.get(type);
     if (!set) {
       set = new Set();
@@ -32,8 +34,13 @@ class FakeEventSocket {
     set.add(cb);
   }
 
-  removeEventListener(type: string, cb: (ev: MessageEvent) => void) {
+  removeEventListener(type: string, cb: (ev: Event) => void) {
     this.listeners.get(type)?.delete(cb);
+  }
+
+  emitOpen() {
+    this.readyState = WebSocket.OPEN;
+    for (const cb of this.listeners.get('open') ?? []) cb(new Event('open'));
   }
 
   emitMessage(data: unknown) {
@@ -41,8 +48,14 @@ class FakeEventSocket {
     for (const cb of this.listeners.get('message') ?? []) cb(ev);
   }
 
+  emitClose() {
+    this.readyState = WebSocket.CLOSED;
+    for (const cb of this.listeners.get('close') ?? []) cb(new Event('close'));
+  }
+
   close() {
     this.closed = true;
+    this.readyState = WebSocket.CLOSED;
   }
 }
 
@@ -224,5 +237,67 @@ describe('mounts helpers', () => {
     const { result } = renderHook(() => useMounts(settings));
     await waitFor(() => expect(result.current).toEqual([]));
     expect(FakeEventSocket.instances).toHaveLength(0);
+  });
+
+  it('diffMounts computes added and removed mount events cleanly', () => {
+    expect(
+      diffMounts(
+        [
+          { name: 'Ganymede', writable: true },
+          { name: 'Notes', writable: true },
+        ],
+        [
+          { name: 'Ganymede', writable: true },
+          { name: 'Work', writable: false },
+        ],
+      ),
+    ).toEqual([
+      { action: 'removed', name: 'Notes', writable: true },
+      { action: 'added', name: 'Work', writable: false },
+    ]);
+  });
+
+  it('useMounts reconnects after disconnect and reconciles missed mount changes via /api/mounts', async () => {
+    FakeEventSocket.instances = [];
+    const seen: MountEvent[] = [];
+    let serverMounts = [
+      { name: 'Ganymede', writable: true },
+      { name: 'Notes', writable: true },
+    ];
+    const settings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:8888/',
+      wsUrl: 'ws://127.0.0.1:8888/',
+      fetch: vi.fn(
+        async () => new Response(JSON.stringify(serverMounts), { status: 200 }),
+      ) as typeof fetch,
+      WebSocket: FakeEventSocket as unknown as typeof WebSocket,
+    });
+
+    const { result, unmount } = renderHook(() => useMounts(settings, ev => seen.push(ev)));
+    await waitFor(() => expect(FakeEventSocket.instances).toHaveLength(1));
+    act(() => FakeEventSocket.instances[0]!.emitOpen());
+
+    // Simulate iOS suspension dropping the socket while Notes is removed and Work added.
+    serverMounts = [
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: true },
+    ];
+    act(() => FakeEventSocket.instances[0]!.emitClose());
+
+    // Backoff timer (1000 ms) opens a fresh socket; on open, /api/mounts reconciles the diff.
+    await waitFor(() => expect(FakeEventSocket.instances).toHaveLength(2), { timeout: 3000 });
+    act(() => FakeEventSocket.instances[1]!.emitOpen());
+
+    await waitFor(() =>
+      expect(result.current).toEqual([
+        { name: 'Ganymede', writable: true },
+        { name: 'Work', writable: true },
+      ]),
+    );
+    expect(seen).toEqual([
+      { action: 'removed', name: 'Notes', writable: true },
+      { action: 'added', name: 'Work', writable: true },
+    ]);
+    unmount();
   });
 });

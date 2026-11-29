@@ -230,7 +230,14 @@ export function App() {
         setDuckFolder(undefined);
       }
       setFolder(f => (within(f, event.name) ? '' : f));
-      void backendRef.current?.services.sessions.refreshRunning().catch(() => undefined);
+      setRunFor(r => (r && within(r.path, event.name) ? undefined : r));
+      setPublishFor(p => (p && within(p.path, event.name) ? undefined : p));
+      setAccessFor(a => (a && within(a.path, event.name) ? undefined : a));
+      const b = backendRef.current;
+      if (b) {
+        forgetRecent(recentsKey(b.config), event.name);
+        void b.services.sessions.refreshRunning().catch(() => undefined);
+      }
     }
   });
   const mountsRef = useRef(mounts);
@@ -773,14 +780,14 @@ export function App() {
         if (!backend) return false;
         // The app opens a console tab, with a new engine, and this page's
         // own content stays (#729).
-        if (canOpenTabs()) {
-          openTab({ console: 'duckdb', folder: clean(arg ?? folder) });
-          return true;
-        }
-        // A notebook open goes the way another notebook's opening takes it.
         {
+          const dir = defaultWritableDir(clean(arg ?? folder), mountsRef.current);
+          if (canOpenTabs()) {
+            openTab({ console: 'duckdb', folder: dir });
+            return true;
+          }
+          // A notebook open goes the way another notebook's opening takes it.
           const currentBackend = backend;
-          const dir = clean(arg ?? folder);
           return guardClose(() => {
             if (backendRef.current !== currentBackend) return false;
             showConsole(startConsole(recentsKey(currentBackend.config), undefined, dir), dir);
@@ -1188,6 +1195,7 @@ export function App() {
     nativeSearch.dir ?? '',
     nativeSearch.query,
     !!nativeSearch.contents,
+    lastMountEvent?.seq ?? 0,
   );
   // The hook's state belongs to the last request until its effect has
   // seen this one: until then this is searching, not the old matches
@@ -1634,7 +1642,7 @@ export function App() {
       {settingsOpen && <SettingsSheet onClose={closeSettings} />}
       {accessFor && backend && (
         <HostAccessSheet
-          key={accessFor.path}
+          key={`access:${accessFor.path}`}
           name={accessFor.name}
           wants={accessFor.wants}
           load={() => loadHostGrants(backend, accessFor.path)}
@@ -1644,7 +1652,7 @@ export function App() {
       )}
       {publishFor && (
         <PublishSheet
-          key={publishFor.path}
+          key={`publish:${publishFor.path}`}
           name={publishFor.name}
           publish={async opts => {
             // The notebook it was opened for, not one opened since.

@@ -15,7 +15,8 @@ import {
   readPosition,
   savePosition,
 } from './lib/journal';
-import { recentsKey } from './lib/recents';
+import { MOUNTS_EVENT_SCHEMA } from './lib/mounts';
+import { loadRecents, recentsKey } from './lib/recents';
 import {
   createMemoryLocalRecoveryStore,
   getLocalRecoveryStore,
@@ -49,7 +50,7 @@ const mocks = vi.hoisted(() => ({
   /** The last Find query the pane was given (#879). */
   findQuery: undefined as string | undefined,
   /** Stands in for the examples' copy when a test sets it. */
-  copyExamples: undefined as undefined | (() => Promise<string>),
+  copyExamples: undefined as undefined | ((contents: unknown, dir: string) => Promise<string>),
 }));
 
 vi.mock('./lib/examples', async importOriginal => {
@@ -58,7 +59,7 @@ vi.mock('./lib/examples', async importOriginal => {
     ...real,
     copyExamples: ((...args: Parameters<typeof real.copyExamples>) =>
       mocks.copyExamples
-        ? mocks.copyExamples()
+        ? mocks.copyExamples(args[0], args[1])
         : real.copyExamples(...args)) as typeof real.copyExamples,
   };
 });
@@ -3406,5 +3407,206 @@ describe('remote start folder (#827)', () => {
 
     expect(await window.ganymede!.command('set-dir', '/projects/sub/')).toBe(true);
     await waitFor(() => expect(window.location.search).toContain('dir=projects%2Fsub'));
+  });
+});
+
+describe('multi-root mounts (#465)', () => {
+  class MultiRootEventSocket {
+    static instances: MultiRootEventSocket[] = [];
+    readyState: number = WebSocket.OPEN;
+    private listeners = new Map<string, Set<(ev: Event) => void>>();
+    constructor(public readonly url: string) {
+      MultiRootEventSocket.instances.push(this);
+    }
+    addEventListener(type: string, cb: (ev: Event) => void) {
+      let set = this.listeners.get(type);
+      if (!set) {
+        set = new Set();
+        this.listeners.set(type, set);
+      }
+      set.add(cb);
+    }
+    removeEventListener(type: string, cb: (ev: Event) => void) {
+      this.listeners.get(type)?.delete(cb);
+    }
+    emit(payload: unknown) {
+      const ev = { data: JSON.stringify(payload) } as MessageEvent;
+      for (const cb of this.listeners.get('message') ?? []) cb(ev);
+    }
+    close() {
+      this.readyState = WebSocket.CLOSED;
+    }
+  }
+
+  function setupMultiRootApp(url = '/?kernels=server&chrome=native') {
+    MultiRootEventSocket.instances = [];
+    const tree: Record<string, Array<{ name: string; type: 'directory' | 'notebook' }>> = {
+      '': [
+        { name: 'Ganymede', type: 'directory' },
+        { name: 'Notes', type: 'directory' },
+      ],
+      Ganymede: [{ name: 'Welcome.ipynb', type: 'notebook' }],
+      Notes: [{ name: 'Plan.ipynb', type: 'notebook' }],
+    };
+    const fake = fakeServices(tree);
+    const baseGet = fake.contents.get.getMockImplementation()!;
+    fake.contents.get.mockImplementation(async (path: string) => {
+      const model = await baseGet(path);
+      return path === '' ? { ...model, writable: false } : model;
+    });
+    const newUntitled = vi.fn(async (opts?: { path?: string }) =>
+      entry({
+        name: 'Untitled.ipynb',
+        path: opts?.path ? `${opts.path}/Untitled.ipynb` : 'Untitled.ipynb',
+        type: 'notebook',
+      }),
+    );
+    fake.contents.newUntitled = newUntitled;
+
+    const settings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:8888/',
+      wsUrl: 'ws://127.0.0.1:8888/',
+      fetch: vi.fn(async (input: RequestInfo | URL) => {
+        const href =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (href.includes('/api/mounts')) {
+          return new Response(
+            JSON.stringify([
+              { name: 'Ganymede', writable: true },
+              { name: 'Notes', writable: true },
+            ]),
+            { status: 200 },
+          );
+        }
+        return new Response('{}', { status: 200 });
+      }) as unknown as typeof fetch,
+      WebSocket: MultiRootEventSocket as unknown as typeof WebSocket,
+    });
+    (fake.services as { serverSettings: ServerConnection.ISettings }).serverSettings = settings;
+    const backend = fakeBackend(fake.services, { kind: 'ganymede', url: '', token: '' });
+    mocks.connect.mockResolvedValue(backend);
+    history.replaceState(null, '', url);
+    return { fake, backend, tree, newUntitled };
+  }
+
+  it('routes EmptyState New Notebook, new-duckdb-console, and open-examples to Ganymede when at virtual root', async () => {
+    const { newUntitled } = setupMultiRootApp('/?kernels=server&chrome=native');
+    let copiedDir: string | undefined;
+    mocks.copyExamples = vi.fn(async (_contents, dir) => {
+      copiedDir = dir;
+      return `${dir}/Examples/01-welcome.ipynb`;
+    });
+    render(<App />);
+
+    await screen.findByRole('button', { name: 'New Notebook' });
+    await waitFor(() => expect(MultiRootEventSocket.instances).toHaveLength(1));
+
+    // EmptyState New Notebook targets writable mount 'Ganymede', not virtual root ''.
+    await userEvent.click(screen.getByRole('button', { name: 'New Notebook' }));
+    await waitFor(() =>
+      expect(newUntitled).toHaveBeenCalledWith({ type: 'notebook', path: 'Ganymede' }),
+    );
+
+    // new-duckdb-console at virtual root '' targets 'Ganymede', not read-only ''.
+    expect(await window.ganymede!.command('new-duckdb-console')).toBe(true);
+    const consoleEl = await screen.findByTestId('duck-console');
+    expect(consoleEl).toHaveAttribute('data-folder', 'Ganymede');
+
+    // open-examples at virtual root '' targets 'Ganymede'.
+    expect(await window.ganymede!.command('open-examples')).toBe(true);
+    expect(copiedDir).toBe('Ganymede');
+    mocks.copyExamples = undefined;
+
+    // Opening a DuckDB console inside Notes closes it when Notes is removed.
+    expect(await window.ganymede!.command('new-duckdb-console', 'Notes')).toBe(true);
+    await waitFor(() =>
+      expect(screen.getByTestId('duck-console')).toHaveAttribute('data-folder', 'Notes'),
+    );
+    act(() => {
+      MultiRootEventSocket.instances[0]!.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'removed',
+        name: 'Notes',
+      });
+    });
+    await waitFor(() => expect(screen.queryByTestId('duck-console')).toBeNull());
+  });
+
+  it('prunes Recents, dismisses open sheets, closes notebook/console, refreshes sessions, and invalidates native search on removed mount', async () => {
+    const states: Record<string, unknown>[] = [];
+    vi.stubGlobal('webkit', {
+      messageHandlers: {
+        state: { postMessage: (m: Record<string, unknown>) => states.push(m) },
+      },
+    });
+    const discard = vi.fn();
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), discard };
+    const { fake, backend, tree } = setupMultiRootApp(
+      '/?kernels=server&chrome=native&open=Notes%2FPlan.ipynb',
+    );
+    render(<App />);
+
+    await waitFor(() =>
+      expect(states.at(-1)).toMatchObject({
+        path: 'Notes/Plan.ipynb',
+        recents: ['Notes/Plan.ipynb'],
+      }),
+    );
+    await waitFor(() => expect(MultiRootEventSocket.instances).toHaveLength(1));
+
+    // Open Run with Parameters, Publish, and Notebook Access sheets for Notes/Plan.ipynb,
+    // and start an active native search.
+    mocks.loadHostGrants.mockResolvedValue({
+      path: 'Notes/Plan.ipynb',
+      grant: {},
+      defaults: { read: [''], edit_self: true, run: [] },
+    });
+    expect(await window.ganymede!.command('run-with-params')).toBe(true);
+    expect(await screen.findByRole('dialog', { name: /with Parameters/ })).toBeInTheDocument();
+    expect(await window.ganymede!.command('publish')).toBe(true);
+    expect(await screen.findByRole('dialog', { name: /Publish/ })).toBeInTheDocument();
+    expect(await window.ganymede!.command('notebook-access')).toBe(true);
+    expect(await screen.findByText(/Access for Plan\.ipynb/)).toBeInTheDocument();
+    expect(await window.ganymede!.command('search', JSON.stringify({ query: 'plan' }))).toBe(true);
+    await waitFor(
+      () =>
+        expect(states.at(-1)?.search).toMatchObject({
+          matches: [expect.objectContaining({ path: 'Notes/Plan.ipynb' })],
+        }),
+      { timeout: 3000 },
+    );
+
+    // Server removes Notes: update tree and broadcast removed event.
+    tree[''] = tree[''].filter(i => i.name !== 'Notes');
+    delete tree.Notes;
+    const refreshBefore = fake.sessions.refreshRunning.mock.calls.length;
+    act(() => {
+      MultiRootEventSocket.instances[0]!.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'removed',
+        name: 'Notes',
+      });
+    });
+
+    // Notebook closed/discarded, all sheets dismissed, Recents pruned, sessions refreshed,
+    // and native search re-runs without the stale Notes match.
+    await waitFor(() => expect(states.at(-1)?.path).toBeNull());
+    expect(discard).toHaveBeenCalled();
+    expect(screen.queryByRole('dialog', { name: /with Parameters/ })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: /Publish/ })).toBeNull();
+    expect(screen.queryByText(/Access for Plan\.ipynb/)).toBeNull();
+    expect(loadRecents(recentsKey(backend.config))).toEqual([]);
+    await waitFor(() => expect(states.at(-1)?.recents).toEqual([]));
+    expect(fake.sessions.refreshRunning.mock.calls.length).toBeGreaterThan(refreshBefore);
+    await waitFor(
+      () =>
+        expect(states.at(-1)?.search).toMatchObject({
+          query: 'plan',
+          matches: [],
+          searching: false,
+        }),
+      { timeout: 3000 },
+    );
+    vi.unstubAllGlobals();
   });
 });

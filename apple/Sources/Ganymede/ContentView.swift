@@ -741,6 +741,9 @@ struct ContentView: View {
             Color.clear.modifier(
                 SwitchSaveAlert(coordinator: model.folderRemoveGuard, isEnabled: !settings && !coverShown)
             )
+            Color.clear.modifier(
+                FolderErrorAlert(model: model, isEnabled: !settings && !coverShown)
+            )
         }
         // Spotlight (#305): the page's recents are indexed, a save updates
         // its entry, and a result opens here.
@@ -749,6 +752,10 @@ struct ContentView: View {
             // entry, to index them all again a moment later. A machine's
             // notebooks have no files here: not in Spotlight (#758).
             guard recents != nil, place.indexesLocally else { return }
+            SpotlightSettings.shared.sync(recents: recentFiles)
+        }
+        .onChange(of: model.mountsVersion) {
+            guard pageModel.state.recents != nil, place.indexesLocally else { return }
             SpotlightSettings.shared.sync(recents: recentFiles)
         }
         .onChange(of: pageModel.state.dirty) { was, now in
@@ -808,6 +815,7 @@ struct ContentView: View {
             .environment(model)
             .modifier(LinkAlert(links: links, isEnabled: !coverShown, grant: startGrant, change: changeFolder))
             .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard, isEnabled: !coverShown))
+            .modifier(FolderErrorAlert(model: model, isEnabled: !coverShown))
             .fileImporter(isPresented: $settingsPicking, allowedContentTypes: [.folder], onCompletion: linkFolderPicked)
         }
         .onReceive(NotificationCenter.default.publisher(for: .showAppSettings)) { note in
@@ -833,6 +841,7 @@ struct ContentView: View {
             .environment(model)
             .modifier(LinkAlert(links: links, grant: startGrant, change: changeFolder))
             .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard))
+            .modifier(FolderErrorAlert(model: model, isEnabled: true))
             .fileImporter(isPresented: $coverPicking, allowedContentTypes: [.folder], onCompletion: linkFolderPicked)
         }
         .fullScreenCover(item: $editing) { request in
@@ -843,14 +852,23 @@ struct ContentView: View {
             }
             .modifier(LinkAlert(links: links, isEnabled: terminal == nil, grant: startGrant, change: changeFolder))
             .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard, isEnabled: terminal == nil))
+            .modifier(FolderErrorAlert(model: model, isEnabled: terminal == nil))
             .fileImporter(isPresented: $coverPicking, allowedContentTypes: [.folder], onCompletion: linkFolderPicked)
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             switch pickPurpose {
             case .openFolder:
-                if case .success(let folder) = result {
+                switch result {
+                case .success(let folder):
                     Task { @MainActor in
-                        _ = await model.addFolder(folder)
+                        _ = await model.addFolder(folder, afterDismiss: true)
+                    }
+                case .failure(let error):
+                    if (error as? CocoaError)?.code != .userCancelled {
+                        model.setFolderError(
+                            "Ganymede couldn’t add the folder: \(error.localizedDescription)",
+                            afterDismiss: true
+                        )
                     }
                 }
             case .grantForLink:
@@ -1552,7 +1570,7 @@ struct ContentView: View {
                 } : nil,
                 onRemoveFolder: place.isThisDevice ? { mount in
                     Task { @MainActor in
-                        _ = await model.requestRemoveFolder(mount.id)
+                        _ = await model.requestRemoveFolder(mount.id, afterDismiss: true)
                     }
                 } : nil,
                 place: place,
@@ -2028,7 +2046,8 @@ struct ContentView: View {
     /// this device's: a folder switch restarts this device's server, and a
     /// machine's file is the machine's, through the mount (#855).
     private var openTextFiles: [String] {
-        ((editing.map { [$0] } ?? []) + openFiles.stack).compactMap(\.thisDevicePath)
+        let editor = editing?.thisDevicePath.map { [$0] } ?? []
+        return Array(Set(editor + openFiles.openThisDevicePaths)).sorted()
     }
 
     /// The person said yes to adding a granted folder (multi-root, #465) or
@@ -2042,7 +2061,7 @@ struct ContentView: View {
                     Task { @MainActor in
                         await links.confirmAddMount(
                             change,
-                            addFolder: { await model.addFolder($0, reportDuplicate: false) },
+                            addFolder: { await model.addFolder($0, reportDuplicate: false, afterDismiss: true) },
                             show: { showNotebook(apiPath: $0) }
                         )
                     }
@@ -2177,11 +2196,22 @@ private struct KeychainAlert: ViewModifier {
         } message: {
             Text(model.machineError ?? "")
         }
-        #if os(iOS)
-        .alert(
+    }
+}
+
+#if os(iOS)
+/// Presents `AppModel.folderError` on whichever presentation is currently
+/// active (root, Settings sheet, or terminal/editor cover) so alerts aren't
+/// occluded by covers or sheets (#465).
+private struct FolderErrorAlert: ViewModifier {
+    var model: AppModel
+    var isEnabled: Bool = true
+
+    func body(content: Content) -> some View {
+        content.alert(
             "Folder",
             isPresented: Binding(
-                get: { model.folderError != nil },
+                get: { isEnabled && model.folderError != nil },
                 set: { if !$0 { model.folderError = nil } }
             )
         ) {
@@ -2189,9 +2219,9 @@ private struct KeychainAlert: ViewModifier {
         } message: {
             Text(model.folderError ?? "")
         }
-        #endif
     }
 }
+#endif
 
 #if os(macOS)
 /// The focused window's values for the menus (#740): the place, its server

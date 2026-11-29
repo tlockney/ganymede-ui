@@ -1647,7 +1647,7 @@ private struct IPadNewNotebook: View {
 
     var body: some View {
         let local = place?.isThisDevice ?? true
-        let defaultFolder = serverFolder ?? MountedFolders.appFolderName
+        let defaultFolder = serverFolder ?? (local ? MountedFolders.appFolderName : "")
         Button("New Notebook") { page?.run("new-notebook", arg: defaultFolder) }
             .keyboardShortcut("n")
             .disabled(page == nil)

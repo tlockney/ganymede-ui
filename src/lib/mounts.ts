@@ -73,6 +73,28 @@ export function applyMountEvent(mounts: readonly MountInfo[], event: MountEvent)
   return next;
 }
 
+/** Computes synthetic mount events needed to reconcile `before` with `after` after reconnect. */
+export function diffMounts(
+  before: readonly MountInfo[],
+  after: readonly MountInfo[],
+): MountEvent[] {
+  const events: MountEvent[] = [];
+  const afterByName = new Map(after.map(m => [m.name, m]));
+  const beforeByName = new Map(before.map(m => [m.name, m]));
+  for (const prev of before) {
+    if (!afterByName.has(prev.name)) {
+      events.push({ action: 'removed', name: prev.name, writable: prev.writable });
+    }
+  }
+  for (const curr of after) {
+    const prev = beforeByName.get(curr.name);
+    if (!prev || prev.writable !== curr.writable) {
+      events.push({ action: 'added', name: curr.name, writable: curr.writable });
+    }
+  }
+  return events;
+}
+
 /**
  * Resolves the writable target folder for creating notebooks or copying examples.
  * Keeps a non-empty `dir` as-is; at the virtual multi-root `''` (when `mounts`
@@ -95,9 +117,15 @@ export function eventsSubscribeUrl(settings: ServerConnection.ISettings): string
   return `${base}${sep}token=${encodeURIComponent(settings.token)}`;
 }
 
+/** Backoff limits (ms) when reconnecting `/api/events/subscribe`. */
+const RECONNECT_INITIAL_MS = 1000;
+const RECONNECT_MAX_MS = 30_000;
+
 /**
  * Loads active mounts from `GET /api/mounts` and, on multi-root servers,
- * subscribes to `/api/events/subscribe` for live mount attach/detach events.
+ * subscribes to `/api/events/subscribe` for live mount attach/detach events,
+ * reconnecting with backoff and reconciling via `GET /api/mounts` after any
+ * disconnect (for example after iOS suspends the page).
  */
 export function useMounts(
   settings: ServerConnection.ISettings | undefined,
@@ -105,16 +133,20 @@ export function useMounts(
 ): MountInfo[] {
   const [mounts, setMounts] = useState<MountInfo[]>([]);
   const [multiRoot, setMultiRoot] = useState(false);
+  const mountsRef = useRef(mounts);
+  mountsRef.current = mounts;
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
 
   useEffect(() => {
+    mountsRef.current = [];
     setMounts([]);
     setMultiRoot(false);
     if (!settings) return;
     let cancelled = false;
     void fetchMounts(settings).then(found => {
       if (cancelled) return;
+      mountsRef.current = found;
       setMounts(found);
       if (found.length > 0) setMultiRoot(true);
     });
@@ -127,26 +159,110 @@ export function useMounts(
     if (!settings || !multiRoot) return;
     const WS = settings.WebSocket;
     if (typeof WS !== 'function') return;
-    let ws: WebSocket;
-    try {
-      ws = new WS(eventsSubscribeUrl(settings));
-    } catch {
-      return;
-    }
+
+    let cancelled = false;
+    let ws: WebSocket | undefined;
+    let reconnectTimer: number | undefined;
+    let attempt = 0;
+    let connectedOnce = false;
+
+    const clearTimer = () => {
+      if (reconnectTimer !== undefined) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+      }
+    };
+
+    const reconcile = async () => {
+      const fresh = await fetchMounts(settings);
+      if (cancelled) return;
+      const changes = diffMounts(mountsRef.current, fresh);
+      mountsRef.current = fresh;
+      setMounts(fresh);
+      for (const change of changes) {
+        onEventRef.current?.(change);
+      }
+    };
+
+    const handleOpen = () => {
+      attempt = 0;
+      const reconnecting = connectedOnce;
+      connectedOnce = true;
+      if (reconnecting) {
+        void reconcile();
+      }
+    };
+
     const handleMessage = (ev: MessageEvent) => {
       if (typeof ev.data !== 'string') return;
       const event = parseMountEvent(ev.data);
       if (!event) return;
-      setMounts(current => applyMountEvent(current, event));
+      const next = applyMountEvent(mountsRef.current, event);
+      mountsRef.current = next;
+      setMounts(next);
       onEventRef.current?.(event);
     };
-    ws.addEventListener('message', handleMessage);
-    return () => {
-      ws.removeEventListener('message', handleMessage);
+
+    const scheduleReconnect = () => {
+      if (cancelled || reconnectTimer !== undefined) return;
+      const delay = Math.min(RECONNECT_INITIAL_MS * 2 ** attempt, RECONNECT_MAX_MS);
+      attempt += 1;
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = undefined;
+        connect();
+      }, delay);
+    };
+
+    const handleClose = () => {
+      if (cancelled) return;
+      scheduleReconnect();
+    };
+
+    const connect = () => {
+      if (cancelled) return;
+      clearTimer();
       try {
-        ws.close();
+        const socket = new WS(eventsSubscribeUrl(settings));
+        ws = socket;
+        socket.addEventListener('open', handleOpen);
+        socket.addEventListener('message', handleMessage);
+        socket.addEventListener('close', handleClose);
       } catch {
-        // Ignore close errors on already-closed sockets.
+        scheduleReconnect();
+      }
+    };
+
+    const reconnectNow = () => {
+      if (cancelled) return;
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+      attempt = 0;
+      connect();
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') reconnectNow();
+    };
+
+    connect();
+    window.addEventListener('online', reconnectNow);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      cancelled = true;
+      clearTimer();
+      window.removeEventListener('online', reconnectNow);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (ws) {
+        ws.removeEventListener('open', handleOpen);
+        ws.removeEventListener('message', handleMessage);
+        ws.removeEventListener('close', handleClose);
+        try {
+          ws.close();
+        } catch {
+          // Ignore close errors on already-closed sockets.
+        }
       }
     };
   }, [settings, multiRoot]);

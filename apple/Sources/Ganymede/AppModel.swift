@@ -320,9 +320,7 @@ final class AppModel {
             configError = nil
         }
         #else
-        refreshPickedFolderAvailability()
         var config: [String: any Sendable] = [
-            "mounts": MountedFolders.serverConfigMounts(for: mountTable),
             "static_dir": web.path,
             "quiet": true,
         ]
@@ -407,12 +405,41 @@ final class AppModel {
             // inversion (#192). A detached task would be escalated to
             // this main-actor task's priority as soon as it is awaited;
             // a continuation does not escalate the queue's work.
+            #if os(macOS)
             let result: Result<ServerHost, Error> = await withCheckedContinuation { done in
                 Self.serverQueue.async {
                     old?.stop()
                     done.resume(returning: Result { try AppModel.launch(launched, saved) })
                 }
             }
+            #else
+            // Stop and drain `old` BEFORE releasing vanished security-scoped
+            // resources or snapshotting `"mounts"` so queued add/remove folder
+            // operations have already settled and scopes stay live until drained (#465).
+            let result: Result<ServerHost, Error> = await MultiRootLifecycle.restart(
+                stopOld: {
+                    await withCheckedContinuation { done in
+                        Self.serverQueue.async {
+                            old?.stop()
+                            done.resume()
+                        }
+                    }
+                },
+                refreshAndSnapshot: {
+                    refreshPickedFolderAvailability()
+                    return MountedFolders.serverConfigMounts(for: mountTable)
+                },
+                launch: { mounts in
+                    var config = launched
+                    config["mounts"] = mounts
+                    return await withCheckedContinuation { done in
+                        Self.serverQueue.async {
+                            done.resume(returning: Result { try AppModel.launch(config, saved) })
+                        }
+                    }
+                }
+            )
+            #endif
             switch result {
             case .success(let host):
                 server = host
@@ -1031,21 +1058,34 @@ final class AppModel {
         if changed { mountsVersion += 1 }
     }
 
+    /// Posts `folderError`, waiting briefly after a dismissing sheet/dialog/picker
+    /// so UIKit doesn't drop the alert during its dismissal animation (#465).
+    func setFolderError(_ message: String, afterDismiss: Bool = false) {
+        if afterDismiss {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                self?.folderError = message
+            }
+        } else {
+            folderError = message
+        }
+    }
+
     /// Attaches a user-picked folder as a live named mount alongside `Ganymede`
     /// without restarting the server or stopping running kernels (#465).
     /// Returns the assigned mount name on success, or `nil` on failure (setting
     /// `folderError` with a clear explanation).
     @discardableResult
-    func addFolder(_ folder: URL, reportDuplicate: Bool = true) async -> String? {
+    func addFolder(_ folder: URL, reportDuplicate: Bool = true, afterDismiss: Bool = false) async -> String? {
         guard folder.startAccessingSecurityScopedResource() else {
-            folderError = "Ganymede wasn’t allowed to open “\(folder.lastPathComponent)”."
+            setFolderError("Ganymede wasn’t allowed to open “\(folder.lastPathComponent)”.", afterDismiss: afterDismiss)
             return nil
         }
 
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else {
             folder.stopAccessingSecurityScopedResource()
-            folderError = "“\(folder.lastPathComponent)” isn’t a folder."
+            setFolderError("“\(folder.lastPathComponent)” isn’t a folder.", afterDismiss: afterDismiss)
             return nil
         }
 
@@ -1054,7 +1094,7 @@ final class AppModel {
             if case .duplicate(let existingName) = overlap, !reportDuplicate {
                 return existingName
             }
-            folderError = overlap.message(for: folder.lastPathComponent)
+            setFolderError(overlap.message(for: folder.lastPathComponent), afterDismiss: afterDismiss)
             return nil
         }
 
@@ -1063,7 +1103,10 @@ final class AppModel {
             bookmark = try folder.bookmarkData()
         } catch {
             folder.stopAccessingSecurityScopedResource()
-            folderError = "Ganymede couldn’t remember “\(folder.lastPathComponent)”: \(error.localizedDescription)"
+            setFolderError(
+                "Ganymede couldn’t remember “\(folder.lastPathComponent)”: \(error.localizedDescription)",
+                afterDismiss: afterDismiss
+            )
             return nil
         }
 
@@ -1074,7 +1117,7 @@ final class AppModel {
                 if case .duplicate(let existingName) = overlap, !reportDuplicate {
                     return existingName
                 }
-                folderError = overlap.message(for: folder.lastPathComponent)
+                setFolderError(overlap.message(for: folder.lastPathComponent), afterDismiss: afterDismiss)
                 return nil
             }
             let name = MountedFolders.uniqueName(
@@ -1091,7 +1134,10 @@ final class AppModel {
                 }
                 if case .failure(let failure) = result {
                     folder.stopAccessingSecurityScopedResource()
-                    folderError = "Ganymede couldn’t add “\(folder.lastPathComponent)”: \(failure.localizedDescription)"
+                    setFolderError(
+                        "Ganymede couldn’t add “\(folder.lastPathComponent)”: \(failure.localizedDescription)",
+                        afterDismiss: afterDismiss
+                    )
                     return nil
                 }
             }
@@ -1106,88 +1152,98 @@ final class AppModel {
     }
 
     /// Removes a picked folder mount from the sidebar and server (#465):
-    /// refuses if a text file in that folder is open in an editor, guards dirty
-    /// open notebooks via `folderRemoveGuard` (#808), closes notebooks inside
-    /// the mount, drains `ganymede_server_remove_mount` off the main thread,
-    /// and stops security-scoped access ONLY AFTER `remove_mount` returns.
+    /// refuses if a visible or hidden dirty text file in that folder is open,
+    /// saves dirty notebooks first (prompting on failure/timeout via
+    /// `folderRemoveGuard`), re-checks after awaiting and inside the serialized
+    /// queue, drains `ganymede_server_remove_mount` off the main thread BEFORE
+    /// closing pages or evicting cached editor documents, and stops
+    /// security-scoped access ONLY AFTER `remove_mount` succeeds.
     @discardableResult
     func requestRemoveFolder(
         _ id: UUID,
-        openTextFiles: [String]? = nil
+        openTextFiles: [String]? = nil,
+        afterDismiss: Bool = false
     ) async -> Bool {
-        guard let mount = mountedFolders.first(where: { $0.id == id && !$0.isAppFolder }) else {
+        guard let initialMount = mountedFolders.first(where: { $0.id == id && !$0.isAppFolder }) else {
             return false
         }
-        guard mount.url != nil else {
+        guard initialMount.url != nil else {
             mountedFolders.removeAll { $0.id == id }
             folderStore.remove(id: id)
             mountsVersion += 1
             return true
         }
-        let openFiles = openTextFiles ?? OpenTextFiles.shared.all
-        if let openFile = openFiles.first(where: { FolderEntry.path($0, isAt: mount.name) }) {
-            let fileName = URL(fileURLWithPath: openFile).lastPathComponent
-            folderError = "Close “\(fileName)” before removing “\(mount.name)”."
-            return false
-        }
+        let mountName = initialMount.name
 
-        let affectedPages = PageModel.openPages.filter {
-            Self.isThisDevicePage($0) && FolderEntry.path($0.state.path, isAt: mount.name)
-        }
-        let dirtyTargets = affectedPages
-            .filter { $0.state.dirty }
-            .map { page in
-                SwitchSaveTarget(
-                    name: { page.notebookDisplayName },
-                    save: { await page.save() },
-                    download: { await page.downloadCopy() }
+        return await MultiRootLifecycle.removeFolder(
+            mountName: mountName,
+            openTextFiles: {
+                if let openTextFiles { return openTextFiles }
+                return Array(Set(OpenTextFiles.shared.all + IPadOpenFiles.allOpenThisDevicePaths)).sorted()
+            },
+            openPages: {
+                PageModel.openPages
+                    .filter { Self.isThisDevicePage($0) }
+                    .map { page in
+                        MultiRootLifecycle.RemovalPage(
+                            id: ObjectIdentifier(page),
+                            path: { page.state.path },
+                            isDirty: { page.state.dirty },
+                            displayName: { page.notebookDisplayName },
+                            save: { await page.save() },
+                            download: { await page.downloadCopy() },
+                            close: { page.run("close") }
+                        )
+                    }
+            },
+            guardDirty: { [self] targets in
+                await folderRemoveGuard.guardSwitch(
+                    targets: targets,
+                    action: .removingFolder(mountName),
+                    commit: {}
                 )
-            }
-        if !dirtyTargets.isEmpty {
-            let proceeded = await folderRemoveGuard.guardSwitch(
-                targets: dirtyTargets,
-                action: .removingFolder(mount.name),
-                commit: {}
-            )
-            guard proceeded else { return false }
-        }
-        for page in affectedPages where FolderEntry.path(page.state.path, isAt: mount.name) {
-            page.run("close")
-        }
-
-        return await enqueueResult { [self] in
-            guard let current = mountedFolders.first(where: { $0.id == id && !$0.isAppFolder }) else {
-                return false
-            }
-            if let host = server, current.url != nil {
-                let mountName = current.name
-                let result: Result<Void, Error> = await withCheckedContinuation { done in
+            },
+            serialize: { [self] work in
+                await enqueueResult(work)
+            },
+            isStillMounted: { [self] in
+                mountedFolders.contains { $0.id == id && !$0.isAppFolder }
+            },
+            removeFromServer: { [self] in
+                guard let current = mountedFolders.first(where: { $0.id == id && !$0.isAppFolder }),
+                      let host = server,
+                      current.url != nil
+                else { return .success(()) }
+                let name = current.name
+                return await withCheckedContinuation { done in
                     Self.serverQueue.async {
                         done.resume(returning: Result {
-                            try host.removeMount(name: mountName)
+                            try host.removeMount(name: name)
                         })
                     }
                 }
-                if case .failure(let failure) = result {
-                    folderError = "Ganymede couldn’t remove “\(current.name)”: \(failure.localizedDescription)"
-                    return false
+            },
+            finishCleanup: { [self] affectedPages in
+                for page in affectedPages {
+                    page.close()
                 }
+                IPadOpenFiles.evictAllThisDevice(under: mountName)
+                // Release security-scoped access ONLY after `remove_mount` finished draining.
+                activeScopes.removeValue(forKey: id)?.stopAccessingSecurityScopedResource()
+                mountedFolders.removeAll { $0.id == id }
+                folderStore.remove(id: id)
+                AppKernels.shared.mountTable = mountTable
+                mountsVersion += 1
+            },
+            onError: { [self] message in
+                setFolderError(message, afterDismiss: afterDismiss)
             }
-            // Release security-scoped access ONLY after `remove_mount` finished draining.
-            activeScopes.removeValue(forKey: id)?.stopAccessingSecurityScopedResource()
-            mountedFolders.removeAll { $0.id == id }
-            folderStore.remove(id: id)
-            AppKernels.shared.mountTable = mountTable
-            mountsVersion += 1
-            return true
-        }
+        )
     }
 
     private static func isThisDevicePage(_ page: PageModel) -> Bool {
-        guard let url = page.webView?.url,
-              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-        else { return true }
-        return !items.contains { $0.name == "machine" }
+        guard let url = page.webView?.url else { return true }
+        return Place.shown(by: url).isThisDevice
     }
     #endif
 

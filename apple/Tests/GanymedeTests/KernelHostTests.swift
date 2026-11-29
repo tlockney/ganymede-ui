@@ -1037,6 +1037,101 @@ final class KernelHostTests: XCTestCase {
         let (deleted, _) = try await request(server, "DELETE", "/api/kernels/\(id)")
         XCTAssertEqual(deleted, 204)
     }
+
+    /// Multi-root iOS mode (#465): `AppKernels.mountTable` and `KernelHost.setPageRoot`
+    /// resolve virtual `<mount>/<rel>` and canonical `JPY_SESSION_NAME` paths across
+    /// named mounts, move ledger/folder grants on rename, record declared capabilities
+    /// under the resolved mount path, and drop traversal/out-of-mount paths.
+    @MainActor
+    func testMultiRootResolvesMovesDeclaresAndRejectsOutOfMountPaths() async throws {
+        let server = try server()
+        defer { server.stop() }
+
+        let mountA = dir.appendingPathComponent("MountA", isDirectory: true)
+        let mountB = dir.appendingPathComponent("MountB", isDirectory: true)
+        let outside = dir.appendingPathComponent("Outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: mountA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: mountB.appendingPathComponent("trips"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let tripFile = mountB.appendingPathComponent("trips/Trip.ipynb")
+        let movedFile = mountB.appendingPathComponent("travel/Trip.ipynb")
+        let newFile = mountA.appendingPathComponent("New.ipynb")
+        let outsideFile = outside.appendingPathComponent("Secret.ipynb")
+        try Data("{}".utf8).write(to: tripFile)
+        try Data("{}".utf8).write(to: newFile)
+        try Data("{}".utf8).write(to: outsideFile)
+
+        let table = MountTable([
+            .init(name: "Ganymede", url: mountA),
+            .init(name: "Notes", url: mountB),
+        ])
+
+        let ledger = PermissionLedger(store: MemoryLedgerStore())
+        let device = DeviceBridge(presenter: SilentPresenter(), ledger: ledger)
+        device.addPermission("location", AlwaysGranted())
+        let folderStore = MemoryFolderStore()
+        let folders = FolderGrants(store: folderStore)
+        device.addFolders(folders)
+        let kernelLedger = PermissionLedger(store: MemoryLedgerStore())
+        let kernels = AppKernels(device: DeviceBridge(presenter: SilentPresenter(), ledger: kernelLedger))
+        kernels.notebookRoot = nil
+        kernels.mountTable = table
+
+        let prompts = RecordingPresenter()
+        let host = KernelHost(device: device, prompts: prompts, folders: folders, kernels: kernels)
+        host.setPageRoot(PageRoot(url: mountA, mounts: table))
+        let ui = uiView()
+        host.attach(to: ui)
+        host.uiWillLoad(server.url)
+        ui.load(URLRequest(url: server.url))
+        try await waitFor(ui, "document.title === 'ui' && document.readyState === 'complete'")
+
+        // 1. AppKernels resolves canonical JPY_SESSION_NAME inside mount B (and rejects outside paths).
+        try kernels.serve(server)
+        let registered = RegisteredKernels()
+        let canonicalTrip = FileStamp.canonical(tripFile)
+        let tripLaunch = String(
+            decoding: try JSONSerialization.data(withJSONObject: ["env": ["JPY_SESSION_NAME": canonicalTrip]]),
+            as: UTF8.self
+        )
+        kernels.handle(.start(kernel: "k1", run: 1, launch: tripLaunch), from: registered)
+        try await waitFor(kernels.webView, "document.readyState === 'complete' && !!window.ganymedeKernelHost")
+        try await eventually("the multi-root kernel's notebook") { kernelLedger.notebook(for: 7) != nil }
+        XCTAssertEqual(kernelLedger.notebook(for: 7), tripFile.standardizedFileURL.path)
+
+        // 2. KernelHost `moved` translates virtual `<mount>/...` paths across mount B and updates grants.
+        ledger.record(.always, notebook: tripFile.standardizedFileURL.path, capability: "location")
+        let closedInB = mountB.appendingPathComponent("trips/Closed.ipynb").standardizedFileURL.path
+        let movedClosedInB = mountB.appendingPathComponent("travel/Closed.ipynb").standardizedFileURL.path
+        folderStore.saved = [
+            FolderGrant(id: "F1", notebook: closedInB, name: "Data", writable: false, bookmark: Data())
+        ]
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'moved', from: 'Notes/trips', to: 'Notes/travel' }); true
+            """)
+        try await eventually("the multi-root move") { kernelLedger.notebook(for: 7) == movedFile.standardizedFileURL.path }
+        XCTAssertEqual(ledger.answer(notebook: movedFile.standardizedFileURL.path, capability: "location"), .always)
+        XCTAssertNil(ledger.answer(notebook: tripFile.standardizedFileURL.path, capability: "location"))
+        XCTAssertEqual(folders.grants.map(\.notebook), [movedClosedInB])
+
+        // 3. Out-of-mount / traversal paths in `moved` and `declared` are silently dropped;
+        //    valid `declared` in mount A prompts and records under mount A's local path.
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'moved', from: 'Notes/travel', to: 'Notes/../Outside/travel' });
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'declared', path: 'Notes/../Outside/Secret.ipynb', capabilities: ['location'] });
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'declared', path: 'Unknown/New.ipynb', capabilities: ['location'] });
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'declared', path: 'Ganymede/New.ipynb', capabilities: ['location'] });
+            true
+            """)
+        let deadline = Date().addingTimeInterval(20)
+        while prompts.shown.isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(prompts.shown.count, 1, "only the in-mount declared notebook prompts")
+        prompts.answer(.option(1))
+        XCTAssertEqual(ledger.answer(notebook: newFile.standardizedFileURL.path, capability: "location"), .deny)
+        XCTAssertNil(ledger.answer(notebook: outsideFile.standardizedFileURL.path, capability: "location"))
+        XCTAssertEqual(kernelLedger.notebook(for: 7), movedFile.standardizedFileURL.path, "traversal move ignored")
+    }
 }
 
 /// A system permission that is already granted.

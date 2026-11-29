@@ -341,7 +341,7 @@ export function Sidebar({
   // Search in the folder shown and below it, and recently opened notebooks (#215).
   const [query, setQuery] = useState('');
   const [withContents, setWithContents] = useState(false);
-  const search = useFileSearch(services?.contents, dir, query, withContents);
+  const search = useFileSearch(services?.contents, dir, query, withContents, mountEvent?.seq ?? 0);
   const searching = !!query.trim() && inTab('search');
   const recents = useRecents(backend, openPath);
   // Notebooks dropped from Finder or Files are copied into this folder (#216).

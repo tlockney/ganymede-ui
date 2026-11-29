@@ -37,6 +37,10 @@ final class LinkOpener {
         /// mount without restarting the server or switching away from other
         /// folders (#465).
         var addsMount: Bool = false
+        /// True when parked on a multi-root server (#465), whose single server
+        /// hosts every mounted folder (so a boot failure on the server root
+        /// applies to any pending mount).
+        var isMultiRoot: Bool = false
     }
 
     var notice: Notice?
@@ -216,7 +220,8 @@ final class LinkOpener {
             do {
                 try LinkFolders.checkNotebook(found.file, isUbiquitous: isUbiquitous, startDownload: startDownload)
                 guard let apiPath = mounts.virtualPath(for: found.file) else { throw LinkFolderError.notGranted }
-                showWhenMultiRootServed(apiPath, folder: found.folder, served: served, show: show)
+                let owning = owningMountURL(for: apiPath, in: mounts) ?? found.folder
+                showWhenMultiRootServed(apiPath, folder: owning, served: served, show: show)
             } catch {
                 fail(error, deferred: deferNotices)
             }
@@ -242,9 +247,11 @@ final class LinkOpener {
             return
         }
 
-        // Inside an already-mounted folder after all (e.g. a grant inside a mount).
+        // Inside an already-mounted folder after all (e.g. a grant inside or
+        // wrapping a mount). Park against the owning mount root, not the grant.
         if let apiPath = mounts.virtualPath(for: found.file) {
-            showWhenMultiRootServed(apiPath, folder: found.folder, served: served, show: show)
+            let owning = owningMountURL(for: apiPath, in: mounts) ?? found.folder
+            showWhenMultiRootServed(apiPath, folder: owning, served: served, show: show)
             return
         }
         guard let relative = found.relative else {
@@ -268,11 +275,16 @@ final class LinkOpener {
         ), deferred: deferNotices)
     }
 
+    private func owningMountURL(for apiPath: String, in mounts: MountTable) -> URL? {
+        guard let mountName = apiPath.split(separator: "/").first.map(String.init) else { return nil }
+        return mounts.entry(named: mountName)?.url
+    }
+
     private func showWhenMultiRootServed(_ apiPath: String, folder: URL, served: URL?, show: (String) -> Void) {
         if served != nil {
             show(apiPath)
         } else {
-            pending = FolderSwitch(folder: folder, apiPath: apiPath)
+            pending = FolderSwitch(folder: folder, apiPath: apiPath, isMultiRoot: true)
         }
     }
 
@@ -332,7 +344,7 @@ final class LinkOpener {
     func pageReady(served: URL?, mounts: MountTable? = nil, show: (String) -> Void) {
         guard let waiting = pending, let served else { return }
         if let mounts {
-            guard mounts.entries.contains(where: { AppURL.isSame($0.url, waiting.folder) }) else { return }
+            guard mounts.fileURL(for: waiting.apiPath) != nil else { return }
         } else {
             guard AppURL.isSame(waiting.folder, served) else { return }
         }
@@ -351,7 +363,7 @@ final class LinkOpener {
     /// The folder the app serves changed: a notebook waiting for another
     /// folder's server won't open.
     func rootChanged(to root: URL) {
-        if let waiting = pending, !AppURL.isSame(waiting.folder, root) { pending = nil }
+        if let waiting = pending, !waiting.isMultiRoot, !AppURL.isSame(waiting.folder, root) { pending = nil }
     }
 
     /// A start on `root` failed, or its folder couldn't be opened: a
@@ -359,7 +371,9 @@ final class LinkOpener {
     /// the old folder's page may still show (`reason`: the app's error).
     /// An older start's failure (another folder) leaves it waiting.
     func startFailed(on root: URL?, reason: String? = nil) {
-        guard let waiting = pending, let root, AppURL.isSame(waiting.folder, root) else { return }
+        guard let waiting = pending, let root,
+              waiting.isMultiRoot || AppURL.isSame(waiting.folder, root)
+        else { return }
         pending = nil
         post(
             Notice(

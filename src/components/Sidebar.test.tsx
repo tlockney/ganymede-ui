@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ServerConnection, type Session } from '@jupyterlab/services';
@@ -763,5 +763,79 @@ describe('Sidebar multi-root (#465)', () => {
       />,
     );
     expect(await within(files).findByText('Projects')).toBeInTheDocument();
+  });
+
+  it('ignores file drops at the virtual root and hides item actions inside a read-only mount', async () => {
+    const { fake, container } = renderMultiRoot();
+    const files = await screen.findByRole('list', { name: 'Files' });
+    expect(await within(files).findByText('Archive')).toBeInTheDocument();
+
+    // Virtual root (`writable: false`) ignores file drops (fails if drop guard is reverted).
+    const sidebar = container.querySelector('aside.sidebar')!;
+    const nb = new File([JSON.stringify({ cells: [] })], 'Dropped.ipynb', {
+      type: 'application/json',
+    });
+    const dataTransfer = { types: ['Files'], files: [nb] };
+    fireEvent.dragOver(sidebar, { dataTransfer });
+    expect(sidebar).not.toHaveClass('drop-active');
+    fireEvent.drop(sidebar, { dataTransfer });
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 20));
+    });
+    expect(fake.contents.save).not.toHaveBeenCalled();
+
+    // Walking into read-only mount Archive disables New Notebook and hides row actions
+    // (fails if `if (!dirWritable) return []` is reverted).
+    await userEvent.click(within(files).getByText('Archive'));
+    expect(await within(files).findByText('Old')).toBeInTheDocument();
+    expect(screen.getByTitle('Open a folder to create a notebook')).toBeDisabled();
+    const oldRow = within(files).getByText('Old').closest('li')!;
+    expect(within(oldRow).queryByRole('button', { name: /Actions for/ })).toBeNull();
+  });
+
+  it('refreshes active sidebar search results when mounts are added or removed', async () => {
+    const { fake, rerender, onOpen, onNew, onConnect, actions } = renderMultiRoot();
+    expect(await screen.findByText('Notes')).toBeInTheDocument();
+
+    const searchBox = screen.getByRole('searchbox', { name: 'Search files' });
+    await userEvent.type(searchBox, 'plan');
+    const results = await screen.findByRole('list', { name: 'Search results' });
+    expect(await within(results).findByText('Plan')).toBeInTheDocument();
+
+    // Mount added while search is open: mountEvent.seq invalidates useFileSearch cache.
+    fake.tree[''].push({ name: 'Work', type: 'directory', writable: true });
+    fake.tree.Work = [{ name: 'Plan2.ipynb', type: 'notebook' }];
+    rerender(
+      <Sidebar
+        backend={fakeBackend(fake.services)}
+        connecting={false}
+        onOpen={onOpen}
+        onNew={onNew}
+        onConnect={onConnect}
+        actions={actions}
+        mountEvent={{ seq: 1, event: { action: 'added', name: 'Work', writable: true } }}
+      />,
+    );
+    expect(await within(results).findByText('Plan2')).toBeInTheDocument();
+
+    // Mount removed while search is open: stale Notes match disappears.
+    fake.tree[''] = fake.tree[''].filter(i => i.name !== 'Notes');
+    delete fake.tree.Notes;
+    rerender(
+      <Sidebar
+        backend={fakeBackend(fake.services)}
+        connecting={false}
+        onOpen={onOpen}
+        onNew={onNew}
+        onConnect={onConnect}
+        actions={actions}
+        mountEvent={{ seq: 2, event: { action: 'removed', name: 'Notes', writable: true } }}
+      />,
+    );
+    await waitFor(() => {
+      expect(results).toHaveAttribute('aria-busy', 'false');
+      expect(within(results).getByText('Plan2')).toBeInTheDocument();
+      expect(within(results).queryByText('Plan')).toBeNull();
+    });
   });
 });

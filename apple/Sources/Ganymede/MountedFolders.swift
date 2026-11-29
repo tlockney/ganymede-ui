@@ -51,11 +51,6 @@ struct MountTable: Equatable, Sendable {
         entries.first { $0.name == name }
     }
 
-    func entry(namedCaseInsensitive name: String) -> Entry? {
-        let target = name.lowercased()
-        return entries.first { $0.name.lowercased() == target }
-    }
-
     /// Resolves a virtual server API path (`<mount>` or `<mount>/<rel>`) to a
     /// local file URL strictly contained within that mount's root. Returns
     /// `nil` for empty paths, unknown mounts, traversal/invalid segments, or
@@ -335,30 +330,77 @@ final class MountedFolderStore {
             return []
         }
         var stale = false
-        guard let url = try? URL(resolvingBookmarkData: legacyData, bookmarkDataIsStale: &stale) else {
+        if let url = try? URL(resolvingBookmarkData: legacyData, bookmarkDataIsStale: &stale) {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            var isDir: ObjCBool = false
+            let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+            if exists {
+                // A bookmark pointing to a regular file (not a folder) cannot be mounted.
+                guard isDir.boolValue else {
+                    save([])
+                    return []
+                }
+                let appEntry = MountTable.Entry(name: MountedFolders.appFolderName, url: appFolder)
+                guard MountedFolders.overlap(of: url, with: [appEntry]) == nil else {
+                    save([])
+                    return []
+                }
+            } else {
+                let candidatePath = AppURL.resolvedURL(url).path
+                let appPath = AppURL.resolvedURL(appFolder).path
+                if candidatePath == appPath
+                    || AppURL.contains(base: appPath, candidatePath)
+                    || AppURL.contains(base: candidatePath, appPath)
+                {
+                    save([])
+                    return []
+                }
+            }
+            let name = MountedFolders.uniqueName(
+                from: url.lastPathComponent,
+                existing: [MountedFolders.appFolderName]
+            )
+            let bookmark = (exists && stale) ? ((try? url.bookmarkData()) ?? legacyData) : legacyData
+            let migrated = [SavedFolderMount(id: UUID(), name: name, bookmark: bookmark)]
+            save(migrated)
+            return migrated
+        }
+
+        // `URL(resolvingBookmarkData:)` throws for temporarily offline SMB shares
+        // or unmounted/evicted folders. Inspect the bookmark metadata directly so
+        // valid offline folder bookmarks survive migration (while corrupt bytes
+        // and non-directory bookmarks are still skipped).
+        guard let values = URL.resourceValues(
+            forKeys: [.nameKey, .isDirectoryKey, .pathKey],
+            fromBookmarkData: legacyData
+        ) else {
             save([])
             return []
         }
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
-              isDir.boolValue
-        else {
+        if values.isDirectory == false {
             save([])
             return []
         }
-        let appEntry = MountTable.Entry(name: MountedFolders.appFolderName, url: appFolder)
-        guard MountedFolders.overlap(of: url, with: [appEntry]) == nil else {
-            save([])
-            return []
+        if let rawPath = values.path, !rawPath.isEmpty {
+            let candidatePath = AppURL.resolvedURL(URL(fileURLWithPath: rawPath)).path
+            let appPath = AppURL.resolvedURL(appFolder).path
+            if candidatePath == appPath
+                || AppURL.contains(base: appPath, candidatePath)
+                || AppURL.contains(base: candidatePath, appPath)
+            {
+                save([])
+                return []
+            }
         }
+        let rawName = values.name
+            ?? values.path.map { URL(fileURLWithPath: $0).lastPathComponent }
+            ?? "Folder"
         let name = MountedFolders.uniqueName(
-            from: url.lastPathComponent,
+            from: rawName,
             existing: [MountedFolders.appFolderName]
         )
-        let bookmark = stale ? ((try? url.bookmarkData()) ?? legacyData) : legacyData
-        let migrated = [SavedFolderMount(id: UUID(), name: name, bookmark: bookmark)]
+        let migrated = [SavedFolderMount(id: UUID(), name: name, bookmark: legacyData)]
         save(migrated)
         return migrated
     }
@@ -380,5 +422,150 @@ final class MountedFolderStore {
         guard let index = current.firstIndex(where: { $0.id == id }) else { return }
         current[index].bookmark = data
         save(current)
+    }
+}
+
+/// Coordinates multi-root server restart ordering and safe folder removal so
+/// `AppModel` and unit tests exercise the exact same invariants (#465):
+/// - On restart, the old server drains (`stopOld`) BEFORE refreshing folder
+///   availability / releasing vanished security scopes or snapshotting `"mounts"`.
+/// - On folder removal, open text files (visible + hidden dirty) and dirty
+///   open notebooks are checked before and re-checked after awaiting
+///   `SwitchSaveCoordinator` and inside the serialized critical section; pages
+///   are closed, hidden editor caches evicted, and security scopes stopped ONLY
+///   AFTER `removeMount` succeeds.
+enum MultiRootLifecycle {
+    /// One open `.thisDevice` notebook page inspected during folder removal.
+    struct RemovalPage {
+        let id: ObjectIdentifier
+        let path: @MainActor () -> String?
+        let isDirty: @MainActor () -> Bool
+        let displayName: @MainActor () -> String
+        let save: @MainActor () async -> SwitchSaveOutcome
+        let download: @MainActor () async -> Void
+        let close: @MainActor () -> Void
+    }
+
+    @MainActor
+    static func restart<Host>(
+        stopOld: @escaping @MainActor () async -> Void,
+        refreshAndSnapshot: @MainActor () -> [[String: any Sendable]],
+        launch: @escaping @MainActor ([[String: any Sendable]]) async -> Result<Host, Error>
+    ) async -> Result<Host, Error> {
+        await stopOld()
+        let mounts = refreshAndSnapshot()
+        return await launch(mounts)
+    }
+
+    private enum CriticalOutcome {
+        case done(Bool)
+        case blockedByFile(String)
+        case needsDirtyGuard
+        case failed(Error)
+    }
+
+    @MainActor
+    private final class OutcomeBox {
+        var value: CriticalOutcome = .done(false)
+    }
+
+    @MainActor
+    static func removeFolder(
+        mountName: String,
+        openTextFiles: @escaping @MainActor () -> [String],
+        openPages: @escaping @MainActor () -> [RemovalPage],
+        guardDirty: @MainActor ([SwitchSaveTarget]) async -> Bool,
+        serialize: @MainActor (@escaping @MainActor () async -> Bool) async -> Bool,
+        isStillMounted: @escaping @MainActor () -> Bool,
+        removeFromServer: @escaping @MainActor () async -> Result<Void, Error>,
+        finishCleanup: @escaping @MainActor ([RemovalPage]) -> Void,
+        onError: @MainActor (String) -> Void
+    ) async -> Bool {
+        var approvedDirtyIDs: Set<ObjectIdentifier> = []
+
+        func blockingOpenFile() -> String? {
+            openTextFiles().first { FolderEntry.path($0, isAt: mountName) }
+        }
+
+        func unapprovedDirtyPages() -> [RemovalPage] {
+            openPages().filter { page in
+                FolderEntry.path(page.path(), isAt: mountName)
+                    && page.isDirty()
+                    && !approvedDirtyIDs.contains(page.id)
+            }
+        }
+
+        while true {
+            if let openFile = blockingOpenFile() {
+                let fileName = URL(fileURLWithPath: openFile).lastPathComponent
+                onError("Close “\(fileName)” before removing “\(mountName)”.")
+                return false
+            }
+
+            let dirtyPages = unapprovedDirtyPages()
+            if !dirtyPages.isEmpty {
+                let targets = dirtyPages.map { page in
+                    SwitchSaveTarget(
+                        name: page.displayName,
+                        save: page.save,
+                        download: page.download
+                    )
+                }
+                let proceeded = await guardDirty(targets)
+                guard proceeded else { return false }
+                for page in dirtyPages {
+                    approvedDirtyIDs.insert(page.id)
+                }
+                // Re-check open text files and any newly opened/dirtied pages
+                // after awaiting the save/prompt.
+                continue
+            }
+
+            let approvedSnapshot = approvedDirtyIDs
+            let box = OutcomeBox()
+            _ = await serialize {
+                guard isStillMounted() else {
+                    box.value = .done(false)
+                    return false
+                }
+                if let openFile = openTextFiles().first(where: { FolderEntry.path($0, isAt: mountName) }) {
+                    box.value = .blockedByFile(openFile)
+                    return false
+                }
+                let newlyDirty = openPages().contains { page in
+                    FolderEntry.path(page.path(), isAt: mountName)
+                        && page.isDirty()
+                        && !approvedSnapshot.contains(page.id)
+                }
+                if newlyDirty {
+                    box.value = .needsDirtyGuard
+                    return false
+                }
+                switch await removeFromServer() {
+                case .failure(let error):
+                    box.value = .failed(error)
+                    return false
+                case .success:
+                    let affected = openPages().filter { FolderEntry.path($0.path(), isAt: mountName) }
+                    finishCleanup(affected)
+                    box.value = .done(true)
+                    return true
+                }
+            }
+
+            switch box.value {
+            case .done(let removed):
+                return removed
+            case .blockedByFile(let openFile):
+                let fileName = URL(fileURLWithPath: openFile).lastPathComponent
+                onError("Close “\(fileName)” before removing “\(mountName)”.")
+                return false
+            case .needsDirtyGuard:
+                continue
+            case .failed(let error):
+                onError("Ganymede couldn’t remove “\(mountName)”: \(error.localizedDescription)")
+                return false
+            }
+        }
     }
 }

@@ -886,7 +886,9 @@ keys are kept in the keychain too.
   SMB folders all work). Added folders are saved as bookmarks and stay in the
   sidebar across launches; remove any added folder from its section menu
   without touching its files on disk (removing a folder stops kernels running
-  in it and asks before closing unsaved edits). The app's own **Ganymede**
+  in it, saves unsaved edits in open notebooks from that folder first, and
+  asks Keep Editing, Download a Copy, or Remove Without Saving if saving fails
+  or times out). The app's own **Ganymede**
   folder stays in the sidebar and cannot be removed.
 - iOS does not let an app start kernel processes, so the app runs its
   own kernel: cdp-kernel's TypeScript kernel, inside the app. Its cells
@@ -1305,7 +1307,7 @@ the Places section (the iPhone) switches to this device or another
 machine, and loads that place's page. A machine's scene has terminals, in
 its panel, on the machine: the terminal button adds one there and the
 Running tab lists the panel's, as on this device. It has no Recents, Open
-Example Notebooks, New DuckDB Console, Open Folder
+Example Notebooks, New DuckDB Console, Add Folder…
 or kernel location choice. A machine's text file opens in the editor over
 the notebook, as this device's do, read and saved through the machine's
 mount; switching place closes it, saving on the way, so it is never left

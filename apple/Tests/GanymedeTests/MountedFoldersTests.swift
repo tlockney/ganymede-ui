@@ -148,9 +148,11 @@ final class MountedFoldersTests: XCTestCase {
         XCTAssertNil(table.fileURL(for: "Notes/escape.ipynb"))
         XCTAssertNil(table.fileURL(for: "Notes/to-app.ipynb"))
 
-        // resolveNotebookPath handles both virtual API paths and canonical absolute paths
+        // resolveNotebookPath handles both virtual API paths and canonical OS paths
+        // (including real Darwin `/private/var` -> `/var` prefix rewriting as emitted
+        // by Rust `std::fs::canonicalize`).
         XCTAssertEqual(table.resolveNotebookPath("Notes/sub/plan.ipynb"), notesNb.standardizedFileURL.path)
-        let canonicalNotesNb = AppURL.resolvedURL(notesNb).path
+        let canonicalNotesNb = FileStamp.canonical(notesNb)
         XCTAssertEqual(table.resolveNotebookPath(canonicalNotesNb), notesNb.standardizedFileURL.path)
         XCTAssertNil(table.resolveNotebookPath(secretFile.path))
         XCTAssertNil(table.resolveNotebookPath("Notes/../Ganymede/intro.ipynb"))
@@ -234,6 +236,215 @@ final class MountedFoldersTests: XCTestCase {
         let store = MountedFolderStore(defaults: defaults)
         let migrated = store.loadAndMigrate(appFolder: appDir)
         XCTAssertEqual(migrated.map(\.name), ["Ganymede 2"])
+    }
+
+    func testStoreMigrationPreservesTemporarilyOfflineFolderAndSkipsRegularFile() throws {
+        // Offline / temporarily unmounted folder bookmark is kept across migration so
+        // it recovers once online again (matching `loadInitialMounts`).
+        let defaults1 = try makeDefaults()
+        let appDir = try makeFolder("Ganymede")
+        let offline = try makeFolder("OfflineShare")
+        let bookmark = try offline.bookmarkData()
+        try FileManager.default.removeItem(at: offline)
+        defaults1.set(bookmark, forKey: MountedFolderStore.legacyBookmarkKey)
+
+        let store1 = MountedFolderStore(defaults: defaults1)
+        let migrated = store1.loadAndMigrate(appFolder: appDir)
+        XCTAssertEqual(migrated.map(\.name), ["OfflineShare"])
+        XCTAssertNil(defaults1.data(forKey: MountedFolderStore.legacyBookmarkKey))
+
+        // Regular file (not a directory) is still skipped.
+        let defaults2 = try makeDefaults()
+        let regularFile = try makeFile("plain.txt", in: base)
+        defaults2.set(try regularFile.bookmarkData(), forKey: MountedFolderStore.legacyBookmarkKey)
+        let store2 = MountedFolderStore(defaults: defaults2)
+        XCTAssertEqual(store2.loadAndMigrate(appFolder: appDir), [])
+    }
+
+    // MARK: - Multi-Root Lifecycle Invariants
+
+    @MainActor
+    func testMultiRootLifecycleRestartStopsOldBeforeRefreshingAndSnapshottingMounts() async throws {
+        var events: [String] = []
+        var activeMounts = ["Ganymede", "Notes"]
+        var launchedMounts: [String] = []
+
+        let result: Result<String, Error> = await MultiRootLifecycle.restart(
+            stopOld: {
+                events.append("stopOld:start")
+                // Simulate a queued removal/vanished folder draining before refresh.
+                activeMounts = ["Ganymede", "Work"]
+                events.append("stopOld:done")
+            },
+            refreshAndSnapshot: {
+                events.append("refreshAndSnapshot")
+                return activeMounts.map { ["name": $0, "path": "/tmp/\($0)", "read_only": false] }
+            },
+            launch: { mounts in
+                events.append("launch")
+                launchedMounts = mounts.compactMap { $0["name"] as? String }
+                return .success("started")
+            }
+        )
+
+        XCTAssertEqual(try result.get(), "started")
+        XCTAssertEqual(events, ["stopOld:start", "stopOld:done", "refreshAndSnapshot", "launch"])
+        XCTAssertEqual(launchedMounts, ["Ganymede", "Work"])
+    }
+
+    @MainActor
+    func testMultiRootLifecycleRemoveFolderGuardsTextFilesHiddenDocsPostAwaitAndRemoveBeforeClose() async {
+        // 1. Visible or hidden dirty open text file in the mount refuses removal immediately.
+        var errors: [String] = []
+        var serverRemoveCalls = 0
+        let blockedByFile = await MultiRootLifecycle.removeFolder(
+            mountName: "Notes",
+            openTextFiles: { ["Notes/draft.md"] },
+            openPages: { [] },
+            guardDirty: { _ in XCTFail("should not prompt for dirty notebooks when blocked by text file"); return true },
+            serialize: { work in await work() },
+            isStillMounted: { true },
+            removeFromServer: { serverRemoveCalls += 1; return .success(()) },
+            finishCleanup: { _ in XCTFail("should not clean up when blocked") },
+            onError: { errors.append($0) }
+        )
+        XCTAssertFalse(blockedByFile)
+        XCTAssertEqual(serverRemoveCalls, 0)
+        XCTAssertEqual(errors, ["Close “draft.md” before removing “Notes”."])
+
+        // 2. Post-await re-check: a text file opened during guardSwitch blocks removal before removeMount.
+        errors.removeAll()
+        var currentOpenFiles: [String] = []
+        final class FakePage {
+            var path: String?
+            var dirty: Bool
+            var closed = false
+            init(path: String?, dirty: Bool) { self.path = path; self.dirty = dirty }
+        }
+        let pageA = FakePage(path: "Notes/a.ipynb", dirty: true)
+        let blockedAfterGuard = await MultiRootLifecycle.removeFolder(
+            mountName: "Notes",
+            openTextFiles: { currentOpenFiles },
+            openPages: {
+                [
+                    MultiRootLifecycle.RemovalPage(
+                        id: ObjectIdentifier(pageA),
+                        path: { pageA.path },
+                        isDirty: { pageA.dirty },
+                        displayName: { "a.ipynb" },
+                        save: { .saved },
+                        download: {},
+                        close: { pageA.closed = true }
+                    )
+                ]
+            },
+            guardDirty: { _ in
+                // Another window opens a text file inside Notes while save/prompt awaits.
+                currentOpenFiles = ["Notes/late.py"]
+                return true
+            },
+            serialize: { work in await work() },
+            isStillMounted: { true },
+            removeFromServer: { serverRemoveCalls += 1; return .success(()) },
+            finishCleanup: { _ in XCTFail("must not clean up when late text file opened") },
+            onError: { errors.append($0) }
+        )
+        XCTAssertFalse(blockedAfterGuard)
+        XCTAssertFalse(pageA.closed, "open page stays untouched")
+        XCTAssertEqual(serverRemoveCalls, 0)
+        XCTAssertEqual(errors, ["Close “late.py” before removing “Notes”."])
+
+        // 3. Failed removeFromServer leaves open pages open and does NOT run finishCleanup/stopScope.
+        errors.removeAll()
+        let pageB = FakePage(path: "Notes/b.ipynb", dirty: false)
+        var cleanupRan = false
+        struct RemoveFailed: LocalizedError { var errorDescription: String? { "busy" } }
+        let failedRemove = await MultiRootLifecycle.removeFolder(
+            mountName: "Notes",
+            openTextFiles: { [] },
+            openPages: {
+                [
+                    MultiRootLifecycle.RemovalPage(
+                        id: ObjectIdentifier(pageB),
+                        path: { pageB.path },
+                        isDirty: { pageB.dirty },
+                        displayName: { "b.ipynb" },
+                        save: { .saved },
+                        download: {},
+                        close: { pageB.closed = true }
+                    )
+                ]
+            },
+            guardDirty: { _ in true },
+            serialize: { work in await work() },
+            isStillMounted: { true },
+            removeFromServer: { .failure(RemoveFailed()) },
+            finishCleanup: { _ in cleanupRan = true },
+            onError: { errors.append($0) }
+        )
+        XCTAssertFalse(failedRemove)
+        XCTAssertFalse(pageB.closed, "failed removeMount must not close open notebooks")
+        XCTAssertFalse(cleanupRan)
+        XCTAssertEqual(errors, ["Ganymede couldn’t remove “Notes”: busy"])
+
+        // 4. Successful removeFromServer runs BEFORE closing pages, evicting caches, and stopping scopes;
+        //    and a second dirty page opened during the first guard is prompted before proceeding.
+        var order: [String] = []
+        let page1 = FakePage(path: "Notes/1.ipynb", dirty: true)
+        let page2 = FakePage(path: "Notes/2.ipynb", dirty: false)
+        var guardCalls = 0
+        let succeeded = await MultiRootLifecycle.removeFolder(
+            mountName: "Notes",
+            openTextFiles: { [] },
+            openPages: {
+                [page1, page2].map { page in
+                    MultiRootLifecycle.RemovalPage(
+                        id: ObjectIdentifier(page),
+                        path: { page.path },
+                        isDirty: { page.dirty },
+                        displayName: { page.path ?? "" },
+                        save: { .saved },
+                        download: {},
+                        close: {
+                            page.closed = true
+                            order.append("close:\(page.path ?? "")")
+                        }
+                    )
+                }
+            },
+            guardDirty: { targets in
+                guardCalls += 1
+                order.append("guard:\(guardCalls):\(targets.count)")
+                if guardCalls == 1 {
+                    // Simulate another window dirtying page2 while page1 was being guarded.
+                    page2.dirty = true
+                }
+                return true
+            },
+            serialize: { work in await work() },
+            isStillMounted: { true },
+            removeFromServer: {
+                order.append("removeFromServer")
+                return .success(())
+            },
+            finishCleanup: { pages in
+                order.append("finishCleanup:start")
+                for p in pages { p.close() }
+                order.append("stopScope")
+            },
+            onError: { XCTFail("unexpected error: \($0)") }
+        )
+        XCTAssertTrue(succeeded)
+        XCTAssertEqual(guardCalls, 2, "newly dirtied second page was caught and guarded")
+        XCTAssertEqual(order, [
+            "guard:1:1",
+            "guard:2:1",
+            "removeFromServer",
+            "finishCleanup:start",
+            "close:Notes/1.ipynb",
+            "close:Notes/2.ipynb",
+            "stopScope",
+        ])
     }
 
     // MARK: - Multi-Root Adapters
