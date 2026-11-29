@@ -5094,4 +5094,81 @@ describe('standard Jupyter server without jupyter-collaboration (#706)', () => {
       warn.mockRestore();
     }
   });
+
+  it('uses services.contents.serverSettings when it differs from services.serverSettings (kernels: page, #706)', async () => {
+    const { YNotebook } = await import('@jupyter/ydoc');
+    const shared = new YNotebook();
+    shared.fromJSON(structuredClone(NOTEBOOK) as never);
+    const room = {
+      notebook: shared,
+      connected: true,
+      live: true,
+      onConnection: () => () => {},
+      watchLive: () => () => {},
+      save: vi.fn(async () => 'success' as const),
+      dispose: vi.fn(),
+    };
+    const realUrls: string[] = [];
+    const liteUrls: string[] = [];
+    const realServerSettings = ServerConnection.makeSettings({
+      baseUrl: 'http://real-ganymede:8888/',
+      wsUrl: 'ws://real-ganymede:8888/',
+      token: 'real-tok',
+      fetch: (async (r: Request) => {
+        realUrls.push(new URL(r.url).href);
+        return new Response(JSON.stringify({ rooms: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as unknown as typeof fetch,
+    });
+    const liteServerSettings = ServerConnection.makeSettings({
+      baseUrl: 'http://lite-origin:1/',
+      wsUrl: 'ws://lite-origin:1/',
+      token: '',
+      fetch: (async (r: Request) => {
+        liteUrls.push(new URL(r.url).href);
+        return new Response('Not Found', { status: 404 });
+      }) as unknown as typeof fetch,
+    });
+
+    const join = vi.spyOn(NotebookRoom, 'join').mockResolvedValue(room as unknown as NotebookRoom);
+    const fake = fakeServices();
+    Object.assign(fake.services, { serverSettings: liteServerSettings });
+    Object.assign(fake.contents, { serverSettings: realServerSettings });
+    fake.contents.get = vi.fn(async () => ({
+      path: 'moons/Io.ipynb',
+      content: structuredClone(NOTEBOOK),
+      writable: true,
+    })) as never;
+    const backend = fakeBackend(fake.services, {
+      kind: 'ganymede',
+      url: 'http://real-ganymede:8888',
+      token: 'real-tok',
+      kernels: 'page',
+    });
+    const controllers: (NotebookController | undefined)[] = [];
+    const view = render(
+      <NotebookPane
+        backend={backend}
+        path="moons/Io.ipynb"
+        onController={c => controllers.push(c)}
+      />,
+    );
+    try {
+      await waitFor(() => expect(controllers.at(-1)?.path).toBe('moons/Io.ipynb'));
+      expect(join).toHaveBeenCalledWith(expect.objectContaining({ settings: realServerSettings }));
+      expect(screen.queryByRole('note', { name: 'Live editing unavailable' })).toBeNull();
+
+      // JournalView also queries rooms on the real server, not the lite server.
+      act(() => controllers.at(-1)!.toggleJournal());
+      await waitFor(() =>
+        expect(realUrls.some(u => u.includes('/api/collaboration/rooms'))).toBe(true),
+      );
+      expect(liteUrls).toEqual([]);
+    } finally {
+      view.unmount();
+      join.mockRestore();
+    }
+  });
 });

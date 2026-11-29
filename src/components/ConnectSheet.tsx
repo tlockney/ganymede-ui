@@ -76,7 +76,11 @@ export function ConnectSheet({
   const initialKernels = initial?.kind === 'ganymede' ? initial.kernels : undefined;
   const [pageKernels, setPageKernels] = useState(initialKernels !== undefined);
   const capabilityNote =
-    capabilities && initial?.kind === 'ganymede' && url.trim() === initial.url
+    capabilities &&
+    !connecting &&
+    !error &&
+    initial?.kind === 'ganymede' &&
+    url.trim() === initial.url
       ? describeServerCapabilities(capabilities)
       : undefined;
   const headingId = useId();

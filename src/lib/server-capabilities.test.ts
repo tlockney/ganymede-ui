@@ -43,10 +43,12 @@ const notFound = () => json({ message: 'Not Found', reason: null }, 404);
 describe('isMountedBaseUrl', () => {
   it('recognizes connected machine mount URLs and ignores direct servers', () => {
     expect(isMountedBaseUrl('http://127.0.0.1:8123/machines/mini-1/')).toBe(true);
+    expect(isMountedBaseUrl('http://127.0.0.1:8123/machines/mini-1')).toBe(true);
     expect(
       isMountedBaseUrl('https://host.local/machines/3f2b8c1e-aaaa-4bbb-8ccc-0123456789ab/'),
     ).toBe(true);
     expect(isMountedBaseUrl('/machines/mini-1/')).toBe(true);
+    expect(isMountedBaseUrl('/machines/mini-1')).toBe(true);
     expect(isMountedBaseUrl('http://127.0.0.1:8888/')).toBe(false);
     expect(isMountedBaseUrl('http://127.0.0.1:8888/lab/')).toBe(false);
     expect(isMountedBaseUrl('https://hub.example/user/alice/')).toBe(false);
@@ -209,6 +211,42 @@ describe('probeServerCapabilities', () => {
       collaboration: null,
       resourceUsage: null,
     });
+
+    // SPA HTML 200 on PUT/POST-only method probes must be indeterminate (`null`), never `true`.
+    const spaSession = server((_req, path) => {
+      if (path === '/api/collaboration/session/_probe') {
+        return new Response('<html>login</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      return notFound();
+    });
+    expect(await probeServerCapabilities(spaSession.settings)).toEqual({
+      serverKind: 'unknown',
+      roomsList: false,
+      collaboration: null,
+      resourceUsage: false,
+    });
+
+    const spaRun = server((_req, path) => {
+      if (path === '/api/collaboration/session/_probe') {
+        return new Response('', { status: 405 });
+      }
+      if (path === '/api/notebooks/run') {
+        return new Response('<html>login</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      return notFound();
+    });
+    expect(await probeServerCapabilities(spaRun.settings)).toEqual({
+      serverKind: 'unknown',
+      roomsList: false,
+      collaboration: true,
+      resourceUsage: false,
+    });
   });
 
   it('honors AbortSignal before and during probing without throwing', async () => {
@@ -286,5 +324,73 @@ describe('useServerCapabilities', () => {
         resourceUsage: false,
       }),
     );
+  });
+
+  it('clears previous capabilities synchronously on backend switch and aborts in-flight probes (#706)', async () => {
+    const fake1 = fakeServices();
+    const s1 = server(() => notFound(), 'http://127.0.0.1:8888/');
+    (fake1.services as { serverSettings: ServerConnection.ISettings }).serverSettings = s1.settings;
+    const jupyterBackend = fakeBackend(fake1.services, {
+      kind: 'ganymede',
+      url: 'http://127.0.0.1:8888',
+      token: 't1',
+    });
+
+    const signals2: AbortSignal[] = [];
+    let release2: (() => void) | undefined;
+    const fake2 = fakeServices();
+    const s2 = server((req, path) => {
+      if (req.signal) signals2.push(req.signal);
+      return new Promise<Response>(resolve => {
+        const done = () =>
+          resolve(
+            path === '/api/collaboration/rooms'
+              ? json({ rooms: [] })
+              : path === '/api/metrics/v1'
+                ? json({ rss: 512 })
+                : notFound(),
+          );
+        if (path === '/api/collaboration/rooms') release2 = done;
+        else done();
+      });
+    }, 'http://127.0.0.1:9999/');
+    (fake2.services as { serverSettings: ServerConnection.ISettings }).serverSettings = s2.settings;
+    const ganymedeBackend = fakeBackend(fake2.services, {
+      kind: 'ganymede',
+      url: 'http://127.0.0.1:9999',
+      token: 't2',
+    });
+
+    const fake3 = fakeServices();
+    const browserBackend = fakeBackend(fake3.services, { kind: 'browser' });
+
+    const observed: (ServerCapabilities | undefined)[] = [];
+    const { result, rerender } = renderHook(
+      ({ b }) => {
+        const caps = useServerCapabilities(b);
+        observed.push(caps);
+        return caps;
+      },
+      { initialProps: { b: jupyterBackend } },
+    );
+
+    await waitFor(() => expect(result.current?.serverKind).toBe('jupyter'));
+
+    // Switching to another server must not bleed the old capabilities even for one render.
+    observed.length = 0;
+    rerender({ b: ganymedeBackend });
+    expect(observed[0]).toBeUndefined();
+    expect(result.current).toBeUndefined();
+
+    // Switching again while backend 2's probe is still in flight aborts it and stays undefined.
+    await waitFor(() => expect(signals2.length).toBeGreaterThan(0));
+    rerender({ b: browserBackend });
+    expect(result.current).toBeUndefined();
+    expect(signals2.every(sig => sig.aborted)).toBe(true);
+
+    // Late resolution from the aborted probe must not leak into state.
+    release2?.();
+    await Promise.resolve();
+    expect(result.current).toBeUndefined();
   });
 });

@@ -546,6 +546,10 @@ export function NotebookPane({
   const { services } = backend;
   /** Whether notebooks may live in the server's rooms (#183). */
   const rooms = backend.config.kind === 'ganymede';
+  // In `kernels: 'page'` mode, `services.serverSettings` points to the in-page
+  // JupyterLite server while `services.contents.serverSettings` points to the
+  // real HTTP server (matching `trustNotebook` and `fetchExport`).
+  const roomServerSettings = services.contents?.serverSettings ?? services.serverSettings;
   // The problem notice's kernel list follows installs and removals (#350).
   useSignals(services.kernelspecs.specsChanged);
   const host = useRef<HTMLDivElement>(null);
@@ -778,7 +782,9 @@ export function NotebookPane({
       // (#183): edits from a Claude session or another window show up live,
       // and the server saves the file. Elsewhere, or if the server has no
       // rooms, it loads and saves through the contents API.
-      const roomSettings = rooms ? services.serverSettings : undefined;
+      const roomSettings = rooms
+        ? (services.contents?.serverSettings ?? services.serverSettings)
+        : undefined;
       const [room, widgets] = await Promise.all([
         roomSettings
           ? NotebookRoom.join({
@@ -1772,7 +1778,7 @@ export function NotebookPane({
 
   useEffect(() => {
     const room = open?.room;
-    const settings = services.serverSettings;
+    const settings = roomServerSettings;
     if (!open || !room || !settings || !recoverySupportedRef.current) {
       if (open && (!room || !settings || !recoverySupportedRef.current)) {
         setServerRecoveryChecked(true);
@@ -1828,7 +1834,7 @@ export function NotebookPane({
     return () => {
       cancelled = true;
     };
-  }, [open, services.serverSettings, saveState.recovery?.id]);
+  }, [open, roomServerSettings, saveState.recovery?.id]);
 
   // Check IndexedDB for a local unsaved recovery snapshot on notebook open (#808).
   useEffect(() => {
@@ -1860,7 +1866,7 @@ export function NotebookPane({
   const serverCopyIdsKey = (recoveryCopies ?? []).map(c => c.id).join(',');
   const localDedupKey =
     open?.room &&
-    services.serverSettings &&
+    roomServerSettings &&
     recoverySupported &&
     localCopy &&
     (recoveryCopies?.length ?? 0) > 0
@@ -1868,11 +1874,11 @@ export function NotebookPane({
       : undefined;
 
   useEffect(() => {
-    if (!localDedupKey || !open || !services.serverSettings || !localCopy || !recoveryCopies) {
+    if (!localDedupKey || !open || !roomServerSettings || !localCopy || !recoveryCopies) {
       return;
     }
     let cancelled = false;
-    const settings = services.serverSettings;
+    const settings = roomServerSettings;
     const targetPath = open.saver.path;
     const candidates = recoveryCopies.slice(0, 3);
     void (async () => {
@@ -1895,7 +1901,7 @@ export function NotebookPane({
     return () => {
       cancelled = true;
     };
-  }, [localDedupKey, open, services.serverSettings, localCopy, recoveryCopies, recoveryScope]);
+  }, [localDedupKey, open, roomServerSettings, localCopy, recoveryCopies, recoveryScope]);
 
   // Snapshot dirty edits into IndexedDB (debounced while editing, immediate on
   // failed save, offline edits, visibilitychange to hidden, and pagehide) and
@@ -2077,7 +2083,7 @@ export function NotebookPane({
   const offlineEdits = Boolean(open && isOffline && (dirty || visibleLocalCopy));
   const hasServerRecoveryCopies = Boolean(
     open?.room &&
-    services.serverSettings &&
+    roomServerSettings &&
     recoverySupported &&
     ((recoveryCopies?.length ?? 0) > 0 || Boolean(visibleSaveState.recovery)),
   );
@@ -2907,7 +2913,7 @@ export function NotebookPane({
           readOnly={readOnly}
           name={basename(path)}
           path={path}
-          roomSettings={open.room ? services.serverSettings : undefined}
+          roomSettings={open.room ? roomServerSettings : undefined}
           positionKey={{ server: recentsKey(backend.config), path }}
           startAt={startAtRef.current}
           onActiveCellChange={setJournalCell}
@@ -2978,7 +2984,7 @@ export function NotebookPane({
         <RecoverySheet
           path={open.saver.path}
           name={basename(open.saver.path)}
-          settings={services.serverSettings}
+          settings={roomServerSettings}
           hasServerRecovery={hasServerRecoveryCopies}
           contents={services.contents}
           initialSummary={visibleSaveState.recovery}

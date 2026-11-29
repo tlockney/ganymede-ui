@@ -50,7 +50,7 @@ const UNKNOWN: ServerCapabilities = {
   resourceUsage: null,
 };
 
-const MOUNT_PATH = /^\/machines\/[A-Za-z0-9_-]{1,64}\/$/;
+const MOUNT_PATH = /^\/machines\/[A-Za-z0-9_-]{1,64}\/?$/;
 
 /** Whether `baseUrl` points at a connected machine mount (`/machines/{id}/`). */
 export function isMountedBaseUrl(baseUrl: string): boolean {
@@ -124,7 +124,10 @@ async function probeMethodRoute(
 ): Promise<boolean | null> {
   const res = await safeGet(settings, path, signal);
   if (!res) return null;
-  if (res.status === 405 || res.ok) return true;
+  // Neither PUT-only `/api/collaboration/session/...` nor POST-only
+  // `/api/notebooks/run` legitimately answers 2xx to GET; treat 2xx (such as
+  // an SPA HTML fallback or login redirect) as indeterminate (`null`).
+  if (res.status === 405) return true;
   if (res.status === 404 || res.status === 501) return false;
   return null;
 }
@@ -234,7 +237,11 @@ export function describeServerCapabilities(
 export function useServerCapabilities(
   backend: Backend | undefined,
 ): ServerCapabilities | undefined {
-  const [capabilities, setCapabilities] = useState<ServerCapabilities>();
+  const [state, setState] = useState<{
+    settings: ServerConnection.ISettings;
+    mounted: boolean;
+    capabilities: ServerCapabilities;
+  }>();
 
   const mounted = backend?.config.kind === 'ganymede' ? Boolean(backend.config.machine) : false;
   // Use contents.serverSettings when available: in `kernels: 'page'` mode,
@@ -246,16 +253,19 @@ export function useServerCapabilities(
       : undefined;
 
   useEffect(() => {
-    setCapabilities(undefined);
     if (!settings) return;
     const controller = new AbortController();
-    void probeServerCapabilities(settings, { signal: controller.signal, mounted }).then(result => {
-      if (!controller.signal.aborted) setCapabilities(result);
-    });
+    void probeServerCapabilities(settings, { signal: controller.signal, mounted }).then(
+      capabilities => {
+        if (!controller.signal.aborted) setState({ settings, mounted, capabilities });
+      },
+    );
     return () => {
       controller.abort();
     };
   }, [settings, mounted]);
 
-  return capabilities;
+  return settings && state?.settings === settings && state.mounted === mounted
+    ? state.capabilities
+    : undefined;
 }

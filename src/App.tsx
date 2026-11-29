@@ -1591,7 +1591,15 @@ export function App() {
       {sheetOpen && !probing && (
         <ConnectSheet
           initial={config}
-          capabilities={backend?.config.kind === 'ganymede' ? capabilities : undefined}
+          capabilities={
+            backend?.config.kind === 'ganymede' &&
+            config &&
+            sameBackend(backend.config, config) &&
+            !connecting &&
+            !error
+              ? capabilities
+              : undefined
+          }
           error={error}
           connecting={connecting}
           // Without a backend, Cancel goes back to the start screen. The
