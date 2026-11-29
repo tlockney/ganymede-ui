@@ -1,4 +1,5 @@
 import CoreGraphics
+import SwiftUI
 import XCTest
 
 /// Unit tests for the iPad visual redesign (#914): Split View `< 600pt`
@@ -290,5 +291,37 @@ final class IPadChromeTests: XCTestCase {
             IPadPalette.currentOutlineDark.contrastRatio(against: darkSurface),
             Self.minimumAAContrast
         )
+    }
+
+    func testEveryCatalogThemeClearsIPadSidebarContrastInLightAndDark() throws {
+        for theme in try ThemeTestSupport.loadCatalog() {
+            let lightSurface = SidebarPalette.tint(isDark: false, theme: theme).composited(
+                over: theme.rgb(.windowBackground, isDark: false)
+            )
+            let darkSurface = SidebarPalette.tint(isDark: true, theme: theme).composited(
+                over: theme.rgb(.windowBackground, isDark: true)
+            )
+
+            XCTAssertGreaterThanOrEqual(
+                SidebarPalette.caption(isDark: false, theme: theme).contrastRatio(against: lightSurface),
+                Self.minimumAAContrast,
+                "\(theme.id) light sidebar caption"
+            )
+            XCTAssertGreaterThanOrEqual(
+                SidebarPalette.caption(isDark: true, theme: theme).contrastRatio(against: darkSurface),
+                Self.minimumAAContrast,
+                "\(theme.id) dark sidebar caption"
+            )
+            XCTAssertGreaterThanOrEqual(
+                IPadPalette.currentOutlineRGB(for: .light, theme: theme).contrastRatio(against: lightSurface),
+                Self.minimumAAContrast,
+                "\(theme.id) light current outline"
+            )
+            XCTAssertGreaterThanOrEqual(
+                IPadPalette.currentOutlineRGB(for: .dark, theme: theme).contrastRatio(against: darkSurface),
+                Self.minimumAAContrast,
+                "\(theme.id) dark current outline"
+            )
+        }
     }
 }

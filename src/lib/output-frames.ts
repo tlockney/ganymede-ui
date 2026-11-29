@@ -58,8 +58,10 @@ const THEME_VARS: [string, string][] = [
   ['font-size', '--jp-content-font-size1'],
 ];
 
-/** The app's scheme, which follows the system's (`useColorScheme`). */
+/** The app's active scheme, respecting forced Light/Dark overrides (#856) before OS fallback. */
 function colorScheme(): 'dark' | 'light' {
+  const active = document.documentElement.dataset.scheme;
+  if (active === 'dark' || active === 'light') return active;
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
@@ -78,10 +80,12 @@ export interface FrameOptions {
  * and switching back would flip the scrollbar on and off for good. Content
  * that fits again shows no scrollbar anyway.
  */
-export function frameDocument(body: string, options?: FrameOptions): string {
-  const style = getComputedStyle(document.body);
+export function frameDocument(body: string, options?: FrameOptions, host?: Element): string {
+  const source = host?.closest('.notebook-page') ?? host ?? document.body;
+  const style = getComputedStyle(source);
+  const bodyStyle = source === document.body ? style : getComputedStyle(document.body);
   const theme = THEME_VARS.map(([prop, v]) => {
-    const value = style.getPropertyValue(v).trim();
+    const value = style.getPropertyValue(v).trim() || bodyStyle.getPropertyValue(v).trim();
     return value ? `${prop}:${value.replace(/[<>;{}]/g, '')};` : '';
   }).join('');
   const scheme = colorScheme();
@@ -143,7 +147,7 @@ export function renderFrame(
   frame.className = 'gn-OutputFrame';
   frame.setAttribute('sandbox', FRAME_SANDBOX);
   frame.setAttribute('referrerpolicy', 'no-referrer');
-  frame.srcdoc = frameDocument(body, options);
+  frame.srcdoc = frameDocument(body, options, host);
   // The same scheme on the element as in its document, or the browser
   // paints the frame an opaque background.
   frame.style.colorScheme = colorScheme();
@@ -232,8 +236,13 @@ export class SanitizedMarkdown extends RenderedMarkdown {
  * would get; any `color` the SVG sets in its own styles still wins, since
  * presentation attributes have the lowest priority.
  */
-function textColor(): string {
-  return getComputedStyle(document.body).getPropertyValue('--jp-content-font-color1').trim();
+function textColor(node?: Element): string {
+  for (const el of [node, node?.closest('.notebook-page'), document.body]) {
+    if (!el) continue;
+    const value = getComputedStyle(el).getPropertyValue('--jp-content-font-color1').trim();
+    if (value && !value.startsWith('var(')) return value;
+  }
+  return getComputedStyle(document.documentElement).getPropertyValue('--text').trim();
 }
 
 /** `source` with `color` on its root `<svg>`, or unchanged if it has one or doesn't parse. */
@@ -257,13 +266,19 @@ let themeObserver: MutationObserver | undefined;
 function watchTheme(svg: ImageSVG): void {
   svgs.add(svg);
   if (themeObserver) return;
-  // `useJupyterLabTheme` sets this once the new theme's variables are in place.
+  // `useJupyterLabTheme` sets `data-jp-theme-light` on `<body>`, and
+  // `applyTheme` updates `data-theme` and `data-scheme` on `<html>` (#856),
+  // so switching between two light or two dark themes recolors SVGs too.
   themeObserver = new MutationObserver(() => {
     for (const s of svgs) void s.recolor();
   });
   themeObserver.observe(document.body, {
     attributes: true,
     attributeFilter: ['data-jp-theme-light'],
+  });
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['data-theme', 'data-scheme'],
   });
 }
 
@@ -294,7 +309,7 @@ export class ImageSVG extends RenderedSVG {
     this.node.textContent = '';
     return renderSVG({
       host: this.node,
-      source: withTextColor(String(model.data[this.mimeType] ?? ''), textColor()),
+      source: withTextColor(String(model.data[this.mimeType] ?? ''), textColor(this.node)),
       trusted: true,
       unconfined: metadata?.unconfined,
       translator: this.translator,

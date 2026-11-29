@@ -111,9 +111,30 @@ describe('output frames', () => {
       const imgs = node.querySelectorAll('img');
       expect(imgs).toHaveLength(1);
       expect(decodeURIComponent(imgs[0]!.src.split(',')[1]!)).toContain('color="rgba(0, 0, 0, 1)"');
+
+      // Also recolors when switching between two themes of the same light/dark polarity (#856).
+      document.body.style.setProperty('--jp-content-font-color1', '#073642');
+      document.documentElement.dataset.theme = 'solarized';
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(decodeURIComponent(node.querySelector('img')!.src.split(',')[1]!)).toContain(
+        'color="#073642"',
+      );
     } finally {
       document.body.style.removeProperty('--jp-content-font-color1');
       delete document.body.dataset.jpThemeLight;
+      delete document.documentElement.dataset.theme;
+      delete document.documentElement.dataset.scheme;
+    }
+  });
+
+  it('uses the forced document color scheme in frameDocument (#856)', () => {
+    document.documentElement.dataset.scheme = 'dark';
+    try {
+      expect(frameDocument('<p>Hi</p>')).toContain('<meta name="color-scheme" content="dark">');
+      document.documentElement.dataset.scheme = 'light';
+      expect(frameDocument('<p>Hi</p>')).toContain('<meta name="color-scheme" content="light">');
+    } finally {
+      delete document.documentElement.dataset.scheme;
     }
   });
 

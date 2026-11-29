@@ -17,9 +17,11 @@ import {
   saveCrashReports,
   sendTestReport,
 } from '../lib/crash-reports';
+import { applyTheme, saveThemeSetting, themeSetting, type ThemeSetting } from '../lib/app-theme';
 import { codeFontSetting, saveCodeFont } from '../lib/code-font';
 import { CodeFontSection } from './CodeFontSection';
 import { OfflineSqlSection } from './OfflineSqlSection';
+import { ThemeSection } from './ThemeSection';
 
 /** The agent's runtime: pi-ai and its providers, loaded only once the agent is on. */
 export type AgentModels = typeof import('@ganymede-ui/agent/models');
@@ -34,6 +36,8 @@ type Props = {
   reports?: CrashReportsSetting;
   /** For tests: the code font setting as the page loaded it. */
   codeFont?: ReturnType<typeof codeFontSetting>;
+  /** For tests: the theme setting as the page loaded it. */
+  theme?: ReturnType<typeof themeSetting>;
 };
 
 type Test = { state: 'running' } | { state: 'done'; ok: boolean; message: string };
@@ -41,7 +45,7 @@ type Test = { state: 'running' } | { state: 'done'; ok: boolean; message: string
 /**
  * App settings: the optional agent (ganymede-ui#123), off or a provider,
  * model and key; DuckDB for offline SQL (#794); and, in a browser, the
- * code font (#354) and error reports (#319).
+ * theme (#856), code font (#354) and error reports (#319).
  */
 export function SettingsSheet({
   onClose,
@@ -49,7 +53,12 @@ export function SettingsSheet({
   loadModels = loadAgentModels,
   reports = crashReportsSetting(),
   codeFont: loadedFont = codeFontSetting(),
+  theme: loadedTheme = themeSetting(),
 }: Props) {
+  const [theme, setTheme] = useState(loadedTheme.setting);
+  const initialThemeRef = useRef(loadedTheme.setting);
+  const themeTouchedRef = useRef(false);
+  const themeSavedRef = useRef(false);
   const [codeFont, setCodeFont] = useState(loadedFont.setting);
   const [sendReports, setSendReports] = useState(reports.enabled);
   const [testSent, setTestSent] = useState(false);
@@ -61,6 +70,22 @@ export function SettingsSheet({
   const [error, setError] = useState<string>();
   const testAbort = useRef<AbortController>(undefined);
   const info = providerInfo(settings.provider);
+
+  const previewTheme = (next: ThemeSetting) => {
+    themeTouchedRef.current = true;
+    setTheme(next);
+    if (loadedTheme.owner === 'page') applyTheme(next);
+  };
+
+  useEffect(() => {
+    const initial = initialThemeRef.current;
+    const owner = loadedTheme.owner;
+    return () => {
+      if (owner === 'page' && themeTouchedRef.current && !themeSavedRef.current) {
+        applyTheme(initial);
+      }
+    };
+  }, [loadedTheme.owner]);
 
   // The provider's saved key, when the sheet opens and when the provider changes.
   useEffect(() => {
@@ -181,6 +206,10 @@ export function SettingsSheet({
       if (next.enabled) await store.setKey(next.provider, key.trim(), remember);
       saveAgentSettings(next);
       if (reports.owner === 'page') saveCrashReports(sendReports);
+      if (loadedTheme.owner === 'page') {
+        themeSavedRef.current = true;
+        saveThemeSetting(theme);
+      }
       if (loadedFont.owner === 'page') saveCodeFont(codeFont);
       onClose();
     } catch (err) {
@@ -328,6 +357,8 @@ export function SettingsSheet({
             )}
           </div>
         </section>
+
+        {loadedTheme.owner === 'page' && <ThemeSection value={theme} onChange={previewTheme} />}
 
         {loadedFont.owner === 'page' && <CodeFontSection value={codeFont} onChange={setCodeFont} />}
 

@@ -640,6 +640,7 @@ targets:
       - path: Sources/Ganymede/KernelSpecs.swift
       - path: Sources/Ganymede/SettingsTab.swift
       - path: Sources/Ganymede/CodeFont.swift
+      - path: Sources/Ganymede/AppTheme.swift
       - path: Sources/Ganymede/PersonName.swift
       - path: Sources/Ganymede/ShortcutsPane.swift
       - path: Sources/Ganymede/KernelLog.swift
@@ -761,6 +762,7 @@ targets:
       - path: Sources/Ganymede/KernelSpecs.swift
       - path: Sources/Ganymede/SettingsTab.swift
       - path: Sources/Ganymede/CodeFont.swift
+      - path: Sources/Ganymede/AppTheme.swift
       - path: Sources/Ganymede/PersonName.swift
       - path: Sources/Ganymede/ShortcutsPane.swift
       - path: Sources/Ganymede/KernelLog.swift

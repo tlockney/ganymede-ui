@@ -84,6 +84,7 @@ struct IPadSidebar: View {
     var onPlace: ((Place) -> Void)? = nil
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
 
     /// The Journals poll restarts on a new server or when the list shows or
     /// hides it. Its own property: inline, it is too much for the type
@@ -163,7 +164,7 @@ struct IPadSidebar: View {
             .scrollContentBackground(tabbed ? .hidden : .automatic)
             .background {
                 if tabbed {
-                    Color("SidebarTint").ignoresSafeArea()
+                    Rectangle().fill(ThemeColor(.sidebarTint)).ignoresSafeArea()
                 }
             }
             .modifier(SidebarKeys(
@@ -372,14 +373,14 @@ struct IPadSidebar: View {
                     }
                     Spacer()
                     if journal.running {
-                        Circle().fill(Color("Ready")).frame(width: 6, height: 6)
+                        Circle().fill(ThemeColor(.ready)).frame(width: 6, height: 6)
                             .accessibilityLabel("An agent is in it")
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .listRowBackground(journal.path == page.state.path ? IPadPalette.openRowBackground(for: colorScheme) : nil)
+            .listRowBackground(journal.path == page.state.path ? IPadPalette.openRowBackground(for: colorScheme, theme: appTheme) : nil)
         }
     }
 
@@ -417,7 +418,7 @@ struct IPadSidebar: View {
                     Label(entry.title, systemImage: entry.place.isMachine ? "desktopcomputer" : "iphone")
                     Spacer()
                     Circle()
-                        .fill(PlaceReachability.shared.isReachable(entry.place) ? Color("Ready") : Color.red)
+                        .fill(PlaceReachability.shared.isReachable(entry.place) ? appTheme.color(.ready, for: colorScheme) : Color.red)
                         .frame(width: 8, height: 8)
                         .accessibilityLabel(PlaceReachability.shared.isReachable(entry.place) ? "Reachable" : "Offline")
                 }
@@ -553,7 +554,7 @@ struct IPadSidebar: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                     }
-                    .listRowBackground(path == page.state.path ? IPadPalette.openRowBackground(for: colorScheme) : nil)
+                    .listRowBackground(path == page.state.path ? IPadPalette.openRowBackground(for: colorScheme, theme: appTheme) : nil)
                 }
             } header: {
                 HStack {
@@ -904,6 +905,7 @@ private struct SidebarSearch: ViewModifier {
 private struct IPadPanelTerminalRows: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
     var panel: PanelController
     let show: (PanelTerminal.ID) -> Void
 
@@ -920,7 +922,7 @@ private struct IPadPanelTerminalRows: View {
                     }
                     .listRowBackground(
                         terminal.id == panel.selection && panel.isShown
-                            ? IPadPalette.openRowBackground(for: colorScheme) : nil
+                            ? IPadPalette.openRowBackground(for: colorScheme, theme: appTheme) : nil
                     )
                     .swipeActions(allowsFullSwipe: false) {
                         Button("Close") { panel.close(terminal.id) }
@@ -975,6 +977,7 @@ private struct IPadFolderContents: View {
     let generation: Int
     var onError: ((Error) -> Bool)? = nil
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
     @State private var entries: [FolderEntry] = []
     @State private var error: String?
 
@@ -1008,7 +1011,7 @@ private struct IPadFolderContents: View {
                             if entry.isNotebook, actions.isRunning(source.serverPath(entry.url)) {
                                 // Its kernel is running.
                                 Circle()
-                                    .fill(Color("Ready"))
+                                    .fill(ThemeColor(.ready))
                                     .frame(width: 6, height: 6)
                                     .accessibilityLabel("Kernel running")
                             }
@@ -1024,7 +1027,7 @@ private struct IPadFolderContents: View {
                     .accessibilityHint(canOpen ? "" : "Can't open here")
                     .listRowBackground(
                         source.serverPath(entry.url) == actions.openPath
-                            ? IPadPalette.openRowBackground(for: colorScheme) : nil
+                            ? IPadPalette.openRowBackground(for: colorScheme, theme: appTheme) : nil
                     )
                     .contextMenu { menu(for: entry) }
                     .tag(entry)
@@ -1096,6 +1099,7 @@ struct IPadOutlineRows: View {
     /// After a heading is tapped: the notebook comes into view.
     var picked: () -> Void = {}
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
 
     var body: some View {
         let headings = page.state.headings
@@ -1122,7 +1126,7 @@ struct IPadOutlineRows: View {
                 }
                 .foregroundStyle(
                     isCurrent
-                        ? AnyShapeStyle(IPadPalette.currentOutlineColor(for: colorScheme))
+                        ? AnyShapeStyle(IPadPalette.currentOutlineColor(for: colorScheme, theme: appTheme))
                         : AnyShapeStyle(Color.primary)
                 )
                 .accessibilityAddTraits(isCurrent ? .isSelected : [])
