@@ -420,22 +420,23 @@ file, so it needs the cell ids of a nbformat 4.5 notebook.
 The actions use the app's own server, and start it if no window has.
 Runs go through the server, as an agent's do: a window showing the
 notebook sees the outputs arrive, and they are saved with it. They use
-the notebook's kernel from its kernelspec, on this Mac or the remote
-kernels run on, never the in-app TypeScript kernel, which only a window
-reaches. Run Notebook with Parameters is the exception: it runs the
-notebook in a new kernel of its own, so a window shows nothing of it and
-nothing is saved. That kernel can be the in-app TypeScript kernel, whose
-cells read the parameters as `jupyter.params`, even when no Ganymede
-notebook window is open (via the offscreen host window).
+the notebook's kernel from its kernelspec — an installed kernel on this
+Mac, a kernel on the remote server kernels run on, or the in-app
+TypeScript kernel, which the app registers with its server (kept alive
+via an offscreen host window on the Mac, or in the foreground on iPad
+and iPhone). Run Notebook with Parameters runs the notebook in a new
+kernel of its own, so a window shows nothing of it and nothing is saved,
+and its cells read the parameters as `jupyter.params`.
 
 > [!NOTE]
 > **Unreleased.** On `main` (HEAD), the same notebook actions also work
-> on iPad and iPhone; the latest release ships them on the Mac only.
+> on iPad and iPhone (with kept permissions listed under Settings ›
+> Shortcuts Permissions); the latest release ships them on the Mac only.
 
 Run Notebook, Run Notebook with Parameters and Run Cell ask the first
 time they run a notebook, as [links](#links) do, with "Always allow"
-kept per notebook and listed under Settings › General › Links (on iPad
-and iPhone, under Settings › Shortcuts Permissions). A run
+kept per notebook and listed under Settings › General › Links on the
+Mac (and Settings › Shortcuts Permissions on iPad and iPhone). A run
 with parameters asks on its own. The question is a dialog on the Mac (and
 a Shortcuts choice prompt on iPad and iPhone), so a Shortcut run by an
 automation waits for an answer the first time: run it once by hand and
@@ -999,7 +1000,7 @@ Terminals and text files cover the screen.
   menu) is one screen: where kernels run, the remotes, the SSH key,
   Appearance (code and Markdown fonts), the optional agent (on or off,
   provider, model, API key and a test), Device permissions and switches,
-  Spotlight indexing, Link Folders, Shortcuts Permissions, crash reports, Help, and, with a
+  Spotlight indexing, Link Folders, crash reports, Help, and, with a
   keyboard attached, the notebook's keyboard shortcuts, listed and rebound
   in place. The API key goes to the Keychain. The page's own Settings,
   Keyboard Shortcuts and Connect open this screen.
@@ -1018,18 +1019,20 @@ Terminals and text files cover the screen.
   in the currently open folder, the app's Documents folder, and any
   folder granted in Settings › Link Folders. `Open Notebook` opens
   Ganymede in the foreground (asking to switch folders if the notebook
-  is in Documents or another granted folder); `New Notebook`,
-  `Get Notebook Outputs` and `List Notebooks` operate on files inside
-  the folder Ganymede currently serves. Because iOS stops an in-app
-  kernel shortly after suspending the app, `Run Notebook`,
-  `Run Notebook with Parameters`, `Run Cell` and `Control Notebook
-Kernel` bring Ganymede to the foreground when running on this device
-  (or targeting the in-app TypeScript kernel), and run in the background
-  without switching apps when kernels run on a configured remote server
-  (Settings › Remotes). First-run confirmations use a native Shortcuts
-  choice prompt (**Run Once**, **Always Allow**, **Cancel**), and kept
-  permissions can be reviewed or revoked under Settings › Shortcuts
-  Permissions.
+  is in Documents or another granted folder, and triggering downloads
+  for evicted iCloud Drive files). All server-backed actions — `New
+Notebook`, `Run Notebook`, `Run Notebook with Parameters`, `Run Cell`,
+  `Get Notebook Outputs`, `Control Notebook Kernel` and `List Notebooks`
+  — operate only on files inside the folder Ganymede currently serves.
+  Because iOS stops an in-app kernel shortly after suspending the app,
+  `Run Notebook`, `Run Notebook with Parameters`, `Run Cell` and
+  `Control Notebook Kernel` bring Ganymede to the foreground when
+  running on this device (or targeting the in-app TypeScript kernel),
+  and run in the background without switching apps when kernels run on
+  a configured remote server (Settings › Remotes). First-run
+  confirmations use a native Shortcuts choice prompt (**Run Once**,
+  **Always Allow**, **Cancel**), and kept permissions can be reviewed or
+  revoked under Settings › Shortcuts Permissions.
 
 - **Links**: other apps can open a notebook with a `ganymede://open`
   link, in the folder Ganymede has open or one you granted in

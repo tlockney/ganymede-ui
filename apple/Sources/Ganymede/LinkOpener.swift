@@ -92,6 +92,9 @@ final class LinkOpener {
         open(request, root: root, served: served, openFiles: openFiles, deferNotices: false, show: show)
     }
 
+    nonisolated static let linkFailureTitle = "Ganymede couldn’t open the link"
+    nonisolated static let notebookFailureTitle = "Ganymede couldn’t open the notebook"
+
     /// Opens a local notebook URL requested by an App Intent (`OpenNotebookIntent`
     /// or `NewNotebookIntent`, #1002): opens directly when inside `root`, asks to
     /// switch when inside the app's `documents` folder (if different from `root`),
@@ -111,7 +114,7 @@ final class LinkOpener {
                 try LinkFolders.checkNotebook(resolved, isUbiquitous: isUbiquitous, startDownload: startDownload)
                 showWhenServed(path, root: root, served: served, show: show)
             } catch {
-                fail(error)
+                fail(error, title: Self.notebookFailureTitle)
             }
             return
         }
@@ -119,11 +122,11 @@ final class LinkOpener {
             do {
                 try LinkFolders.checkNotebook(resolved, isUbiquitous: isUbiquitous, startDownload: startDownload)
             } catch {
-                fail(error)
+                fail(error, title: Self.notebookFailureTitle)
                 return
             }
             if let openFile = openFiles().first {
-                fail(LinkFolderError.openFile(URL(fileURLWithPath: openFile).lastPathComponent))
+                fail(LinkFolderError.openFile(URL(fileURLWithPath: openFile).lastPathComponent), title: Self.notebookFailureTitle)
                 return
             }
             let name = resolved.deletingPathExtension().lastPathComponent
@@ -142,19 +145,21 @@ final class LinkOpener {
             served: served,
             openFiles: openFiles,
             deferNotices: false,
+            failureTitle: Self.notebookFailureTitle,
             show: show
         )
     }
 
     private func open(
-        _ request: AppURL, root: URL, served: URL?, openFiles: () -> [String], deferNotices: Bool, show: (String) -> Void
+        _ request: AppURL, root: URL, served: URL?, openFiles: () -> [String], deferNotices: Bool,
+        failureTitle: String = LinkOpener.linkFailureTitle, show: (String) -> Void
     ) {
         let target: LinkFolders.Target
         switch request.command {
         case .open(let path): target = .path(path)
         case .openInFolder(let folder, let file): target = .inFolder(folder: folder, file: file)
-        case .new: return fail(AppURLError.macOnly("new"), deferred: deferNotices)
-        case .run: return fail(AppURLError.macOnly("run"), deferred: deferNotices)
+        case .new: return fail(AppURLError.macOnly("new"), title: failureTitle, deferred: deferNotices)
+        case .run: return fail(AppURLError.macOnly("run"), title: failureTitle, deferred: deferNotices)
         }
 
         // The open folder first, with no bookmark resolved: a file in it
@@ -169,7 +174,7 @@ final class LinkOpener {
             } catch LinkFolderError.notGranted {
                 // Not in the open folder: the granted ones, below.
             } catch {
-                return fail(error, deferred: deferNotices)
+                return fail(error, title: failureTitle, deferred: deferNotices)
             }
         }
         if let found = inRoot {
@@ -178,7 +183,7 @@ final class LinkOpener {
                 guard let path = LinkFolders.relativePath(of: found.file, in: root) else { throw LinkFolderError.notGranted }
                 showWhenServed(path, root: root, served: served, show: show)
             } catch {
-                fail(error, deferred: deferNotices)
+                fail(error, title: failureTitle, deferred: deferNotices)
             }
             return
         }
@@ -200,7 +205,7 @@ final class LinkOpener {
             ), deferred: deferNotices)
             return
         } catch {
-            fail(error, deferred: deferNotices)
+            fail(error, title: failureTitle, deferred: deferNotices)
             return
         }
 
@@ -210,13 +215,13 @@ final class LinkOpener {
             return
         }
         guard let relative = found.relative else {
-            fail(LinkFolderError.notGranted, deferred: deferNotices)
+            fail(LinkFolderError.notGranted, title: failureTitle, deferred: deferNotices)
             return
         }
         // A switch restarts the server on the other folder, and an open
         // editor would save into it.
         if let openFile = openFiles().first {
-            fail(LinkFolderError.openFile(URL(fileURLWithPath: openFile).lastPathComponent), deferred: deferNotices)
+            fail(LinkFolderError.openFile(URL(fileURLWithPath: openFile).lastPathComponent), title: failureTitle, deferred: deferNotices)
             return
         }
         let name = found.file.deletingPathExtension().lastPathComponent
@@ -339,9 +344,9 @@ final class LinkOpener {
         }
     }
 
-    private func fail(_ error: Error, deferred: Bool = false) {
+    private func fail(_ error: Error, title: String = LinkOpener.linkFailureTitle, deferred: Bool = false) {
         post(
-            Notice(title: "Ganymede couldn’t open the link", message: error.localizedDescription, action: .dismiss),
+            Notice(title: title, message: error.localizedDescription, action: .dismiss),
             deferred: deferred
         )
     }

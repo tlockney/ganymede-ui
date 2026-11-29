@@ -47,7 +47,7 @@ struct NotebookQuery: EntityStringQuery {
         let (_, scope) = IntentServer.environment.acquireSearchRoots()
         defer { scope.end() }
         return identifiers
-            .filter { FileManager.default.fileExists(atPath: $0) }
+            .filter { IntentServer.isAvailableFile(URL(fileURLWithPath: $0)) }
             .map(NotebookEntity.init(id:))
     }
 
@@ -132,12 +132,13 @@ enum NotebookFinder {
         let roots = uniqueRoots(rawRoots)
         let rootKeys = roots.map { AppURL.resolvedURL($0).path }
         let recents = IntentServer.environment.recentNotebooks()
-            .filter { $0.pathExtension.lowercased() == "ipynb" && FileManager.default.fileExists(atPath: $0.path) }
+            .filter { $0.pathExtension.lowercased() == "ipynb" && IntentServer.isAvailableFile($0) }
+        let walk = IntentServer.environment.walkNotebooks
         let found: [URL]
         if let cached, cached.roots == rootKeys, ContinuousClock.now - cached.at < .seconds(10) {
             found = cached.found
         } else {
-            found = await Task.detached(priority: .userInitiated) { notebooks(under: roots) }.value
+            found = await Task.detached(priority: .userInitiated) { walk(roots) }.value
             cached = (ContinuousClock.now, rootKeys, found)
         }
         var seen = Set<String>()
@@ -327,9 +328,13 @@ enum IntentRunConfirmation {
         case .runOnce:
             return
         case .alwaysAllow:
-            permissions.allowUnlessChanged(
-                url, sendingTo: AppURL.shortcutsDestination, withParameters: withParameters, since: seen
-            )
+            // Never persist an unstamped "Always Allow" for a missing or
+            // unreadable file: a later edit would be accepted as TOFU (#584).
+            if let seen {
+                permissions.allowUnlessChanged(
+                    url, sendingTo: AppURL.shortcutsDestination, withParameters: withParameters, since: seen
+                )
+            }
         case .cancel:
             throw AppURLError.cancelled
         }
@@ -356,6 +361,8 @@ enum IntentServer {
         var isIOS: Bool
         var hasRemoteKernelServer: @MainActor () -> Bool
         var continueInForeground: @MainActor (IntentDialog, Bool, ForegroundTransition) async throws -> Void
+        var isUbiquitous: @Sendable (URL) -> Bool = { LinkFolders.isUbiquitousItem($0) }
+        var walkNotebooks: @Sendable ([URL]) -> [URL] = { NotebookFinder.notebooks(under: $0) }
     }
 
     #if !GANYMEDE_TESTS
@@ -392,17 +399,23 @@ enum IntentServer {
         url.startAccessingSecurityScopedResource() ? ScopedAccess([url]) : .empty
     }
 
+    /// Whether `url` exists on disk, or on iOS is an evicted iCloud Drive
+    /// placeholder (`.<name>.icloud`) that `LinkOpener` can start downloading.
+    static func isAvailableFile(_ url: URL) -> Bool {
+        if FileManager.default.fileExists(atPath: url.path) { return true }
+        guard environment.isIOS else { return false }
+        return LinkFolders.isICloudPlaceholder(of: url, isUbiquitous: environment.isUbiquitous)
+    }
+
     /// Checks that `url` exists on disk (or is an iCloud Drive placeholder on
     /// iOS so `LinkOpener` can start downloading it), holding security-scoped
     /// access to granted folders across the check.
     static func ensureReadableFileExists(at url: URL) throws {
         let (_, scope) = environment.acquireSearchRoots()
         defer { scope.end() }
-        if FileManager.default.fileExists(atPath: url.path) { return }
-        #if os(iOS)
-        if LinkFolders.isICloudPlaceholder(of: url) { return }
-        #endif
-        throw NotebookActionError.notFound(url.path)
+        guard isAvailableFile(url) else {
+            throw NotebookActionError.notFound(url.path)
+        }
     }
 
     /// Opens `url` in a window and brings the app forward.
@@ -432,7 +445,11 @@ enum IntentServer {
 
     /// Transitions the app to the foreground if needed (on iOS) before an
     /// on-device kernel run or kernel-control action (#1002).
-    static func prepareRunExecution<I: AppIntent>(for url: URL, using intent: I) async throws {
+    static func prepareRunExecution<I: AppIntent>(
+        for url: URL,
+        action: NotebookActions.KernelAction? = nil,
+        using intent: I
+    ) async throws {
         let hasRemote = environment.hasRemoteKernelServer()
         let kernelName = hasRemote ? IntentExecutionPolicy.kernelName(in: url) : nil
         guard IntentExecutionPolicy.requiresForeground(
@@ -442,9 +459,21 @@ enum IntentServer {
         ) else {
             return
         }
+        let dialog: IntentDialog = switch action {
+        case .start:
+            "Opening Ganymede to start the kernel of “\(url.lastPathComponent)”…"
+        case .interrupt:
+            "Opening Ganymede to interrupt the kernel of “\(url.lastPathComponent)”…"
+        case .restart:
+            "Opening Ganymede to restart the kernel of “\(url.lastPathComponent)”…"
+        case .shutdown:
+            "Opening Ganymede to shut down the kernel of “\(url.lastPathComponent)”…"
+        case nil:
+            "Opening Ganymede to run “\(url.lastPathComponent)”…"
+        }
         try await continueInForeground(
             using: intent,
-            dialog: "Opening Ganymede to run “\(url.lastPathComponent)”…",
+            dialog: dialog,
             required: true
         )
     }
@@ -498,7 +527,6 @@ extension IntentServer.Environment {
         },
         recentNotebooks: { RecentNotebookStore.shared.urls },
         open: { url in
-            RecentNotebookStore.shared.note(url)
             AppModel.shared.enqueueIntentOpen(url)
         },
         confirmRun: { url, cell, params, ask in
@@ -638,8 +666,8 @@ struct RunNotebookIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<[CellOutputEntity]> {
-        try await IntentServer.confirmRun(notebook.url, cell: nil, params: nil, using: self)
         let path = try IntentServer.path(notebook.url)
+        try await IntentServer.confirmRun(notebook.url, cell: nil, params: nil, using: self)
         try await IntentServer.prepareRunExecution(for: notebook.url, using: self)
         let actions = try await IntentServer.actions()
         let cells = try await actions.notebookRunAll(path: path, restart: restart, timeout: timeout)
@@ -673,8 +701,8 @@ struct RunNotebookWithParametersIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
-        try await IntentServer.confirmRun(notebook.url, cell: nil, params: params, using: self)
         let path = try IntentServer.path(notebook.url)
+        try await IntentServer.confirmRun(notebook.url, cell: nil, params: params, using: self)
         try await IntentServer.prepareRunExecution(for: notebook.url, using: self)
         let actions = try await IntentServer.actions()
         let result = try await actions.notebookRunWithParams(path: path, params: params, timeout: timeout)
@@ -709,8 +737,8 @@ struct RunCellIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<[CellOutputEntity]> {
-        try await IntentServer.confirmRun(notebook.url, cell: cell, params: nil, using: self)
         let path = try IntentServer.path(notebook.url)
+        try await IntentServer.confirmRun(notebook.url, cell: cell, params: nil, using: self)
         try await IntentServer.prepareRunExecution(for: notebook.url, using: self)
         let actions = try await IntentServer.actions()
         let cells = try await actions.cellRun(path: path, cell: cell, timeout: timeout)
@@ -771,7 +799,7 @@ struct KernelControlIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
         let path = try IntentServer.path(notebook.url)
-        try await IntentServer.prepareRunExecution(for: notebook.url, using: self)
+        try await IntentServer.prepareRunExecution(for: notebook.url, action: action, using: self)
         let actions = try await IntentServer.actions()
         let done = try await actions.kernelControl(path: path, action: action)
         return .result(value: done)

@@ -192,6 +192,9 @@ final class AppModel {
     @ObservationIgnored private var addingExamples: Task<Void, Never>?
     /// Bumped when they were, so every window's sidebar lists again.
     private(set) var examplesCopied = 0
+    /// Coalesces concurrent iOS server-liveness probes across `readyServer()`
+    /// and `scenePhase == .active` (#1002).
+    @ObservationIgnored private let resumeGate = ServerResumeGate()
     /// Notebooks asked to open by `OpenNotebookIntent` or `NewNotebookIntent` (#1002).
     private(set) var pendingIntentOpens: [URL] = []
 
@@ -1324,13 +1327,20 @@ final class AppModel {
     /// iOS may close the server's socket while the app is suspended.
     /// Back in the foreground, restart the server if it no longer answers;
     /// the port stays the same when it is free, so the page reconnects.
+    /// Coalesces concurrent calls and ignores stale probes if another start
+    /// ran meanwhile (#1002).
     func resume() async {
-        guard let url = server?.url, error == nil else { return }
-        var request = URLRequest(url: url.appendingPathComponent("api/status"))
-        request.timeoutInterval = 2
-        if (try? await URLSession.shared.data(for: request)) == nil {
-            start()
-        }
+        await resumeGate.resumeIfNeeded(
+            serverURL: { [self] in server?.url },
+            startsRequested: { [self] in startsRequested },
+            isIdle: { [self] in error == nil && queued == 0 },
+            probe: { url in
+                var request = URLRequest(url: url.appendingPathComponent("api/status"))
+                request.timeoutInterval = 2
+                return (try? await URLSession.shared.data(for: request)) != nil
+            },
+            restart: { [self] in start() }
+        )
     }
     #endif
 

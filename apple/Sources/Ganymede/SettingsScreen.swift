@@ -172,9 +172,9 @@ private struct ShortcutRunPermissionsSettings: View {
                 EditButton()
             }
         }
-        .onAppear { permissions.pruneStale() }
+        .onAppear { permissions.pruneStale(accessing: .shared) }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { permissions.pruneStale() }
+            if phase == .active { permissions.pruneStale(accessing: .shared) }
         }
     }
 }

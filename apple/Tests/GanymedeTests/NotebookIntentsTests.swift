@@ -1,7 +1,12 @@
 import AppIntents
+import DeviceBridge
 import Foundation
 import UniformTypeIdentifiers
 import XCTest
+#if os(iOS)
+import UIKit
+import WebKit
+#endif
 
 /// Direct `.perform()` and helper tests for `NotebookIntents` (#301, #302, #303, #472, #1002)
 /// across macOS and iOS Simulator using `IntentServer.environment`,
@@ -448,20 +453,66 @@ final class NotebookIntentsTests: XCTestCase {
         let outputs = try XCTUnwrap(result.value)
         XCTAssertEqual(outputs.map(\.text), ["4"])
 
-        // Outside root rejected after confirmation without touching the server.
+        // Outside root rejected before confirmation without prompting or touching the server (#584).
         let outside = FileManager.default.temporaryDirectory.appendingPathComponent("outside-cell-\(UUID().uuidString).ipynb")
         let outsideIntent = RunCellIntent()
         outsideIntent.notebook = NotebookEntity(url: outside)
         outsideIntent.cell = "c1"
         outsideIntent.timeout = 10
         let beforeRequests = fake.requests.count
+        let beforePrompts = promptCount
         do {
             _ = try await outsideIntent.perform()
             XCTFail("Expected outsideServer error")
         } catch {
             XCTAssertEqual(error as? NotebookActionError, .outsideServer(outside.standardizedFileURL.path))
         }
+        XCTAssertEqual(promptCount, beforePrompts, "Outside-root rejection must happen before prompting")
         XCTAssertEqual(fake.requests.count, beforeRequests)
+    }
+
+    func testOutsideRootRunIntentsNeitherPromptNorPersistPermission() async throws {
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("outside-run-\(UUID().uuidString).ipynb")
+        try #"{"cells":[],"metadata":{},"nbformat":4,"nbformat_minor":5}"#
+            .write(to: outside, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: outside) }
+
+        let runAll = RunNotebookIntent()
+        runAll.notebook = NotebookEntity(url: outside)
+        runAll.restart = false
+        runAll.timeout = 10
+        do {
+            _ = try await runAll.perform()
+            XCTFail("Expected outsideServer error for RunNotebookIntent")
+        } catch {
+            XCTAssertEqual(error as? NotebookActionError, .outsideServer(outside.standardizedFileURL.path))
+        }
+
+        let runParams = RunNotebookWithParametersIntent()
+        runParams.notebook = NotebookEntity(url: outside)
+        runParams.params = "{}"
+        runParams.timeout = 10
+        do {
+            _ = try await runParams.perform()
+            XCTFail("Expected outsideServer error for RunNotebookWithParametersIntent")
+        } catch {
+            XCTAssertEqual(error as? NotebookActionError, .outsideServer(outside.standardizedFileURL.path))
+        }
+
+        let runCell = RunCellIntent()
+        runCell.notebook = NotebookEntity(url: outside)
+        runCell.cell = "c1"
+        runCell.timeout = 10
+        do {
+            _ = try await runCell.perform()
+            XCTFail("Expected outsideServer error for RunCellIntent")
+        } catch {
+            XCTAssertEqual(error as? NotebookActionError, .outsideServer(outside.standardizedFileURL.path))
+        }
+
+        XCTAssertEqual(promptCount, 0, "Outside-root notebooks must fail before confirmation")
+        XCTAssertTrue(permissions.paths.isEmpty, "Outside-root notebooks must never persist Always Allow")
+        XCTAssertTrue(fake.requests.isEmpty)
     }
 
     // MARK: NewNotebookIntent
@@ -767,6 +818,29 @@ final class NotebookIntentsTests: XCTestCase {
         _ = try await kernelCtrl.perform()
         XCTAssertEqual(foregroundRequests.count, 4)
         XCTAssertTrue(foregroundRequests.allSatisfy(\.required))
+        XCTAssertTrue(foregroundRequests[0].dialog.contains("to run"))
+        XCTAssertTrue(foregroundRequests[3].dialog.contains("restart the kernel"))
+
+        // Verify remaining kernel-control actions tailor their foreground dialog wording.
+        fake.on("GET /api/sessions", [["id": "s1", "path": "remote-py.ipynb", "kernel": ["id": "k1"]]])
+        fake.on("POST /api/kernels/k1/interrupt", status: 204, nil)
+        fake.on("DELETE /api/sessions/s1", status: 204, nil)
+        for (action, expectedPhrase) in [
+            (NotebookActions.KernelAction.start, "start the kernel"),
+            (.interrupt, "interrupt the kernel"),
+            (.shutdown, "shut down the kernel"),
+        ] {
+            foregroundRequests = []
+            let ctrl = KernelControlIntent()
+            ctrl.action = action
+            ctrl.notebook = NotebookEntity(url: pyURL)
+            _ = try await ctrl.perform()
+            XCTAssertEqual(foregroundRequests.count, 1)
+            XCTAssertTrue(
+                foregroundRequests[0].dialog.contains(expectedPhrase),
+                "Expected dialog '\(foregroundRequests[0].dialog)' to contain '\(expectedPhrase)'"
+            )
+        }
 
         // 2) Remote kernel server configured: python3 notebook runs in background across all 4 intents.
         hasRemoteKernelServer = true
@@ -848,6 +922,16 @@ final class NotebookIntentsTests: XCTestCase {
         XCTAssertEqual(prompts.count, 5)
         XCTAssertTrue(prompts[4].dialogText.contains(#"{"day":"2026-11-29"}"#))
         XCTAssertTrue(permissions.allows(nbURL, sendingTo: AppURL.shortcutsDestination, withParameters: true))
+
+        // Missing or unreadable file with Always Allow must not persist an unstamped TOFU entry (#584).
+        let missingURL = notebookURL("does-not-exist.ipynb")
+        try await IntentRunConfirmation.confirm(missingURL, cell: nil, params: nil, permissions: permissions) { prompt in
+            prompts.append(prompt)
+            return .alwaysAllow
+        }
+        XCTAssertEqual(prompts.count, 6)
+        XCTAssertFalse(permissions.allows(missingURL, sendingTo: AppURL.shortcutsDestination, withParameters: false))
+        XCTAssertFalse(permissions.paths.contains { $0.contains("does-not-exist.ipynb") })
     }
 
     // MARK: NotebookFinder, NotebookQuery & RecentNotebookStore
@@ -867,14 +951,34 @@ final class NotebookIntentsTests: XCTestCase {
         try "not a notebook".write(to: docs.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
         let deletedRecent = docs.appendingPathComponent("deleted.ipynb")
 
-        // Include duplicate root entries to test deduplication.
+        // Include duplicate root entries to test deduplication, and verify
+        // security-scoped access remains active inside the async directory walk.
+        let scopeEndsDuringWalk = ScopeCounter()
+        let walkCalls = ScopeCounter()
+        let endCounter = scopeEndCounter
+        IntentServer.environment.walkNotebooks = { roots in
+            walkCalls.increment()
+            if endCounter.value > 0 {
+                scopeEndsDuringWalk.increment()
+            }
+            return NotebookFinder.notebooks(under: roots)
+        }
         searchRoots = [docs, vault, docs]
         recentURLs = [recentNB, deletedRecent, docs.appendingPathComponent("notes.txt")]
 
         let found = await NotebookFinder.all()
         XCTAssertEqual(found.map(\.url.lastPathComponent), ["zebra.ipynb", "alpha.ipynb", "beta.IPYNB"])
+        XCTAssertEqual(walkCalls.value, 1)
+        XCTAssertEqual(scopeEndsDuringWalk.value, 0, "ScopedAccess must stay open until after Task.detached finishes walking")
         XCTAssertEqual(scopeStarts, 1)
         XCTAssertEqual(scopeEndCounter.value, 1)
+
+        // Calling ScopedAccess.end() twice only releases once.
+        let idempotentCounter = ScopeCounter()
+        let singleScope = ScopedAccess([]) { idempotentCounter.increment() }
+        singleScope.end()
+        singleScope.end()
+        XCTAssertEqual(idempotentCounter.value, 1)
 
         // Matching query filters case-insensitively and reuses cache for same roots.
         let query = NotebookQuery()
@@ -953,6 +1057,30 @@ final class NotebookIntentsTests: XCTestCase {
         XCTAssertThrowsError(try IntentServer.path(symlink)) { error in
             XCTAssertEqual(error as? NotebookActionError, .outsideServer(symlink.path))
         }
+
+        // Dangling symlink inside serverRootFolder pointing to a nonexistent file outside must fail.
+        let missingOutside = FileManager.default.temporaryDirectory.appendingPathComponent("missing-outside-\(UUID().uuidString).ipynb")
+        let danglingSymlink = root.appendingPathComponent("dangling-escape.ipynb")
+        try FileManager.default.createSymbolicLink(at: danglingSymlink, withDestinationURL: missingOutside)
+        XCTAssertThrowsError(try IntentServer.path(danglingSymlink)) { error in
+            XCTAssertEqual(error as? NotebookActionError, .outsideServer(danglingSymlink.path))
+        }
+
+        // Missing file under a mixed `/var` vs `/private/var` (or symlink-aliased) root must resolve cleanly inside root.
+        let canonicalRoot = root.resolvingSymlinksInPath()
+        let aliasRoot: URL
+        if canonicalRoot.path.hasPrefix("/private/var/") {
+            aliasRoot = URL(fileURLWithPath: String(canonicalRoot.path.dropFirst("/private".count)), isDirectory: true)
+        } else {
+            let link = FileManager.default.temporaryDirectory.appendingPathComponent("root-alias-\(UUID().uuidString)")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root)
+            addTeardownBlock { try? FileManager.default.removeItem(at: link) }
+            aliasRoot = link
+        }
+        let missingUnderAlias = aliasRoot.appendingPathComponent("future/new.ipynb")
+        let missingUnderCanonical = canonicalRoot.appendingPathComponent("future/new.ipynb")
+        XCTAssertEqual(NotebookActions.apiPath(for: missingUnderAlias, root: canonicalRoot), "future/new.ipynb")
+        XCTAssertEqual(NotebookActions.apiPath(for: missingUnderCanonical, root: aliasRoot), "future/new.ipynb")
     }
 
     func testLinkOpenerOpenIntentHandlesOpenRootColdLaunchDocumentsAndGrantedFolder() throws {
@@ -999,11 +1127,12 @@ final class NotebookIntentsTests: XCTestCase {
         XCTAssertEqual(switchedTo.map { AppURL.resolvedURL($0).path }, [AppURL.resolvedURL(docs).path])
         XCTAssertEqual(opener.pending?.apiPath, "built-in.ipynb")
 
-        // Refuses Documents switch if a text file is open for editing.
+        // Refuses Documents switch if a text file is open for editing, using the notebook error title.
         opener.openIntent(inDocs, root: picked, served: picked, documents: docs, openFiles: { ["notes.md"] }) { _ in }
         guard case .dismiss? = opener.notice?.action else {
             return XCTFail("Expected dismiss error when a text file is open")
         }
+        XCTAssertEqual(opener.notice?.title, LinkOpener.notebookFailureTitle)
 
         // 4) In granted LinkFolderStore folder: asks to switch (isBuiltIn == false).
         opener.openIntent(inVault, root: picked, served: picked, documents: docs, openFiles: { [] }) { _ in }
@@ -1018,6 +1147,338 @@ final class NotebookIntentsTests: XCTestCase {
         guard case .grant? = opener.notice?.action else {
             return XCTFail("Expected grant notice for ungranted folder")
         }
+    }
+
+    func testICloudPlaceholderAcceptedAcrossQueryFinderAndOpenOnIOS() async throws {
+        setIOSMode(true)
+        let cloudURL = root.appendingPathComponent("cloud.ipynb")
+        let placeholderURL = root.appendingPathComponent(".cloud.ipynb.icloud")
+        try Data("placeholder".utf8).write(to: placeholderURL)
+        recentURLs = [cloudURL]
+        searchRoots = [root]
+
+        // Ubiquitous `.icloud` placeholder is accepted on iOS across query, finder, and open.
+        IntentServer.environment.isUbiquitous = { AppURL.isSame($0, placeholderURL) }
+        XCTAssertTrue(IntentServer.isAvailableFile(cloudURL))
+
+        let query = NotebookQuery()
+        let resolved = try await query.entities(for: [cloudURL.path])
+        XCTAssertEqual(resolved.map(\.url.lastPathComponent), ["cloud.ipynb"])
+
+        let found = await NotebookFinder.all()
+        XCTAssertTrue(found.contains { AppURL.isSame($0.url, cloudURL) })
+
+        let openIntent = OpenNotebookIntent()
+        openIntent.notebook = NotebookEntity(url: cloudURL)
+        _ = try await openIntent.perform()
+        XCTAssertEqual(opened.map(\.lastPathComponent), ["cloud.ipynb"])
+
+        // A non-ubiquitous `.icloud` dotfile is rejected everywhere.
+        NotebookFinder.clearCache()
+        IntentServer.environment.isUbiquitous = { _ in false }
+        XCTAssertFalse(IntentServer.isAvailableFile(cloudURL))
+        let nonUbiquitousResolved = try await query.entities(for: [cloudURL.path])
+        XCTAssertTrue(nonUbiquitousResolved.isEmpty)
+        let nonUbiquitousFound = await NotebookFinder.all()
+        XCTAssertFalse(nonUbiquitousFound.contains { AppURL.isSame($0.url, cloudURL) })
+        do {
+            _ = try await openIntent.perform()
+            XCTFail("Expected notFound error for non-ubiquitous .icloud dotfile")
+        } catch {
+            XCTAssertEqual(error as? NotebookActionError, .notFound(cloudURL.standardizedFileURL.path))
+        }
+
+        // macOS does not treat evicted `.icloud` placeholders as available here.
+        setIOSMode(false)
+        IntentServer.environment.isUbiquitous = { AppURL.isSame($0, placeholderURL) }
+        XCTAssertFalse(IntentServer.isAvailableFile(cloudURL))
+    }
+
+    // MARK: iOS resume gate, kernel hosting & granted-folder pruning (#1002)
+
+    func testServerResumeGateCoalescesConcurrentProbesAndSkipsStaleRestarts() async {
+        let gate = ServerResumeGate()
+        let url = URL(string: "http://127.0.0.1:8888/")!
+
+        final class ProbeLatch: @unchecked Sendable {
+            private let lock = NSLock()
+            private var started = false
+            private var startedWaiter: CheckedContinuation<Void, Never>?
+            private var finishWaiter: CheckedContinuation<Bool, Never>?
+            private var pendingResult: Bool?
+            private var count = 0
+
+            var calls: Int { lock.withLock { count } }
+
+            func waitForStart() async {
+                await withCheckedContinuation { cont in
+                    let alreadyStarted = lock.withLock { () -> Bool in
+                        if started { return true }
+                        startedWaiter = cont
+                        return false
+                    }
+                    if alreadyStarted { cont.resume() }
+                }
+            }
+
+            func wait() async -> Bool {
+                await withCheckedContinuation { cont in
+                    let (startCont, buffered) = lock.withLock { () -> (CheckedContinuation<Void, Never>?, Bool?) in
+                        count += 1
+                        started = true
+                        let s = startedWaiter
+                        startedWaiter = nil
+                        if let r = pendingResult {
+                            pendingResult = nil
+                            return (s, r)
+                        }
+                        finishWaiter = cont
+                        return (s, nil)
+                    }
+                    startCont?.resume()
+                    if let buffered { cont.resume(returning: buffered) }
+                }
+            }
+
+            func finish(_ alive: Bool) {
+                let cont = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+                    if let c = finishWaiter {
+                        finishWaiter = nil
+                        return c
+                    }
+                    pendingResult = alive
+                    return nil
+                }
+                cont?.resume(returning: alive)
+            }
+        }
+
+        // 1) Two concurrent resume calls share one probe and trigger only one restart.
+        let latch1 = ProbeLatch()
+        var starts = 1
+        var idle = true
+        var restarts = 0
+
+        let first = Task { @MainActor in
+            await gate.resumeIfNeeded(
+                serverURL: { url },
+                startsRequested: { starts },
+                isIdle: { idle },
+                probe: { _ in await latch1.wait() },
+                restart: { restarts += 1 }
+            )
+        }
+        await latch1.waitForStart()
+        var secondStarted = false
+        let second = Task { @MainActor in
+            secondStarted = true
+            await gate.resumeIfNeeded(
+                serverURL: { url },
+                startsRequested: { starts },
+                isIdle: { idle },
+                probe: { _ in await latch1.wait() },
+                restart: { restarts += 1 }
+            )
+        }
+        while !secondStarted {
+            await Task.yield()
+        }
+        XCTAssertEqual(latch1.calls, 1, "Concurrent callers must coalesce onto one in-flight probe")
+        latch1.finish(false)
+        await first.value
+        await second.value
+        XCTAssertEqual(restarts, 1, "Coalesced dead-server probe must restart once")
+
+        // 2) A server start requested while a probe is in flight suppresses the stale restart.
+        let latch2 = ProbeLatch()
+        restarts = 0
+        let stale = Task { @MainActor in
+            await gate.resumeIfNeeded(
+                serverURL: { url },
+                startsRequested: { starts },
+                isIdle: { idle },
+                probe: { _ in await latch2.wait() },
+                restart: { restarts += 1 }
+            )
+        }
+        await latch2.waitForStart()
+        starts += 1
+        latch2.finish(false)
+        await stale.value
+        XCTAssertEqual(restarts, 0, "A mid-probe start must cancel the stale restart")
+
+        // 3) An alive probe skips restart and clears inFlight; non-idle skips probing altogether.
+        let probeCounter = ScopeCounter()
+        await gate.resumeIfNeeded(
+            serverURL: { url },
+            startsRequested: { starts },
+            isIdle: { idle },
+            probe: { _ in true },
+            restart: { restarts += 1 }
+        )
+        XCTAssertEqual(restarts, 0)
+
+        idle = false
+        await gate.resumeIfNeeded(
+            serverURL: { url },
+            startsRequested: { starts },
+            isIdle: { idle },
+            probe: { _ in
+                probeCounter.increment()
+                return false
+            },
+            restart: { restarts += 1 }
+        )
+        XCTAssertEqual(probeCounter.value, 0)
+        XCTAssertEqual(restarts, 0)
+    }
+
+    func testAppKernelsIOSHostSelectionAndWindowedReparenting() {
+        // lend(_:) must never reparent out of a live UIWindow into a windowless WKWebView.
+        XCTAssertFalse(AppKernels.iosLendShouldAttach(
+            uiHasWindow: false, webViewHasWindow: true, webViewInFallbackWindow: true
+        ))
+        XCTAssertFalse(AppKernels.iosLendShouldAttach(
+            uiHasWindow: false, webViewHasWindow: true, webViewInFallbackWindow: false
+        ))
+        XCTAssertTrue(AppKernels.iosLendShouldAttach(
+            uiHasWindow: false, webViewHasWindow: false, webViewInFallbackWindow: false
+        ))
+        // When a lent WKWebView IS in a window, migrate out of the fallback UIWindow (or attach when detached).
+        XCTAssertTrue(AppKernels.iosLendShouldAttach(
+            uiHasWindow: true, webViewHasWindow: true, webViewInFallbackWindow: true
+        ))
+        XCTAssertFalse(AppKernels.iosLendShouldAttach(
+            uiHasWindow: true, webViewHasWindow: true, webViewInFallbackWindow: false
+        ))
+        XCTAssertTrue(AppKernels.iosLendShouldAttach(
+            uiHasWindow: true, webViewHasWindow: false, webViewInFallbackWindow: false
+        ))
+
+        // keepInWindow() prefers a windowed host, then a foreground UIWindow, and only then a windowless host.
+        XCTAssertEqual(
+            AppKernels.iosKeepInWindowChoice(hasWindowedHost: true, hasForegroundWindow: true, hasWindowlessHost: true),
+            .windowedHost
+        )
+        XCTAssertEqual(
+            AppKernels.iosKeepInWindowChoice(hasWindowedHost: false, hasForegroundWindow: true, hasWindowlessHost: true),
+            .foregroundWindow
+        )
+        XCTAssertEqual(
+            AppKernels.iosKeepInWindowChoice(hasWindowedHost: false, hasForegroundWindow: false, hasWindowlessHost: true),
+            .windowlessHost
+        )
+        XCTAssertEqual(
+            AppKernels.iosKeepInWindowChoice(hasWindowedHost: false, hasForegroundWindow: false, hasWindowlessHost: false),
+            .none
+        )
+
+        #if os(iOS)
+        let kernels = AppKernels()
+        let fallbackWindow = UIWindow()
+        fallbackWindow.frame = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let mountedWindow = UIWindow()
+        mountedWindow.frame = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let windowlessUI = WKWebView(frame: .zero)
+        let mountedUI = WKWebView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        mountedWindow.addSubview(mountedUI)
+        kernels.foregroundWindowProvider = { fallbackWindow }
+
+        // Initially detached: lending a windowless host attaches to it, then keepInWindow() upgrades to the live UIWindow.
+        kernels.lend(windowlessUI)
+        XCTAssertTrue(kernels.webView.superview === windowlessUI)
+        kernels.keepInWindow()
+        XCTAssertTrue(kernels.webView.superview === fallbackWindow, "keepInWindow() must prefer a live foreground UIWindow over a windowless host")
+
+        // Lending a windowless WKWebView while hosted in a live UIWindow must NOT detach webView from the window.
+        kernels.lend(windowlessUI)
+        XCTAssertTrue(kernels.webView.superview === fallbackWindow, "lend(_:) must not move webView out of a live UIWindow into a windowless WKWebView")
+
+        // Lending a windowed WKWebView migrates webView out of the fallback UIWindow into the page view.
+        kernels.lend(mountedUI)
+        XCTAssertTrue(kernels.webView.superview === mountedUI)
+
+        // Unlending mountedUI falls back to the foreground UIWindow; once windowlessUI mounts into a window, showing(_:in:) migrates into it.
+        kernels.unlend(mountedUI)
+        XCTAssertTrue(kernels.webView.superview === fallbackWindow)
+        mountedWindow.addSubview(windowlessUI)
+        kernels.showing("a.ipynb", in: windowlessUI)
+        XCTAssertTrue(kernels.webView.superview === windowlessUI)
+        #endif
+    }
+
+    func testURLRunPermissionsPruneStaleAccessesGrantedLinkFolders() throws {
+        let vault = root.appendingPathComponent("Vault", isDirectory: true)
+        try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
+        let unchanged = try writeNotebookFile("unchanged.ipynb", under: vault)
+        let modified = try writeNotebookFile("modified.ipynb", under: vault)
+
+        let store = LinkFolderStore(defaults: defaults)
+        try store.add(vault)
+        let (granted, scope) = store.acquireAccess()
+        XCTAssertEqual(granted.count, 1)
+        scope.end()
+
+        permissions.allow(unchanged, sendingTo: AppURL.shortcutsDestination)
+        permissions.allow(modified, sendingTo: AppURL.shortcutsDestination)
+        XCTAssertTrue(permissions.allows(unchanged, sendingTo: AppURL.shortcutsDestination))
+        XCTAssertTrue(permissions.allows(modified, sendingTo: AppURL.shortcutsDestination))
+
+        // Externally modify one notebook on disk so its FileStamp no longer matches.
+        try #"{"cells":[{"cell_type":"code","id":"x","source":"changed()","metadata":{},"outputs":[]}],"metadata":{},"nbformat":4,"nbformat_minor":5}"#
+            .write(to: modified, atomically: true, encoding: .utf8)
+
+        permissions.pruneStale(accessing: store)
+        XCTAssertTrue(permissions.allows(unchanged, sendingTo: AppURL.shortcutsDestination))
+        XCTAssertFalse(permissions.allows(modified, sendingTo: AppURL.shortcutsDestination))
+        XCTAssertFalse(permissions.paths.contains { $0.contains("modified.ipynb") })
+
+        // Verify pruneStale(withScope:) keeps the scope open while stat'ing and releases it afterward:
+        // simulate an iOS sandbox where FileStamp returns nil whenever security-scoped access is inactive.
+        final class ScopeFlag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var active = true
+            private var releases = 0
+
+            var isActive: Bool {
+                get { lock.withLock { active } }
+                set { lock.withLock { active = newValue } }
+            }
+            var releaseCount: Int { lock.withLock { releases } }
+            func release() {
+                lock.withLock {
+                    active = false
+                    releases += 1
+                }
+            }
+        }
+        let flag = ScopeFlag()
+        let sandboxedSuite = "NotebookIntentsTests-sandbox-\(UUID().uuidString)"
+        let sandboxedDefaults = try XCTUnwrap(UserDefaults(suiteName: sandboxedSuite))
+        defer { sandboxedDefaults.removePersistentDomain(forName: sandboxedSuite) }
+        let sandboxed = URLRunPermissions(
+            defaults: sandboxedDefaults,
+            stamp: { path in flag.isActive ? FileStamp.of(path) : nil },
+            log: nil
+        )
+        let scopedNB = try writeNotebookFile("scoped.ipynb", under: vault)
+        sandboxed.allow(scopedNB, sendingTo: AppURL.shortcutsDestination)
+        try #"{"cells":[{"cell_type":"code","id":"x","source":"mutated()","metadata":{},"outputs":[]}],"metadata":{},"nbformat":4,"nbformat_minor":5}"#
+            .write(to: scopedNB, atomically: true, encoding: .utf8)
+        flag.isActive = false
+
+        // Without scope active, stat returns nil so the stale entry cannot be pruned.
+        sandboxed.pruneStale()
+        XCTAssertEqual(sandboxed.paths.count, 1)
+
+        // With scope acquired around pruning, stat succeeds, the stale entry is pruned, and scope is released.
+        sandboxed.pruneStale {
+            flag.isActive = true
+            return ScopedAccess([]) { flag.release() }
+        }
+        XCTAssertTrue(sandboxed.paths.isEmpty)
+        XCTAssertFalse(flag.isActive)
+        XCTAssertEqual(flag.releaseCount, 1)
     }
 
     func testLocalizedErrorResourcesArePopulated() {
