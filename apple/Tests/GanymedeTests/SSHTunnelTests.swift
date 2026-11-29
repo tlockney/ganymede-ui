@@ -401,6 +401,19 @@ final class SSHTunnelTests: XCTestCase {
         XCTAssertEqual(accepted.remotePort, 8888)
         XCTAssertEqual(accepted.remoteHome, "/home/me")
 
+        // JSON numeric `1` must NOT coerce to boolean `true` for `secure` or `ganymede_app` (`strictBool`).
+        let numericSecure = Self.discoveryOutput(servers: [
+            #"{"url":"http://127.0.0.1:8888/","port":8888,"secure":1,"token":"tok"}"#,
+        ])
+        let parsedNumericSecure = try XCTUnwrap(try SSHTunnelDiscovery.parseDiscoveryOutput(numericSecure))
+        XCTAssertEqual(parsedNumericSecure.remotePort, 8888)
+
+        let numericAppMarker = Self.discoveryOutput(servers: [
+            #"{"url":"http://127.0.0.1:8888/","port":8888,"ganymede_app":1,"token":"tok"}"#,
+        ])
+        let parsedNumericApp = try XCTUnwrap(try SSHTunnelDiscovery.parseDiscoveryOutput(numericAppMarker))
+        XCTAssertEqual(parsedNumericApp.remotePort, 8888)
+
         // JSON booleans must NOT coerce to `1`/`0` for `port` or `pid`.
         let boolPort = Self.discoveryOutput(servers: [
             #"{"url":"http://127.0.0.1/","port":true,"token":"tok"}"#,
@@ -1379,6 +1392,103 @@ final class SSHTunnelTests: XCTestCase {
         XCTAssertEqual(suspendCount, 1, "Must NOT suspend when a scene returned to foreground")
     }
 
+    func testMultiChannelConnectCancellationClosesAllHappyEyeballsAttempts() async {
+        // Simulate dual-stack Happy Eyeballs registering IPv6, IPv4, and fallback channels.
+        let closedCounts = Locked<[Int]>([0, 0, 0])
+        let cancelState = MultiChannelConnectCancellation()
+
+        for index in 0..<3 {
+            let registered = cancelState.register {
+                closedCounts.withLock { $0[index] += 1 }
+            }
+            XCTAssertTrue(registered)
+        }
+        XCTAssertEqual(cancelState.registeredCount, 3)
+
+        // Cancel via Swift Task cancellation handler (matching `IOSSSHTunnelConnector.openSession`).
+        let task = Task {
+            try await withTaskCancellationHandler {
+                try await Task.sleep(for: .seconds(30))
+            } onCancel: {
+                cancelState.cancel()
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+        task.cancel()
+        do {
+            try await task.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+
+        // Every concurrent Happy Eyeballs channel MUST have been closed once.
+        XCTAssertTrue(cancelState.isCancelled)
+        XCTAssertEqual(cancelState.registeredCount, 0)
+        XCTAssertEqual(closedCounts.value, [1, 1, 1])
+
+        // Late channel registrations after cancel must be rejected immediately.
+        let lateClosed = Locked(false)
+        XCTAssertFalse(cancelState.register { lateClosed.withLock { $0 = true } })
+        XCTAssertFalse(lateClosed.value)
+
+        // `clear()` drops references on success so a subsequent cancel never closes established channels.
+        let clearedState = MultiChannelConnectCancellation()
+        let clearedClosed = Locked(false)
+        XCTAssertTrue(clearedState.register { clearedClosed.withLock { $0 = true } })
+        clearedState.clear()
+        XCTAssertEqual(clearedState.registeredCount, 0)
+        clearedState.cancel()
+        XCTAssertFalse(clearedClosed.value)
+    }
+
+    func testSSHExecCancellationAbortsInFlightExecAndRejectsLateRegistration() async {
+        let execCancel = SSHExecCancellation()
+        let abortCount = Locked(0)
+
+        let task = Task {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    let registered = execCancel.setAbort {
+                        abortCount.withLock { $0 += 1 }
+                        cont.resume(throwing: CancellationError())
+                    }
+                    if !registered {
+                        cont.resume(throwing: CancellationError())
+                    }
+                }
+            } onCancel: {
+                execCancel.cancel()
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+        task.cancel()
+        do {
+            try await task.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+
+        XCTAssertTrue(execCancel.isCancelled)
+        XCTAssertEqual(abortCount.value, 1)
+        XCTAssertFalse(execCancel.setAbort { abortCount.withLock { $0 += 1 } })
+        execCancel.cancel()
+        XCTAssertEqual(abortCount.value, 1)
+
+        // `clear()` drops the abort callback on normal completion.
+        let normalCancel = SSHExecCancellation()
+        let normalAborted = Locked(false)
+        XCTAssertTrue(normalCancel.setAbort { normalAborted.withLock { $0 = true } })
+        normalCancel.clear()
+        normalCancel.cancel()
+        XCTAssertFalse(normalAborted.value)
+    }
+
     // MARK: - Remote Codable, Place, and MachineMounts wiring
 
     func testRemoteCodableBackwardsCompatibilityAndSSHTunnelRoundTrip() throws {
@@ -1618,19 +1728,17 @@ final class SSHTunnelTests: XCTestCase {
 
         let config = SSHTunnelConfig(remoteID: UUID(), host: "devbox.example", user: "alice")
         let sock = "/tmp/gny-test.sock"
-        var env = ProcessInfo.processInfo.environment
-        env["HOME"] = tempHome.path
 
-        // 1. `forwardArguments` passes `-F /dev/null` and `-o GatewayPorts=no`, so
-        // hostile `~/.ssh/config` forwardings and GatewayPorts are completely ignored.
+        // 1. `forwardArguments` and `controlArguments` pass `-F /dev/null` and `-o GatewayPorts=no`.
+        // OpenSSH honors the last `-F` flag on the command line (and ignores `$HOME` for `~/.ssh/config`),
+        // so passing `["-G", "-F", cfgURL.path] + args` proves `-F /dev/null` overrides the hostile config.
         let fwdArgs = try MacSSHTunnelConnector.forwardArguments(
             config: config, controlPath: sock, localPort: 54321, remoteHost: "127.0.0.1", remotePort: 8888
         )
         let fwdCheck = try await MacSSHTunnelConnector.runSubprocess(
             executable: MacSSHTunnelConnector.sshExecutable,
-            arguments: ["-G"] + fwdArgs,
-            timeout: .seconds(5),
-            environment: env
+            arguments: ["-G", "-F", cfgURL.path] + fwdArgs,
+            timeout: .seconds(5)
         )
         XCTAssertEqual(fwdCheck.exitCode, 0, fwdCheck.stderr)
         let fwdLines = fwdCheck.stdout.split(separator: "\n").map(String.init)
@@ -1642,14 +1750,28 @@ final class SSHTunnelTests: XCTestCase {
         XCTAssertTrue(fwdLines.filter { $0.hasPrefix("remoteforward ") }.isEmpty)
         XCTAssertTrue(fwdLines.filter { $0.hasPrefix("dynamicforward ") }.isEmpty)
 
+        let ctrlArgs = try MacSSHTunnelConnector.controlArguments(
+            config: config, controlPath: sock, controlCommand: "check"
+        )
+        let ctrlCheck = try await MacSSHTunnelConnector.runSubprocess(
+            executable: MacSSHTunnelConnector.sshExecutable,
+            arguments: ["-G", "-F", cfgURL.path] + ctrlArgs,
+            timeout: .seconds(5)
+        )
+        XCTAssertEqual(ctrlCheck.exitCode, 0, ctrlCheck.stderr)
+        let ctrlLines = ctrlCheck.stdout.split(separator: "\n").map(String.init)
+        XCTAssertTrue(ctrlLines.contains("gatewayports no"))
+        XCTAssertTrue(ctrlLines.filter { $0.hasPrefix("localforward ") }.isEmpty)
+        XCTAssertTrue(ctrlLines.filter { $0.hasPrefix("remoteforward ") }.isEmpty)
+        XCTAssertTrue(ctrlLines.filter { $0.hasPrefix("dynamicforward ") }.isEmpty)
+
         // 2. `masterArguments` and `execArguments` block hostile config forwardings via
-        // `ClearAllForwardings=yes` and `GatewayPorts=no` even while reading `~/.ssh/config`.
+        // `ClearAllForwardings=yes` and `GatewayPorts=no` even while reading the config file.
         let masterArgs = try MacSSHTunnelConnector.masterArguments(config: config, controlPath: sock)
         let masterCheck = try await MacSSHTunnelConnector.runSubprocess(
             executable: MacSSHTunnelConnector.sshExecutable,
             arguments: ["-G", "-F", cfgURL.path] + masterArgs,
-            timeout: .seconds(5),
-            environment: env
+            timeout: .seconds(5)
         )
         XCTAssertEqual(masterCheck.exitCode, 0, masterCheck.stderr)
         let masterLines = masterCheck.stdout.split(separator: "\n").map(String.init)
@@ -1665,8 +1787,7 @@ final class SSHTunnelTests: XCTestCase {
         let execCheck = try await MacSSHTunnelConnector.runSubprocess(
             executable: MacSSHTunnelConnector.sshExecutable,
             arguments: ["-G", "-F", cfgURL.path] + execArgs,
-            timeout: .seconds(5),
-            environment: env
+            timeout: .seconds(5)
         )
         XCTAssertEqual(execCheck.exitCode, 0, execCheck.stderr)
         let execLines = execCheck.stdout.split(separator: "\n").map(String.init)
@@ -1820,6 +1941,64 @@ final class SSHTunnelTests: XCTestCase {
             .split(separator: "\n")
             .map(String.init)
         XCTAssertEqual(defaultArgs, ["serve", "--ip", "127.0.0.1", "--port", "0"])
+
+        // 4. Empty `$PATH` must NOT introduce a leading `:` (`.` in PATH) while still
+        // finding `$HOME/.local/bin/ganymede`, and non-empty `$PATH` keeps explicit PATH first.
+        let localBinDir = homeDir.appendingPathComponent(".local/bin", isDirectory: true)
+        let pathLog = tempRoot.appendingPathComponent("seen-path.txt")
+        try FileManager.default.createDirectory(at: localBinDir, withIntermediateDirectories: true)
+        let pathRecordingStub = """
+        #!/bin/sh
+        printf '%s' "$PATH" > "\(pathLog.path)"
+        if [ "$1" = "info" ] && [ "$2" = "--json" ]; then
+          printf '{"version":"0.19.0","runtime_dir":"%s"}\\n' "\(runtimeDir.path)"
+          exit 0
+        fi
+        if [ "$1" = "info" ]; then
+          printf 'ganymede 0.19.0\\nruntime dir       %s\\n' "\(runtimeDir.path)"
+          exit 0
+        fi
+        exit 0
+        """
+        let localStubURL = localBinDir.appendingPathComponent("ganymede")
+        try pathRecordingStub.write(to: localStubURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: localStubURL.path)
+
+        XCTAssertTrue(SSHTunnelCommands.discoverCommand.hasPrefix("sh -c '"))
+        XCTAssertTrue(SSHTunnelCommands.discoverCommand.hasSuffix("'"))
+        let discoverBody = String(SSHTunnelCommands.discoverCommand.dropFirst("sh -c '".count).dropLast())
+        let emptyPathResult = try await MacSSHTunnelConnector.runSubprocess(
+            executable: "/bin/sh",
+            arguments: ["-c", discoverBody],
+            timeout: .seconds(5),
+            environment: ["HOME": homeDir.path, "PATH": ""]
+        )
+        XCTAssertEqual(emptyPathResult.exitCode, 0, emptyPathResult.stderr)
+        let seenEmptyPath = try String(contentsOf: pathLog, encoding: .utf8)
+        XCTAssertFalse(seenEmptyPath.hasPrefix(":"), "Empty PATH must not produce leading ':'")
+        XCTAssertTrue(seenEmptyPath.hasPrefix("\(localBinDir.path):"))
+
+        // With explicit `$PATH` set, `binDir` comes before `$HOME/.local/bin`.
+        let customBinStub = """
+        #!/bin/sh
+        printf '%s' "$PATH" > "\(pathLog.path)"
+        if [ "$1" = "info" ] && [ "$2" = "--json" ]; then
+          printf '{"version":"0.19.0","runtime_dir":"%s"}\\n' "\(runtimeDir.path)"
+          exit 0
+        fi
+        exit 0
+        """
+        try customBinStub.write(to: stubURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stubURL.path)
+        let nonEmptyPathResult = try await MacSSHTunnelConnector.runSubprocess(
+            executable: "/bin/sh",
+            arguments: ["-c", SSHTunnelCommands.discoverCommand],
+            timeout: .seconds(5),
+            environment: ["HOME": homeDir.path, "PATH": "\(binDir.path):/usr/bin:/bin"]
+        )
+        XCTAssertEqual(nonEmptyPathResult.exitCode, 0, nonEmptyPathResult.stderr)
+        let seenNonEmptyPath = try String(contentsOf: pathLog, encoding: .utf8)
+        XCTAssertTrue(seenNonEmptyPath.hasPrefix("\(binDir.path):/usr/bin:/bin:\(localBinDir.path):"))
     }
 
     func testMacRunSubprocessCancelsPromptly() async {
@@ -1841,6 +2020,24 @@ final class SSHTunnelTests: XCTestCase {
             XCTAssertLessThan(elapsed, .seconds(2), "Subprocess should terminate promptly on Task cancellation")
         } catch {
             XCTFail("Expected CancellationError, got \(error)")
+        }
+    }
+
+    func testMacRunSubprocessTimesOutAndTerminatesHangingProcess() async {
+        let started = ContinuousClock.now
+        do {
+            _ = try await MacSSHTunnelConnector.runSubprocess(
+                executable: "/bin/sleep",
+                arguments: ["30"],
+                timeout: .milliseconds(150)
+            )
+            XCTFail("Expected timeout error")
+        } catch let error as SSHTunnelError {
+            let elapsed = started.duration(to: ContinuousClock.now)
+            XCTAssertEqual(error, .connectionFailed("SSH command timed out."))
+            XCTAssertLessThan(elapsed, .seconds(2), "Subprocess should terminate promptly on timeout")
+        } catch {
+            XCTFail("Expected SSHTunnelError.connectionFailed, got \(error)")
         }
     }
 

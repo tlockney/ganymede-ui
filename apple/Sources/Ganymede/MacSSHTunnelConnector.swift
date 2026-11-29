@@ -444,12 +444,70 @@ extension MacSSHTunnelConnector {
         timeout: Duration,
         environment: [String: String]? = nil
     ) async throws -> SSHTunnelExecResult {
+        final class PipeCollector: @unchecked Sendable {
+            private let lock = NSLock()
+            private let handle: FileHandle
+            private let maxBytes: Int
+            private var data = Data()
+            private var closed = false
+
+            init(handle: FileHandle, maxBytes: Int) {
+                self.handle = handle
+                self.maxBytes = maxBytes
+            }
+
+            func start() {
+                handle.readabilityHandler = { [weak self] _ in
+                    self?.readAvailableChunk()
+                }
+            }
+
+            private func readAvailableChunk() {
+                lock.withLock {
+                    guard !closed else { return }
+                    let chunk = (try? handle.read(upToCount: 65_536)) ?? Data()
+                    if chunk.isEmpty {
+                        handle.readabilityHandler = nil
+                        return
+                    }
+                    if data.count < maxBytes {
+                        data.append(chunk.prefix(maxBytes - data.count))
+                    }
+                }
+            }
+
+            func abortAndClose() {
+                lock.withLock {
+                    guard !closed else { return }
+                    closed = true
+                    handle.readabilityHandler = nil
+                    try? handle.close()
+                }
+            }
+
+            func drainAndClose() -> Data {
+                lock.withLock {
+                    guard !closed else { return data }
+                    closed = true
+                    handle.readabilityHandler = nil
+                    while true {
+                        let chunk = (try? handle.read(upToCount: 65_536)) ?? Data()
+                        if chunk.isEmpty { break }
+                        if data.count < maxBytes {
+                            data.append(chunk.prefix(maxBytes - data.count))
+                        }
+                    }
+                    try? handle.close()
+                    return data
+                }
+            }
+        }
+
         final class State: @unchecked Sendable {
             static let maxStdoutBytes = 1_048_576
             static let maxStderrBytes = 65_536
 
             let lock = NSLock()
-            let ioLock = NSLock()
             var process: Process?
             var continuation: CheckedContinuation<SSHTunnelExecResult, Error>?
             var finished = false
@@ -457,36 +515,6 @@ extension MacSSHTunnelConnector {
             var timedOut = false
             var timeoutWork: DispatchWorkItem?
             var forceKillWork: DispatchWorkItem?
-            var outData = Data()
-            var errData = Data()
-
-            func appendStdout(_ chunk: Data) {
-                ioLock.withLock {
-                    if outData.count < Self.maxStdoutBytes {
-                        outData.append(chunk.prefix(Self.maxStdoutBytes - outData.count))
-                    }
-                }
-            }
-
-            func appendStderr(_ chunk: Data) {
-                ioLock.withLock {
-                    if errData.count < Self.maxStderrBytes {
-                        errData.append(chunk.prefix(Self.maxStderrBytes - errData.count))
-                    }
-                }
-            }
-
-            func finalizeOutput(tailOut: Data, tailErr: Data) -> (Data, Data) {
-                ioLock.withLock {
-                    if !tailOut.isEmpty, outData.count < Self.maxStdoutBytes {
-                        outData.append(tailOut.prefix(Self.maxStdoutBytes - outData.count))
-                    }
-                    if !tailErr.isEmpty, errData.count < Self.maxStderrBytes {
-                        errData.append(tailErr.prefix(Self.maxStderrBytes - errData.count))
-                    }
-                    return (outData, errData)
-                }
-            }
 
             func finish(_ outcome: Result<SSHTunnelExecResult, Error>) {
                 let cont: CheckedContinuation<SSHTunnelExecResult, Error>? = lock.withLock {
@@ -562,46 +590,33 @@ extension MacSSHTunnelConnector {
                 process.standardOutput = outPipe
                 process.standardError = errPipe
 
-                outPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let chunk = handle.availableData
-                    guard !chunk.isEmpty else {
-                        handle.readabilityHandler = nil
-                        return
-                    }
-                    state.appendStdout(chunk)
-                }
-                errPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let chunk = handle.availableData
-                    guard !chunk.isEmpty else {
-                        handle.readabilityHandler = nil
-                        return
-                    }
-                    state.appendStderr(chunk)
-                }
+                let outCollector = PipeCollector(
+                    handle: outPipe.fileHandleForReading, maxBytes: State.maxStdoutBytes
+                )
+                let errCollector = PipeCollector(
+                    handle: errPipe.fileHandleForReading, maxBytes: State.maxStderrBytes
+                )
+                outCollector.start()
+                errCollector.start()
 
                 process.terminationHandler = { proc in
-                    outPipe.fileHandleForReading.readabilityHandler = nil
-                    errPipe.fileHandleForReading.readabilityHandler = nil
                     let (wasCancelled, wasTimedOut): (Bool, Bool) = state.lock.withLock {
                         (state.cancelled, state.timedOut)
                     }
                     if wasCancelled {
-                        try? outPipe.fileHandleForReading.close()
-                        try? errPipe.fileHandleForReading.close()
+                        outCollector.abortAndClose()
+                        errCollector.abortAndClose()
                         state.finish(.failure(CancellationError()))
                         return
                     }
                     if wasTimedOut {
-                        try? outPipe.fileHandleForReading.close()
-                        try? errPipe.fileHandleForReading.close()
+                        outCollector.abortAndClose()
+                        errCollector.abortAndClose()
                         state.finish(.failure(SSHTunnelError.connectionFailed("SSH command timed out.")))
                         return
                     }
-                    let tailOut = (try? outPipe.fileHandleForReading.readToEnd()) ?? Data()
-                    let tailErr = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
-                    try? outPipe.fileHandleForReading.close()
-                    try? errPipe.fileHandleForReading.close()
-                    let (stdoutBytes, stderrBytes) = state.finalizeOutput(tailOut: tailOut, tailErr: tailErr)
+                    let stdoutBytes = outCollector.drainAndClose()
+                    let stderrBytes = errCollector.drainAndClose()
                     state.finish(.success(SSHTunnelExecResult(
                         exitCode: Int(proc.terminationStatus),
                         stdout: String(decoding: stdoutBytes, as: UTF8.self),
@@ -627,10 +642,8 @@ extension MacSSHTunnelConnector {
                     return false
                 }
                 if cancelledBeforeLaunch {
-                    outPipe.fileHandleForReading.readabilityHandler = nil
-                    errPipe.fileHandleForReading.readabilityHandler = nil
-                    try? outPipe.fileHandleForReading.close()
-                    try? errPipe.fileHandleForReading.close()
+                    outCollector.abortAndClose()
+                    errCollector.abortAndClose()
                     state.finish(.failure(CancellationError()))
                     return
                 }
@@ -638,10 +651,8 @@ extension MacSSHTunnelConnector {
                 do {
                     try process.run()
                 } catch {
-                    outPipe.fileHandleForReading.readabilityHandler = nil
-                    errPipe.fileHandleForReading.readabilityHandler = nil
-                    try? outPipe.fileHandleForReading.close()
-                    try? errPipe.fileHandleForReading.close()
+                    outCollector.abortAndClose()
+                    errCollector.abortAndClose()
                     state.finish(.failure(SSHTunnelError.connectionFailed(error.localizedDescription)))
                     return
                 }

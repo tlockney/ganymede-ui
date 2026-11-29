@@ -207,9 +207,10 @@ enum SSHTunnelCommands {
 
     /// Standard user install locations appended to PATH for non-interactive SSH
     /// sessions (which often omit `~/.local/bin` and Homebrew paths) without
-    /// shadowing binaries already present in the user's explicit `$PATH`.
+    /// shadowing binaries already present in the user's explicit `$PATH` and
+    /// without adding a leading `:` (`.` search entry) when `$PATH` is empty.
     private static let pathExport =
-        #"PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:/Applications/Ganymede.app/Contents/Helpers"; export PATH"#
+        #"PATH="${PATH:+$PATH:}$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:/Applications/Ganymede.app/Contents/Helpers:/usr/bin:/bin"; export PATH"#
 
     /// Fixed read-only discovery command with zero dynamic interpolation, no
     /// embedded single quotes, no `!` (avoids `csh`/`tcsh` history expansion),
@@ -1309,5 +1310,82 @@ final class BackgroundTunnelSuspendCoordinator {
         if !hasActiveScene() {
             suspendTunnels()
         }
+    }
+}
+
+/// Bridges Swift `Task` cancellation into one or more concurrent in-flight
+/// connection attempts (such as SwiftNIO's `HappyEyeballsConnector`, which
+/// invokes `channelInitializer` once per concurrent IPv6/IPv4 attempt on
+/// dual-stack hosts) (#707).
+final class MultiChannelConnectCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var closeHandlers: [@Sendable () -> Void] = []
+
+    var isCancelled: Bool { lock.withLock { cancelled } }
+    var registeredCount: Int { lock.withLock { closeHandlers.count } }
+
+    /// Registers a connecting channel's close closure. Returns `false` if
+    /// cancellation already fired (the caller must close the channel at once).
+    func register(_ close: @escaping @Sendable () -> Void) -> Bool {
+        lock.withLock {
+            guard !cancelled else { return false }
+            closeHandlers.append(close)
+            return true
+        }
+    }
+
+    /// Marks cancelled and closes every registered channel outside the lock.
+    func cancel() {
+        let handlers: [@Sendable () -> Void] = lock.withLock {
+            cancelled = true
+            let existing = closeHandlers
+            closeHandlers.removeAll()
+            return existing
+        }
+        for close in handlers {
+            close()
+        }
+    }
+
+    /// Drops retained close closures once a connection succeeds.
+    func clear() {
+        lock.withLock {
+            closeHandlers.removeAll()
+        }
+    }
+}
+
+/// Bridges Swift `Task` cancellation into an in-flight SSH `exec` channel (#707).
+final class SSHExecCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var abortHandler: (@Sendable () -> Void)?
+
+    var isCancelled: Bool { lock.withLock { cancelled } }
+
+    /// Installs the abort callback. Returns `false` if cancellation already fired.
+    func setAbort(_ abort: @escaping @Sendable () -> Void) -> Bool {
+        lock.withLock {
+            guard !cancelled else { return false }
+            abortHandler = abort
+            return true
+        }
+    }
+
+    /// Marks cancelled and invokes the registered abort callback once.
+    func cancel() {
+        let fn: (@Sendable () -> Void)? = lock.withLock {
+            cancelled = true
+            let existing = abortHandler
+            abortHandler = nil
+            return existing
+        }
+        fn?()
+    }
+
+    /// Drops the abort callback once `exec` finishes normally.
+    func clear() {
+        lock.withLock { abortHandler = nil }
     }
 }

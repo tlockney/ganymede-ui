@@ -39,14 +39,14 @@ final class IOSSSHTunnelConnector: SSHTunnelConnector, @unchecked Sendable {
         let remoteID = config.remoteID
         let hostKeys = self.hostKeys
         let port = config.port ?? 22
-        let cancelState = ConnectCancellation()
+        let cancelState = MultiChannelConnectCancellation()
 
         let bootstrap = ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .connectTimeout(.seconds(15))
             .channelOption(ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SO_KEEPALIVE), value: 1)
             .channelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), TCP_NODELAY), value: 1)
             .channelInitializer { channel in
-                guard cancelState.register(channel) else {
+                guard cancelState.register({ channel.close(promise: nil) }) else {
                     channel.close(promise: nil)
                     return channel.eventLoop.makeFailedFuture(CancellationError())
                 }
@@ -88,40 +88,6 @@ final class IOSSSHTunnelConnector: SSHTunnelConnector, @unchecked Sendable {
             }
             let message = problem.value ?? "Could not connect to \(config.host): \(error)"
             throw SSHTunnelError.connectionFailed(SSHTunnelDiscovery.scrub(message))
-        }
-    }
-}
-
-/// Bridges Swift `Task` cancellation into an in-flight `ClientBootstrap.connect`
-/// by closing the connecting `Channel` immediately.
-private final class ConnectCancellation: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
-    private var channel: Channel?
-
-    var isCancelled: Bool { lock.withLock { cancelled } }
-
-    func register(_ ch: Channel) -> Bool {
-        lock.withLock {
-            guard !cancelled else { return false }
-            channel = ch
-            return true
-        }
-    }
-
-    func cancel() {
-        let ch: Channel? = lock.withLock {
-            cancelled = true
-            let existing = channel
-            channel = nil
-            return existing
-        }
-        ch?.close(promise: nil)
-    }
-
-    func clear() {
-        lock.withLock {
-            channel = nil
         }
     }
 }
@@ -176,35 +142,7 @@ private final class IOSSSHTunnelSession: SSHTunnelSession, @unchecked Sendable {
             }
         }
 
-        final class ExecCancellation: @unchecked Sendable {
-            private let lock = NSLock()
-            private var cancelled = false
-            private var abort: (@Sendable () -> Void)?
-
-            func setAbort(_ fn: @escaping @Sendable () -> Void) -> Bool {
-                lock.withLock {
-                    guard !cancelled else { return false }
-                    abort = fn
-                    return true
-                }
-            }
-
-            func cancel() {
-                let fn: (@Sendable () -> Void)? = lock.withLock {
-                    cancelled = true
-                    let a = abort
-                    abort = nil
-                    return a
-                }
-                fn?()
-            }
-
-            func clear() {
-                lock.withLock { abort = nil }
-            }
-        }
-
-        let execCancel = ExecCancellation()
+        let execCancel = SSHExecCancellation()
         return try await withTaskCancellationHandler {
             try await channel.eventLoop.flatSubmit {
                 let state = ExecState(eventLoop: channel.eventLoop)
