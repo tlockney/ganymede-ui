@@ -190,9 +190,9 @@ describe('pyodide-kernel', () => {
     kernel.dispose();
   });
 
-  it('installs the package policy right after initialize resolves and fails closed on policy error', async () => {
+  it('installs the package policy right after initialize resolves and fails closed on non-ok replies', async () => {
     const posted: unknown[] = [];
-    let executeReply: Record<string, unknown> = { status: 'ok', execution_count: 1 };
+    let executeReply: Record<string, unknown> | undefined = { status: 'ok', execution_count: 1 };
 
     class RespondingWorker extends EventTarget {
       postMessage(data: unknown) {
@@ -246,22 +246,29 @@ describe('pyodide-kernel', () => {
     expect(execContent.code).toContain(PYODIDE_INSTALL_PACKAGES_LABEL);
     kernel.dispose();
 
-    // Fail-closed: if the policy hook raises in Python, kernel.ready rejects.
-    posted.length = 0;
-    executeReply = { status: 'error', ename: 'RuntimeError', evalue: 'hook failed', traceback: [] };
-    const failing = createPyodideKernel({
-      id: 'k-policy-err',
-      name: 'python',
-      location: '',
-      sendMessage: vi.fn(),
-      contentsManager: {} as Contents.IManager,
-      mountDrive: false,
-      allowPackageInstalls: false,
-    });
-    await expect(failing.ready).rejects.toThrow(
-      /Failed to configure Python package install policy/,
-    );
-    failing.dispose();
+    // Fail-closed: if the policy hook raises, aborts, or returns an empty reply, kernel.ready rejects.
+    const badReplies: Array<Record<string, unknown> | undefined> = [
+      { status: 'error', ename: 'RuntimeError', evalue: 'hook failed', traceback: [] },
+      { status: 'abort' },
+      undefined,
+    ];
+    for (const badReply of badReplies) {
+      posted.length = 0;
+      executeReply = badReply;
+      const failing = createPyodideKernel({
+        id: 'k-policy-err',
+        name: 'python',
+        location: '',
+        sendMessage: vi.fn(),
+        contentsManager: {} as Contents.IManager,
+        mountDrive: false,
+        allowPackageInstalls: false,
+      });
+      await expect(failing.ready).rejects.toThrow(
+        /Failed to configure Python package install policy/,
+      );
+      failing.dispose();
+    }
   });
 
   it('rejects ready immediately when disposed while package policy setup is in flight', async () => {
@@ -302,11 +309,16 @@ describe('pyodide-kernel', () => {
     await expect(kernel.ready).rejects.toThrow(/was disposed/);
   });
 
-  it('builds package policy script embedding the setting name, flag, and local prefix', () => {
-    const off = buildPackagePolicyScript(false, 'http://127.0.0.1:4173/pyodide/');
+  it('builds package policy script embedding the setting name, flag, local prefix, and history reset', () => {
+    const off = buildPackagePolicyScript(false, 'http://127.0.0.1:4173/my%20app/pyodide/');
     expect(off).toContain('allow_internet = False');
     expect(off).toContain(JSON.stringify(PYODIDE_INSTALL_PACKAGES_LABEL));
-    expect(off).toContain('"http://127.0.0.1:4173/pyodide/"');
+    expect(off).toContain('"http://127.0.0.1:4173/my%20app/pyodide/"');
+    expect(off).toContain('unquote(base.path)');
+    expect(off).toContain('_mp_index.PYPI_URL if u == _mp_index.PYPI else u');
+    expect(off).toContain('hm._i00 = hm._i = hm._ii = hm._iii = ""');
+    expect(off).toContain('input_hist_raw');
+    expect(off).toContain('db_input_cache');
 
     const on = buildPackagePolicyScript(true, 'http://127.0.0.1:4173/pyodide/');
     expect(on).toContain('allow_internet = True');

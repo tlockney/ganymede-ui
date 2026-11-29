@@ -28,13 +28,14 @@ SwiftUI Settings toggles remain for the Apple follow-up).
 ### Pyodide 314 CDN index and package-install policy
 
 - Extended [`scripts/pyodide-assets.ts`](../../scripts/pyodide-assets.ts) with
-  `buildPyodideCdnIndex` to emit a Warehouse-format `cdn/all.json` (~82 KB,
-  excluded from Workbox precache) listing all unbundled `.whl` packages from
-  `node_modules/pyodide/pyodide-lock.json` pointing at the exact matching
-  Pyodide CDN version (`https://cdn.jsdelivr.net/pyodide/v314.0.6/full/...`)
-  with pinned SHA-256 digests. Bundled packages stay out of `cdn/all.json` so
-  they always load from the app, and the trimmed `pyodide-lock.json` ensures
-  bare `import` statements for unbundled packages never trigger network fetches.
+  `buildPyodideCdnIndex` to emit a Warehouse-format `cdn/all.json` (~77 KiB /
+  78,842 bytes, excluded from Workbox precache) listing all unbundled `.whl`
+  packages from `node_modules/pyodide/pyodide-lock.json` pointing at the exact
+  matching Pyodide CDN version
+  (`https://cdn.jsdelivr.net/pyodide/v314.0.6/full/...`) with pinned SHA-256
+  digests. Bundled packages stay out of `cdn/all.json` so they always load from
+  the app, and the trimmed `pyodide-lock.json` ensures bare `import` statements
+  for unbundled packages never trigger network fetches.
 - Wired [`src/lib/lite.ts`](../../src/lib/lite.ts) to read
   `loadPyodideSettings().allowPackageInstalls` on every Python kernel start and
   restart, passing it to `createPyodideKernel` in
@@ -51,9 +52,11 @@ SwiftUI Settings toggles remain for the Apple follow-up).
   querying `all.json`, and raises a `ValueError` subclass whose message does
   not name Ganymede's setting (and which `micropip` swallows under
   `keep_going=True` / `%pip install -v`). `GanymedePyodideKernel` runs a
-  fail-closed Python policy setup right after `super.ready` (gating `ready` and
-  cleaning IPython `execution_count` / `In` history) that hooks both `piplite`
-  and `micropip` (`query_package`, `fetch_bytes`, `fetch_string_and_headers`):
+  fail-closed Python policy setup right after `super.ready` (gating `ready` on
+  `status === 'ok'` and clearing IPython `execution_count`, `In`, and
+  `history_manager` `_i00` / `input_hist_raw` / `db_input_cache`) that hooks
+  both `piplite` and `micropip` (`query_package`, `fetch_bytes`,
+  `fetch_string_and_headers`):
   when on, both `%pip install` and `micropip.install` resolve PEP 503 names
   against the local index, matching Pyodide 314 CDN index, and PyPI
   (`pyemscripten_2026_0` and pure-Python wheels); when off, all non-local

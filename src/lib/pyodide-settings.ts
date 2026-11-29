@@ -53,11 +53,13 @@ function safeStorage(): Storage | null {
 }
 
 /**
- * In-memory fallback used only when `localStorage` is unavailable or refuses
- * reads/writes (for example Safari private browsing or blocked storage), so
- * toggling the setting still applies to newly started kernels in this tab.
+ * Per-storage in-memory fallback used when `localStorage` is unavailable or
+ * refuses writes (for example `QuotaExceededError` or Safari private browsing),
+ * so turning package installs off never fails open to a stale or default `true`
+ * during the lifetime of this tab. Cleared on the next successful write.
  */
-let memoryFallback: PyodideSettings | undefined;
+let storeMemoryFallbacks = new WeakMap<object, PyodideSettings>();
+let nullMemoryFallback: PyodideSettings | undefined;
 
 const listeners = new Set<(settings: PyodideSettings) => void>();
 
@@ -82,19 +84,20 @@ export function pyodideSetting(
   }
   if (!store) {
     return {
-      settings: memoryFallback ? { ...memoryFallback } : { ...DEFAULT_PYODIDE_SETTINGS },
+      settings: nullMemoryFallback ? { ...nullMemoryFallback } : { ...DEFAULT_PYODIDE_SETTINGS },
       owner: 'page',
     };
+  }
+  const fallback = storeMemoryFallbacks.get(store);
+  if (fallback) {
+    return { settings: { ...fallback }, owner: 'page' };
   }
   try {
     const raw = store.getItem(PYODIDE_SETTINGS_KEY);
     const parsed: unknown = raw ? JSON.parse(raw) : null;
     return { settings: parsePyodideSettings(parsed), owner: 'page' };
   } catch {
-    return {
-      settings: memoryFallback ? { ...memoryFallback } : { ...DEFAULT_PYODIDE_SETTINGS },
-      owner: 'page',
-    };
+    return { settings: { ...DEFAULT_PYODIDE_SETTINGS }, owner: 'page' };
   }
 }
 
@@ -113,14 +116,15 @@ export function savePyodideSettings(
 ): void {
   const normalized = parsePyodideSettings(settings);
   if (!store) {
-    memoryFallback = normalized;
+    nullMemoryFallback = normalized;
   } else {
     try {
       store.setItem(PYODIDE_SETTINGS_KEY, JSON.stringify(normalized));
-      memoryFallback = undefined;
+      storeMemoryFallbacks.delete(store);
     } catch {
-      // Storage blocked or full: keep the choice for the lifetime of this tab.
-      memoryFallback = normalized;
+      // Storage blocked or full: keep the choice in memory for this tab so
+      // subsequent reads don't fail open to stale/default storage contents.
+      storeMemoryFallbacks.set(store, normalized);
     }
   }
   listeners.forEach(listener => listener({ ...normalized }));
@@ -136,5 +140,6 @@ export function onPyodideSettingsChange(listener: (settings: PyodideSettings) =>
 
 /** Clears the in-memory fallback (for tests). */
 export function resetPyodideSettingsFallback(): void {
-  memoryFallback = undefined;
+  storeMemoryFallbacks = new WeakMap<object, PyodideSettings>();
+  nullMemoryFallback = undefined;
 }

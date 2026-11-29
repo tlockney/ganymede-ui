@@ -99,6 +99,33 @@ describe('pyodide-settings', () => {
     expect(loadPyodideSettings(throwingStorage, {})).toEqual({ allowPackageInstalls: false });
   });
 
+  it('does not fail open when setItem throws QuotaExceededError while getItem still succeeds', () => {
+    let raw: string | null = null;
+    let rejectWrites = true;
+    const quotaStorage = {
+      getItem: () => raw,
+      setItem: (_key: string, value: string) => {
+        if (rejectWrites) throw new DOMException('quota', 'QuotaExceededError');
+        raw = value;
+      },
+    };
+
+    // getItem returns null, setItem throws: must stay false instead of reverting to default true.
+    savePyodideSettings({ allowPackageInstalls: false }, quotaStorage);
+    expect(loadPyodideSettings(quotaStorage, {})).toEqual({ allowPackageInstalls: false });
+
+    // getItem returns stale { allowPackageInstalls: true }, setItem throws: must still stay false.
+    raw = JSON.stringify({ allowPackageInstalls: true });
+    savePyodideSettings({ allowPackageInstalls: false }, quotaStorage);
+    expect(loadPyodideSettings(quotaStorage, {})).toEqual({ allowPackageInstalls: false });
+
+    // Once writes succeed again, fallback clears and reads reflect stored state.
+    rejectWrites = false;
+    savePyodideSettings({ allowPackageInstalls: true }, quotaStorage);
+    expect(loadPyodideSettings(quotaStorage, {})).toEqual({ allowPackageInstalls: true });
+    expect(JSON.parse(raw)).toEqual({ allowPackageInstalls: true });
+  });
+
   it('notifies subscribers on save and stops after unsubscribe', () => {
     const seen: boolean[] = [];
     const unsubscribe = onPyodideSettingsChange(next => seen.push(next.allowPackageInstalls));

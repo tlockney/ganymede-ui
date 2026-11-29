@@ -76,7 +76,7 @@ export function buildPackagePolicyScript(
     `    local_prefix = ${pyPrefix}`,
     '    base = urlparse(local_prefix)',
     '    base_origin = (base.scheme, base.netloc)',
-    '    base_path = posixpath.normpath(base.path)',
+    '    base_path = posixpath.normpath(unquote(base.path).replace("\\\\", "/"))',
     '    if not base_path.endswith("/"):',
     '        base_path += "/"',
     '    class PackageInstallDisabledError(RuntimeError):',
@@ -160,12 +160,18 @@ export function buildPackagePolicyScript(
     '        name, index_urls=None, *, compat_layer, fetch_kwargs=None',
     '    ):',
     '        disabled = (not allow_internet) or bool(_pl._PIPLITE_DISABLE_PYPI)',
-    '        default_urls = list(_mp_index.DEFAULT_INDEX_URLS)',
-    '        requested_urls = (',
+    '        default_urls = [',
+    '            _mp_index.PYPI_URL if u == _mp_index.PYPI else u',
+    '            for u in _mp_index.DEFAULT_INDEX_URLS',
+    '        ]',
+    '        raw_urls = (',
     '            [index_urls]',
     '            if isinstance(index_urls, str)',
     '            else (list(index_urls) if index_urls is not None else default_urls)',
     '        )',
+    '        requested_urls = [',
+    '            _mp_index.PYPI_URL if u == _mp_index.PYPI else u for u in raw_urls',
+    '        ]',
     '        custom_index = requested_urls != default_urls',
     '        if disabled or not custom_index:',
     '            local_info = await _lookup_piplite_urls(name, compat_layer, fetch_kwargs)',
@@ -203,6 +209,18 @@ export function buildPackagePolicyScript(
     '        ih = ip.user_ns.get("_ih")',
     '        if isinstance(ih, list) and ih is not in_hist and len(ih) > 1:',
     '            del ih[1:]',
+    '        hm = getattr(ip, "history_manager", None)',
+    '        if hm is not None:',
+    '            raw_hist = getattr(hm, "input_hist_raw", None)',
+    '            if isinstance(raw_hist, list) and len(raw_hist) > 1:',
+    '                del raw_hist[1:]',
+    '            parsed_hist = getattr(hm, "input_hist_parsed", None)',
+    '            if isinstance(parsed_hist, list) and parsed_hist is not in_hist and len(parsed_hist) > 1:',
+    '                del parsed_hist[1:]',
+    '            db_cache = getattr(hm, "db_input_cache", None)',
+    '            if isinstance(db_cache, list):',
+    '                db_cache.clear()',
+    '            hm._i00 = hm._i = hm._ii = hm._iii = ""',
     '        for k in ("_i", "_ii", "_iii"):',
     '            if k in ip.user_ns:',
     '                ip.user_ns[k] = ""',
@@ -303,8 +321,11 @@ export class GanymedePyodideKernel extends PyodideKernel {
       parent,
     );
     if (this.isDisposed) return;
-    if (res && res.status === 'error') {
-      const detail = [res.ename, res.evalue].filter(Boolean).join(': ');
+    if (!res || res.status !== 'ok') {
+      const detail =
+        res && res.status === 'error'
+          ? [res.ename, res.evalue].filter(Boolean).join(': ')
+          : `unexpected status: ${res ? res.status : 'empty reply'}`;
       throw new Error(`Failed to configure Python package install policy: ${detail}`);
     }
   }

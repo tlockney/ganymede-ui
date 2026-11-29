@@ -262,14 +262,14 @@ test('Pyodide package installs obey "Install Python packages from the internet" 
 
   // --- Case 1: Setting ON (default) ---
 
-  // 1a. Kernel startup and clean In[1] make ZERO external requests.
+  // 1a. Kernel startup and clean In[1] / _i / input_hist_raw make ZERO external requests.
   const cell0 = await runCell(
     page,
-    'import numpy as np\nprint("START_OK", int(np.arange(4).sum()), len(In))',
+    'import numpy as np\nprint("START_OK", int(np.arange(4).sum()), len(In), repr(_i), len(get_ipython().history_manager.input_hist_raw))',
     0,
   );
   await expect(
-    cell0.locator('.jp-OutputArea-output').filter({ hasText: 'START_OK 6 2' }),
+    cell0.locator('.jp-OutputArea-output').filter({ hasText: "START_OK 6 2 '' 2" }),
   ).toBeVisible({ timeout: 120_000 });
   await waitForIdle(page, 60_000);
   expect(externalRequests).toEqual([]);
@@ -350,8 +350,8 @@ test('Pyodide package installs obey "Install Python packages from the internet" 
   await waitForIdle(page, 30_000);
   expect(externalRequests).toEqual([]);
 
-  // 2b. %pip install fails with an error naming the setting and makes ZERO external requests.
-  const cell6 = await runCell(page, '%pip install demo-pkg', 6);
+  // 2b. %pip install -v (keep_going=True) fails with an error naming the setting and ZERO external requests.
+  const cell6 = await runCell(page, '%pip install -v demo-pkg', 6);
   await expect(
     cell6.locator('.jp-OutputArea-output').filter({ hasText: SETTING_LABEL }),
   ).toBeVisible({ timeout: 30_000 });
