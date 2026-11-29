@@ -1,453 +1,739 @@
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { createElement } from 'react';
+import { act, render, waitFor } from '@testing-library/react';
 import { ServerConnection } from '@jupyterlab/services';
-import { describe, expect, it, vi } from 'vitest';
+import { Stream } from '@lumino/signaling';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fakeBackend, fakeServices } from '../test/fakes';
 import {
   MOUNTS_EVENT_SCHEMA,
-  applyMountEvent,
-  defaultWritableDir,
-  diffMounts,
-  eventsSubscribeUrl,
-  fetchMounts,
-  fetchMountsStrict,
-  parseMountEvent,
-  useMounts,
+  type Mount,
   type MountEvent,
+  applyMountEvent,
+  diffMounts,
+  fetchMounts,
+  isValidMountName,
+  mountsSettings,
+  openMountEventsSocket,
+  parseMountEvent,
+  parseMounts,
+  pickWritableMount,
+  resolveWritableRoot,
+  useMounts,
 } from './mounts';
 
-class FakeEventSocket {
-  static instances: FakeEventSocket[] = [];
+class FakeSocket {
+  static instances: FakeSocket[] = [];
   readonly url: string;
+  onopen: (() => void) | null = null;
+  onmessage: ((ev: { data: unknown }) => void) | null = null;
+  onerror: ((ev: unknown) => void) | null = null;
+  onclose: (() => void) | null = null;
   closed = false;
-  readyState: number = WebSocket.CONNECTING;
-  private listeners = new Map<string, Set<(ev: Event) => void>>();
 
   constructor(url: string) {
     this.url = url;
-    FakeEventSocket.instances.push(this);
+    FakeSocket.instances.push(this);
   }
 
-  addEventListener(type: string, cb: (ev: Event) => void) {
-    let set = this.listeners.get(type);
-    if (!set) {
-      set = new Set();
-      this.listeners.set(type, set);
-    }
-    set.add(cb);
+  open() {
+    this.onopen?.();
   }
 
-  removeEventListener(type: string, cb: (ev: Event) => void) {
-    this.listeners.get(type)?.delete(cb);
-  }
-
-  emitOpen() {
-    this.readyState = WebSocket.OPEN;
-    for (const cb of this.listeners.get('open') ?? []) cb(new Event('open'));
-  }
-
-  emitMessage(data: unknown) {
-    const ev = { data } as MessageEvent;
-    for (const cb of this.listeners.get('message') ?? []) cb(ev);
-  }
-
-  emitClose() {
-    this.readyState = WebSocket.CLOSED;
-    for (const cb of this.listeners.get('close') ?? []) cb(new Event('close'));
+  receive(data: unknown) {
+    this.onmessage?.({ data: typeof data === 'string' ? data : JSON.stringify(data) });
   }
 
   close() {
+    if (this.closed) return;
     this.closed = true;
-    this.readyState = WebSocket.CLOSED;
+    this.onclose?.();
   }
 }
 
-describe('mounts helpers', () => {
-  it('parses valid mount add/remove events and rejects unrelated frames', () => {
+afterEach(() => {
+  FakeSocket.instances = [];
+  vi.useRealTimers();
+});
+
+describe('isValidMountName', () => {
+  it('accepts safe single-segment names including spaces', () => {
+    expect(isValidMountName('Ganymede')).toBe(true);
+    expect(isValidMountName('On My iPad')).toBe(true);
+    expect(isValidMountName('Work-2026')).toBe(true);
+  });
+
+  it('rejects empty, hidden, traversal, separator, colon, and null-byte names', () => {
+    for (const bad of ['', '.', '..', '.hidden', 'a/b', 'a\\b', 'C:', 'bad\0name']) {
+      expect(isValidMountName(bad), JSON.stringify(bad)).toBe(false);
+    }
+  });
+});
+
+describe('parseMounts', () => {
+  it('parses valid public mount entries and deduplicates case-insensitively', () => {
     expect(
-      parseMountEvent(
-        JSON.stringify({
-          __schema__: MOUNTS_EVENT_SCHEMA,
-          action: 'added',
-          name: 'Work',
-          writable: true,
-        }),
-      ),
+      parseMounts([
+        { name: 'Archive', writable: false },
+        { name: 'Ganymede', writable: true },
+        { name: 'ganymede', writable: false },
+      ]),
+    ).toEqual([
+      { name: 'Archive', writable: false },
+      { name: 'Ganymede', writable: true },
+    ]);
+  });
+
+  it('returns an empty array for [] and null for non-array payloads', () => {
+    expect(parseMounts([])).toEqual([]);
+    expect(parseMounts(null)).toBeNull();
+    expect(parseMounts({})).toBeNull();
+    expect(parseMounts('not-an-array')).toBeNull();
+  });
+
+  it('drops malformed or traversal entries without throwing', () => {
+    expect(
+      parseMounts([
+        null,
+        { name: '../escape', writable: true },
+        { name: '.hidden', writable: true },
+        { name: 'MissingFlag' },
+        { name: 'Work', writable: true },
+      ]),
+    ).toEqual([{ name: 'Work', writable: true }]);
+  });
+});
+
+describe('parseMountEvent', () => {
+  it('parses added and removed events matching the Ganymede mounts schema', () => {
+    expect(
+      parseMountEvent({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        __schema_version__: 1,
+        action: 'added',
+        name: 'Work',
+        writable: true,
+      }),
     ).toEqual({ action: 'added', name: 'Work', writable: true });
 
     expect(
-      parseMountEvent(
-        JSON.stringify({
-          __schema__: MOUNTS_EVENT_SCHEMA,
-          action: 'removed',
-          name: 'Work',
-        }),
-      ),
-    ).toEqual({ action: 'removed', name: 'Work' });
+      parseMountEvent({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'removed',
+        name: 'Archive',
+        writable: false,
+      }),
+    ).toEqual({ action: 'removed', name: 'Archive', writable: false });
+  });
 
-    expect(parseMountEvent('not json')).toBeUndefined();
+  it('ignores unrelated schemas, unknown actions, and unsafe names', () => {
     expect(
-      parseMountEvent(JSON.stringify({ __schema__: 'other', action: 'added', name: 'Work' })),
-    ).toBeUndefined();
+      parseMountEvent({
+        __schema__: 'https://ganymede-server.com/events/write/v1',
+        action: 'added',
+        name: 'Work',
+        writable: true,
+      }),
+    ).toBeNull();
     expect(
-      parseMountEvent(
-        JSON.stringify({ __schema__: MOUNTS_EVENT_SCHEMA, action: 'renamed', name: 'Work' }),
-      ),
-    ).toBeUndefined();
+      parseMountEvent({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'renamed',
+        name: 'Work',
+        writable: true,
+      }),
+    ).toBeNull();
     expect(
-      parseMountEvent(
-        JSON.stringify({ __schema__: MOUNTS_EVENT_SCHEMA, action: 'added', name: '' }),
-      ),
-    ).toBeUndefined();
+      parseMountEvent({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'added',
+        name: '../etc',
+        writable: true,
+      }),
+    ).toBeNull();
+    expect(parseMountEvent(null)).toBeNull();
   });
+});
 
-  it('applies mount events in sorted order without duplicates', () => {
-    const initial = [{ name: 'Ganymede', writable: true }];
-    const withDocs = applyMountEvent(initial, { action: 'added', name: 'Docs', writable: false });
-    expect(withDocs).toEqual([
-      { name: 'Docs', writable: false },
+describe('fetchMounts', () => {
+  it('fetches GET /api/mounts and parses the JSON array', async () => {
+    const requested: string[] = [];
+    const settings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:8888/',
+      token: 'secret',
+      fetch: (async (input: RequestInfo) => {
+        requested.push(typeof input === 'string' ? input : input.url);
+        return new Response(
+          JSON.stringify([
+            { name: 'Ganymede', writable: true },
+            { name: 'ReadOnly', writable: false },
+          ]),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+    });
+    expect(await fetchMounts(settings)).toEqual([
       { name: 'Ganymede', writable: true },
+      { name: 'ReadOnly', writable: false },
     ]);
-    const withWork = applyMountEvent(withDocs, { action: 'added', name: 'Work', writable: true });
-    expect(withWork.map(m => m.name)).toEqual(['Docs', 'Ganymede', 'Work']);
-    const afterRemove = applyMountEvent(withWork, { action: 'removed', name: 'Docs' });
-    expect(afterRemove).toEqual([
-      { name: 'Ganymede', writable: true },
-      { name: 'Work', writable: true },
-    ]);
+    expect(requested[0]).toMatch(/^http:\/\/127\.0\.0\.1:8888\/api\/mounts/);
   });
 
-  it('picks a writable default directory at virtual root while preserving explicit dirs', () => {
-    const mounts = [
-      { name: 'Docs', writable: false },
-      { name: 'Ganymede', writable: true },
-      { name: 'Work', writable: true },
-    ];
-    expect(defaultWritableDir('Work/sub', mounts)).toBe('Work/sub');
-    expect(defaultWritableDir('', mounts)).toBe('Ganymede');
-    expect(defaultWritableDir('', [mounts[0]!, mounts[2]!])).toBe('Work');
-    expect(defaultWritableDir('', [mounts[0]!])).toBe('');
-    expect(defaultWritableDir('', [])).toBe('');
+  it('returns [] on 200 [] (single-root Ganymede v0.19+ or empty multi-root)', async () => {
+    const settings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:8888/',
+      fetch: (async () => new Response('[]', { status: 200 })) as typeof fetch,
+    });
+    expect(await fetchMounts(settings)).toEqual([]);
   });
 
-  it('builds /api/events/subscribe URL with token when configured', () => {
-    const withToken = ServerConnection.makeSettings({
+  it('returns null gracefully on 404, 500, invalid JSON, or network error', async () => {
+    const forStatus = (status: number, body = 'not found') =>
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        fetch: (async () => new Response(body, { status })) as typeof fetch,
+      });
+    expect(await fetchMounts(forStatus(404))).toBeNull();
+    expect(await fetchMounts(forStatus(500))).toBeNull();
+    expect(await fetchMounts(forStatus(200, 'not-json'))).toBeNull();
+    expect(await fetchMounts(forStatus(200, '{"message":"ok"}'))).toBeNull();
+
+    const failing = ServerConnection.makeSettings({
       baseUrl: 'http://127.0.0.1:8888/',
-      wsUrl: 'ws://127.0.0.1:8888/',
-      token: 'abc+1',
-      appendToken: true,
+      fetch: (async () => {
+        throw new TypeError('Failed to fetch');
+      }) as typeof fetch,
     });
-    expect(eventsSubscribeUrl(withToken)).toBe(
-      'ws://127.0.0.1:8888/api/events/subscribe?token=abc%2B1',
-    );
-    const withoutToken = ServerConnection.makeSettings({
-      baseUrl: 'http://127.0.0.1:8888/',
-      wsUrl: 'ws://127.0.0.1:8888/',
-      token: '',
+    expect(await fetchMounts(failing)).toBeNull();
+  });
+});
+
+describe('mountsSettings', () => {
+  it('returns undefined for browser backends and prefers contents.serverSettings for page kernels', () => {
+    const fake = fakeServices();
+    expect(mountsSettings(undefined)).toBeUndefined();
+    expect(mountsSettings(fakeBackend(fake.services, { kind: 'browser' }))).toBeUndefined();
+
+    const realSettings = ServerConnection.makeSettings({ baseUrl: 'http://ganymede.local/' });
+    const liteSettings = ServerConnection.makeSettings({ baseUrl: 'http://lite.local/' });
+    (fake.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      liteSettings;
+    (fake.contents as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      realSettings;
+    const backend = fakeBackend(fake.services, {
+      kind: 'ganymede',
+      url: 'http://ganymede.local',
+      token: 't',
+      kernels: 'page',
     });
-    expect(eventsSubscribeUrl(withoutToken)).toBe('ws://127.0.0.1:8888/api/events/subscribe');
+    expect(mountsSettings(backend)).toBe(realSettings);
+  });
+});
+
+describe('pickWritableMount and resolveWritableRoot', () => {
+  it('prefers writable Ganymede, else first writable mount, else null', () => {
+    expect(
+      pickWritableMount([
+        { name: 'Archive', writable: false },
+        { name: 'Work', writable: true },
+        { name: 'Ganymede', writable: true },
+      ]),
+    ).toBe('Ganymede');
+    expect(
+      pickWritableMount([
+        { name: 'Archive', writable: false },
+        { name: 'Ganymede', writable: false },
+        { name: 'Work', writable: true },
+      ]),
+    ).toBe('Work');
+    expect(pickWritableMount([{ name: 'Archive', writable: false }])).toBeNull();
+    expect(pickWritableMount([])).toBeNull();
+    expect(pickWritableMount(null)).toBeNull();
   });
 
-  it('fetchMounts returns mounts on 200 and [] on 404 or error', async () => {
-    const okSettings = ServerConnection.makeSettings({
-      baseUrl: 'http://127.0.0.1:8888/',
-      fetch: vi.fn(
-        async () =>
-          new Response(
-            JSON.stringify([
-              { name: 'Ganymede', writable: true },
-              { name: 'Docs', writable: false },
-            ]),
-            { status: 200 },
-          ),
-      ) as typeof fetch,
-    });
-    expect(await fetchMounts(okSettings)).toEqual([
-      { name: 'Ganymede', writable: true },
-      { name: 'Docs', writable: false },
-    ]);
+  it('resolves single-root writable "" to "" and read-only virtual root to writable mount', async () => {
+    const single = fakeServices({ '': [] });
+    expect(await resolveWritableRoot(single.services.contents)).toBe('');
+    expect(await resolveWritableRoot(single.services.contents, [])).toBe('');
 
-    const notFoundSettings = ServerConnection.makeSettings({
-      baseUrl: 'http://127.0.0.1:8888/',
-      fetch: vi.fn(async () => new Response('not found', { status: 404 })) as typeof fetch,
+    const multi = fakeServices({
+      '': [
+        { name: 'Archive', type: 'directory', writable: false },
+        { name: 'Work', type: 'directory', writable: true },
+        { name: 'Ganymede', type: 'directory', writable: true },
+      ],
     });
-    expect(await fetchMounts(notFoundSettings)).toEqual([]);
+    const origGet = multi.contents.get;
+    multi.contents.get = vi.fn(async (path: string) => {
+      const res = await origGet(path);
+      return path === '' ? { ...res, writable: false } : res;
+    });
+    expect(await resolveWritableRoot(multi.services.contents)).toBe('Ganymede');
+    expect(await resolveWritableRoot(multi.services.contents, [])).toBeNull();
   });
+});
 
-  it('useMounts subscribes on multi-root servers and updates on mount events', async () => {
-    FakeEventSocket.instances = [];
-    const seen: MountEvent[] = [];
+describe('openMountEventsSocket', () => {
+  it('forwards mount events, ignores non-mount/invalid frames, and closes cleanly', () => {
+    const received: MountEvent[] = [];
     const settings = ServerConnection.makeSettings({
       baseUrl: 'http://127.0.0.1:8888/',
       wsUrl: 'ws://127.0.0.1:8888/',
-      token: 'secret',
+      token: 'tok',
       appendToken: true,
-      fetch: vi.fn(
-        async () =>
-          new Response(JSON.stringify([{ name: 'Ganymede', writable: true }]), { status: 200 }),
-      ) as typeof fetch,
-      WebSocket: FakeEventSocket as unknown as typeof WebSocket,
+      WebSocket: FakeSocket as unknown as typeof WebSocket,
+    });
+    const dispose = openMountEventsSocket(settings, e => received.push(e));
+    expect(FakeSocket.instances).toHaveLength(1);
+    const ws = FakeSocket.instances[0]!;
+    expect(ws.url).toBe('ws://127.0.0.1:8888/api/events/subscribe?token=tok');
+
+    ws.open();
+    ws.receive('not-json');
+    ws.receive({ __schema__: 'other', action: 'added', name: 'X', writable: true });
+    ws.receive({
+      __schema__: MOUNTS_EVENT_SCHEMA,
+      action: 'added',
+      name: 'Work',
+      writable: true,
+    });
+    expect(received).toEqual([{ action: 'added', name: 'Work', writable: true }]);
+
+    dispose();
+    expect(ws.closed).toBe(true);
+    // Does not reconnect after dispose.
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it('does not reconnect when the socket never opened, and reconnects after an open drop', () => {
+    vi.useFakeTimers();
+    const settings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:8888/',
+      wsUrl: 'ws://127.0.0.1:8888/',
+      WebSocket: FakeSocket as unknown as typeof WebSocket,
     });
 
-    const { result, unmount } = renderHook(() => useMounts(settings, ev => seen.push(ev)));
-    await waitFor(() => expect(result.current).toEqual([{ name: 'Ganymede', writable: true }]));
-    await waitFor(() => expect(FakeEventSocket.instances).toHaveLength(1));
+    // Endpoint unavailable (closes before ever opening): no reconnect loop.
+    const disposeUnavailable = openMountEventsSocket(settings, vi.fn());
+    expect(FakeSocket.instances).toHaveLength(1);
+    FakeSocket.instances[0]!.close();
+    vi.advanceTimersByTime(60_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+    disposeUnavailable();
 
-    const ws = FakeEventSocket.instances[0]!;
-    expect(ws.url).toBe('ws://127.0.0.1:8888/api/events/subscribe?token=secret');
+    // Established socket drops: reconnects with backoff and triggers onReconnect.
+    FakeSocket.instances = [];
+    const onReconnect = vi.fn();
+    const disposeLive = openMountEventsSocket(settings, vi.fn(), onReconnect);
+    expect(FakeSocket.instances).toHaveLength(1);
+    FakeSocket.instances[0]!.open();
+    expect(onReconnect).not.toHaveBeenCalled();
 
-    act(() => {
-      ws.emitMessage(
-        JSON.stringify({
-          __schema__: MOUNTS_EVENT_SCHEMA,
-          action: 'added',
-          name: 'Work',
-          writable: true,
-        }),
-      );
+    FakeSocket.instances[0]!.close();
+    vi.advanceTimersByTime(1_000);
+    expect(FakeSocket.instances).toHaveLength(2);
+    FakeSocket.instances[1]!.open();
+    expect(onReconnect).toHaveBeenCalledOnce();
+    disposeLive();
+  });
+
+  it('handles a WebSocket constructor that throws without crashing', () => {
+    const settings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:8888/',
+      wsUrl: 'ws://127.0.0.1:8888/',
+      WebSocket: class {
+        constructor() {
+          throw new Error('blocked');
+        }
+      } as unknown as typeof WebSocket,
     });
-    expect(result.current).toEqual([
+    expect(() => openMountEventsSocket(settings, vi.fn())()).not.toThrow();
+  });
+});
+
+describe('useMounts', () => {
+  function Probe({
+    backend,
+    onEvent,
+    onValue,
+  }: {
+    backend: ReturnType<typeof fakeBackend> | undefined;
+    onEvent?: (e: MountEvent) => void;
+    onValue(m: Mount[] | null): void;
+  }) {
+    const mounts = useMounts(backend, onEvent);
+    onValue(mounts);
+    return null;
+  }
+
+  it('fetches mounts and reloads on services.events.stream mount events', async () => {
+    let list: Mount[] = [{ name: 'Ganymede', writable: true }];
+    const fake = fakeServices({ '': [] });
+    const stream = new Stream<unknown, unknown>({});
+    (fake.services as unknown as { events: { stream: typeof stream } }).events = { stream };
+    (fake.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        fetch: (async () => new Response(JSON.stringify(list), { status: 200 })) as typeof fetch,
+      });
+    const backend = fakeBackend(fake.services);
+    const seen: (Mount[] | null)[] = [];
+    const events: MountEvent[] = [];
+
+    const { unmount } = render(
+      createElement(Probe, {
+        backend,
+        onEvent: (e: MountEvent) => events.push(e),
+        onValue: (m: Mount[] | null) => seen.push(m),
+      }),
+    );
+    await waitFor(() => expect(seen.at(-1)).toEqual([{ name: 'Ganymede', writable: true }]));
+
+    list = [
       { name: 'Ganymede', writable: true },
       { name: 'Work', writable: true },
-    ]);
-    expect(seen).toEqual([{ action: 'added', name: 'Work', writable: true }]);
-
+    ];
     act(() => {
-      ws.emitMessage(
-        JSON.stringify({
-          __schema__: MOUNTS_EVENT_SCHEMA,
-          action: 'removed',
-          name: 'Work',
-        }),
-      );
+      stream.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'added',
+        name: 'Work',
+        writable: true,
+      });
     });
-    expect(result.current).toEqual([{ name: 'Ganymede', writable: true }]);
-    expect(seen).toHaveLength(2);
+
+    await waitFor(() =>
+      expect(seen.at(-1)).toEqual([
+        { name: 'Ganymede', writable: true },
+        { name: 'Work', writable: true },
+      ]),
+    );
+    expect(events).toEqual([{ action: 'added', name: 'Work', writable: true }]);
+
+    // Clean teardown: events after unmount are ignored.
+    unmount();
+    act(() => {
+      stream.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'removed',
+        name: 'Work',
+        writable: true,
+      });
+    });
+    expect(events).toHaveLength(1);
+  });
+
+  it('uses fallback WebSocket in kernels: page mode, and skips it on 404', async () => {
+    let list: Mount[] = [{ name: 'Ganymede', writable: true }];
+    const makePageBackend = (status: number) => {
+      const fake = fakeServices({ '': [] });
+      const localStream = new Stream<unknown, unknown>({});
+      (fake.services as unknown as { events: { stream: typeof localStream } }).events = {
+        stream: localStream,
+      };
+      (fake.contents as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+        ServerConnection.makeSettings({
+          baseUrl: 'http://127.0.0.1:8888/',
+          wsUrl: 'ws://127.0.0.1:8888/',
+          WebSocket: FakeSocket as unknown as typeof WebSocket,
+          fetch: (async () =>
+            status === 200
+              ? new Response(JSON.stringify(list), { status: 200 })
+              : new Response('not found', { status })) as typeof fetch,
+        });
+      return fakeBackend(fake.services, {
+        kind: 'ganymede',
+        url: 'http://127.0.0.1:8888',
+        token: '',
+        kernels: 'page',
+      });
+    };
+
+    // 404: never opens fallback WebSocket.
+    const seen404: (Mount[] | null)[] = [];
+    const first = render(
+      createElement(Probe, {
+        backend: makePageBackend(404),
+        onValue: (m: Mount[] | null) => seen404.push(m),
+      }),
+    );
+    await waitFor(() => expect(seen404.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(FakeSocket.instances).toHaveLength(0);
+    first.unmount();
+
+    // 200 in kernels: 'page' mode: opens fallback WebSocket and reloads on events + reconnect.
+    const seen: (Mount[] | null)[] = [];
+    const events: MountEvent[] = [];
+    const { unmount } = render(
+      createElement(Probe, {
+        backend: makePageBackend(200),
+        onEvent: (e: MountEvent) => events.push(e),
+        onValue: (m: Mount[] | null) => seen.push(m),
+      }),
+    );
+    await waitFor(() => expect(FakeSocket.instances).toHaveLength(1));
+    const ws = FakeSocket.instances[0]!;
+    ws.open();
+
+    list = [
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: true },
+    ];
+    act(() => {
+      ws.receive({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'added',
+        name: 'Work',
+        writable: true,
+      });
+    });
+    await waitFor(() => expect(seen.at(-1)).toHaveLength(2));
+    expect(events).toEqual([{ action: 'added', name: 'Work', writable: true }]);
 
     unmount();
     expect(ws.closed).toBe(true);
   });
 
-  it('useMounts does not open a socket on single-root servers', async () => {
-    FakeEventSocket.instances = [];
-    const settings = ServerConnection.makeSettings({
-      baseUrl: 'http://127.0.0.1:8888/',
-      wsUrl: 'ws://127.0.0.1:8888/',
-      fetch: vi.fn(async () => new Response('[]', { status: 200 })) as typeof fetch,
-      WebSocket: FakeEventSocket as unknown as typeof WebSocket,
+  it('aborts in-flight fetch on backend switch and never leaks prior backend mounts', async () => {
+    let resolveA!: (res: Response) => void;
+    let signalA: AbortSignal | undefined;
+    const fakeA = fakeServices({ '': [] });
+    (fakeA.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://a.local/',
+        WebSocket: FakeSocket as unknown as typeof WebSocket,
+        fetch: ((input: RequestInfo, init?: RequestInit) => {
+          signalA = input instanceof Request ? input.signal : (init?.signal ?? undefined);
+          return new Promise<Response>(r => {
+            resolveA = r;
+          });
+        }) as typeof fetch,
+      });
+    const backendA = fakeBackend(fakeA.services, {
+      kind: 'ganymede',
+      url: 'http://a.local',
+      token: '',
     });
 
-    const { result } = renderHook(() => useMounts(settings));
-    await waitFor(() => expect(result.current).toEqual([]));
-    expect(FakeEventSocket.instances).toHaveLength(0);
-  });
-
-  it('diffMounts computes added and removed mount events cleanly', () => {
-    expect(
-      diffMounts(
-        [
-          { name: 'Ganymede', writable: true },
-          { name: 'Notes', writable: true },
-        ],
-        [
-          { name: 'Ganymede', writable: true },
-          { name: 'Work', writable: false },
-        ],
-      ),
-    ).toEqual([
-      { action: 'removed', name: 'Notes', writable: true },
-      { action: 'added', name: 'Work', writable: false },
-    ]);
-  });
-
-  it('useMounts reconnects after disconnect and reconciles missed mount changes via /api/mounts', async () => {
-    FakeEventSocket.instances = [];
-    const seen: MountEvent[] = [];
-    let serverMounts = [
-      { name: 'Ganymede', writable: true },
-      { name: 'Notes', writable: true },
-    ];
-    const settings = ServerConnection.makeSettings({
-      baseUrl: 'http://127.0.0.1:8888/',
-      wsUrl: 'ws://127.0.0.1:8888/',
-      fetch: vi.fn(
-        async () => new Response(JSON.stringify(serverMounts), { status: 200 }),
-      ) as typeof fetch,
-      WebSocket: FakeEventSocket as unknown as typeof WebSocket,
+    const fakeB = fakeServices({ '': [] });
+    (fakeB.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://b.local/',
+        WebSocket: FakeSocket as unknown as typeof WebSocket,
+        fetch: (async () =>
+          new Response(JSON.stringify([{ name: 'OnlyB', writable: true }]), {
+            status: 200,
+          })) as typeof fetch,
+      });
+    const backendB = fakeBackend(fakeB.services, {
+      kind: 'ganymede',
+      url: 'http://b.local',
+      token: '',
     });
 
-    const { result, unmount } = renderHook(() => useMounts(settings, ev => seen.push(ev)));
-    await waitFor(() => expect(FakeEventSocket.instances).toHaveLength(1));
-    act(() => FakeEventSocket.instances[0]!.emitOpen());
+    // 1. Switch while A's fetch is still in-flight: signalA aborts and A's late response is ignored.
+    const seen: (Mount[] | null)[] = [];
+    const { rerender, unmount } = render(
+      createElement(Probe, { backend: backendA, onValue: (m: Mount[] | null) => seen.push(m) }),
+    );
+    await waitFor(() => expect(signalA).toBeDefined());
+    rerender(
+      createElement(Probe, { backend: backendB, onValue: (m: Mount[] | null) => seen.push(m) }),
+    );
+    expect(signalA?.aborted).toBe(true);
+    act(() => {
+      resolveA(new Response(JSON.stringify([{ name: 'StaleA', writable: true }]), { status: 200 }));
+    });
+    await waitFor(() => expect(seen.at(-1)).toEqual([{ name: 'OnlyB', writable: true }]));
 
-    // Simulate iOS suspension dropping the socket while Notes is removed and Work added.
-    serverMounts = [
+    // 2. Switch from settled B to a fresh backend C: very first render for C sees null, not B's mounts.
+    const fakeC = fakeServices({ '': [] });
+    const backendC = fakeBackend(fakeC.services, { kind: 'browser' });
+    seen.length = 0;
+    rerender(
+      createElement(Probe, { backend: backendC, onValue: (m: Mount[] | null) => seen.push(m) }),
+    );
+    expect(seen[0]).toBeNull();
+    unmount();
+  });
+
+  it('resyncs on focus and visible visibilitychange, preserves mounts on transient 502, and clears on 404', async () => {
+    let status = 200;
+    let list: Mount[] = [{ name: 'Ganymede', writable: true }];
+    let calls = 0;
+    const fake = fakeServices({ '': [] });
+    const stream = new Stream<unknown, unknown>({});
+    (fake.services as unknown as { events: { stream: typeof stream } }).events = { stream };
+    (fake.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        fetch: (async () => {
+          calls += 1;
+          return status === 200
+            ? new Response(JSON.stringify(list), { status: 200 })
+            : new Response('err', { status });
+        }) as typeof fetch,
+      });
+    const backend = fakeBackend(fake.services);
+    const seen: (Mount[] | null)[] = [];
+
+    const { unmount } = render(
+      createElement(Probe, { backend, onValue: (m: Mount[] | null) => seen.push(m) }),
+    );
+    await waitFor(() => expect(seen.at(-1)).toEqual([{ name: 'Ganymede', writable: true }]));
+    expect(calls).toBe(1);
+
+    // Transient 502 on focus keeps established mounts instead of wiping to null.
+    status = 502;
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await waitFor(() => expect(calls).toBe(2));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(seen.at(-1)).toEqual([{ name: 'Ganymede', writable: true }]);
+
+    // Recovery on visible visibilitychange picks up new mount list.
+    status = 200;
+    list = [
       { name: 'Ganymede', writable: true },
       { name: 'Work', writable: true },
     ];
-    act(() => FakeEventSocket.instances[0]!.emitClose());
+    const origVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    try {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(calls).toBe(2); // ignored while hidden
 
-    // Backoff timer (1000 ms) opens a fresh socket; on open, /api/mounts reconciles the diff.
-    await waitFor(() => expect(FakeEventSocket.instances).toHaveLength(2), { timeout: 3000 });
-    act(() => FakeEventSocket.instances[1]!.emitOpen());
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await waitFor(() =>
+        expect(seen.at(-1)).toEqual([
+          { name: 'Ganymede', writable: true },
+          { name: 'Work', writable: true },
+        ]),
+      );
+      expect(calls).toBe(3);
 
-    await waitFor(() =>
-      expect(result.current).toEqual([
-        { name: 'Ganymede', writable: true },
-        { name: 'Work', writable: true },
-      ]),
-    );
-    expect(seen).toEqual([
-      { action: 'removed', name: 'Notes', writable: true },
-      { action: 'added', name: 'Work', writable: true },
-    ]);
+      // Genuine 404 clears mounts to null and stops further focus resyncs.
+      status = 404;
+      act(() => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      await waitFor(() => expect(seen.at(-1)).toBeNull());
+      expect(calls).toBe(4);
+      act(() => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      expect(calls).toBe(4);
+    } finally {
+      if (origVisibility) Object.defineProperty(document, 'visibilityState', origVisibility);
+      else delete (document as unknown as Record<string, unknown>).visibilityState;
+    }
+
+    // Cleanup on unmount removes listeners cleanly.
     unmount();
   });
 
-  it('fetchMountsStrict returns undefined on network errors, non-2xx statuses, and malformed JSON', async () => {
-    const err500 = ServerConnection.makeSettings({
-      baseUrl: 'http://127.0.0.1:8888/',
-      fetch: vi.fn(async () => new Response('err', { status: 500 })) as typeof fetch,
-    });
-    expect(await fetchMountsStrict(err500)).toBeUndefined();
-
-    const netErr = ServerConnection.makeSettings({
-      baseUrl: 'http://127.0.0.1:8888/',
-      fetch: vi.fn(async () => {
-        throw new TypeError('offline');
-      }) as typeof fetch,
-    });
-    expect(await fetchMountsStrict(netErr)).toBeUndefined();
-
-    const badJson = ServerConnection.makeSettings({
-      baseUrl: 'http://127.0.0.1:8888/',
-      fetch: vi.fn(async () => new Response('{"not":"array"}', { status: 200 })) as typeof fetch,
-    });
-    expect(await fetchMountsStrict(badJson)).toBeUndefined();
-  });
-
-  it('reconcile leaves mounts untouched and emits zero removed events on transient 500 or network error', async () => {
-    FakeEventSocket.instances = [];
-    const seen: MountEvent[] = [];
-    let call = 0;
-    const settings = ServerConnection.makeSettings({
-      baseUrl: 'http://127.0.0.1:8888/',
-      wsUrl: 'ws://127.0.0.1:8888/',
-      fetch: vi.fn(async () => {
-        call += 1;
-        if (call === 1) {
-          return new Response(
-            JSON.stringify([
-              { name: 'Ganymede', writable: true },
-              { name: 'Notes', writable: true },
-            ]),
-            { status: 200 },
-          );
-        }
-        if (call === 2) {
-          throw new TypeError('network hiccup');
-        }
-        if (call === 3) {
-          return new Response('unavailable', { status: 503 });
-        }
-        return new Response(
-          JSON.stringify([
-            { name: 'Ganymede', writable: true },
-            { name: 'Notes', writable: true },
-            { name: 'Work', writable: true },
-          ]),
-          { status: 200 },
-        );
-      }) as typeof fetch,
-      WebSocket: FakeEventSocket as unknown as typeof WebSocket,
-    });
-
-    const { result, unmount } = renderHook(() => useMounts(settings, ev => seen.push(ev)));
-    await waitFor(() => expect(FakeEventSocket.instances).toHaveLength(1));
-    act(() => FakeEventSocket.instances[0]!.emitOpen());
-
-    // Disconnect and reconnect while GET /api/mounts throws (call 2).
-    act(() => FakeEventSocket.instances[0]!.emitClose());
-    await waitFor(() => expect(FakeEventSocket.instances).toHaveLength(2), { timeout: 3000 });
-    act(() => FakeEventSocket.instances[1]!.emitOpen());
-
-    await waitFor(() => expect(call).toBeGreaterThanOrEqual(2));
-    // Mounts remain intact and ZERO removed events were emitted.
-    expect(result.current).toEqual([
-      { name: 'Ganymede', writable: true },
-      { name: 'Notes', writable: true },
-    ]);
-    expect(seen).toEqual([]);
-
-    // Next retry hits 503 (call 3): still intact, zero removed events;
-    // then succeeds (call 4) and reconciles Work cleanly.
-    await waitFor(() => expect(call).toBeGreaterThanOrEqual(4), { timeout: 5000 });
-    await waitFor(() =>
-      expect(result.current).toEqual([
-        { name: 'Ganymede', writable: true },
-        { name: 'Notes', writable: true },
-        { name: 'Work', writable: true },
-      ]),
-    );
-    expect(seen).toEqual([{ action: 'added', name: 'Work', writable: true }]);
-    unmount();
-  });
-
-  it('ignores stale CLOSING socket events on reconnectNow and reconciles after initial connect failure', async () => {
-    FakeEventSocket.instances = [];
-    const seen: MountEvent[] = [];
-    let serverMounts = [
+  it('emits synthetic removed/added events on resync after missed events and zero removals on transient errors', async () => {
+    let list: Mount[] = [
       { name: 'Ganymede', writable: true },
       { name: 'Notes', writable: true },
     ];
-    const settings = ServerConnection.makeSettings({
-      baseUrl: 'http://127.0.0.1:8888/',
-      wsUrl: 'ws://127.0.0.1:8888/',
-      fetch: vi.fn(
-        async () => new Response(JSON.stringify(serverMounts), { status: 200 }),
-      ) as typeof fetch,
-      WebSocket: FakeEventSocket as unknown as typeof WebSocket,
-    });
+    let mode: 'ok' | '500' | 'network' = 'ok';
+    let calls = 0;
+    const fake = fakeServices({ '': [] });
+    const stream = new Stream<unknown, unknown>({});
+    (fake.services as unknown as { events: { stream: typeof stream } }).events = { stream };
+    (fake.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        fetch: (async () => {
+          calls += 1;
+          if (mode === 'network') throw new TypeError('offline');
+          if (mode === '500') return new Response('err', { status: 500 });
+          return new Response(JSON.stringify(list), { status: 200 });
+        }) as typeof fetch,
+      });
+    const backend = fakeBackend(fake.services);
+    const seen: (Mount[] | null)[] = [];
+    const events: MountEvent[] = [];
 
-    const { result, unmount } = renderHook(() => useMounts(settings, ev => seen.push(ev)));
-    await waitFor(() => expect(FakeEventSocket.instances).toHaveLength(1));
+    const { unmount } = render(
+      createElement(Probe, {
+        backend,
+        onEvent: (e: MountEvent) => events.push(e),
+        onValue: (m: Mount[] | null) => seen.push(m),
+      }),
+    );
+    await waitFor(() => expect(seen.at(-1)).toHaveLength(2));
+    expect(events).toEqual([]);
 
-    // Scenario A: initial socket ws1 closes BEFORE ever opening, while server removes Notes.
-    const ws1 = FakeEventSocket.instances[0]!;
-    serverMounts = [{ name: 'Ganymede', writable: true }];
-    act(() => ws1.emitClose());
-
-    // Retry ws2 opens -> MUST reconcile even though ws1 never opened!
-    await waitFor(() => expect(FakeEventSocket.instances).toHaveLength(2), { timeout: 3000 });
-    const ws2 = FakeEventSocket.instances[1]!;
-    act(() => ws2.emitOpen());
-    await waitFor(() => expect(result.current).toEqual([{ name: 'Ganymede', writable: true }]));
-    expect(seen).toEqual([{ action: 'removed', name: 'Notes', writable: true }]);
-
-    // Scenario B: ws2 enters CLOSING while online triggers reconnectNow -> ws3 opens.
-    // Late close/message from ws2 must NOT open a duplicate ws4 or emit duplicate events.
-    ws2.readyState = WebSocket.CLOSING;
-    act(() => {
-      window.dispatchEvent(new Event('online'));
-    });
-    expect(FakeEventSocket.instances).toHaveLength(3);
-    const ws3 = FakeEventSocket.instances[2]!;
-    act(() => ws3.emitOpen());
-
-    act(() => {
-      ws2.emitMessage(
-        JSON.stringify({
-          __schema__: MOUNTS_EVENT_SCHEMA,
-          action: 'added',
-          name: 'Stale',
-          writable: true,
-        }),
-      );
-      ws2.emitClose();
-    });
+    // Transient 500 and network failure on resync emit ZERO synthetic removed events.
+    mode = '500';
+    act(() => window.dispatchEvent(new Event('online')));
+    await waitFor(() => expect(calls).toBe(2));
+    mode = 'network';
+    act(() => window.dispatchEvent(new Event('online')));
+    await waitFor(() => expect(calls).toBe(3));
     await act(async () => {
-      await new Promise(r => setTimeout(r, 1200));
+      await Promise.resolve();
     });
-    expect(FakeEventSocket.instances).toHaveLength(3);
-    expect(result.current).toEqual([{ name: 'Ganymede', writable: true }]);
+    expect(seen.at(-1)).toHaveLength(2);
+    expect(events).toEqual([]);
+
+    // Recovery after a missed removal emits a synthetic removed event and updates mounts.
+    mode = 'ok';
+    list = [
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: false },
+    ];
+    act(() => window.dispatchEvent(new Event('online')));
+    await waitFor(() =>
+      expect(seen.at(-1)).toEqual([
+        { name: 'Ganymede', writable: true },
+        { name: 'Work', writable: false },
+      ]),
+    );
+    expect(events).toEqual([
+      { action: 'removed', name: 'Notes', writable: true },
+      { action: 'added', name: 'Work', writable: false },
+    ]);
+
     unmount();
+  });
+});
+
+describe('applyMountEvent and diffMounts', () => {
+  it('applies case-insensitive updates and computes added/removed/writability diffs', () => {
+    const start: Mount[] = [
+      { name: 'Ganymede', writable: true },
+      { name: 'Notes', writable: true },
+    ];
+    expect(applyMountEvent(start, { action: 'removed', name: 'notes', writable: true })).toEqual([
+      { name: 'Ganymede', writable: true },
+    ]);
+    expect(applyMountEvent(start, { action: 'added', name: 'Work', writable: false })).toEqual([
+      { name: 'Ganymede', writable: true },
+      { name: 'Notes', writable: true },
+      { name: 'Work', writable: false },
+    ]);
+    expect(
+      diffMounts(start, [
+        { name: 'Ganymede', writable: false },
+        { name: 'Work', writable: true },
+      ]),
+    ).toEqual([
+      { action: 'removed', name: 'Notes', writable: true },
+      { action: 'added', name: 'Ganymede', writable: false },
+      { action: 'added', name: 'Work', writable: true },
+    ]);
   });
 });

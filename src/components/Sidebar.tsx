@@ -1,17 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Contents } from '@jupyterlab/services';
 import type { Backend } from '../lib/backends';
 import { useSignals } from '../lib/useSignal';
 import { parentOf } from '../lib/launch';
 import { dataKind } from '../lib/data-files';
-import { type FileActions, type FileItem, deletePrompt, within } from '../lib/file-actions';
-import type { MountEvent } from '../lib/mounts';
+import { type FileActions, deletePrompt, within } from '../lib/file-actions';
 import { useFileSearch } from '../lib/search';
 import { clearRecents, recentsKey, useRecents } from '../lib/recents';
 import { useFileDrop } from '../lib/file-drop';
 import { ContextMenu, type MenuItem } from './ContextMenu';
 import { useReachable } from '../lib/places';
 import { type Journal, journalStatus, journalsOf, useRooms } from '../lib/journals';
+import { type Mount, type MountEvent, sameMounts, useMounts } from '../lib/mounts';
 import { RecentList, SearchField, SearchResults } from './SidebarSearch';
 import type { OutlineItem } from '../lib/outline';
 import { formatMemory, useKernelMemory } from '../lib/kernel-usage';
@@ -41,6 +41,14 @@ type Props = {
   onNew(dir: string): void;
   /** Told the folder shown, each time it changes. */
   onDirChange?(dir: string): void;
+  /** Told whether the shown folder accepts new files/notebooks (`listing.writable`). */
+  onDirWritableChange?(writable: boolean): void;
+  /** Told the server's active mounts (`null` when `/api/mounts` is unsupported). */
+  onMountsChange?(mounts: readonly Mount[] | null): void;
+  /** Externally managed mounts from `App`; omit to subscribe inside `Sidebar`. */
+  mounts?: readonly Mount[] | null;
+  /** Latest live mount add/remove event on a multi-root server (#465). */
+  mountEvent?: { seq: number; event: MountEvent };
   onConnect(): void;
   /** Opens the Settings sheet; no Settings button without it. */
   onSettings?(): void;
@@ -54,8 +62,6 @@ type Props = {
   onOutline?(item: OutlineItem): void;
   /** Whether the sidebar shows; kernel memory is asked for only then. */
   visible?: boolean;
-  /** Latest live mount add/remove event on a multi-root server (#465). */
-  mountEvent?: { seq: number; event: MountEvent };
 };
 
 type PlaceTab = 'files' | 'journals' | 'running' | 'search';
@@ -136,6 +142,10 @@ export function Sidebar({
   onOpenFile,
   onNew,
   onDirChange,
+  onDirWritableChange,
+  onMountsChange,
+  mounts: mountsProp,
+  mountEvent,
   onConnect,
   onSettings,
   actions,
@@ -143,7 +153,6 @@ export function Sidebar({
   outline = [],
   onOutline,
   visible = true,
-  mountEvent,
 }: Props) {
   const services = backend?.services;
   // A connected machine (#701): a place label with the machine's name
@@ -156,19 +165,24 @@ export function Sidebar({
   const [tab, setTab] = useState<PlaceTab>('files');
   const inTab = (t: PlaceTab) => !machine || tab === t;
   const [dir, setDir] = useState(root);
-  const [dirWritable, setDirWritable] = useState(true);
+  const dirRef = useRef(dir);
+  dirRef.current = dir;
   const [items, setItems] = useState<Contents.IModel[]>([]);
+  const [dirWritable, setDirWritable] = useState(true);
   const [error, setError] = useState<string>();
-  const atVirtualRoot = dir === '' && !dirWritable;
+  const refreshSeq = useRef(0);
 
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeq.current;
     if (!services) {
+      setItems([]);
       setDirWritable(true);
-      return setItems([]);
+      setError(undefined);
+      return;
     }
     try {
       const listing = await services.contents.get(dir, { content: true });
-      setDirWritable(listing.writable !== false);
+      if (refreshSeq.current !== seq) return;
       const entries = (listing.content as Contents.IModel[])
         .filter(m => !m.name.startsWith('.'))
         .sort((a, b) =>
@@ -181,11 +195,101 @@ export function Sidebar({
                 : 0,
         );
       setItems(entries);
+      setDirWritable(listing.writable !== false);
       setError(undefined);
     } catch (e) {
+      if (refreshSeq.current !== seq) return;
       setError(e instanceof Error ? e.message : String(e));
     }
   }, [services, dir]);
+
+  useEffect(
+    () => () => {
+      refreshSeq.current += 1;
+    },
+    [],
+  );
+
+  /** The file menu: the item, and the point or "…" button it opens at. */
+  const [menu, setMenu] = useState<{
+    item: Contents.IModel;
+    at: { x: number; y: number } | HTMLElement;
+  }>();
+  /** The item whose name is being edited. */
+  const [renaming, setRenaming] = useState<string>();
+
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  const [mountRev, setMountRev] = useState(0);
+  const handledMountEventInCommit = useRef(false);
+  const handleMountEvent = useCallback((event: MountEvent) => {
+    setMountRev(n => n + 1);
+    if (event.action === 'removed') {
+      setMenu(m => (m && within(m.item.path, event.name) ? undefined : m));
+      setRenaming(r => (r && within(r, event.name) ? undefined : r));
+      if (within(dirRef.current, event.name)) {
+        dirRef.current = '';
+        setDir('');
+        return;
+      }
+    }
+    if (dirRef.current === '' || within(dirRef.current, event.name)) {
+      void refreshRef.current();
+    }
+  }, []);
+  const ownedMounts = useMounts(mountsProp === undefined ? backend : undefined, handleMountEvent);
+  const mounts = mountsProp === undefined ? ownedMounts : mountsProp;
+  const mountByName = useMemo(() => new Map((mounts ?? []).map(m => [m.name, m])), [mounts]);
+  const isMultiRoot = (mounts?.length ?? 0) > 0;
+  const effectiveDirWritable = dirWritable && !(dir === '' && isMultiRoot);
+
+  const lastMountEventSeq = useRef<number>(undefined);
+  useEffect(() => {
+    if (!mountEvent || mountEvent.seq === lastMountEventSeq.current) return;
+    lastMountEventSeq.current = mountEvent.seq;
+    handledMountEventInCommit.current = true;
+    handleMountEvent(mountEvent.event);
+  }, [mountEvent, handleMountEvent]);
+
+  // Reconcile mount list changes from resyncs/reconnects (e.g. tab return or
+  // missed events): if a previously active mount containing `dir` disappeared,
+  // close its menus/rename and return to virtual root `""`; if mounts changed
+  // while viewing `""` (or the current mount's writability changed), refresh.
+  const prevMounts = useRef<{ backend?: Backend; mounts: readonly Mount[] | null }>({
+    backend,
+    mounts: null,
+  });
+  useEffect(() => {
+    const prev = prevMounts.current;
+    prevMounts.current = { backend, mounts };
+    const handled = handledMountEventInCommit.current;
+    handledMountEventInCommit.current = false;
+    if (handled || prev.backend !== backend || prev.mounts === null || mounts === null) return;
+    if (sameMounts(prev.mounts, mounts)) return;
+
+    setMountRev(n => n + 1);
+    const nextNames = new Set(mounts.map(m => m.name));
+    const removed = prev.mounts.map(m => m.name).filter(name => !nextNames.has(name));
+    let leftDir = false;
+    for (const name of removed) {
+      setMenu(m => (m && within(m.item.path, name) ? undefined : m));
+      setRenaming(r => (r && within(r, name) ? undefined : r));
+      if (within(dirRef.current, name)) leftDir = true;
+    }
+    if (leftDir) {
+      dirRef.current = '';
+      setDir('');
+      return;
+    }
+    const currentMount = dirRef.current.split('/')[0];
+    const currentMountChanged =
+      !!currentMount &&
+      prev.mounts.find(m => m.name === currentMount)?.writable !==
+        mounts.find(m => m.name === currentMount)?.writable;
+    if (dirRef.current === '' || currentMountChanged) {
+      void refreshRef.current();
+    }
+  }, [backend, mounts]);
 
   // The first connection starts in `root`, later ones at the server's root,
   // where another backend's folder may not exist.
@@ -197,6 +301,19 @@ export function Sidebar({
   }, [services, root]);
   useEffect(() => void refresh(), [refresh]);
   useEffect(() => void onDirChange?.(dir), [dir, onDirChange]);
+  useEffect(
+    () => void onDirWritableChange?.(effectiveDirWritable),
+    [effectiveDirWritable, onDirWritableChange],
+  );
+  useEffect(() => void onMountsChange?.(mounts), [mounts, onMountsChange]);
+  useEffect(() => {
+    setMenu(undefined);
+    setRenaming(r => (r && parentOf(r) === dir ? r : undefined));
+  }, [dir]);
+  useEffect(() => {
+    setMenu(undefined);
+    setRenaming(undefined);
+  }, [services]);
   useEffect(() => {
     if (!services) return;
     const onChange = () => void refresh();
@@ -204,24 +321,6 @@ export function Sidebar({
     return () => void services.contents.fileChanged.disconnect(onChange);
   }, [services, refresh]);
 
-  // Refresh the virtual root or leave a detached mount when a multi-root
-  // server adds or removes a folder (#465).
-  useEffect(() => {
-    if (!mountEvent) return;
-    if (mountEvent.event.action === 'removed' && within(dir, mountEvent.event.name)) {
-      setDir('');
-    } else if (dir === '') {
-      void refresh();
-    }
-  }, [mountEvent, dir, refresh]);
-
-  /** The file menu: the item, and the point or "…" button it opens at. */
-  const [menu, setMenu] = useState<{
-    item: FileItem & { writable?: boolean };
-    at: { x: number; y: number } | HTMLElement;
-  }>();
-  /** The item whose name is being edited. */
-  const [renaming, setRenaming] = useState<string>();
   /** Why the last file action failed, until dismissed. */
   const [actionError, setActionError] = useState<string>();
   const attempt = async (what: string, action: () => Promise<unknown>) => {
@@ -236,8 +335,8 @@ export function Sidebar({
   // A long press opens the menu on touch screens; the tap that ends it
   // doesn't also open the item.
   const press = useRef<{ timer: number; x: number; y: number; fired: boolean }>(undefined);
-  const longPress = (item: FileItem & { writable?: boolean }) =>
-    actions && {
+  const longPress = (item: Contents.IModel, enabled: boolean) =>
+    enabled && {
       onPointerDown(e: React.PointerEvent) {
         // A new press: a long press whose click never came (the menu opened
         // under the finger) doesn't swallow this one.
@@ -275,64 +374,59 @@ export function Sidebar({
       },
     };
 
-  const menuItems = (item: FileItem & { writable?: boolean }): MenuItem[] => {
+  const menuItems = (item: Contents.IModel): MenuItem[] => {
     if (!actions) return [];
     const isDir = item.type === 'directory';
+    const mount = dir === '' && isDir ? mountByName.get(item.path) : undefined;
+    const isMountRoot = !!mount;
+    const itemWritable = item.writable !== false && (mount ? mount.writable : true);
+    // Mount roots and entries inside a read-only folder cannot be renamed or deleted.
+    const canMutate = effectiveDirWritable && !isMountRoot;
+    const canCreate = isDir ? itemWritable : effectiveDirWritable;
     // New things go in the folder itself, or beside the file.
     const folder = isDir ? item.path : parentOf(item.path);
     const inFolder = isDir ? ` in “${item.name}”` : '';
-    // At a multi-root virtual root (`dir === '' && !dirWritable`), each entry
-    // is a mount root that cannot be renamed or deleted through `/api/contents`;
-    // offer only create-inside actions when that mount is writable (#465).
-    if (atVirtualRoot) {
-      if (!isDir || item.writable === false) return [];
-      return [
-        { label: `New Notebook${inFolder}`, onSelect: () => onNew(folder) },
-        {
-          label: `New Folder${inFolder}`,
-          onSelect: () =>
-            void attempt('make a folder', async () => {
-              const path = await actions.newFolder(folder);
-              if (folder !== dir) setDir(folder);
-              setRenaming(path);
-            }),
-        },
-      ];
-    }
-    if (!dirWritable) return [];
-    return [
-      { label: 'Rename', onSelect: () => setRenaming(item.path) },
-      ...(isDir
-        ? []
-        : [
-            {
-              label: 'Duplicate',
-              onSelect: () => void attempt(`duplicate ${item.name}`, () => actions.duplicate(item)),
+    const mutate: MenuItem[] = canMutate
+      ? [
+          { label: 'Rename', onSelect: () => setRenaming(item.path) },
+          ...(isDir
+            ? []
+            : [
+                {
+                  label: 'Duplicate',
+                  onSelect: () =>
+                    void attempt(`duplicate ${item.name}`, () => actions.duplicate(item)),
+                },
+              ]),
+          {
+            label: 'Delete…',
+            destructive: true,
+            onSelect: () => {
+              if (!window.confirm(deletePrompt(item))) return;
+              void attempt(`delete ${item.name}`, () => actions.remove(item));
             },
-          ]),
-      {
-        label: 'Delete…',
-        destructive: true,
-        onSelect: () => {
-          if (!window.confirm(deletePrompt(item))) return;
-          void attempt(`delete ${item.name}`, () => actions.remove(item));
-        },
-      },
-      'separator',
-      { label: `New Notebook${inFolder}`, onSelect: () => onNew(folder) },
-      {
-        label: `New Folder${inFolder}`,
-        onSelect: () =>
-          void attempt('make a folder', async () => {
-            const path = await actions.newFolder(folder);
-            if (folder !== dir) setDir(folder);
-            setRenaming(path);
-          }),
-      },
-    ];
+          },
+        ]
+      : [];
+    const create: MenuItem[] = canCreate
+      ? [
+          { label: `New Notebook${inFolder}`, onSelect: () => onNew(folder) },
+          {
+            label: `New Folder${inFolder}`,
+            onSelect: () =>
+              void attempt('make a folder', async () => {
+                const path = await actions.newFolder(folder);
+                if (folder !== dir) setDir(folder);
+                setRenaming(path);
+              }),
+          },
+        ]
+      : [];
+    if (mutate.length && create.length) return [...mutate, 'separator', ...create];
+    return [...mutate, ...create];
   };
 
-  const rename = (item: FileItem, input: string) =>
+  const rename = (item: Contents.IModel, input: string) =>
     void attempt(`rename ${item.name}`, async () => {
       setRenaming(undefined);
       await actions?.rename(item, input);
@@ -341,14 +435,14 @@ export function Sidebar({
   // Search in the folder shown and below it, and recently opened notebooks (#215).
   const [query, setQuery] = useState('');
   const [withContents, setWithContents] = useState(false);
-  const search = useFileSearch(services?.contents, dir, query, withContents, mountEvent?.seq ?? 0);
+  const search = useFileSearch(services?.contents, dir, query, withContents, mountRev);
   const searching = !!query.trim() && inTab('search');
   const recents = useRecents(backend, openPath);
   // Notebooks dropped from Finder or Files are copied into this folder (#216).
-  // Disabled when viewing a read-only folder such as a multi-root virtual root (#465).
   const drop = useFileDrop({
-    contents: dirWritable ? services?.contents : undefined,
+    contents: services?.contents,
     dir,
+    writable: effectiveDirWritable,
     onError: setActionError,
   });
 
@@ -441,16 +535,36 @@ export function Sidebar({
               {dir.split('/').pop()}
             </button>
           ) : (
-            <span>{atVirtualRoot ? 'Folders' : 'Notebooks'}</span>
+            <span>{isMultiRoot ? 'Folders' : 'Notebooks'}</span>
           )}
-          <button
-            className="icon-button"
-            title={dirWritable ? 'New Notebook' : 'Open a folder to create a notebook'}
-            disabled={!services || !dirWritable}
-            onClick={() => onNew(dir)}
-          >
-            <ComposeIcon width={16} height={16} />
-          </button>
+          <span className="sidebar-section-actions">
+            {dir && services && !effectiveDirWritable && (
+              <span className="item-meta" title="This folder is read-only">
+                Read-only
+              </span>
+            )}
+            <button
+              className="icon-button"
+              title={
+                services && !effectiveDirWritable
+                  ? dir === '' && isMultiRoot
+                    ? 'Open a folder to create a notebook'
+                    : 'This folder is read-only'
+                  : 'New Notebook'
+              }
+              aria-label={
+                services && !effectiveDirWritable
+                  ? dir === '' && isMultiRoot
+                    ? 'New Notebook (open a folder first)'
+                    : 'New Notebook (read-only folder)'
+                  : 'New Notebook'
+              }
+              disabled={!services || !effectiveDirWritable}
+              onClick={() => onNew(dir)}
+            >
+              <ComposeIcon width={16} height={16} />
+            </button>
+          </span>
         </div>
         <ul
           className="source-list folder-list"
@@ -463,6 +577,10 @@ export function Sidebar({
             // CSV, TSV, JSON and Parquet files open in the page's data view (#671).
             const isData = item.type === 'file' && !!dataKind(item.path);
             const isFile = item.type === 'file' && !!onOpenFile && !isData;
+            const mount = dir === '' && isDir ? mountByName.get(item.path) : undefined;
+            const isMountRoot = !!mount;
+            const itemWritable = item.writable !== false && (mount ? mount.writable : true);
+            const hasMenu = !!actions && menuItems(item).length > 0;
             const shown = item.name.replace(/\.ipynb$/, '');
             const icon = isDir ? (
               <FolderIcon className="tint" />
@@ -486,12 +604,11 @@ export function Sidebar({
                 </li>
               );
             }
-            const hasMenu = menuItems(item).length > 0;
             return (
               <li key={item.path} className="file-item">
                 <button
                   className={`source-item ${openPath === item.path ? 'selected' : ''}`}
-                  // A file that can't be opened still has its menu.
+                  // A file that can't be opened still has its menu when actions apply.
                   disabled={!hasMenu && !isNb && !isDir && !isFile && !isData}
                   aria-disabled={!isNb && !isDir && !isFile && !isData}
                   onClick={() =>
@@ -501,10 +618,15 @@ export function Sidebar({
                         ? onOpen(item.path)
                         : isFile && onOpenFile?.(item.path)
                   }
-                  {...(hasMenu ? longPress(item) : {})}
+                  {...longPress(item, hasMenu)}
                 >
                   {icon}
                   <span className="item-name">{shown}</span>
+                  {isMountRoot && !itemWritable && (
+                    <span className="item-meta" title="Read-only folder">
+                      Read-only
+                    </span>
+                  )}
                 </button>
                 {hasMenu && (
                   <button
@@ -532,7 +654,7 @@ export function Sidebar({
             </button>
           </div>
         )}
-        {menu && (
+        {menu && menuItems(menu.item).length > 0 && (
           <ContextMenu
             at={menu.at}
             label={`Actions for ${menu.item.name}`}

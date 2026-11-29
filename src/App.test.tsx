@@ -50,10 +50,23 @@ const mocks = vi.hoisted(() => ({
   /** The last Find query the pane was given (#879). */
   findQuery: undefined as string | undefined,
   /** Stands in for the examples' copy when a test sets it. */
-  copyExamples: undefined as undefined | ((contents: unknown, dir: string) => Promise<string>),
+  copyExamples: undefined as
+    | undefined
+    | ((
+        contents: unknown,
+        dir: string,
+        specs?: unknown,
+        mounts?: readonly { name: string; writable: boolean }[] | null,
+      ) => Promise<string>),
   /** Stands in for `addExamples` when a test sets it. */
   addExamples: undefined as
-    undefined | ((contents: unknown, dir: string) => Promise<string | null>),
+    | undefined
+    | ((
+        contents: unknown,
+        dir: string,
+        specs?: unknown,
+        mounts?: readonly { name: string; writable: boolean }[] | null,
+      ) => Promise<string | null>),
   /** Last `folder` passed to `paletteEntries` (#465). */
   paletteFolder: undefined as string | undefined,
 }));
@@ -64,11 +77,11 @@ vi.mock('./lib/examples', async importOriginal => {
     ...real,
     copyExamples: ((...args: Parameters<typeof real.copyExamples>) =>
       mocks.copyExamples
-        ? mocks.copyExamples(args[0], args[1])
+        ? mocks.copyExamples(...args)
         : real.copyExamples(...args)) as typeof real.copyExamples,
     addExamples: ((...args: Parameters<typeof real.addExamples>) =>
       mocks.addExamples
-        ? mocks.addExamples(args[0], args[1])
+        ? mocks.addExamples(...args)
         : real.addExamples(...args)) as typeof real.addExamples,
   };
 });
@@ -743,6 +756,9 @@ describe('App', () => {
       journal: true,
       locked: true,
       saveAttention: true,
+      saving: true,
+      offlineEdits: true,
+      saveUnconfirmed: true,
       reviewRecovery: vi.fn(),
     };
     const fake = fakeServices({
@@ -779,6 +795,9 @@ describe('App', () => {
         // Saving locked by a change on disk, for the status line (#812).
         locked: true,
         saveAttention: true,
+        saving: true,
+        offlineEdits: true,
+        saveUnconfirmed: true,
         kernels: [
           { name: 'python3', displayName: 'Python 3', device: false },
           { name: 'cdp-browser', displayName: 'TypeScript (in app)', device: true },
@@ -3149,6 +3168,23 @@ describe('closing a notebook with unsaved edits (#808)', () => {
     expect(undo).not.toHaveBeenCalled();
   });
 
+  it('guards switching when saveUnconfirmed is true even if dirty is false (#808)', async () => {
+    const save = vi.fn(async () => false);
+    await openOnServer({
+      dirty: false,
+      saveUnconfirmed: true,
+      save,
+      download: vi.fn(),
+      discard: vi.fn(() => () => {}),
+    });
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Moons' }));
+    expect(save).toHaveBeenCalledTimes(1);
+    const dialog = await screen.findByRole('dialog', { name: 'Unsaved edits' });
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Couldn’t save “Orbits.ipynb”');
+    expect(screen.getByTestId('pane')).toHaveTextContent('work/Orbits.ipynb');
+  });
+
   it('shows the timeout reason when the save does not answer in time', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
@@ -3430,30 +3466,170 @@ describe('remote start folder (#827)', () => {
     expect(await window.ganymede!.command('set-dir', '/projects/sub/')).toBe(true);
     await waitFor(() => expect(window.location.search).toContain('dir=projects%2Fsub'));
   });
+
+  it('disables root-level creation and resolves examples to Ganymede mount on multi-root (#465)', async () => {
+    const files = new Map<string, unknown>();
+    const fake = fakeServices({
+      '': [
+        { name: 'Archive', type: 'directory', writable: false },
+        { name: 'Ganymede', type: 'directory', writable: true },
+      ],
+      Archive: [],
+      Ganymede: [],
+    });
+    const origGet = fake.contents.get;
+    fake.contents.get = vi.fn(async (path: string) => {
+      if (files.has(path)) {
+        return entry({
+          name: path.split('/').pop() ?? path,
+          path,
+          type: files.get(path) === null ? 'directory' : 'notebook',
+        });
+      }
+      const model = await origGet(path);
+      return path === '' || path === 'Archive' ? { ...model, writable: false } : model;
+    });
+    fake.contents.newUntitled = vi.fn(async ({ path }: { path?: string }) => {
+      if (!path) throw Object.assign(new Error('Forbidden'), { response: { status: 403 } });
+      const made = `${path}/Untitled Folder`;
+      files.set(made, null);
+      return entry({ name: 'Untitled Folder', path: made, type: 'directory' });
+    });
+    fake.contents.rename = vi.fn(async (from: string, to: string) => {
+      files.delete(from);
+      files.set(to, null);
+      return entry({ name: to.split('/').pop() ?? to, path: to, type: 'directory' });
+    });
+    fake.contents.save = vi.fn(async (path: string, model: { content?: unknown }) => {
+      files.set(path, model.content);
+      return entry({ name: path.split('/').pop() ?? path, path, type: 'notebook' });
+    });
+    (fake.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        WebSocket: class {
+          close() {}
+        } as unknown as typeof WebSocket,
+        fetch: (async (r: Request) => {
+          const url = r.url.split('?')[0]!;
+          if (url.endsWith('/api/mounts')) {
+            return new Response(
+              JSON.stringify([
+                { name: 'Archive', writable: false },
+                { name: 'Ganymede', writable: true },
+              ]),
+              { status: 200 },
+            );
+          }
+          return new Response('{}', { status: 404 });
+        }) as unknown as typeof fetch,
+      });
+
+    history.replaceState(null, '', '/?kernels=server');
+    mocks.connect.mockResolvedValue(
+      fakeBackend(fake.services, { kind: 'ganymede', url: '', token: '' }),
+    );
+    const { container } = render(<App />);
+    expect(await screen.findByText('Folders')).toBeInTheDocument();
+
+    // Both sidebar and empty-state New Notebook buttons are disabled at read-only "".
+    await waitFor(() => {
+      const newButtons = screen.getAllByRole('button', { name: /New Notebook/ });
+      expect(newButtons.length).toBeGreaterThanOrEqual(2);
+      for (const btn of newButtons) expect(btn).toBeDisabled();
+    });
+
+    // Main-pane drop is also disabled at read-only "".
+    const content = container.querySelector('.content')!;
+    const dropped = new File([JSON.stringify({ nbformat: 4, cells: [] })], 'Drop.ipynb');
+    fireEvent.dragEnter(content, { dataTransfer: { types: ['Files'], files: [dropped] } });
+    expect(content).not.toHaveClass('drop-active');
+
+    // `add-examples` with "" resolves to the writable Ganymede mount.
+    expect(await window.ganymede!.call('add-examples', '')).toBe('Ganymede/Examples');
+    expect(files.has('Ganymede/Examples/01 Start Here.ipynb')).toBe(true);
+
+    // `open-examples` with "" also resolves to the writable Ganymede mount (numbered next).
+    expect(await window.ganymede!.command('open-examples', '')).toBe(true);
+    expect(await screen.findByTestId('pane')).toHaveTextContent(
+      'Ganymede/Examples 2/01 Start Here.ipynb',
+    );
+  });
+
+  it('resolves Open Sample Notebook to the Ganymede mount on multi-root in chrome=native (#465)', async () => {
+    const fake = fakeServices({
+      '': [
+        { name: 'Archive', type: 'directory', writable: false },
+        { name: 'Ganymede', type: 'directory', writable: true },
+      ],
+      Archive: [],
+      Ganymede: [],
+    });
+    const origGet = fake.contents.get;
+    fake.contents.get = vi.fn(async (path: string) => {
+      const model = await origGet(path);
+      return path === '' || path === 'Archive' ? { ...model, writable: false } : model;
+    });
+    fake.contents.save = vi.fn(async (path: string) => {
+      if (!path.includes('/')) {
+        throw Object.assign(new Error('Forbidden'), { response: { status: 403 } });
+      }
+      return entry({ name: path.split('/').pop() ?? path, path, type: 'notebook' });
+    });
+    (fake.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        WebSocket: class {
+          close() {}
+        } as unknown as typeof WebSocket,
+        fetch: (async (r: Request) => {
+          const url = r.url.split('?')[0]!;
+          if (url.endsWith('/api/mounts')) {
+            return new Response(
+              JSON.stringify([
+                { name: 'Archive', writable: false },
+                { name: 'Ganymede', writable: true },
+              ]),
+              { status: 200 },
+            );
+          }
+          return new Response('{}', { status: 404 });
+        }) as unknown as typeof fetch,
+      });
+
+    // In chrome=native, Sidebar is unmounted and folderWritable stays true;
+    // Open Sample Notebook must still resolve "" to the writable Ganymede mount.
+    history.replaceState(null, '', '/?kernels=server&chrome=native');
+    mocks.connect.mockResolvedValue(
+      fakeBackend(fake.services, { kind: 'ganymede', url: '', token: '' }),
+    );
+    render(<App />);
+
+    await userEvent.click(await screen.findByRole('button', { name: /Open Sample Notebook/ }));
+    await waitFor(() =>
+      expect(screen.getByTestId('pane')).toHaveTextContent('Ganymede/Ganymede Tour.ipynb'),
+    );
+    expect(fake.contents.save).toHaveBeenCalledWith(
+      'Ganymede/Ganymede Tour.ipynb',
+      expect.objectContaining({ type: 'notebook' }),
+    );
+  });
 });
 
 describe('multi-root mounts (#465)', () => {
   class MultiRootEventSocket {
     static instances: MultiRootEventSocket[] = [];
     readyState: number = WebSocket.OPEN;
-    private listeners = new Map<string, Set<(ev: Event) => void>>();
+    onopen: (() => void) | null = null;
+    onmessage: ((ev: MessageEvent) => void) | null = null;
+    onerror: ((ev: Event) => void) | null = null;
+    onclose: (() => void) | null = null;
     constructor(public readonly url: string) {
       MultiRootEventSocket.instances.push(this);
     }
-    addEventListener(type: string, cb: (ev: Event) => void) {
-      let set = this.listeners.get(type);
-      if (!set) {
-        set = new Set();
-        this.listeners.set(type, set);
-      }
-      set.add(cb);
-    }
-    removeEventListener(type: string, cb: (ev: Event) => void) {
-      this.listeners.get(type)?.delete(cb);
-    }
     emit(payload: unknown) {
       const ev = { data: JSON.stringify(payload) } as MessageEvent;
-      for (const cb of this.listeners.get('message') ?? []) cb(ev);
+      this.onmessage?.(ev);
     }
     close() {
       this.readyState = WebSocket.CLOSED;
@@ -3470,6 +3646,10 @@ describe('multi-root mounts (#465)', () => {
       Ganymede: [{ name: 'Welcome.ipynb', type: 'notebook' }],
       Notes: [{ name: 'Plan.ipynb', type: 'notebook' }],
     };
+    let activeMounts = [
+      { name: 'Ganymede', writable: true },
+      { name: 'Notes', writable: true },
+    ];
     const fake = fakeServices(tree);
     const baseGet = fake.contents.get.getMockImplementation()!;
     fake.contents.get.mockImplementation(async (path: string) => {
@@ -3492,13 +3672,7 @@ describe('multi-root mounts (#465)', () => {
         const href =
           typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         if (href.includes('/api/mounts')) {
-          return new Response(
-            JSON.stringify([
-              { name: 'Ganymede', writable: true },
-              { name: 'Notes', writable: true },
-            ]),
-            { status: 200 },
-          );
+          return new Response(JSON.stringify(activeMounts), { status: 200 });
         }
         return new Response('{}', { status: 200 });
       }) as unknown as typeof fetch,
@@ -3508,32 +3682,60 @@ describe('multi-root mounts (#465)', () => {
     const backend = fakeBackend(fake.services, { kind: 'ganymede', url: '', token: '' });
     mocks.connect.mockResolvedValue(backend);
     history.replaceState(null, '', url);
-    return { fake, backend, tree, newUntitled };
+    return {
+      fake,
+      backend,
+      tree,
+      newUntitled,
+      setActiveMounts(next: typeof activeMounts) {
+        activeMounts = next;
+      },
+    };
   }
 
   it('routes EmptyState, new-notebook, new-duckdb-console, open-examples, add-examples, sample, file drop, and CommandPalette to Ganymede when at virtual root', async () => {
-    const { fake, newUntitled } = setupMultiRootApp('/?kernels=server&chrome=native');
-    let copiedDir: string | undefined;
-    let addedExamplesDir: string | undefined;
-    mocks.copyExamples = vi.fn(async (_contents, dir) => {
-      copiedDir = dir;
-      return `${dir}/Examples/01-welcome.ipynb`;
-    });
-    mocks.addExamples = vi.fn(async (_contents, dir) => {
-      addedExamplesDir = dir;
-      return `${dir}/Examples`;
-    });
+    const { fake, newUntitled, setActiveMounts } = setupMultiRootApp(
+      '/?kernels=server&chrome=native',
+    );
+    let copiedCall:
+      { dir: string; mounts?: readonly { name: string; writable: boolean }[] | null } | undefined;
+    let addedCall:
+      { dir: string; mounts?: readonly { name: string; writable: boolean }[] | null } | undefined;
+    mocks.copyExamples = vi.fn(
+      async (
+        _contents: unknown,
+        dir: string,
+        _specs?: unknown,
+        mounts?: readonly { name: string; writable: boolean }[] | null,
+      ) => {
+        copiedCall = { dir, mounts };
+        const target = dir || mounts?.find(m => m.writable)?.name || '';
+        return `${target}/Examples/01-welcome.ipynb`;
+      },
+    );
+    mocks.addExamples = vi.fn(
+      async (
+        _contents: unknown,
+        dir: string,
+        _specs?: unknown,
+        mounts?: readonly { name: string; writable: boolean }[] | null,
+      ) => {
+        addedCall = { dir, mounts };
+        const target = dir || mounts?.find(m => m.writable)?.name || '';
+        return `${target}/Examples`;
+      },
+    );
     const { container } = render(<App />);
 
     await screen.findByRole('button', { name: 'New Notebook' });
     await waitFor(() => expect(MultiRootEventSocket.instances).toHaveLength(1));
 
-    // EmptyState receives folder={writableFolder} ('Ganymede'), not virtual root ''.
+    // EmptyState receives folder={effectiveFolder} ('Ganymede'), not virtual root ''.
     await waitFor(() =>
       expect(screen.getByText(/Notebooks are files in the folder “Ganymede”/)).toBeInTheDocument(),
     );
 
-    // EmptyState Open Sample Notebook copies sample into writableFolder ('Ganymede').
+    // EmptyState Open Sample Notebook copies sample into writable mount ('Ganymede').
     await userEvent.click(screen.getByRole('button', { name: /Open Sample Notebook/ }));
     await waitFor(() =>
       expect(fake.contents.save).toHaveBeenCalledWith(
@@ -3544,7 +3746,7 @@ describe('multi-root mounts (#465)', () => {
     expect(await window.ganymede!.command('close')).toBe(true);
     await screen.findByRole('button', { name: 'New Notebook' });
 
-    // Window-level file drop (useFileDrop dir: writableFolder) saves under 'Ganymede/'.
+    // Window-level file drop in native chrome saves under 'Ganymede/'.
     const validNb = JSON.stringify({
       nbformat: 4,
       nbformat_minor: 5,
@@ -3565,14 +3767,14 @@ describe('multi-root mounts (#465)', () => {
     );
     expect(await window.ganymede!.command('close')).toBe(true);
 
-    // new-notebook with explicit empty arg '' resolves through newNotebook's defaultWritableDir.
+    // new-notebook with explicit empty arg '' resolves to writable mount 'Ganymede'.
     expect(await window.ganymede!.command('new-notebook', '')).toBe(true);
     await waitFor(() =>
       expect(newUntitled).toHaveBeenCalledWith({ type: 'notebook', path: 'Ganymede' }),
     );
     expect(await window.ganymede!.command('close')).toBe(true);
 
-    // CommandPalette receives folder: writableFolder ('Ganymede').
+    // CommandPalette receives folder: effectiveFolder ('Ganymede').
     expect(await window.ganymede!.command('command-palette')).toBe(true);
     await waitFor(() => expect(mocks.paletteFolder).toBe('Ganymede'));
     fireEvent.keyDown(window, { key: 'Escape' });
@@ -3582,24 +3784,38 @@ describe('multi-root mounts (#465)', () => {
     const consoleEl = await screen.findByTestId('duck-console');
     expect(consoleEl).toHaveAttribute('data-folder', 'Ganymede');
 
-    // open-examples with explicit empty arg '' targets 'Ganymede'.
+    // open-examples with explicit empty arg '' passes active mounts to copyExamples.
     expect(await window.ganymede!.command('open-examples', '')).toBe(true);
-    expect(copiedDir).toBe('Ganymede');
+    expect(copiedCall).toEqual({
+      dir: '',
+      mounts: [
+        { name: 'Ganymede', writable: true },
+        { name: 'Notes', writable: true },
+      ],
+    });
 
-    // add-examples call with empty arg targets 'Ganymede'.
+    // add-examples call with empty arg passes active mounts to addExamples.
     expect(await window.ganymede!.call('add-examples', '')).toBe('Ganymede/Examples');
-    expect(addedExamplesDir).toBe('Ganymede');
+    expect(addedCall).toEqual({
+      dir: '',
+      mounts: [
+        { name: 'Ganymede', writable: true },
+        { name: 'Notes', writable: true },
+      ],
+    });
 
     // Opening a DuckDB console inside Notes closes it when Notes is removed.
     expect(await window.ganymede!.command('new-duckdb-console', 'Notes')).toBe(true);
     await waitFor(() =>
       expect(screen.getByTestId('duck-console')).toHaveAttribute('data-folder', 'Notes'),
     );
+    setActiveMounts([{ name: 'Ganymede', writable: true }]);
     act(() => {
       MultiRootEventSocket.instances[0]!.emit({
         __schema__: MOUNTS_EVENT_SCHEMA,
         action: 'removed',
         name: 'Notes',
+        writable: true,
       });
     });
     await waitFor(() => expect(screen.queryByTestId('duck-console')).toBeNull());
@@ -3610,7 +3826,7 @@ describe('multi-root mounts (#465)', () => {
     const recovery = createMemoryLocalRecoveryStore();
     setLocalRecoveryStoreForTests(recovery);
     try {
-      const { backend, tree } = setupMultiRootApp('/?kernels=server&dir=Notes');
+      const { backend, tree, setActiveMounts } = setupMultiRootApp('/?kernels=server&dir=Notes');
       const scope = recentsKey(backend.config);
       saveConsole(scope, {
         id: 'c-notes',
@@ -3645,11 +3861,13 @@ describe('multi-root mounts (#465)', () => {
       // URL drops dir=Notes (setFolder + setSidebarRoot), and per-mount metadata is pruned.
       tree[''] = tree[''].filter(i => i.name !== 'Notes');
       delete tree.Notes;
+      setActiveMounts([{ name: 'Ganymede', writable: true }]);
       act(() => {
         MultiRootEventSocket.instances[0]!.emit({
           __schema__: MOUNTS_EVENT_SCHEMA,
           action: 'removed',
           name: 'Notes',
+          writable: true,
         });
       });
 
@@ -3667,6 +3885,10 @@ describe('multi-root mounts (#465)', () => {
       // Server adds Projects: web Sidebar receives mountEvent and lists Projects.
       tree[''].push({ name: 'Projects', type: 'directory' });
       tree.Projects = [];
+      setActiveMounts([
+        { name: 'Ganymede', writable: true },
+        { name: 'Projects', writable: true },
+      ]);
       act(() => {
         MultiRootEventSocket.instances[0]!.emit({
           __schema__: MOUNTS_EVENT_SCHEMA,
@@ -3692,7 +3914,7 @@ describe('multi-root mounts (#465)', () => {
     });
     const discard = vi.fn();
     mocks.controller = { dirty: false, save: vi.fn(async () => true), discard };
-    const { fake, backend, tree } = setupMultiRootApp(
+    const { fake, backend, tree, setActiveMounts } = setupMultiRootApp(
       '/?kernels=server&chrome=native&open=Notes%2FPlan.ipynb',
     );
     render(<App />);
@@ -3730,12 +3952,14 @@ describe('multi-root mounts (#465)', () => {
     // Server removes Notes: update tree and broadcast removed event.
     tree[''] = tree[''].filter(i => i.name !== 'Notes');
     delete tree.Notes;
+    setActiveMounts([{ name: 'Ganymede', writable: true }]);
     const refreshBefore = fake.sessions.refreshRunning.mock.calls.length;
     act(() => {
       MultiRootEventSocket.instances[0]!.emit({
         __schema__: MOUNTS_EVENT_SCHEMA,
         action: 'removed',
         name: 'Notes',
+        writable: true,
       });
     });
 
