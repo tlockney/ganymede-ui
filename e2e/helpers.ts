@@ -180,17 +180,41 @@ export async function useThisBrowser(page: Page) {
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
 }
 
+/** Key that advances keyboard focus across interactive controls. */
+export type TabKey = 'Tab' | 'Alt+Tab';
+
+/**
+ * Keys `tabTo` tries in order to reach a target element. On macOS WebKit,
+ * Option+Tab (`Alt+Tab`) inverts the system's Full Keyboard Access setting:
+ * default macOS (including GitHub Actions `macos-latest`) skips `<button>`
+ * elements on plain `Tab` and focuses them on `Alt+Tab`, whereas a Mac with
+ * Keyboard Navigation enabled does the opposite. Trying `Tab` first and
+ * falling back to `Alt+Tab` on macOS WebKit handles both settings without
+ * changing Chromium or Linux WebKit.
+ */
+export function tabKeysFor(
+  browserName: string | undefined,
+  platform: NodeJS.Platform = process.platform,
+): readonly [TabKey, ...TabKey[]] {
+  return platform === 'darwin' && browserName === 'webkit' ? ['Tab', 'Alt+Tab'] : ['Tab'];
+}
+
 /**
  * Tab from the top of the page until `target` has focus: the sidebar and
- * toolbar come before the start screen in the tab order. Fails if it isn't
- * reached within `max` presses.
+ * toolbar come before the start screen in the tab order. Returns the key
+ * (`'Tab'` or `'Alt+Tab'`) that reached `target`, and fails if it isn't
+ * reached within `max` presses per key.
  */
-export async function tabTo(page: Page, target: Locator, max = 20) {
-  for (let i = 0; i < max; i++) {
-    await page.keyboard.press('Tab');
-    if (await target.evaluate(el => el === document.activeElement)) return;
+export async function tabTo(page: Page, target: Locator, max = 20): Promise<TabKey> {
+  const keys = tabKeysFor(page.context().browser()?.browserType().name());
+  for (const key of keys) {
+    for (let i = 0; i < max; i++) {
+      await page.keyboard.press(key);
+      if (await target.evaluate(el => el === document.activeElement)) return key;
+    }
   }
   await expect(target).toBeFocused({ timeout: 1000 });
+  return keys[keys.length - 1];
 }
 
 /** Pick an item from one of the toolbar's menus: "More run actions", "Share" or "More". */
