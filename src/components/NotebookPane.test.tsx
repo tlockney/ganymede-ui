@@ -3439,6 +3439,54 @@ describe('NotebookPane on a connected machine that is away (#701)', () => {
     await inRoom(true, LOCAL);
     expect(vi.mocked(attachDevice).mock.lastCall![1]?.disabled).toBeFalsy();
   });
+
+  it('wires browser device.ui dialogs into NotebookPane and cancels an open dialog on unmount (#568)', async () => {
+    vi.mocked(attachDevice).mockClear();
+    const { unmount } = await inRoom(true, LOCAL);
+    const dialogHandler = vi.mocked(attachDevice).mock.lastCall![1]?.dialog;
+    expect(typeof dialogHandler).toBe('function');
+
+    const controller = new AbortController();
+    let pending!: Promise<unknown>;
+    act(() => {
+      pending = dialogHandler!({
+        kind: 'prompt',
+        title: 'Kernel asks',
+        message: 'Enter a name',
+        defaultValue: 'Io',
+        secure: false,
+        signal: controller.signal,
+      });
+    });
+    expect(screen.getByRole('dialog', { name: 'Kernel asks' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'OK' }));
+    await expect(pending).resolves.toBe('Io');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Unmounting the pane disposes attachDevice immediately (cancelling any
+    // open dialog via answerDevice -> browserForward -> request.signal), and
+    // aborting the dialog signal closes it cleanly.
+    const attached = vi.mocked(attachDevice).mock.results.at(-1)!.value as { isDisposed: boolean };
+    expect(attached.isDisposed).toBe(false);
+    const secondController = new AbortController();
+    let secondPending!: Promise<unknown>;
+    act(() => {
+      secondPending = dialogHandler!({
+        kind: 'confirm',
+        message: 'Still open?',
+        destructive: false,
+        signal: secondController.signal,
+      });
+    });
+    expect(screen.getByRole('dialog', { name: 'Still open?' })).toBeInTheDocument();
+    act(() => {
+      secondController.abort();
+    });
+    await expect(secondPending).rejects.toThrow('cancelled');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    unmount();
+    expect(attached.isDisposed).toBe(true);
+  });
 });
 
 describe('NotebookPane progress reporting (#913)', () => {
