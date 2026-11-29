@@ -128,11 +128,14 @@ final class ScriptRunnerTests: XCTestCase {
         let runner = try ScriptRunner(bridge: bridge, notebook: "/tmp/loop.ipynb", timeLimit: 0.45, engine: engine())
 
         let runTask = Task { @MainActor in
-            await runner.run(.script(loopScript))
+            defer { entered.signal() }
+            return await runner.run(.script(loopScript))
         }
 
         // Wait until JSC has finished startup and is entering the tight loop.
+        // `defer { entered.signal() }` guarantees we never hang if `runTask` exits early.
         await entered.wait()
+        XCTAssertEqual(widgetStore.widgets.count, 1, "JS should have called device.widget.update before entering the tight loop")
         let enteredAt = ContinuousClock.now
         // Give the background JS thread a moment to enter the `while` loop,
         // then confirm @MainActor continues scheduling work promptly while the
@@ -249,22 +252,41 @@ final class ScriptRunnerTests: XCTestCase {
         let widgetStore = RunnerMemoryWidgetStore()
         bridge.addWidgets(PublishedWidgets(store: widgetStore), enabled: { true })
 
-        // An empty engine would fail with "the engine bundle didn't load" if
-        // `runtime.start` were dispatched; a pre-cancelled task must return
-        // "the run was cancelled" without starting a VM at all.
-        let emptyEngineRunner = ScriptRunner(bridge: bridge, notebook: "/tmp/precancel.ipynb", timeLimit: 10, engine: "")
-        let validEngineRunner = try ScriptRunner(bridge: bridge, notebook: "/tmp/precancel.ipynb", timeLimit: 10, engine: engine())
+        let engineText = try engine()
+        let normalStarts = AtomicCounter()
+        let normalRunner = ScriptRunner(
+            bridge: bridge,
+            notebook: "/tmp/precancel.ipynb",
+            timeLimit: 10,
+            engine: engineText,
+            onRuntimeStart: { normalStarts.increment() }
+        )
+        let normalResult = await normalRunner.run(.script("return 'ok'"))
+        XCTAssertEqual(normalResult.value, "ok")
+        XCTAssertEqual(normalStarts.value, 1, "test precondition: normal run must invoke runtime start once")
+
+        // When the calling Task is already cancelled before `gate.attach(done)`,
+        // `guard gate.attach(done) else { return }` must skip dispatching
+        // `runtime.start` onto `jsQueue` altogether (avoiding VM startup).
+        let cancelledStarts = AtomicCounter()
+        let runner = ScriptRunner(
+            bridge: bridge,
+            notebook: "/tmp/precancel.ipynb",
+            timeLimit: 10,
+            engine: engineText,
+            onRuntimeStart: { cancelledStarts.increment() }
+        )
 
         let cancelledTask = Task { @MainActor in
             withUnsafeCurrentTask { $0?.cancel() }
-            let first = await emptyEngineRunner.run(.script("return 1"))
-            let second = await validEngineRunner.run(.script("await device.widget.update('probe', { title: 'ran' })"))
-            return (first, second)
+            return await runner.run(.script("await device.widget.update('probe', { title: 'ran' })"))
         }
-        let (first, second) = await cancelledTask.value
+        let result = await cancelledTask.value
+        // Allow any erroneously dispatched `jsQueue.async` block time to execute.
+        try await Task.sleep(for: .milliseconds(30))
 
-        XCTAssertEqual(first.error, "the run was cancelled")
-        XCTAssertEqual(second.error, "the run was cancelled")
+        XCTAssertEqual(result.error, "the run was cancelled")
+        XCTAssertEqual(cancelledStarts.value, 0, "Pre-cancelled run must not dispatch runtime.start or boot a VM")
         XCTAssertTrue(widgetStore.widgets.isEmpty, "Pre-cancelled run must not execute JS")
     }
 
@@ -297,9 +319,10 @@ final class ScriptRunnerTests: XCTestCase {
         XCTAssertEqual(tracker.bytesProduced, 0, "Oversized Content-Length must abort before reading any body bytes")
     }
 
-    func testFetchAllowsBodylessHEAD204And304WithOversizedContentLength() async throws {
+    func testFetchAllowsBodyless1xxHEAD204And304WithOversizedContentLength() async throws {
         let oversized = DeviceBridge.maxBinaryBytes + 1024
         let headID = UUID().uuidString
+        let switchingID = UUID().uuidString
         let notModifiedID = UUID().uuidString
         let noContentID = UUID().uuidString
         let bad304ID = UUID().uuidString
@@ -307,6 +330,10 @@ final class ScriptRunnerTests: XCTestCase {
         CountingStreamURLProtocol.register(
             id: headID,
             config: .init(statusCode: 200, contentLength: oversized, chunks: [], chunkDelayMs: 0, tracker: CountingStreamTracker())
+        )
+        CountingStreamURLProtocol.register(
+            id: switchingID,
+            config: .init(statusCode: 101, contentLength: oversized, chunks: [], chunkDelayMs: 0, tracker: CountingStreamTracker())
         )
         CountingStreamURLProtocol.register(
             id: notModifiedID,
@@ -317,18 +344,20 @@ final class ScriptRunnerTests: XCTestCase {
             config: .init(statusCode: 204, contentLength: oversized, chunks: [], chunkDelayMs: 0, tracker: CountingStreamTracker())
         )
         let bad304Tracker = CountingStreamTracker()
+        let bad304Chunks = 32
         CountingStreamURLProtocol.register(
             id: bad304ID,
             config: .init(
                 statusCode: 304,
                 contentLength: oversized,
-                chunks: Array(repeating: Data(repeating: 0x41, count: 512), count: 4),
-                chunkDelayMs: 2,
+                chunks: Array(repeating: Data(repeating: 0x41, count: 512), count: bad304Chunks),
+                chunkDelayMs: 5,
                 tracker: bad304Tracker
             )
         )
         defer {
             CountingStreamURLProtocol.unregister(id: headID)
+            CountingStreamURLProtocol.unregister(id: switchingID)
             CountingStreamURLProtocol.unregister(id: notModifiedID)
             CountingStreamURLProtocol.unregister(id: noContentID)
             CountingStreamURLProtocol.unregister(id: bad304ID)
@@ -343,6 +372,12 @@ final class ScriptRunnerTests: XCTestCase {
         XCTAssertEqual(headJSON["status"] as? Int, 200)
         XCTAssertEqual(headJSON["body"] as? String, "")
 
+        let reply101 = await ScriptRunner.fetch(#"{"url": "https://stream.test/\#(switchingID)"}"#, session: session)
+        let json101 = try parseReply(reply101)
+        XCTAssertNil(json101["error"])
+        XCTAssertEqual(json101["status"] as? Int, 101)
+        XCTAssertEqual(json101["body"] as? String, "")
+
         let reply304 = await ScriptRunner.fetch(#"{"url": "https://stream.test/\#(notModifiedID)"}"#, session: session)
         let json304 = try parseReply(reply304)
         XCTAssertNil(json304["error"])
@@ -356,11 +391,13 @@ final class ScriptRunnerTests: XCTestCase {
         XCTAssertEqual(json204["body"] as? String, "")
 
         // Even for a 304, if a misbehaving server actually streams body bytes
-        // exceeding the cap, `didReceive chunk:` still cancels it.
+        // exceeding the cap, `didReceive chunk:` still cancels it early.
         let bad304Reply = await ScriptRunner.fetch(#"{"url": "https://stream.test/\#(bad304ID)"}"#, session: session, maxBytes: 1024)
         let bad304JSON = try parseReply(bad304Reply)
         XCTAssertEqual(bad304JSON["error"] as? String, "the response is over 1024 bytes")
-        XCTAssertTrue(bad304Tracker.stopLoadingCalled)
+        let bad304Stopped = await bad304Tracker.waitUntilStopped()
+        XCTAssertTrue(bad304Stopped, "Misbehaving 304 stream exceeding maxBytes must be cancelled")
+        XCTAssertLessThan(bad304Tracker.bytesProduced, bad304Chunks * 512)
     }
 
     func testFetchStreamsChunkedResponseAndCancelsAt16MiBCap() async throws {
@@ -387,7 +424,8 @@ final class ScriptRunnerTests: XCTestCase {
         let reply = await ScriptRunner.fetch(#"{"url": "https://stream.test/\#(id)"}"#, session: session)
         let json = try parseReply(reply)
         XCTAssertEqual(json["error"] as? String, "the response is over 16 MiB")
-        XCTAssertTrue(tracker.stopLoadingCalled, "Exceeding 16 MiB must cancel the in-flight stream")
+        let stopped = await tracker.waitUntilStopped()
+        XCTAssertTrue(stopped, "Exceeding 16 MiB must cancel the in-flight stream")
         XCTAssertGreaterThan(tracker.bytesProduced, DeviceBridge.maxBinaryBytes)
         XCTAssertLessThanOrEqual(
             tracker.bytesProduced,
@@ -413,13 +451,17 @@ final class ScriptRunnerTests: XCTestCase {
 
         let overID = UUID().uuidString
         let overTracker = CountingStreamTracker()
+        // Queue enough trailing chunks (32 × 257 = 8,224 bytes) with a small
+        // delay so `cancel()` deterministically stops the stream before all
+        // chunks can finish on both macOS and iOS Simulator.
+        let overChunks = 32
         CountingStreamURLProtocol.register(
             id: overID,
             config: .init(
                 statusCode: 200,
                 contentLength: nil,
-                chunks: Array(repeating: Data(repeating: 0x41, count: 257), count: 4),
-                chunkDelayMs: 2,
+                chunks: Array(repeating: Data(repeating: 0x41, count: 257), count: overChunks),
+                chunkDelayMs: 5,
                 tracker: overTracker
             )
         )
@@ -438,7 +480,9 @@ final class ScriptRunnerTests: XCTestCase {
         let overReply = await ScriptRunner.fetch(#"{"url": "https://stream.test/\#(overID)"}"#, session: session, maxBytes: 1024)
         let overJSON = try parseReply(overReply)
         XCTAssertEqual(overJSON["error"] as? String, "the response is over 1024 bytes")
-        XCTAssertTrue(overTracker.stopLoadingCalled)
+        let overStopped = await overTracker.waitUntilStopped()
+        XCTAssertTrue(overStopped, "Exceeding maxBytes must cancel the in-flight stream")
+        XCTAssertLessThan(overTracker.bytesProduced, overChunks * 257, "Cancellation must stop emitting trailing chunks")
     }
 
     func testFetchRejectsRedirectToNonHTTP() async throws {
@@ -529,11 +573,29 @@ private final class AsyncSignal {
     }
 }
 
+private final class AtomicCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value = 0
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _value
+    }
+
+    func increment() {
+        lock.lock()
+        _value += 1
+        lock.unlock()
+    }
+}
+
 private final class CountingStreamTracker: @unchecked Sendable {
     private let lock = NSLock()
     private var _bytesProduced = 0
     private var _chunksProduced = 0
     private var _stopLoadingCalled = false
+    private var stopWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
 
     var bytesProduced: Int {
         lock.lock()
@@ -563,7 +625,44 @@ private final class CountingStreamTracker: @unchecked Sendable {
     func markStopped() {
         lock.lock()
         _stopLoadingCalled = true
+        let pending = Array(stopWaiters.values)
+        stopWaiters.removeAll()
         lock.unlock()
+        for waiter in pending {
+            waiter.resume(returning: true)
+        }
+    }
+
+    /// Waits for CFNetwork's asynchronous `URLProtocol.stopLoading()` callback
+    /// up to `timeout`, returning `true` once observed.
+    func waitUntilStopped(timeout: Duration = .seconds(2)) async -> Bool {
+        if stopLoadingCalled { return true }
+        return await withCheckedContinuation { continuation in
+            let id = UUID()
+            var alreadyStopped = false
+            lock.lock()
+            if _stopLoadingCalled {
+                alreadyStopped = true
+            } else {
+                stopWaiters[id] = continuation
+            }
+            lock.unlock()
+            if alreadyStopped {
+                continuation.resume(returning: true)
+                return
+            }
+            Task.detached { [weak self] in
+                try? await Task.sleep(for: timeout)
+                self?.expireStopWaiter(id)
+            }
+        }
+    }
+
+    private func expireStopWaiter(_ id: UUID) {
+        lock.lock()
+        let waiter = stopWaiters.removeValue(forKey: id)
+        lock.unlock()
+        waiter?.resume(returning: false)
     }
 }
 

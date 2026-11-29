@@ -347,7 +347,14 @@ struct RunScriptIntent: AppIntent {
         guard let engine = Self.environment.engine() else { throw RunScriptError.failed("the runner isn't in this build") }
         let targetURL: URL? = if let script { script.fileURL } else { notebook?.url }
         let output = try await Self.environment.withFileAccess(targetURL, defaults) {
-            let target = try Self.resolveTarget(notebook: notebook, script: script, defaults: defaults)
+            // Security-scoped access to the target URL, saved root folder, and
+            // granted link folders is already active inside `withFileAccess`.
+            let target = try Self.resolveTarget(
+                notebook: notebook,
+                script: script,
+                defaults: defaults,
+                readNotebook: { try Data(contentsOf: $0) }
+            )
             let source = try Self.source(data: target.data, filename: target.filename)
             let input = Self.input(text: text, link: link, files: (files ?? []).map { ($0.filename, $0.type, $0.data) })
             let runner = ScriptRunner(
@@ -376,18 +383,22 @@ struct RunScriptIntent: AppIntent {
 
     /// Picks the script file when supplied (matching `parameterSummary`), else
     /// loads the picked recent notebook; throws `missingScript` if neither is set.
+    /// Pass `readNotebook` when security-scoped access is already held to avoid
+    /// resolving folder bookmarks a second time.
     @MainActor
     static func resolveTarget(
         notebook: ScriptNotebookEntity?,
         script: IntentFile?,
-        defaults: UserDefaults = UITestHarness.defaults
+        defaults: UserDefaults = UITestHarness.defaults,
+        readNotebook: ((URL) throws -> Data)? = nil
     ) throws -> Target {
         if let script {
             return Target(data: script.data, filename: script.filename, url: script.fileURL)
         }
         if let notebook {
             do {
-                let data = try ScriptNotebooks.readData(at: notebook.url, defaults: defaults)
+                let data = try readNotebook?(notebook.url)
+                    ?? ScriptNotebooks.readData(at: notebook.url, defaults: defaults)
                 return Target(data: data, filename: notebook.url.lastPathComponent, url: notebook.url)
             } catch {
                 throw RunScriptError.failed("couldn't read \(notebook.url.lastPathComponent): \(error.localizedDescription)")

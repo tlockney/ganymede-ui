@@ -71,6 +71,7 @@ final class ScriptRunner {
     private let timeLimit: TimeInterval
     private let engineSource: String
     private let sessionConfiguration: URLSessionConfiguration
+    private let onRuntimeStart: (@Sendable () -> Void)?
 
     /// `notebook` is the path that keys the ledger, folders and secrets,
     /// as `setNotebook` does for a kernel; `engine` is the bundle's text.
@@ -80,7 +81,8 @@ final class ScriptRunner {
         input: RunInput = RunInput(),
         timeLimit: TimeInterval = 30,
         engine: String,
-        sessionConfiguration: URLSessionConfiguration = .ephemeral
+        sessionConfiguration: URLSessionConfiguration = .ephemeral,
+        onRuntimeStart: (@Sendable () -> Void)? = nil
     ) {
         self.bridge = bridge
         self.notebook = notebook
@@ -88,6 +90,7 @@ final class ScriptRunner {
         self.timeLimit = timeLimit
         engineSource = engine
         self.sessionConfiguration = sessionConfiguration
+        self.onRuntimeStart = onRuntimeStart
     }
 
     /// The engine bundle the app ships, from Resources/runner/engine.js.
@@ -122,6 +125,7 @@ final class ScriptRunner {
         let jobText = String(data: (try? JSONSerialization.data(withJSONObject: job)) ?? Data(), encoding: .utf8) ?? "{}"
         let engineSource = self.engineSource
         let timeLimit = self.timeLimit
+        let onRuntimeStart = self.onRuntimeStart
 
         let gate = CompletionGate<EvalOutcome>()
         let outcome = await withTaskCancellationHandler {
@@ -137,6 +141,7 @@ final class ScriptRunner {
                 gate.setCleanup { limitTimer.cancel() }
 
                 jsQueue.async {
+                    onRuntimeStart?()
                     runtime.start(
                         engineSource: engineSource,
                         jobText: jobText,

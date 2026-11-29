@@ -223,17 +223,35 @@ final class ScriptIntentTests: XCTestCase {
         ])
     }
 
-    func testLinkFolderStoreUsesIsolatedDefaultsWhenProvided() async {
+    func testLinkFolderStoreUsesIsolatedDefaultsWhenProvided() async throws {
         let isolated = ScriptNotebooks.linkFolderStore(defaults: defaults)
         let shared = ScriptNotebooks.linkFolderStore(defaults: UITestHarness.defaults)
         XCTAssertFalse(isolated === LinkFolderStore.shared, "custom defaults must not reuse LinkFolderStore.shared")
         XCTAssertTrue(shared === LinkFolderStore.shared)
 
-        let value = await isolated.withAccess { _ in
+        // Add a real folder so async `withAccess` must resolve its bookmark and
+        // deliver the folder URL across a suspension point.
+        let vault = root.appendingPathComponent("Vault", isDirectory: true)
+        try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
+        try isolated.add(vault)
+
+        let resolvedPaths = await isolated.withAccess { urls -> [String] in
             await Task.yield()
-            return "async-ok"
+            return urls.map { $0.resolvingSymlinksInPath().standardizedFileURL.path }
         }
-        XCTAssertEqual(value, "async-ok")
+        XCTAssertEqual(resolvedPaths, [vault.resolvingSymlinksInPath().standardizedFileURL.path])
+
+        // Async `withAccess` must propagate thrown errors cleanly.
+        struct AsyncAccessProbeError: Error, Equatable {}
+        do {
+            _ = try await isolated.withAccess { _ -> String in
+                await Task.yield()
+                throw AsyncAccessProbeError()
+            }
+            XCTFail("Expected AsyncAccessProbeError")
+        } catch {
+            XCTAssertEqual(error as? AsyncAccessProbeError, AsyncAccessProbeError())
+        }
     }
 
     func testScriptNotebookQueryListsFiltersAndResolvesRecentNotebooks() async throws {
