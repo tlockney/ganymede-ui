@@ -107,8 +107,8 @@ struct ContentView: View {
     /// terminal or editor cover, which the window's picker can't show over.
     @State private var settingsPicking = false
     @State private var coverPicking = false
-    /// What the folder picker is for (#640).
-    @State private var pickPurpose = FolderPick.openFolder
+    /// What the folder picker is for (#640, #465).
+    @State private var pickPurpose = FolderPick.addFolder
     /// `ganymede://open` links (#640).
     @State private var links = LinkOpener(later: ContentView.afterPresentationEnds)
     /// Saves unsaved edits before switching places (#808).
@@ -597,12 +597,14 @@ struct ContentView: View {
                 // back without `url` being seen to go nil (#640).
                 .task(id: "\(model.serverStart) \(page?.absoluteString ?? "") \(place.mountPath)") {
                     if let url = page {
-                        phonePage.load(url, page: pageModel, onOpenFile: openEditor)
+                        phonePage.load(url, page: pageModel, pageRoot: pageRoot, onOpenFile: openEditor)
                     } else {
-                        // Stopped, to restart (Open Folder, Try Again,
-                        // remotes, resume): load the new server's page.
+                        // Stopped, to restart (Try Again, remotes, resume): load the new server's page.
                         phonePage.forget()
                     }
+                }
+                .onChange(of: pageRoot) { _, root in
+                    phonePage.update(pageRoot: root)
                 }
             } else if drawsNativeChrome {
                 // The iPad draws the sidebar and toolbar; the page shows the
@@ -673,7 +675,12 @@ struct ContentView: View {
         }
         .focusedSceneValue(\.pageModel, pageModel)
         .focusedSceneValue(\.iPadPlace, place)
-        .focusedSceneValue(\.iPadServerFolder, place.isMachine ? sidebarScope.map { FolderEntry.serverPath($0.folder) } : "")
+        .focusedSceneValue(
+            \.iPadServerFolder,
+            place.isMachine
+                ? sidebarScope.map { FolderEntry.serverPath($0.folder) }
+                : activeIOSMountName
+        )
         .modifier(KeychainAlert(model: model))
         // A link's alert shows on the topmost thing presented: the window,
         // the Settings sheet, or a cover. Only one of them takes it.
@@ -714,24 +721,33 @@ struct ContentView: View {
             _ = SpotlightSettings.shared.open(activity, with: openFromSpotlight)
         }
         // A Shortcut a cell ran, calling back (ganymede-device#40), or a
-        // link to open a notebook (#640).
+        // link to open a notebook (#640, #465).
         .onOpenURL { url in
             if LinkOpener.isShortcutsCallback(url) {
                 KernelHost.shortcuts.handle(url)
             } else {
-                // Nothing closes for a link: it may be from any web page,
-                // and a shell, an SSH session or an edit would be lost.
-                links.handle(url, root: model.serverRootFolder, served: model.servedRoot, openFiles: { OpenTextFiles.shared.all }, show: showNotebook)
+                // Multi-root (#465): opens directly when already mounted or
+                // dynamically attaches a granted folder without restarting.
+                links.handle(
+                    url,
+                    mounts: { model.mountMappings },
+                    serverReady: { model.servedRoot != nil },
+                    attachFolder: { await model.addFolder($0) },
+                    show: showNotebook
+                )
                 showThisDeviceForParkedLink()
             }
         }
-        // A notebook waiting for another folder's server (#640).
-        // The page ready, checked against the folder its server was
-        // started on. Only on the transition: a page from before the
-        // restart isn't the new folder's.
+        // A notebook link waiting for the embedded server/page at cold launch (#640, #465).
         .onChange(of: pageModel.ready) { _, ready in
-            // This device's page: a machine's is not the folder's server.
-            if ready, place.isThisDevice { links.pageReady(served: model.servedRoot, show: showNotebook) }
+            if ready, place.isThisDevice {
+                links.pageReady(serverReady: model.servedRoot != nil, show: showNotebook)
+            }
+        }
+        .onChange(of: model.servedRoot) { _, served in
+            if served != nil, pageModel.ready, place.isThisDevice {
+                links.pageReady(serverReady: true, show: showNotebook)
+            }
         }
         // The page goes with its server, on every layout: commands and a
         // waiting notebook wait for the next page's state, not the old
@@ -794,9 +810,9 @@ struct ContentView: View {
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             switch pickPurpose {
-            case .openFolder:
+            case .addFolder:
                 if case .success(let folder) = result {
-                    model.open(folder: folder)
+                    Task { _ = await model.addFolder(folder) }
                 }
             case .grantForLink:
                 linkFolderPicked(result)
@@ -1479,6 +1495,17 @@ struct ContentView: View {
         return (root, MachineFileSource(id: id, server: server))
     }
 
+    /// The active mounted folder name for `⌘N` / `New DuckDB Console` on iPad (#465):
+    /// the open notebook's mount when available, else `"Ganymede"`.
+    private var activeIOSMountName: String {
+        if let path = pageModel.state.path,
+           let mount = FolderMounts.mountName(ofApiPath: path),
+           model.mountedFolders.contains(where: { $0.name == mount && $0.isAvailable }) {
+            return mount
+        }
+        return FolderMounts.appFolderName
+    }
+
     /// The sidebar of both layouts; a progress view for a machine until the
     /// server listens, as the Mac's.
     @ViewBuilder
@@ -1496,6 +1523,17 @@ struct ContentView: View {
                 onMissingStartFolder: { root, notice in
                     setIOSMachineFolder(root, fallenBackToRoot: true)
                     startFolderNotice = notice
+                },
+                onAddFolder: {
+                    pickPurpose = .addFolder
+                    picking = true
+                },
+                onBeforeRemoveMount: { mountName in
+                    await openFiles.closeMount(mountName)
+                    if let req = editing,
+                       req.thisDevicePath.map({ FolderMounts.isPath($0, inMount: mountName) }) == true {
+                        editing = nil
+                    }
                 },
                 openFile: openEditor, opened: opened, tabbed: tabbed, panel: panel,
                 showTerminal: showTerminal,
@@ -1555,7 +1593,8 @@ struct ContentView: View {
                 if isPhone {
                     phonePage.retire()
                     phonePage = WebViewStore(
-                        place: new, sharesName: sharesName(for: new), usesDevice: usesDevice(for: new))
+                        place: new, sharesName: sharesName(for: new), usesDevice: usesDevice(for: new),
+                        pageRoot: model.pageRoot(for: new))
                 }
                 pageModel.forgetPage()
                 let start = model.startFolder(for: new)
@@ -1660,8 +1699,8 @@ struct ContentView: View {
                 onTogglePanel: togglePanel,
                 onToggleMainFill: toggleMainFill,
                 onOpenSettings: { settings = true },
-                onOpenFolder: {
-                    pickPurpose = .openFolder
+                onAddFolder: {
+                    pickPurpose = .addFolder
                     picking = true
                 }
             )
@@ -1685,7 +1724,7 @@ struct ContentView: View {
             metadataTitle: pageModel.state.title,
             isMachine: place.isMachine,
             machineName: machineName,
-            folderName: model.root.lastPathComponent
+            folderName: FolderMounts.appFolderName
         )
     }
 
@@ -1807,13 +1846,13 @@ struct ContentView: View {
             metadataTitle: pageModel.state.title,
             isMachine: place.isMachine,
             machineName: machineName,
-            rootName: model.root.lastPathComponent
+            rootName: FolderMounts.appFolderName
         )
     }
 
-    /// The app's own buttons: terminals, Settings, the notebook folder. A
+    /// The app's own buttons: terminals, Settings, Add Folder…. A
     /// machine's scene has terminals, on the machine (#858), and no folder to
-    /// open (#758).
+    /// add (#758).
     @ViewBuilder
     private var appButtons: some View {
         TerminalMenu(model: model, newTerminal: terminalTarget) { request in
@@ -1848,12 +1887,12 @@ struct ContentView: View {
         .accessibilityIdentifier("settings-button")
         if place.isThisDevice {
             Button {
-                pickPurpose = .openFolder
+                pickPurpose = .addFolder
                 picking = true
             } label: {
-                Label("Open Folder", systemImage: "folder")
+                Label("Add Folder…", systemImage: "folder.badge.plus")
             }
-            .accessibilityIdentifier("open-folder-button")
+            .accessibilityIdentifier("add-folder-button")
         }
     }
 
@@ -1861,7 +1900,7 @@ struct ContentView: View {
         if drawsNativeChrome, let path = pageModel.state.path {
             return URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
         }
-        return place.isMachine ? (machineName ?? "Machine") : model.root.lastPathComponent
+        return place.isMachine ? (machineName ?? "Machine") : FolderMounts.appFolderName
     }
 
     /// Shows or hides the iPad's bottom panel. Shown, it leaves a filled
@@ -1890,10 +1929,10 @@ struct ContentView: View {
         }
     }
 
-    /// A Spotlight result (#305): its notebook, when it is in the folder
-    /// the server serves, opens as one picked in the sidebar would.
+    /// A Spotlight result (#305): its notebook, when it is in a mounted
+    /// folder, opens as one picked in the sidebar would (#465).
     private func openFromSpotlight(_ url: URL) {
-        guard let path = NotebookActions.apiPath(for: url, root: model.serverRootFolder) else { return }
+        guard let path = model.apiPath(for: url) else { return }
         showNotebook(apiPath: path)
     }
 
@@ -1935,7 +1974,13 @@ struct ContentView: View {
 
     /// The folder picker answered for a link, wherever it was shown.
     private func linkFolderPicked(_ result: Result<URL, Error>) {
-        links.picked(result, root: model.serverRootFolder, served: model.servedRoot, openFiles: { OpenTextFiles.shared.all }, show: showNotebook)
+        links.picked(
+            result,
+            mounts: { model.mountMappings },
+            serverReady: { model.servedRoot != nil },
+            attachFolder: { await model.addFolder($0) },
+            show: showNotebook
+        )
         showThisDeviceForParkedLink()
     }
 
@@ -2095,6 +2140,19 @@ private struct KeychainAlert: ViewModifier {
         } message: {
             Text(model.machineError ?? "")
         }
+        #if os(iOS)
+        .alert(
+            "Folder",
+            isPresented: Binding(
+                get: { model.mountError != nil },
+                set: { if !$0 { model.mountError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.mountError ?? "")
+        }
+        #endif
     }
 }
 

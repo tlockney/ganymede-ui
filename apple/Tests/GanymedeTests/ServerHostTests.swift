@@ -568,6 +568,144 @@ final class ServerHostTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("/no/such/dir"), "\(error)")
         }
     }
+
+    private func multiRootConfig(_ mounts: [[String: Any]], _ extra: [String: Any] = [:]) -> [String: Any] {
+        [
+            "mounts": mounts,
+            "static_dir": dir.appendingPathComponent("web").path,
+            "cookie_secret_file": dir.appendingPathComponent("cookie_secret").path,
+            "port": 0,
+        ].merging(extra) { $1 }
+    }
+
+    /// Starts in multi-root mode (without `root_dir`), lists mounts over HTTP
+    /// and FFI, attaches a second folder at runtime, reads/writes notebooks in
+    /// it, and detaches it without disturbing the first (#465).
+    func testMultiRootServerStartsListsAddsAndRemovesMounts() throws {
+        let appDir = dir.appendingPathComponent("ganymede")
+        let notesDir = dir.appendingPathComponent("notes")
+        try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: notesDir, withIntermediateDirectories: true)
+        let emptyNb = #"{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}"#
+        try emptyNb.write(to: appDir.appendingPathComponent("Start.ipynb"), atomically: true, encoding: .utf8)
+        try emptyNb.write(to: notesDir.appendingPathComponent("Lab.ipynb"), atomically: true, encoding: .utf8)
+
+        let host = try ServerHost(config: multiRootConfig([
+            ["name": "Ganymede", "path": appDir.path, "read_only": false],
+        ]))
+        defer { host.stop() }
+
+        XCTAssertEqual(host.mounts().map(\.name), ["Ganymede"])
+        XCTAssertEqual(host.mounts().map(\.writable), [true])
+
+        let (mountsStatus, mountsBody) = try request(host, "GET", "/api/mounts")
+        XCTAssertEqual(mountsStatus, 200, mountsBody)
+        XCTAssertTrue(mountsBody.contains(#""name":"Ganymede""#), mountsBody)
+        XCTAssertFalse(mountsBody.contains(appDir.path), "GET /api/mounts omits OS paths")
+
+        let (rootStatus, rootBody) = try request(host, "GET", "/api/contents")
+        XCTAssertEqual(rootStatus, 200, rootBody)
+        XCTAssertTrue(rootBody.contains(#""writable":false"#), rootBody)
+
+        try host.addMount(name: "Notes", path: notesDir.path)
+        XCTAssertEqual(host.mounts().map(\.name), ["Ganymede", "Notes"])
+
+        let (labStatus, labBody) = try request(host, "GET", "/api/contents/Notes/Lab.ipynb")
+        XCTAssertEqual(labStatus, 200, labBody)
+        XCTAssertTrue(labBody.contains(#""type":"notebook""#), labBody)
+
+        let content = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(emptyNb.utf8)))
+        let putBody = String(decoding: try JSONSerialization.data(withJSONObject: [
+            "type": "notebook", "format": "json", "content": content,
+        ]), as: UTF8.self)
+        let (createdStatus, createdBody) = try request(host, "PUT", "/api/contents/Notes/Created.ipynb", putBody)
+        XCTAssertTrue((200..<300).contains(createdStatus), createdBody)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: notesDir.appendingPathComponent("Created.ipynb").path))
+
+        try host.removeMount(name: "Notes")
+        XCTAssertEqual(host.mounts().map(\.name), ["Ganymede"])
+
+        let (goneStatus, _) = try request(host, "GET", "/api/contents/Notes")
+        XCTAssertEqual(goneStatus, 404)
+        let (stillThere, _) = try request(host, "GET", "/api/contents/Ganymede/Start.ipynb")
+        XCTAssertEqual(stillThere, 200)
+    }
+
+    /// Removing a mount drains and stops its registered app kernel without
+    /// deadlocking `RegisteredKernels`, while a kernel in another mount keeps
+    /// running (#465).
+    func testRemoveMountStopsOnlyThatMountsKernelWithoutDeadlock() throws {
+        let appDir = dir.appendingPathComponent("ganymede")
+        let notesDir = dir.appendingPathComponent("notes")
+        try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: notesDir, withIntermediateDirectories: true)
+
+        let host = try ServerHost(config: multiRootConfig([
+            ["name": "Ganymede", "path": appDir.path, "read_only": false],
+            ["name": "Notes", "path": notesDir.path, "read_only": false],
+        ]))
+        defer { host.stop() }
+
+        let app = FakeAppKernel()
+        try host.register(spec: ["name": "app-ts", "display_name": "TypeScript (in app)", "language": "typescript"]) {
+            event, kernels in app.handle(event, kernels)
+        }
+
+        func startSession(path: String) throws -> String {
+            let payload = String(decoding: try JSONSerialization.data(withJSONObject: [
+                "path": path, "type": "notebook", "name": path, "kernel": ["name": "app-ts"],
+            ]), as: UTF8.self)
+            let (status, body) = try request(host, "POST", "/api/sessions", payload)
+            XCTAssertEqual(status, 201, body)
+            let obj = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
+            let id = try XCTUnwrap((obj?["kernel"] as? [String: Any])?["id"] as? String)
+            try eventually("kernel \(id) idle") {
+                try self.request(host, "GET", "/api/kernels/\(id)").1.contains(#""execution_state":"idle""#)
+            }
+            return id
+        }
+
+        let appKernel = try startSession(path: "Ganymede/A.ipynb")
+        let notesKernel = try startSession(path: "Notes/B.ipynb")
+
+        // Blocks while FakeAppKernel delivers shutdown_reply and RegisteredKernels.stopped runs.
+        try host.removeMount(name: "Notes")
+
+        XCTAssertFalse(host.kernels.isLive(notesKernel))
+        XCTAssertTrue(app.stops.contains(notesKernel))
+        XCTAssertTrue(host.kernels.isLive(appKernel), "other mount's kernel stays alive")
+        let (aliveStatus, _) = try request(host, "GET", "/api/kernels/\(appKernel)")
+        XCTAssertEqual(aliveStatus, 200)
+    }
+
+    /// Rejects overlapping paths, case-insensitive duplicate names, dot-prefixed
+    /// names, unknown mount removal, single-root mount calls, and calls after stop (#465).
+    func testMultiRootValidationAndErrorCases() throws {
+        let appDir = dir.appendingPathComponent("ganymede")
+        let nestedDir = appDir.appendingPathComponent("nested")
+        let extraDir = dir.appendingPathComponent("extra")
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: extraDir, withIntermediateDirectories: true)
+
+        let host = try ServerHost(config: multiRootConfig([
+            ["name": "Ganymede", "path": appDir.path, "read_only": false],
+        ]))
+        XCTAssertThrowsError(try host.addMount(name: "Nested", path: nestedDir.path), "overlapping folder")
+        XCTAssertThrowsError(try host.addMount(name: "ganymede", path: extraDir.path), "case-insensitive duplicate")
+        XCTAssertThrowsError(try host.addMount(name: ".hidden", path: extraDir.path), "dot-prefixed name")
+        XCTAssertThrowsError(try host.removeMount(name: "Missing"), "unknown mount")
+
+        host.stop()
+        XCTAssertEqual(host.mounts(), [])
+        XCTAssertThrowsError(try host.addMount(name: "Extra", path: extraDir.path))
+        XCTAssertThrowsError(try host.removeMount(name: "Ganymede"))
+
+        let single = try ServerHost(config: config())
+        defer { single.stop() }
+        XCTAssertEqual(single.mounts(), [])
+        XCTAssertThrowsError(try single.addMount(name: "Extra", path: extraDir.path))
+        XCTAssertThrowsError(try single.removeMount(name: "Extra"))
+    }
 }
 
 /// Answers kernel_info and shutdown requests on a background queue, as the

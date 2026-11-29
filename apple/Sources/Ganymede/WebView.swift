@@ -193,15 +193,18 @@ final class WebViewStore {
     /// machine's remote's setting when the page is made. Its handlers are
     /// fixed then, so a later change waits for the next page.
     let usesDevice: Bool
+    private var pageRoot: PageRoot?
 
-    init(place: Place = .thisDevice, sharesName: Bool, usesDevice: Bool) {
+    init(place: Place = .thisDevice, sharesName: Bool, usesDevice: Bool, pageRoot: PageRoot? = nil) {
         self.place = place
         self.sharesName = sharesName
         self.usesDevice = usesDevice
+        self.pageRoot = pageRoot
     }
 
     private(set) lazy var coordinator: WebViewCoordinator = {
-        let coordinator = WebViewCoordinator(place: place, sharesName: sharesName, usesDevice: usesDevice)
+        let coordinator = WebViewCoordinator(
+            place: place, sharesName: sharesName, usesDevice: usesDevice, pageRoot: pageRoot)
         coordinator.park = { [weak self] in self?.park() }
         return coordinator
     }()
@@ -223,9 +226,22 @@ final class WebViewStore {
         return view
     }()
 
+    /// Syncs an updated `PageRoot` (e.g. after adding/removing a mounted folder
+    /// on iPhone, #465) without reloading the page.
+    func update(pageRoot: PageRoot) {
+        self.pageRoot = pageRoot
+        if made != nil {
+            coordinator.update(place: place, pageRoot: pageRoot, sharesName: sharesName)
+        }
+    }
+
     /// Loads the page off screen, if it isn't already.
-    func load(_ url: URL, page: PageModel, onOpenFile: @escaping (String) -> Void) {
+    func load(_ url: URL, page: PageModel, pageRoot: PageRoot? = nil, onOpenFile: @escaping (String) -> Void) {
+        if let pageRoot { self.pageRoot = pageRoot }
         let view = webView
+        if let pageRoot {
+            coordinator.update(place: place, pageRoot: pageRoot, sharesName: sharesName)
+        }
         // After the view exists: setting `page` hands it the view.
         coordinator.page = page
         coordinator.onOpenFile = onOpenFile
@@ -341,9 +357,9 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         self.place = place
         self.sharesName = sharesName
         self.usesDevice = usesDevice
-        // The app's own server's root, which this device's page paths are
-        // from, until the window passes its own (#883).
-        self.pageRoot = pageRoot ?? PageRoot(url: AppModel.shared.serverRootFolder)
+        // The app's own server's root (and mounts on iPad/iPhone, #465), which
+        // this device's page paths are from, until the window passes its own (#883).
+        self.pageRoot = pageRoot ?? AppModel.shared.pageRoot(for: place)
         super.init()
     }
 
@@ -369,8 +385,12 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
             return
         }
         let nameBefore = place.allows(.personName, settings)
+        let rootChanged = pageRoot != root
         pageRoot = root
         sharesName = name
+        if rootChanged, place.allows(.deviceLedger, settings) {
+            kernels.setPageRoot(root)
+        }
         guard place.allows(.personName, settings) != nameBefore,
               PersonName.name != nil, let view = webView, loaded != nil
         else { return }
@@ -553,7 +573,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         // and this Mac's own server's under its `root_dir` (#883), since
         // those notebooks are this Mac's too. A machine's aren't (#877).
         if place.allows(.deviceLedger, settings) {
-            kernels.notebookRoot = pageRoot.url
+            kernels.setPageRoot(pageRoot)
         }
         // The page a machine's kernel calls must come from, and what it
         // asked goes when it loads again (#877). This device's windows
@@ -1122,7 +1142,7 @@ extension WebViewCoordinator {
         // `root_dir` (#883), so Recents and Spotlight keep them: the same
         // folder the ledger keeps them under (`pageRoot`).
         if message.frameInfo.isMainFrame,
-           let update = DocumentMessage(body: message.body, root: pageRoot.url, place: place) {
+           let update = DocumentMessage(body: message.body, pageRoot: pageRoot, place: place) {
             document?.update(update, in: place)
         }
     }

@@ -1012,4 +1012,32 @@ final class PlaceTests: XCTestCase {
             TabRequest.duckdbConsole(folder: "notes", session: session).target(root: root.url),
             .console(folder: work.appendingPathComponent("notes", isDirectory: true), id: session))
     }
+
+    func testMultiRootPageRootResolvesMountedPaths() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PlaceTests-MultiRoot-\(UUID().uuidString)")
+        let appDir = tmp.appendingPathComponent("app")
+        let notesDir = tmp.appendingPathComponent("notes")
+        try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: notesDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let mounts = [
+            MountMapping(name: "Ganymede", given: appDir),
+            MountMapping(name: "Notes", given: notesDir),
+        ]
+        let pageRoot = Place.thisDevice.pageRoot(thisMac: nil, server: appDir, mounts: mounts)
+        XCTAssertEqual(pageRoot.mounts, mounts)
+        XCTAssertEqual(
+            pageRoot.file("Notes/Lab.ipynb").path,
+            notesDir.appendingPathComponent("Lab.ipynb").standardizedFileURL.path)
+        XCTAssertEqual(
+            pageRoot.apiPath(for: notesDir.appendingPathComponent("sub/Lab.ipynb")),
+            "Notes/sub/Lab.ipynb")
+        XCTAssertEqual(
+            DocumentMessage(body: ["path": "Notes/Lab.ipynb", "dirty": true], pageRoot: pageRoot, place: .thisDevice)?.file?.path,
+            notesDir.appendingPathComponent("Lab.ipynb").standardizedFileURL.path)
+        // Machine places ignore local mounts.
+        XCTAssertTrue(Place.machine(id).pageRoot(thisMac: nil, server: appDir, mounts: mounts).mounts.isEmpty)
+    }
 }

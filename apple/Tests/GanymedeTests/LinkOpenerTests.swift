@@ -519,4 +519,55 @@ final class LinkOpenerTests: XCTestCase {
         XCTAssertNotNil(f.opener.notice)
         if case .grant? = f.opener.notice?.action { XCTFail("a grant can't help a home path") }
     }
+
+    @MainActor
+    func testMultiRootOpensMountedNotebookDirectlyAndAttachesGrantedFolderWithoutRestart() async throws {
+        let f = try fixture(granting: true)
+        let startNb = try file("Start.ipynb", in: f.root)
+        let mounts = [MountMapping(name: "Ganymede", given: f.root)]
+
+        // Already mounted: opens immediately with virtual path.
+        var shown: [String] = []
+        f.opener.handle(
+            try link("open", ["path": startNb.path]),
+            mounts: { mounts },
+            serverReady: { true },
+            attachFolder: { _ in XCTFail("already mounted"); return nil },
+            show: { shown.append($0) })
+        XCTAssertEqual(shown, ["Ganymede/Start.ipynb"])
+        XCTAssertNil(f.opener.notice)
+
+        // Granted but not yet mounted: dynamically attaches without a confirmation restart prompt.
+        let attached = expectation(description: "attached")
+        var attachedURLs: [URL] = []
+        f.opener.handle(
+            try link("open", ["folder": "Vault", "file": "n/a.ipynb"]),
+            mounts: { mounts },
+            serverReady: { true },
+            attachFolder: { url in
+                attachedURLs.append(url)
+                return MountedFolder(id: UUID(), name: "Vault", url: url, bookmark: nil, isAppFolder: false)
+            },
+            show: { path in
+                shown.append(path)
+                attached.fulfill()
+            })
+        await fulfillment(of: [attached], timeout: 5)
+        XCTAssertEqual(attachedURLs.map(real), [real(f.vault)])
+        XCTAssertEqual(shown, ["Ganymede/Start.ipynb", "Vault/n/a.ipynb"])
+        XCTAssertNil(f.opener.notice)
+
+        // Cold launch (serverReady == false): parks pendingApiPath until pageReady(serverReady: true).
+        f.opener.handle(
+            try link("open", ["folder": "Ganymede", "file": "Start.ipynb"]),
+            mounts: { mounts },
+            serverReady: { false },
+            attachFolder: { _ in nil },
+            show: { shown.append($0) })
+        XCTAssertEqual(f.opener.pendingApiPath, "Ganymede/Start.ipynb")
+        XCTAssertTrue(f.opener.waitsForThisDevice(showing: .machine("mini")))
+        f.opener.pageReady(serverReady: true) { shown.append($0) }
+        XCTAssertEqual(shown.last, "Ganymede/Start.ipynb")
+        XCTAssertNil(f.opener.pendingApiPath)
+    }
 }

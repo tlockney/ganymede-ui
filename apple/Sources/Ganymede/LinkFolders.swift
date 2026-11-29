@@ -87,6 +87,137 @@ enum LinkFolders {
         }
     }
 
+    /// Multi-root resolution result (#465): either already inside an active
+    /// mount (with its virtual `<mount>/<rel>` API path) or inside a granted
+    /// folder that can be attached at runtime without restarting the server.
+    enum MountResolution: Equatable {
+        case mounted(mountName: String, folder: URL, file: URL, apiPath: String)
+        case granted(folder: URL, file: URL, relativePath: String)
+    }
+
+    /// Resolves `target` across active multi-root `mounts` and `granted` link
+    /// folders (#465). Matches mounts by virtual mount name (e.g. `"Ganymede"`
+    /// or `"Notes"`) as well as directory basename (e.g. legacy `"Documents"`).
+    static func resolve(
+        _ target: Target, mounts: [MountMapping], granted: [URL]
+    ) throws -> MountResolution {
+        let mountEntries = mounts.map { mount in
+            (mount: mount, path: AppURL.resolvedURL(mount.given).path)
+        }
+        let grantedEntries = granted.map { url in
+            (url: url, path: AppURL.resolvedURL(url).path)
+        }
+        let appMount = mountEntries.first { $0.mount.name == FolderMounts.appFolderName } ?? mountEntries.first
+
+        switch target {
+        case .path(let path):
+            guard !path.isEmpty, !path.contains("\0"), path != "~", !path.hasPrefix("~/") else {
+                throw LinkFolderError.badPath(path)
+            }
+            if !path.hasPrefix("/") {
+                // Virtual mount-prefixed relative path (e.g. "Notes/Lab.ipynb").
+                if let resolvedMountURL = FolderMounts.fileURL(forApiPath: path, in: mounts),
+                   let mountName = FolderMounts.mountName(ofApiPath: path),
+                   let entry = mountEntries.first(where: { $0.mount.name == mountName }) {
+                    let file = AppURL.resolvedURL(resolvedMountURL)
+                    guard AppURL.contains(base: entry.path, file.path) else {
+                        throw LinkFolderError.badPath(path)
+                    }
+                    let rel = relativePath(of: file, in: entry.mount.given) ?? ""
+                    let apiPath = rel.isEmpty ? entry.mount.name : "\(entry.mount.name)/\(rel)"
+                    return .mounted(mountName: entry.mount.name, folder: entry.mount.given, file: file, apiPath: apiPath)
+                }
+                // Bare relative path resolves under the app's own mount for compatibility.
+                guard let appMount else { throw LinkFolderError.notGranted }
+                let file = AppURL.resolvedURL(AppURL.fileURL(path, root: appMount.mount.given, home: appMount.mount.given))
+                return try matchAbsolute(file, mountEntries: mountEntries, grantedEntries: grantedEntries)
+            }
+            let file = AppURL.resolvedURL(URL(fileURLWithPath: path))
+            return try matchAbsolute(file, mountEntries: mountEntries, grantedEntries: grantedEntries)
+
+        case .inFolder(let name, let relative):
+            guard !relative.isEmpty, !relative.hasPrefix("/"), !relative.contains("\0") else {
+                throw LinkFolderError.badPath(relative)
+            }
+            enum Candidate {
+                case mount(MountMapping, String)
+                case grant(URL, String)
+                var path: String {
+                    switch self {
+                    case .mount(_, let p), .grant(_, let p): p
+                    }
+                }
+            }
+            var matches: [Candidate] = []
+            for entry in mountEntries
+            where entry.mount.name == name
+                || entry.mount.given.lastPathComponent == name
+                || URL(fileURLWithPath: entry.path).lastPathComponent == name {
+                if !matches.contains(where: { $0.path == entry.path }) {
+                    matches.append(.mount(entry.mount, entry.path))
+                }
+            }
+            for entry in grantedEntries
+            where entry.url.lastPathComponent == name
+                || URL(fileURLWithPath: entry.path).lastPathComponent == name {
+                if !matches.contains(where: { $0.path == entry.path }) {
+                    matches.append(.grant(entry.url, entry.path))
+                }
+            }
+            guard let chosen = matches.first else { throw LinkFolderError.notGranted }
+            guard matches.count == 1 else { throw LinkFolderError.ambiguousFolder(name) }
+            let file = AppURL.resolvedURL(URL(fileURLWithPath: chosen.path).appendingPathComponent(relative))
+            guard AppURL.contains(base: chosen.path, file.path) else {
+                throw LinkFolderError.badPath(relative)
+            }
+            switch chosen {
+            case .mount(let mount, _):
+                guard let rel = relativePath(of: file, in: mount.given) else { throw LinkFolderError.badPath(relative) }
+                let apiPath = rel.isEmpty ? mount.name : "\(mount.name)/\(rel)"
+                return .mounted(mountName: mount.name, folder: mount.given, file: file, apiPath: apiPath)
+            case .grant(let url, _):
+                guard let rel = relativePath(of: file, in: url) else { throw LinkFolderError.badPath(relative) }
+                return .granted(folder: url, file: file, relativePath: rel)
+            }
+        }
+    }
+
+    private static func matchAbsolute(
+        _ file: URL,
+        mountEntries: [(mount: MountMapping, path: String)],
+        grantedEntries: [(url: URL, path: String)]
+    ) throws -> MountResolution {
+        let bestMount = mountEntries
+            .filter { AppURL.contains(base: $0.path, file.path) }
+            .max { $0.path.count < $1.path.count }
+        let bestGrant = grantedEntries
+            .filter { AppURL.contains(base: $0.path, file.path) }
+            .max { $0.path.count < $1.path.count }
+
+        if let bestMount, bestGrant == nil || bestMount.path.count >= bestGrant!.path.count {
+            guard let rel = relativePath(of: file, in: bestMount.mount.given) else {
+                throw LinkFolderError.notGranted
+            }
+            let apiPath = rel.isEmpty ? bestMount.mount.name : "\(bestMount.mount.name)/\(rel)"
+            return .mounted(mountName: bestMount.mount.name, folder: bestMount.mount.given, file: file, apiPath: apiPath)
+        }
+        if let bestGrant {
+            // If the granted folder is itself nested inside an active mount, open through the active mount.
+            if let bestMount {
+                guard let rel = relativePath(of: file, in: bestMount.mount.given) else {
+                    throw LinkFolderError.notGranted
+                }
+                let apiPath = rel.isEmpty ? bestMount.mount.name : "\(bestMount.mount.name)/\(rel)"
+                return .mounted(mountName: bestMount.mount.name, folder: bestMount.mount.given, file: file, apiPath: apiPath)
+            }
+            guard let rel = relativePath(of: file, in: bestGrant.url) else {
+                throw LinkFolderError.notGranted
+            }
+            return .granted(folder: bestGrant.url, file: file, relativePath: rel)
+        }
+        throw LinkFolderError.notGranted
+    }
+
     /// `file`'s path in `folder`, as the server rooted there takes it
     /// ("" for the folder itself), or nil when it isn't inside. Both are
     /// resolved, and `folder`'s access must be on.

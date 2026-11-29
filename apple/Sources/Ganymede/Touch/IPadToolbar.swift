@@ -26,7 +26,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
     var onTogglePanel: () -> Void
     var onToggleMainFill: () -> Void
     var onOpenSettings: () -> Void
-    var onOpenFolder: () -> Void
+    var onAddFolder: () -> Void
 
     private var isCompact: Bool { IPadLayout.isNarrowSplitView(width: width) }
 
@@ -307,9 +307,10 @@ struct IPadRedesignedToolbar: ToolbarContent {
             )
         }
         if place.isThisDevice {
-            Button(action: onOpenFolder) {
-                Label("Open Folder", systemImage: "folder")
+            Button(action: onAddFolder) {
+                Label("Add Folder…", systemImage: "folder.badge.plus")
             }
+            .accessibilityIdentifier("add-folder-button")
         }
     }
 

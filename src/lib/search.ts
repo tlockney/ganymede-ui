@@ -214,6 +214,7 @@ export function useFileSearch(
   dir: string,
   query: string,
   withContents: boolean,
+  revision = 0,
 ): SearchState {
   const [state, setState] = useState<SearchState>(IDLE);
   const tree = useRef<{ key: string; listing: Promise<Listing>; abort(): void }>(undefined);
@@ -224,6 +225,13 @@ export function useFileSearch(
     tree.current?.abort();
     tree.current = undefined;
   }, []);
+
+  useEffect(() => {
+    if (revision === 0) return;
+    forget();
+    cache.current.clear();
+    setChanges(n => n + 1);
+  }, [revision, forget]);
 
   useEffect(() => {
     if (!contents) return;

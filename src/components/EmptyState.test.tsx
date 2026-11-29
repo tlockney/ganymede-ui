@@ -93,4 +93,21 @@ describe('EmptyState', () => {
     rerender(<EmptyState connecting={false} {...rest} onConnect={vi.fn()} />);
     expect(screen.queryByText('Welcome to Ganymede')).not.toBeInTheDocument();
   });
+
+  it('disables creation buttons when the target folder is read-only (#465)', () => {
+    render(
+      <EmptyState
+        backend={fakeBackend(fakeServices().services)}
+        connecting={false}
+        canCreate={false}
+        onNew={vi.fn()}
+        onOpenExamples={vi.fn()}
+        onConnect={vi.fn()}
+        onTry={vi.fn()}
+        onOpenFile={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'New Notebook' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Open Example Notebooks' })).toBeDisabled();
+  });
 });

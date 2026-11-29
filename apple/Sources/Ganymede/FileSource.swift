@@ -195,13 +195,17 @@ struct LocalFileSource: FileSource {
     /// iPad's is its notebook folder (#208), so server paths are relative
     /// to it. Nil: the Mac's, rooted at `/`.
     let root: URL?
+    /// Virtual mount name when the embedded server runs in multi-root mode
+    /// (iPad/iPhone, #465), prefixed to every `serverPath(_:)`.
+    let mountName: String?
     /// Whether `delete` removes the item for good instead of moving it to
     /// the Trash: the iPad's sidebar always has, and its alert says "This
     /// can't be undone".
     let deletesForGood: Bool
 
-    init(root: URL? = nil, deletesForGood: Bool = false) {
+    init(root: URL? = nil, mountName: String? = nil, deletesForGood: Bool = false) {
         self.root = root
+        self.mountName = mountName
         self.deletesForGood = deletesForGood
     }
 
@@ -209,6 +213,12 @@ struct LocalFileSource: FileSource {
     /// and nothing is trashed (#757).
     static func notebookFolder(_ folder: URL) -> LocalFileSource {
         LocalFileSource(root: folder, deletesForGood: true)
+    }
+
+    /// One mounted folder on iPad or iPhone (#465): server paths are prefixed
+    /// with `<name>/` (or `<name>` for the folder itself), and nothing is trashed.
+    static func mountedFolder(_ folder: URL, name: String) -> LocalFileSource {
+        LocalFileSource(root: folder, mountName: name, deletesForGood: true)
     }
 
     func list(_ folder: URL) async throws -> [FolderEntry] {
@@ -264,6 +274,10 @@ struct LocalFileSource: FileSource {
 
     func serverPath(_ url: URL) -> String {
         guard let root else { return FolderEntry.serverPath(url) }
+        if let mountName,
+           let mounted = FolderMounts.apiPath(for: url, in: [MountMapping(name: mountName, given: root)]) {
+            return mounted
+        }
         return FolderEntry.serverPath(url, root: root)
     }
 }

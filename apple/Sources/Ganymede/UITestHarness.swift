@@ -115,6 +115,18 @@ enum UITestHarness {
         return CGSize(width: width, height: height)
     }
 
+    /// Prefixes a mountless `--uitest-open` relative path with `Ganymede/`
+    /// for iOS's multi-root embedded server (#465). Already-prefixed paths
+    /// (e.g. `Ganymede/a.ipynb`) are kept unchanged.
+    static func iosMountPath(for relativePath: String) -> String {
+        let trimmed = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmed.isEmpty else { return trimmed }
+        if FolderMounts.isPath(trimmed, inMount: FolderMounts.appFolderName) {
+            return trimmed
+        }
+        return "\(FolderMounts.appFolderName)/\(trimmed)"
+    }
+
     #if DEBUG
     private final class RuntimeState {
         let config: Config
@@ -216,14 +228,22 @@ enum UITestHarness {
         guard let config = runtime?.config, let path = runtime?.takeInitialOpenPath() else {
             return nil
         }
+        let relative: String
         if path.hasPrefix("/") {
             let rootPrefix = config.root.path.hasSuffix("/") ? config.root.path : config.root.path + "/"
             if path.hasPrefix(rootPrefix) {
-                return String(path.dropFirst(rootPrefix.count))
+                relative = String(path.dropFirst(rootPrefix.count))
+            } else {
+                relative = URL(fileURLWithPath: path).lastPathComponent
             }
-            return URL(fileURLWithPath: path).lastPathComponent
+        } else {
+            relative = path
         }
-        return path
+        #if os(iOS)
+        return iosMountPath(for: relative)
+        #else
+        return relative
+        #endif
     }
 
     static func takeInitialWindowSize() -> CGSize? {

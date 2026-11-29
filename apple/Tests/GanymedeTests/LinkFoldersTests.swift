@@ -579,4 +579,42 @@ final class LinkFoldersTests: XCTestCase {
         XCTAssertEqual(reloaded.folders.map(\.name), ["Vault"])
         XCTAssertEqual(LinkFolderStore(defaults: defaults).folders.count, 1)
     }
+
+    func testMultiRootResolutionMatchesMountsAndGrantedFolders() throws {
+        let appDir = try folder("Documents")
+        let notesDir = try folder("Notes")
+        let vaultDir = try folder("Vault")
+        let startNb = try file("Start.ipynb", in: appDir)
+        let labNb = try file("sub/Lab.ipynb", in: notesDir)
+        let vaultNb = try file("Plan.ipynb", in: vaultDir)
+
+        let mounts = [
+            MountMapping(name: "Ganymede", given: appDir),
+            MountMapping(name: "Notes", given: notesDir),
+        ]
+
+        // Matches mounted folder by mount name and by legacy basename ("Documents").
+        XCTAssertEqual(
+            try LinkFolders.resolve(.inFolder(folder: "Ganymede", file: "Start.ipynb"), mounts: mounts, granted: [vaultDir]),
+            .mounted(mountName: "Ganymede", folder: appDir, file: URL(fileURLWithPath: real(startNb)), apiPath: "Ganymede/Start.ipynb"))
+        XCTAssertEqual(
+            try LinkFolders.resolve(.inFolder(folder: "Documents", file: "Start.ipynb"), mounts: mounts, granted: [vaultDir]),
+            .mounted(mountName: "Ganymede", folder: appDir, file: URL(fileURLWithPath: real(startNb)), apiPath: "Ganymede/Start.ipynb"))
+
+        // Matches mount-prefixed relative path and bare relative path in app folder.
+        XCTAssertEqual(
+            try LinkFolders.resolve(.path("Notes/sub/Lab.ipynb"), mounts: mounts, granted: []),
+            .mounted(mountName: "Notes", folder: notesDir, file: URL(fileURLWithPath: real(labNb)), apiPath: "Notes/sub/Lab.ipynb"))
+        XCTAssertEqual(
+            try LinkFolders.resolve(.path("Start.ipynb"), mounts: mounts, granted: []),
+            .mounted(mountName: "Ganymede", folder: appDir, file: URL(fileURLWithPath: real(startNb)), apiPath: "Ganymede/Start.ipynb"))
+
+        // Matches unmounted granted folder as `.granted`.
+        XCTAssertEqual(
+            try LinkFolders.resolve(.inFolder(folder: "Vault", file: "Plan.ipynb"), mounts: mounts, granted: [vaultDir]),
+            .granted(folder: vaultDir, file: URL(fileURLWithPath: real(vaultNb)), relativePath: "Plan.ipynb"))
+        XCTAssertEqual(
+            try LinkFolders.resolve(.path(vaultNb.path), mounts: mounts, granted: [vaultDir]),
+            .granted(folder: vaultDir, file: URL(fileURLWithPath: real(vaultNb)), relativePath: "Plan.ipynb"))
+    }
 }

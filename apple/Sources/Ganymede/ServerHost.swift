@@ -1,28 +1,87 @@
 import Foundation
 import GanymedeFFI
 
+/// A folder mounted on an embedded multi-root Ganymede server (#465).
+struct ServerMount: Decodable, Equatable, Sendable {
+    let name: String
+    let path: String
+    let writable: Bool
+}
+
 /// The Ganymede server, running in this process through ganymede-ffi
 /// (crates/ganymede-ffi in tlockney/ganymede). It listens on 127.0.0.1
 /// with a token; `url` carries the token, which the server turns into a
 /// login cookie on the first load.
 ///
 /// `@unchecked Sendable`: it is made on one thread and stopped on another,
-/// but `AppModel` hands it from one to the next and never uses it from
-/// two at once. What other threads call (`deliver`, `ended`) goes through
-/// `kernels`, which has its own lock.
+/// and runtime mount changes (`addMount`, `removeMount`, `mounts`) run off
+/// the main thread through `lifetime`, which coordinates with `stop()`
+/// without holding `RegisteredKernels.lock`. What other threads call
+/// (`deliver`, `ended`) goes through `kernels`, which has its own lock.
 final class ServerHost: @unchecked Sendable {
     struct StartError: LocalizedError {
         let message: String
         var errorDescription: String? { message }
     }
 
+    /// Guards the server handle across concurrent FFI calls (`addMount`,
+    /// `removeMount`, `mounts`, `register`) and `stop()` without holding
+    /// `RegisteredKernels.lock`. `ganymede_server_remove_mount` blocks while
+    /// stopping kernels, which calls back into `RegisteredKernels.deliver`
+    /// and `RegisteredKernels.stopped` on other threads, so it must never
+    /// run while `RegisteredKernels.lock` is held.
+    private final class HandleLifetime: @unchecked Sendable {
+        private let condition = NSCondition()
+        private var handle: OpaquePointer?
+        private var inFlight = 0
+        private var stopping = false
+
+        init(_ handle: OpaquePointer) {
+            self.handle = handle
+        }
+
+        func borrow<T>(_ body: (OpaquePointer) throws -> T) rethrows -> T? {
+            condition.lock()
+            guard !stopping, let handle else {
+                condition.unlock()
+                return nil
+            }
+            inFlight += 1
+            condition.unlock()
+            defer {
+                condition.lock()
+                inFlight -= 1
+                if inFlight == 0 && stopping {
+                    condition.broadcast()
+                }
+                condition.unlock()
+            }
+            return try body(handle)
+        }
+
+        func takeForStop() -> OpaquePointer? {
+            condition.lock()
+            guard !stopping, let handle else {
+                condition.unlock()
+                return nil
+            }
+            stopping = true
+            while inFlight > 0 {
+                condition.wait()
+            }
+            self.handle = nil
+            condition.unlock()
+            return handle
+        }
+    }
+
     let url: URL
-    private var handle: OpaquePointer?
+    private let lifetime: HandleLifetime
     /// Kernels the app runs and registered here (ganymede#266).
     let kernels = RegisteredKernels()
 
     /// Starts a server and returns once it listens. `config` has
-    /// `ganymede.toml`'s keys (`root_dir`, `static_dir`, `port`, ...).
+    /// `ganymede.toml`'s keys (`root_dir` or `mounts`, `static_dir`, `port`, ...).
     init(config: [String: Any]) throws {
         let data = try JSONSerialization.data(withJSONObject: config)
         let json = String(decoding: data, as: UTF8.self)
@@ -32,12 +91,11 @@ final class ServerHost: @unchecked Sendable {
             ganymede_string_free(error)
             throw StartError(message: message)
         }
-        self.handle = handle
         guard let url = URL(string: String(cString: ganymede_server_url(handle))) else {
             ganymede_server_stop(handle)
-            self.handle = nil
             throw StartError(message: "the server returned an invalid URL")
         }
+        self.lifetime = HandleLifetime(handle)
         self.url = url
         kernels.open(handle)
     }
@@ -48,8 +106,57 @@ final class ServerHost: @unchecked Sendable {
     /// `kernels.deliver` and `kernels.ended`. Register before the page
     /// loads, so its first kernel list has it.
     func register(spec: [String: Any], events: @escaping RegisteredKernels.Events) throws {
-        guard let handle else { throw StartError(message: "the server has stopped") }
-        try kernels.register(spec: spec, on: handle, events: events)
+        let registered: Void? = try lifetime.borrow { handle in
+            try kernels.register(spec: spec, on: handle, events: events)
+        }
+        guard registered != nil else { throw StartError(message: "the server has stopped") }
+    }
+
+    /// Attaches directory `path` under virtual mount `name` on a multi-root
+    /// server (started with `"mounts"` in `config`). Callers on iOS must
+    /// start security-scoped access before calling this.
+    func addMount(name: String, path: String, readOnly: Bool = false) throws {
+        let outcome: String?? = lifetime.borrow { (handle: OpaquePointer) -> String? in
+            var error: UnsafeMutablePointer<CChar>?
+            guard ganymede_server_add_mount(handle, name, path, Int32(readOnly ? 1 : 0), &error) != 0 else {
+                return nil
+            }
+            let text = error.map { String(cString: $0) } ?? "the server refused the folder"
+            ganymede_string_free(error)
+            return text
+        }
+        guard let outcome else { throw StartError(message: "the server has stopped") }
+        if let text = outcome { throw StartError(message: text) }
+    }
+
+    /// Detaches mount `name` from a multi-root server without disturbing
+    /// other mounts. Blocks while flushing rooms, closing watchers, and
+    /// shutting down kernels under that mount, so call it off the main
+    /// thread when registered kernels answer through the main thread.
+    /// Callers on iOS may stop security-scoped access once this returns.
+    func removeMount(name: String) throws {
+        let outcome: String?? = lifetime.borrow { (handle: OpaquePointer) -> String? in
+            var error: UnsafeMutablePointer<CChar>?
+            guard ganymede_server_remove_mount(handle, name, &error) != 0 else {
+                return nil
+            }
+            let text = error.map { String(cString: $0) } ?? "the server could not remove the folder"
+            ganymede_string_free(error)
+            return text
+        }
+        guard let outcome else { throw StartError(message: "the server has stopped") }
+        if let text = outcome { throw StartError(message: text) }
+    }
+
+    /// Active mounts sorted by name, or `[]` in single-root mode or after stop.
+    func mounts() -> [ServerMount] {
+        let result: [ServerMount]? = lifetime.borrow { (handle: OpaquePointer) -> [ServerMount] in
+            guard let raw = ganymede_server_mounts(handle) else { return [] }
+            defer { ganymede_string_free(raw) }
+            let json = String(cString: raw)
+            return (try? JSONDecoder().decode([ServerMount].self, from: Data(json.utf8))) ?? []
+        }
+        return result ?? []
     }
 
     /// Whether this build can mount machines (#701). The C functions
@@ -175,9 +282,8 @@ final class ServerHost: @unchecked Sendable {
     /// off the main thread a stop is quick; on it, each waits out the
     /// server's shutdown grace.
     func stop() {
-        if let handle {
+        if let handle = lifetime.takeForStop() {
             ganymede_server_stop(handle)
-            self.handle = nil
             kernels.close()
         }
     }

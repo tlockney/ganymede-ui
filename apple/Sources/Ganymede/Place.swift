@@ -448,28 +448,55 @@ enum Place: Hashable, Codable {
     /// (#883): this Mac's own server's `root_dir` (`thisMac`, which the
     /// check that verified it keeps and which may be gone since), since the
     /// page's paths are from it; else the app server's root, which this
-    /// device's and a machine's pages are from. One rule, so the ledger, a
-    /// `document` message, Recents and Spotlight name the same folders.
-    func pageRoot(thisMac root: URL?, server: URL) -> PageRoot {
-        PageRoot(url: isThisMac ? root ?? server : server)
+    /// device's and a machine's pages are from. On multi-root iPad/iPhone
+    /// servers (#465), `.thisDevice` carries `mounts` to resolve `<mount>/<rel>`.
+    func pageRoot(thisMac root: URL?, server: URL, mounts: [MountMapping] = []) -> PageRoot {
+        if isThisMac {
+            return PageRoot(url: root ?? server)
+        }
+        return PageRoot(url: server, mounts: isThisDevice ? mounts : [])
     }
 }
 
-/// The folder a window's page paths are under (#883). A this-Mac window's
-/// server is rooted at its `root_dir`, so a path the page names is a file
-/// under that; this device's page is rooted at the app server's root, and
-/// a machine's paths never reach this Mac's disk at all.
-struct PageRoot: Equatable {
+/// The folder (or multi-root mounts, #465) a window's page paths are under
+/// (#883). A this-Mac window's server is rooted at its `root_dir`, so a path
+/// the page names is a file under that; this device's page is rooted at the
+/// app server's root (or its named mounts on iPad/iPhone), and a machine's
+/// paths never reach this Mac's disk at all.
+struct PageRoot: Equatable, Sendable {
     var url: URL
+    /// Named mounts on a multi-root server (iPad/iPhone, #465). Empty in
+    /// single-root mode (Mac).
+    var mounts: [MountMapping] = []
 
     /// The file at `path`, as the page names it.
     func file(_ path: String) -> URL {
-        url.appendingPathComponent(path, isDirectory: false)
+        if !mounts.isEmpty, let resolved = FolderMounts.fileURL(forApiPath: path, in: mounts) {
+            return resolved
+        }
+        return url.appendingPathComponent(path, isDirectory: false)
     }
 
     /// The files at `paths`, as the page names them.
     func files(_ paths: [String]) -> [URL] {
         paths.map(file)
+    }
+
+    /// Virtual API path for a local file URL (`"<mount>/<rel>"` in multi-root
+    /// mode, or relative to `url` in single-root mode), or `nil` when outside
+    /// all mounts.
+    func apiPath(for fileURL: URL) -> String? {
+        if !mounts.isEmpty {
+            return FolderMounts.apiPath(for: fileURL, in: mounts)
+        }
+        return FolderEntry.serverPath(fileURL, root: url)
+    }
+
+    /// Rewrites an absolute canonical path under a mount back to its given URL
+    /// path, leaving unmatched paths unchanged.
+    func canonicalToGiven(_ absPath: String) -> String {
+        guard !mounts.isEmpty else { return absPath }
+        return FolderMounts.canonicalToGiven(absPath, in: mounts)
     }
 }
 

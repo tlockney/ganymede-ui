@@ -100,6 +100,10 @@ final class AppKernels: NSObject {
     /// What notebook paths in `launch` are under when relative: the app
     /// server's root folder. The ledger keeps each notebook by absolute path.
     var notebookRoot: URL?
+    /// Active multi-root mounts on iPad/iPhone (#465), used to map both
+    /// canonical `JPY_SESSION_NAME` paths and virtual `<mount>/<rel>` page
+    /// paths onto the mount's given directory URL.
+    var notebookMounts: [MountMapping] = []
     /// Each kernel's notebook, as an absolute path, and its `device` owner
     /// in the kernel page. The bridge needs both to know whose call is whose.
     private var notebooks: [String: String] = [:]
@@ -447,7 +451,9 @@ final class AppKernels: NSObject {
             lastRun += 1
             runs[kernel] = Run(number: lastRun, server: server, serverRun: serverRun)
             updateActivity()
-            notebooks[kernel] = Self.notebook(in: launch).map { Self.resolve($0, under: root ?? notebookRoot) }
+            notebooks[kernel] = Self.notebook(in: launch).map {
+                Self.resolve($0, under: root ?? notebookRoot, mounts: root == nil ? notebookMounts : [])
+            }
             tellBridge(kernel)
             var start: [String: Any] = ["kernel": kernel, "op": "start", "run": lastRun]
             start["params"] = Self.params(in: launch)
@@ -646,15 +652,26 @@ final class AppKernels: NSObject {
 
     /// A notebook path from the server as the ledger keeps it.
     private func resolve(_ path: String) -> String {
-        Self.resolve(path, under: notebookRoot)
+        Self.resolve(path, under: notebookRoot, mounts: notebookMounts)
     }
 
-    /// `path` under `root` as the ledger keeps it: joined to `root` when
-    /// relative, and moved back onto `root` when it is under `root`'s
-    /// canonical path. The server canonicalizes its root, and on iOS the
-    /// Documents folder's `/var` is a link to `/private/var`, while the
-    /// page's renames and declarations are joined to `root` as given.
-    nonisolated static func resolve(_ path: String, under root: URL?) -> String {
+    /// `path` under `root` (or multi-root `mounts`, #465) as the ledger keeps
+    /// it: joined to `root` (or resolved via `mounts`) when relative, and moved
+    /// back onto `given` when it is under a root's canonical path. The server
+    /// canonicalizes its root/mounts, and on iOS the Documents folder's `/var`
+    /// is a link to `/private/var`, while the page's renames and declarations
+    /// resolve onto `given`.
+    nonisolated static func resolve(
+        _ path: String, under root: URL?, mounts: [MountMapping] = []
+    ) -> String {
+        if !mounts.isEmpty {
+            if path.hasPrefix("/") {
+                return FolderMounts.canonicalToGiven(path, in: mounts)
+            }
+            if let url = FolderMounts.fileURL(forApiPath: path, in: mounts) {
+                return url.path
+            }
+        }
         guard let root else { return path }
         guard path.hasPrefix("/") else {
             return root.appendingPathComponent(path).standardizedFileURL.path

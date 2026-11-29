@@ -4,7 +4,8 @@ import type { Backend } from '../lib/backends';
 import { useSignals } from '../lib/useSignal';
 import { parentOf } from '../lib/launch';
 import { dataKind } from '../lib/data-files';
-import { type FileActions, type FileItem, deletePrompt } from '../lib/file-actions';
+import { type FileActions, type FileItem, deletePrompt, within } from '../lib/file-actions';
+import { parseMountEvent } from '../lib/mounts';
 import { useFileSearch } from '../lib/search';
 import { clearRecents, recentsKey, useRecents } from '../lib/recents';
 import { useFileDrop } from '../lib/file-drop';
@@ -152,11 +153,18 @@ export function Sidebar({
   const [tab, setTab] = useState<PlaceTab>('files');
   const inTab = (t: PlaceTab) => !machine || tab === t;
   const [dir, setDir] = useState(root);
+  const dirRef = useRef(dir);
+  dirRef.current = dir;
+  const [dirWritable, setDirWritable] = useState(true);
+  const [mountRevision, setMountRevision] = useState(0);
   const [items, setItems] = useState<Contents.IModel[]>([]);
   const [error, setError] = useState<string>();
 
   const refresh = useCallback(async () => {
-    if (!services) return setItems([]);
+    if (!services) {
+      setDirWritable(true);
+      return setItems([]);
+    }
     try {
       const listing = await services.contents.get(dir, { content: true });
       const entries = (listing.content as Contents.IModel[])
@@ -170,6 +178,7 @@ export function Sidebar({
                 ? 1
                 : 0,
         );
+      setDirWritable(listing.writable !== false);
       setItems(entries);
       setError(undefined);
     } catch (e) {
@@ -196,11 +205,32 @@ export function Sidebar({
 
   /** The file menu: the item, and the point or "…" button it opens at. */
   const [menu, setMenu] = useState<{
-    item: FileItem;
+    item: Contents.IModel;
     at: { x: number; y: number } | HTMLElement;
   }>();
   /** The item whose name is being edited. */
   const [renaming, setRenaming] = useState<string>();
+
+  useEffect(() => {
+    const stream = services?.events?.stream;
+    if (!stream) return;
+    const onEvent = (_: unknown, raw: unknown) => {
+      const event = parseMountEvent(raw);
+      if (!event) return;
+      setMountRevision(n => n + 1);
+      if (event.action === 'removed') {
+        setMenu(m => (m && within(m.item.path, event.name) ? undefined : m));
+        setRenaming(r => (r && within(r, event.name) ? undefined : r));
+        if (within(dirRef.current, event.name)) {
+          setDir('');
+          return;
+        }
+      }
+      if (dirRef.current === '') void refresh();
+    };
+    stream.connect(onEvent);
+    return () => void stream.disconnect(onEvent);
+  }, [services, refresh]);
   /** Why the last file action failed, until dismissed. */
   const [actionError, setActionError] = useState<string>();
   const attempt = async (what: string, action: () => Promise<unknown>) => {
@@ -212,11 +242,17 @@ export function Sidebar({
     }
   };
 
+  /** Mount roots at a multi-root server's read-only `/` can't be renamed or deleted (#465). */
+  const isMountRoot = (item: Contents.IModel) =>
+    dir === '' && !dirWritable && parentOf(item.path) === '';
+  const canOpenMenu = (item: Contents.IModel) =>
+    !!actions && (!isMountRoot(item) || (item.type === 'directory' && item.writable !== false));
+
   // A long press opens the menu on touch screens; the tap that ends it
   // doesn't also open the item.
   const press = useRef<{ timer: number; x: number; y: number; fired: boolean }>(undefined);
-  const longPress = (item: FileItem) =>
-    actions && {
+  const longPress = (item: Contents.IModel) =>
+    canOpenMenu(item) && {
       onPointerDown(e: React.PointerEvent) {
         // A new press: a long press whose click never came (the menu opened
         // under the finger) doesn't swallow this one.
@@ -254,12 +290,27 @@ export function Sidebar({
       },
     };
 
-  const menuItems = (item: FileItem): MenuItem[] => {
+  const menuItems = (item: Contents.IModel): MenuItem[] => {
     if (!actions) return [];
     const isDir = item.type === 'directory';
     // New things go in the folder itself, or beside the file.
     const folder = isDir ? item.path : parentOf(item.path);
     const inFolder = isDir ? ` in “${item.name}”` : '';
+    const createItems: MenuItem[] = [
+      { label: `New Notebook${inFolder}`, onSelect: () => onNew(folder) },
+      {
+        label: `New Folder${inFolder}`,
+        onSelect: () =>
+          void attempt('make a folder', async () => {
+            const path = await actions.newFolder(folder);
+            if (folder !== dir) setDir(folder);
+            setRenaming(path);
+          }),
+      },
+    ];
+    if (isMountRoot(item)) {
+      return isDir && item.writable !== false ? createItems : [];
+    }
     return [
       { label: 'Rename', onSelect: () => setRenaming(item.path) },
       ...(isDir
@@ -279,16 +330,7 @@ export function Sidebar({
         },
       },
       'separator',
-      { label: `New Notebook${inFolder}`, onSelect: () => onNew(folder) },
-      {
-        label: `New Folder${inFolder}`,
-        onSelect: () =>
-          void attempt('make a folder', async () => {
-            const path = await actions.newFolder(folder);
-            if (folder !== dir) setDir(folder);
-            setRenaming(path);
-          }),
-      },
+      ...createItems,
     ];
   };
 
@@ -301,11 +343,16 @@ export function Sidebar({
   // Search in the folder shown and below it, and recently opened notebooks (#215).
   const [query, setQuery] = useState('');
   const [withContents, setWithContents] = useState(false);
-  const search = useFileSearch(services?.contents, dir, query, withContents);
+  const search = useFileSearch(services?.contents, dir, query, withContents, mountRevision);
   const searching = !!query.trim() && inTab('search');
   const recents = useRecents(backend, openPath);
-  // Notebooks dropped from Finder or Files are copied into this folder (#216).
-  const drop = useFileDrop({ contents: services?.contents, dir, onError: setActionError });
+  // Notebooks dropped from Finder or Files are copied into this folder (#216);
+  // disabled when the folder (such as a multi-root server's virtual `/`) is read-only.
+  const drop = useFileDrop({
+    contents: dirWritable ? services?.contents : undefined,
+    dir,
+    onError: setActionError,
+  });
 
   useSignals(services?.sessions.runningChanged);
   const running = services ? [...services.sessions.running()] : [];
@@ -401,7 +448,7 @@ export function Sidebar({
           <button
             className="icon-button"
             title="New Notebook"
-            disabled={!services}
+            disabled={!services || !dirWritable}
             onClick={() => onNew(dir)}
           >
             <ComposeIcon width={16} height={16} />
@@ -446,7 +493,7 @@ export function Sidebar({
                 <button
                   className={`source-item ${openPath === item.path ? 'selected' : ''}`}
                   // A file that can't be opened still has its menu.
-                  disabled={!actions && !isNb && !isDir && !isFile && !isData}
+                  disabled={!canOpenMenu(item) && !isNb && !isDir && !isFile && !isData}
                   aria-disabled={!isNb && !isDir && !isFile && !isData}
                   onClick={() =>
                     isDir
@@ -460,7 +507,7 @@ export function Sidebar({
                   {icon}
                   <span className="item-name">{shown}</span>
                 </button>
-                {actions && (
+                {canOpenMenu(item) && (
                   <button
                     className="icon-button row-more"
                     aria-label={`Actions for ${shown}`}

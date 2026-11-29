@@ -27,6 +27,8 @@ type Props = {
   onShowFolder?(): void;
   /** Copies the sample notebook into the folder and opens it (#214). */
   onOpenSample?(): Promise<void>;
+  /** Whether notebooks can be created in the current target folder (false when all mounts are read-only). */
+  canCreate?: boolean;
 };
 
 export function EmptyState({
@@ -41,6 +43,7 @@ export function EmptyState({
   folder = '',
   onShowFolder,
   onOpenSample,
+  canCreate = true,
 }: Props) {
   return (
     <div className="empty-state">
@@ -53,11 +56,15 @@ export function EmptyState({
       ) : backend ? (
         <>
           <p className="subtle">Choose a notebook in the sidebar, or start a new one.</p>
-          <button className="push-button primary" onClick={onNew}>
+          <button className="push-button primary" onClick={onNew} disabled={!canCreate}>
             <NotebookIcon width={16} height={16} /> New Notebook
           </button>
           {onOpenExamples && (
-            <button className="push-button examples-button" onClick={onOpenExamples}>
+            <button
+              className="push-button examples-button"
+              onClick={onOpenExamples}
+              disabled={!canCreate}
+            >
               Open Example Notebooks
             </button>
           )}

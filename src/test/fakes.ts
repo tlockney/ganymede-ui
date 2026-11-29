@@ -28,6 +28,7 @@ export function fakeServices(tree: Record<string, Entry[]> = { '': [] }) {
   const owner = {};
   const fileChanged = new Signal<unknown, Contents.IChangedArgs>(owner);
   const runningChanged = new Signal<unknown, Session.IModel[]>(owner);
+  const eventsStream = new Signal<unknown, unknown>(owner);
   let running: Session.IModel[] = [];
   const contents = {
     fileChanged,
@@ -65,6 +66,7 @@ export function fakeServices(tree: Record<string, Entry[]> = { '': [] }) {
     refreshRunning: vi.fn(async () => {}),
     shutdown: vi.fn(async () => {}),
   };
+  const events = { stream: eventsStream };
   const kernelspecs = {
     ready: Promise.resolve(),
     specs: {
@@ -80,15 +82,24 @@ export function fakeServices(tree: Record<string, Entry[]> = { '': [] }) {
       },
     },
   };
-  const services = { contents, sessions, kernelspecs } as unknown as ServiceManager.IManager;
+  const services = {
+    contents,
+    sessions,
+    events,
+    kernelspecs,
+  } as unknown as ServiceManager.IManager;
   return {
     services,
     contents,
     sessions,
+    events,
     tree,
     setRunning(next: Session.IModel[]) {
       running = next;
       runningChanged.emit(next);
+    },
+    emitEvent(event: unknown) {
+      eventsStream.emit(event);
     },
   };
 }

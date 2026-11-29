@@ -649,3 +649,120 @@ describe('Sidebar on a connected machine (#701)', () => {
     expect(screen.queryByRole('tablist', { name: 'Place' })).toBeNull();
   });
 });
+
+describe('Sidebar on a multi-root server (#465)', () => {
+  const SCHEMA = 'https://ganymede-server.com/events/mounts/v1';
+
+  function renderMultiRoot() {
+    const tree: Record<string, Parameters<typeof entry>[0][]> = {
+      '': [
+        { name: 'Ganymede', type: 'directory', writable: true },
+        { name: 'Notes', type: 'directory', writable: true },
+        { name: 'Archive', type: 'directory', writable: false },
+      ],
+      Ganymede: [{ name: 'Start.ipynb', type: 'notebook' }],
+      Notes: [
+        { name: 'Lab.ipynb', type: 'notebook' },
+        { name: 'sub', type: 'directory' },
+      ],
+      'Notes/sub': [{ name: 'Deep.ipynb', type: 'notebook' }],
+      Archive: [{ name: 'Old.ipynb', type: 'notebook', writable: false }],
+    };
+    const fake = fakeServices(tree);
+    const origGet = fake.contents.get.getMockImplementation()!;
+    fake.contents.get.mockImplementation(async (path: string) => {
+      const model = await origGet(path);
+      if (path === '' || path === 'Archive') return { ...model, writable: false };
+      return model;
+    });
+    const actions = {
+      rename: vi.fn(async () => true),
+      duplicate: vi.fn(async () => {}),
+      remove: vi.fn(async () => {}),
+      newFolder: vi.fn(async (dir: string) => `${dir}/Untitled Folder`),
+    };
+    const handlers = { onOpen: vi.fn(), onNew: vi.fn(), onConnect: vi.fn() };
+    const utils = render(
+      <Sidebar
+        backend={fakeBackend(fake.services)}
+        connecting={false}
+        actions={actions}
+        {...handlers}
+      />,
+    );
+    return { ...utils, ...handlers, actions, fake };
+  }
+
+  it('disables New Notebook at read-only root and omits Rename/Delete on mount roots', async () => {
+    const { onNew } = renderMultiRoot();
+    const files = screen.getByRole('list', { name: 'Files' });
+    expect(await within(files).findByText('Ganymede')).toBeInTheDocument();
+    expect(within(files).getByText('Notes')).toBeInTheDocument();
+    expect(within(files).getByText('Archive')).toBeInTheDocument();
+
+    // Virtual root "" is read-only.
+    expect(screen.getByTitle('New Notebook')).toBeDisabled();
+
+    // Read-only mount has no actions button at the root.
+    expect(screen.queryByRole('button', { name: 'Actions for Archive' })).toBeNull();
+
+    // Writable mount root offers only creation inside the mount, not Rename or Delete.
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for Notes' }));
+    expect(screen.getByRole('menuitem', { name: 'New Notebook in “Notes”' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'New Folder in “Notes”' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Delete…' })).toBeNull();
+
+    await userEvent.click(screen.getByRole('menuitem', { name: 'New Notebook in “Notes”' }));
+    expect(onNew).toHaveBeenCalledWith('Notes');
+
+    // Entering a writable mount re-enables New Notebook and full item actions.
+    await userEvent.click(within(files).getByText('Notes'));
+    expect(await within(files).findByText('Lab')).toBeInTheDocument();
+    expect(screen.getByTitle('New Notebook')).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for Lab' }));
+    expect(screen.getByRole('menuitem', { name: 'Rename' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Delete…' })).toBeInTheDocument();
+  });
+
+  it('refreshes on mount added and returns to root when the current mount is removed', async () => {
+    const { fake } = renderMultiRoot();
+    const files = screen.getByRole('list', { name: 'Files' });
+    await within(files).findByText('Ganymede');
+
+    // Adding a mount while at "" refreshes the root list.
+    fake.tree['']!.push({ name: 'Research', type: 'directory', writable: true });
+    fake.tree['Research'] = [];
+    await act(async () => {
+      fake.emitEvent({
+        __schema__: SCHEMA,
+        action: 'added',
+        name: 'Research',
+        writable: true,
+      });
+    });
+    expect(await within(files).findByText('Research')).toBeInTheDocument();
+
+    // Navigate deep inside Notes, then remove Notes.
+    await userEvent.click(within(files).getByText('Notes'));
+    await userEvent.click(await within(files).findByText('sub'));
+    expect(await within(files).findByText('Deep')).toBeInTheDocument();
+
+    fake.tree[''] = fake.tree['']!.filter(i => i.name !== 'Notes');
+    delete fake.tree['Notes'];
+    delete fake.tree['Notes/sub'];
+    await act(async () => {
+      fake.emitEvent({
+        __schema__: SCHEMA,
+        action: 'removed',
+        name: 'Notes',
+        writable: true,
+      });
+    });
+
+    // Returns to the root listing without Notes.
+    expect(await within(files).findByText('Ganymede')).toBeInTheDocument();
+    expect(within(files).queryByText('Notes')).toBeNull();
+    expect(within(files).queryByText('Deep')).toBeNull();
+  });
+});

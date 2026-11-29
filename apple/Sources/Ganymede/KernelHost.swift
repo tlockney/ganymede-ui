@@ -36,6 +36,18 @@ final class KernelHost: NSObject {
     var notebookRoot: URL? {
         didSet { syncShownNotebook() }
     }
+    /// Active multi-root mounts on iPad/iPhone (#465). When non-empty, virtual
+    /// `<mount>/<rel>` paths resolve against these mounts before falling back
+    /// to `notebookRoot`.
+    var notebookMounts: [MountMapping] = [] {
+        didSet { syncShownNotebook() }
+    }
+
+    /// Updates both `notebookRoot` and `notebookMounts` from a window's `PageRoot`.
+    func setPageRoot(_ root: PageRoot) {
+        notebookRoot = root.url
+        notebookMounts = root.mounts
+    }
     private var attachedToDevice = false
     private var shownNotebook: String?
     /// Open-time prompts queued or showing, so a notebook opened twice
@@ -260,6 +272,14 @@ final class KernelHost: NSObject {
 
     /// A server path from the UI page as the ledger keeps it.
     private func resolve(_ path: String) -> String {
+        if !notebookMounts.isEmpty {
+            if let url = FolderMounts.fileURL(forApiPath: path, in: notebookMounts) {
+                return url.path
+            }
+            if path.hasPrefix("/") {
+                return FolderMounts.canonicalToGiven(path, in: notebookMounts)
+            }
+        }
         guard let notebookRoot else { return path }
         let relative = path.hasPrefix("/") ? String(path.dropFirst()) : path
         return notebookRoot.appendingPathComponent(relative).standardizedFileURL.path

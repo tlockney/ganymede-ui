@@ -239,5 +239,20 @@ final class IPadOpenFiles {
         }
         stack.removeAll()
     }
+
+    /// Saves and closes any open or cached text editors belonging to a removed
+    /// mounted folder (#465) before the mount is detached from the server.
+    func closeMount(_ mountName: String) async {
+        let affected = Array(Set(stack + Array(documents.keys))).filter { request in
+            request.thisDevicePath.map { FolderMounts.isPath($0, inMount: mountName) } ?? false
+        }
+        for request in affected {
+            if let document = documents[request], document.dirty {
+                await document.save()
+            }
+            stack = FileStack.closing(request, in: stack)
+            documents[request] = nil
+        }
+    }
 }
 #endif

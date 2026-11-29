@@ -1037,6 +1037,74 @@ final class KernelHostTests: XCTestCase {
         let (deleted, _) = try await request(server, "DELETE", "/api/kernels/\(id)")
         XCTAssertEqual(deleted, 204)
     }
+
+    /// Multi-root mount resolution (#465): canonical absolute `JPY_SESSION_NAME`
+    /// paths from the server and virtual `<mount>/<rel>` paths from the page
+    /// resolve to the same absolute `given` path for the ledger and prompt routing.
+    @MainActor
+    func testMultiRootPathResolutionAndPromptRouting() throws {
+        let appDir = dir.appendingPathComponent("app")
+        let notesReal = dir.appendingPathComponent("notes-real")
+        let notesAlias = dir.appendingPathComponent("notes-alias")
+        try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: notesReal, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: notesAlias, withDestinationURL: notesReal)
+
+        let mounts = [
+            MountMapping(name: "Ganymede", given: appDir),
+            MountMapping(name: "Notes", given: notesAlias),
+        ]
+        let canonicalNotesFile = FolderMounts.canonicalURL(notesReal)
+            .appendingPathComponent("Lab.ipynb").path
+        let expectedGivenFile = notesAlias.appendingPathComponent("Lab.ipynb").standardizedFileURL.path
+
+        XCTAssertEqual(
+            AppKernels.resolve(canonicalNotesFile, under: appDir, mounts: mounts),
+            expectedGivenFile)
+        XCTAssertEqual(
+            AppKernels.resolve("Notes/Lab.ipynb", under: appDir, mounts: mounts),
+            expectedGivenFile)
+
+        // Prompt routing matches a page showing "Notes/Lab.ipynb" with a kernel
+        // whose ledger notebook was resolved from the canonical OS path.
+        let presenter = RecordingPresenter()
+        let ledger = PermissionLedger(store: MemoryLedgerStore())
+        let kernels = AppKernels(device: DeviceBridge(presenter: presenter, ledger: ledger), prompts: presenter)
+        kernels.notebookRoot = appDir
+        kernels.notebookMounts = mounts
+
+        let uiA = uiView()
+        let wA = tabbedWindow(title: "Ganymede", webView: uiA)
+        let hostA = KernelHost(device: DeviceBridge(presenter: SilentPresenter(), ledger: ledger), kernels: kernels)
+        hostA.setPageRoot(PageRoot(url: appDir, mounts: mounts))
+        wA.orderFront(nil)
+        hostA.attach(to: uiA)
+        hostA.showing(notebook: "Ganymede/Start.ipynb")
+
+        let uiB = uiView()
+        let wB = tabbedWindow(title: "Notes", webView: uiB)
+        let hostB = KernelHost(device: DeviceBridge(presenter: SilentPresenter(), ledger: ledger), kernels: kernels)
+        hostB.setPageRoot(PageRoot(url: appDir, mounts: mounts))
+        wA.addTabbedWindow(wB, ordered: .above)
+        wB.makeKeyAndOrderFront(nil)
+        defer {
+            wB.close()
+            wA.close()
+        }
+        hostB.attach(to: uiB)
+        hostB.showing(notebook: "Notes/Lab.ipynb")
+
+        kernels.prompter.askPermission("location", notebook: expectedGivenFile, id: 1) { _ in }
+        XCTAssertTrue(presenter.hosts.last as AnyObject? === uiB)
+        presenter.answer(.option(0))
+
+        kernels.prompter.askPermission(
+            "location",
+            notebook: appDir.appendingPathComponent("Start.ipynb").standardizedFileURL.path,
+            id: 2) { _ in }
+        XCTAssertTrue(presenter.hosts.last as AnyObject? === uiA)
+        presenter.answer(.option(0))
+    }
 }
 
 /// A system permission that is already granted.

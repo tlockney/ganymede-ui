@@ -221,4 +221,13 @@ describe('addExamples', () => {
     expect(c.newUntitled).not.toHaveBeenCalled();
     expect(c.save).not.toHaveBeenCalled();
   });
+
+  it('copies examples into a named mount such as Ganymede (#465)', async () => {
+    const c = contents(['Ganymede']);
+    const folder = await addExamples(c as unknown as Contents.IManager, 'Ganymede', null);
+    expect(folder).toBe('Ganymede/Examples');
+    expect(c.newUntitled).toHaveBeenCalledWith({ type: 'directory', path: 'Ganymede' });
+    expect(c.rename).toHaveBeenCalledWith('Ganymede/Untitled Folder', 'Ganymede/Examples');
+    expect(c.files.has('Ganymede/Examples/01 Start Here.ipynb')).toBe(true);
+  });
 });

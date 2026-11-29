@@ -15,10 +15,16 @@ struct DocumentMessage: Equatable {
 
     /// From a message body, `{ path: string | null, dirty: boolean }`.
     /// `path` is the notebook's path on the server, relative to its root
-    /// (`/` on macOS).
+    /// (`/` on macOS) or `<mount>/<rel>` on multi-root iPad/iPhone servers (#465).
     /// A machine's notebook is its `FolderEntry.machineURL`, never a file
     /// URL, so nothing takes it for a file on this device (#740).
     init?(body: Any, root: URL = URL(fileURLWithPath: "/", isDirectory: true), place: Place = .thisDevice) {
+        self.init(body: body, pageRoot: PageRoot(url: root), place: place)
+    }
+
+    /// Resolves `path` against `pageRoot` (including named mounts on multi-root
+    /// servers, #465).
+    init?(body: Any, pageRoot: PageRoot, place: Place = .thisDevice) {
         guard let fields = body as? [String: Any], let dirty = fields["dirty"] as? Bool else {
             return nil
         }
@@ -28,9 +34,9 @@ struct DocumentMessage: Equatable {
                 // A malformed id has no URL: no file.
                 file = FolderEntry.machineURL(id, path: path)
             } else {
-                // This device's, and this Mac's own server's under its
-                // `root_dir` (#883): a file on this Mac either way.
-                file = root.appendingPathComponent(path, isDirectory: false).standardizedFileURL
+                // This device's (single-root or multi-root), and this Mac's
+                // own server's under its `root_dir` (#883).
+                file = pageRoot.file(path).standardizedFileURL
             }
         } else {
             file = nil

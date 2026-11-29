@@ -172,4 +172,16 @@ final class LocalFileSourceTests: XCTestCase {
         XCTAssertNil(trashed)
         XCTAssertFalse(exists("Io.ipynb"))
     }
+
+    func testMountedFolderPrefixesServerPathsWithMountName() async throws {
+        let source = LocalFileSource.mountedFolder(root, name: "Notes")
+        XCTAssertEqual(source.serverPath(root), "Notes")
+        XCTAssertEqual(source.serverPath(root.appendingPathComponent("Io.ipynb")), "Notes/Io.ipynb")
+        XCTAssertEqual(source.serverPath(root.appendingPathComponent("moons/Europa.ipynb")), "Notes/moons/Europa.ipynb")
+        let file = root.appendingPathComponent("Io.ipynb")
+        try Data("x".utf8).write(to: file)
+        let trashed = try await source.delete(file)
+        XCTAssertNil(trashed)
+        XCTAssertFalse(exists("Io.ipynb"))
+    }
 }

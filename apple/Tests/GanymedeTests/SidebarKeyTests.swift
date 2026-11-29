@@ -258,4 +258,30 @@ final class SidebarKeyTests: XCTestCase {
         XCTAssertFalse(tree.lists(a, root: root))
         XCTAssertFalse(tree.lists(b, root: root))
     }
+
+    /// Multiple mounted top-level folders act as independent roots (#465).
+    func testMultiRootTreeHandlesMultipleTopLevelSections() {
+        let rootA = URL(fileURLWithPath: "/tmp/ganymede", isDirectory: true)
+        let rootB = URL(fileURLWithPath: "/tmp/notes", isDirectory: true)
+        let roots: Set<URL> = [rootA, rootB]
+
+        let topA = FolderEntry(url: rootA.appendingPathComponent("Start.ipynb"), isDirectory: false)
+        let subB = FolderEntry(url: rootB.appendingPathComponent("lab", isDirectory: true), isDirectory: true)
+        let nestedB = FolderEntry(url: rootB.appendingPathComponent("lab/Run.ipynb"), isDirectory: false)
+
+        var tree = SidebarTree()
+        XCTAssertEqual(tree.listed([topA], in: rootA, keeping: topA, roots: roots), topA)
+        XCTAssertEqual(tree.listed([subB], in: rootB, keeping: topA, roots: roots), topA)
+        XCTAssertEqual(tree.listed([nestedB], in: subB.url, keeping: nestedB, roots: roots), nestedB)
+
+        XCTAssertTrue(tree.lists(topA, roots: roots))
+        XCTAssertTrue(tree.lists(nestedB, roots: roots))
+        XCTAssertNil(tree.parent(of: topA, roots: roots))
+        XCTAssertNil(tree.parent(of: subB, roots: roots))
+        XCTAssertEqual(tree.parent(of: nestedB, roots: roots), subB)
+
+        // Removing rootB from active roots drops nestedB while keeping topA.
+        XCTAssertFalse(tree.lists(nestedB, roots: [rootA]))
+        XCTAssertTrue(tree.lists(topA, roots: [rootA]))
+    }
 }

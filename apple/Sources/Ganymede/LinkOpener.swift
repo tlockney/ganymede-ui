@@ -50,6 +50,9 @@ final class LinkOpener {
     @ObservationIgnored private var grantFor: AppURL?
     /// The notebook to open once the page of the server on `folder` is up.
     @ObservationIgnored private(set) var pending: FolderSwitch?
+    /// Multi-root pending virtual API path (`<mount>/<rel>`) waiting for the
+    /// page/server to become ready on cold launch (#465).
+    @ObservationIgnored private(set) var pendingApiPath: String?
 
     init(
         store: LinkFolderStore = .shared,
@@ -69,6 +72,166 @@ final class LinkOpener {
         url.host?.lowercased() == AppURL.shortcutsCallbackHost
     }
 
+    /// Multi-root variant (#465): resolves `url` against active `mounts` and
+    /// `LinkFolderStore` granted folders. Opens directly when already mounted;
+    /// when in a granted folder not yet mounted, dynamically attaches it via
+    /// `attachFolder` without restarting the server or stopping kernels.
+    func handle(
+        _ url: URL,
+        mounts: @escaping @MainActor () -> [MountMapping],
+        serverReady: @escaping @MainActor () -> Bool,
+        attachFolder: @escaping @MainActor (URL) async -> MountedFolder?,
+        show: @escaping @MainActor (String) -> Void
+    ) {
+        pending = nil
+        pendingApiPath = nil
+        let request: AppURL
+        do {
+            request = try AppURL(url)
+        } catch {
+            fail(error)
+            return
+        }
+        openMultiRoot(
+            request,
+            mounts: mounts,
+            serverReady: serverReady,
+            deferNotices: false,
+            attachFolder: attachFolder,
+            show: show)
+    }
+
+    private func openMultiRoot(
+        _ request: AppURL,
+        mounts: @escaping @MainActor () -> [MountMapping],
+        serverReady: @escaping @MainActor () -> Bool,
+        deferNotices: Bool,
+        attachFolder: @escaping @MainActor (URL) async -> MountedFolder?,
+        show: @escaping @MainActor (String) -> Void
+    ) {
+        let target: LinkFolders.Target
+        switch request.command {
+        case .open(let path): target = .path(path)
+        case .openInFolder(let folder, let file): target = .inFolder(folder: folder, file: file)
+        case .new: return fail(AppURLError.macOnly("new"), deferred: deferNotices)
+        case .run: return fail(AppURLError.macOnly("run"), deferred: deferNotices)
+        }
+
+        let activeMounts = mounts()
+        var namedByAGrant = false
+        if case .inFolder(let name, _) = target {
+            namedByAGrant = store.folders.contains { $0.name == name }
+        }
+        if !namedByAGrant {
+            do {
+                if case .mounted(_, _, let file, let apiPath) = try LinkFolders.resolve(
+                    target, mounts: activeMounts, granted: []
+                ) {
+                    try LinkFolders.checkNotebook(
+                        file, isUbiquitous: isUbiquitous, startDownload: startDownload)
+                    showWhenReady(apiPath, serverReady: serverReady(), show: show)
+                    return
+                }
+            } catch LinkFolderError.notGranted {
+                // Not in an already-mounted folder: try granted folders below.
+            } catch {
+                fail(error, deferred: deferNotices)
+                return
+            }
+        }
+
+        enum GrantedOutcome {
+            case mounted(String)
+            case attach(folder: URL, keptScope: Bool, relativePath: String)
+        }
+
+        let outcome: GrantedOutcome
+        do {
+            outcome = try store.withAccess { granted -> GrantedOutcome in
+                let resolved = try LinkFolders.resolve(target, mounts: activeMounts, granted: granted)
+                switch resolved {
+                case .mounted(_, _, let file, let apiPath):
+                    try LinkFolders.checkNotebook(
+                        file, isUbiquitous: isUbiquitous, startDownload: startDownload)
+                    return .mounted(apiPath)
+                case .granted(let folder, let file, let relativePath):
+                    try LinkFolders.checkNotebook(
+                        file, isUbiquitous: isUbiquitous, startDownload: startDownload)
+                    // Hold security scope across the async handoff to `attachFolder`.
+                    let kept = folder.startAccessingSecurityScopedResource()
+                    return .attach(folder: folder, keptScope: kept, relativePath: relativePath)
+                }
+            }
+        } catch LinkFolderError.notGranted {
+            post(Notice(
+                title: "Ganymede can’t open this file",
+                message: LinkFolderError.notGranted.localizedDescription,
+                action: .grant(request)
+            ), deferred: deferNotices)
+            return
+        } catch {
+            fail(error, deferred: deferNotices)
+            return
+        }
+
+        switch outcome {
+        case .mounted(let apiPath):
+            showWhenReady(apiPath, serverReady: serverReady(), show: show)
+        case .attach(let folder, let keptScope, let relativePath):
+            Task { @MainActor [weak self] in
+                defer { if keptScope { folder.stopAccessingSecurityScopedResource() } }
+                guard let self else { return }
+                guard let attached = await attachFolder(folder) else { return }
+                let apiPath = relativePath.isEmpty ? attached.name : "\(attached.name)/\(relativePath)"
+                self.showWhenReady(apiPath, serverReady: serverReady(), show: show)
+            }
+        }
+    }
+
+    private func showWhenReady(_ apiPath: String, serverReady: Bool, show: (String) -> Void) {
+        if serverReady {
+            show(apiPath)
+        } else {
+            pendingApiPath = apiPath
+        }
+    }
+
+    /// Multi-root readiness callback (#465): opens a pending link once the
+    /// multi-root server and page are ready.
+    func pageReady(serverReady: Bool, show: (String) -> Void) {
+        guard serverReady, let waiting = pendingApiPath else { return }
+        pendingApiPath = nil
+        show(waiting)
+    }
+
+    /// Multi-root folder picker callback after Grant Access… (#465).
+    func picked(
+        _ result: Result<URL, Error>,
+        mounts: @escaping @MainActor () -> [MountMapping],
+        serverReady: @escaping @MainActor () -> Bool,
+        attachFolder: @escaping @MainActor (URL) async -> MountedFolder?,
+        show: @escaping @MainActor (String) -> Void
+    ) {
+        let request = grantFor
+        grantFor = nil
+        switch store.add(picked: result) {
+        case .cancelled:
+            return
+        case .failed(let message):
+            post(Notice(title: LinkFolderStore.addFailureTitle, message: message, action: .dismiss), deferred: true)
+        case .added:
+            if let request {
+                openMultiRoot(
+                    request,
+                    mounts: mounts,
+                    serverReady: serverReady,
+                    deferNotices: true,
+                    attachFolder: attachFolder,
+                    show: show)
+            }
+        }
+    }
+
     /// A `ganymede://` URL that isn't a Shortcuts callback. `root` is the
     /// folder the app serves; `openFiles` lists the text files open for
     /// editing (a folder switch would break them); `show` opens a notebook
@@ -78,6 +241,7 @@ final class LinkOpener {
     /// up). They differ during a restart.
     func handle(_ url: URL, root: URL, served: URL?, openFiles: () -> [String], show: (String) -> Void) {
         pending = nil
+        pendingApiPath = nil
         let request: AppURL
         do {
             request = try AppURL(url)
@@ -198,6 +362,7 @@ final class LinkOpener {
     /// of switching to this device (#808).
     func cancelPending() {
         pending = nil
+        pendingApiPath = nil
     }
 
     /// The page is ready and its server was started on `served`
@@ -216,7 +381,7 @@ final class LinkOpener {
     /// readiness (`pageReady`), so the scene should switch to this device,
     /// whose page opens the link once ready.
     func waitsForThisDevice(showing place: Place) -> Bool {
-        pending != nil && place.isMachine
+        (pending != nil || pendingApiPath != nil) && place.isMachine
     }
 
     /// The folder the app serves changed: a notebook waiting for another
@@ -314,10 +479,10 @@ final class OpenTextFiles {
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// What the folder picker in `ContentView` is for: the Open Folder button,
-/// or a link that needs a folder granted (#640).
+/// What the folder picker in `ContentView` is for: the Add Folder… button,
+/// or a link that needs a folder granted (#640, #465).
 enum FolderPick {
-    case openFolder, grantForLink
+    case addFolder, grantForLink
 }
 
 /// The alert for `LinkOpener.notice`.

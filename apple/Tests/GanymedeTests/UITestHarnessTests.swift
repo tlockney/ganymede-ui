@@ -103,4 +103,11 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertEqual(remaining["custom.preference"] as? String, "keep-me")
     }
     #endif
+
+    func testIOSMountPathPrefixesMountlessPaths() {
+        XCTAssertEqual(UITestHarness.iosMountPath(for: "fremont/bridge.ipynb"), "Ganymede/fremont/bridge.ipynb")
+        XCTAssertEqual(UITestHarness.iosMountPath(for: "/bridge.ipynb"), "Ganymede/bridge.ipynb")
+        XCTAssertEqual(UITestHarness.iosMountPath(for: "Ganymede/fremont/bridge.ipynb"), "Ganymede/fremont/bridge.ipynb")
+        XCTAssertEqual(UITestHarness.iosMountPath(for: ""), "")
+    }
 }
