@@ -17,6 +17,13 @@ final class IOSNavigationUITests: GanymedeUITestCase {
                 markdownCell("## Section Three\n\nWrap up."),
             ]
         )
+        try writeNotebook(
+            relativePath: "moons.ipynb",
+            cells: [
+                markdownCell("# Moons Overview\n\nOrbital notes."),
+                markdownCell("## Europa Notes\n\nIce shell."),
+            ]
+        )
 
         XCUIDevice.shared.orientation = .landscapeLeft
         launchApp(openPath: "guide.ipynb")
@@ -46,6 +53,18 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         waitFor(clearButton, timeout: 5)
         clearButton.tap()
         waitFor(sectionTwo, timeout: 10)
+
+        // Searching for another file lists folder matches and opens them from Find (#1073).
+        findField.tap()
+        findField.typeText("moons")
+        let moonsMatch = app.buttons.containing(NSPredicate(format: "label CONTAINS 'moons'")).firstMatch
+        waitFor(moonsMatch, timeout: 10)
+        moonsMatch.tap()
+        waitForTextInWebView("Orbital notes", timeout: 20)
+        waitFor(clearButton, timeout: 5)
+        clearButton.tap()
+        let europaHeading = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Europa Notes'")).firstMatch
+        waitFor(europaHeading, timeout: 10)
 
         element("sidebar-tab-running").tap()
         element("sidebar-tab-files").tap()

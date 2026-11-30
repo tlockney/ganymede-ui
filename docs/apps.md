@@ -111,7 +111,8 @@ hidden, its tab and its expanded folders across launches.
 
 - **Find** (`⌥⌘2`, and `⌥⌘4`, which was Outline's key) searches the open
   notebook and the window's folder from one field. With the field empty
-  it shows the notebook's outline; type a query and it lists the
+  it shows the notebook's outline (highlighting the current section as
+  you move through cells); type a query and it lists the
   notebook's cells whose source holds it, each under the nearest heading
   above it and with the line that matched. Click one to go to its cell;
   "and N more" says how many matched beyond the fifty listed. Below them
@@ -119,6 +120,10 @@ hidden, its tab and its expanded folders across launches.
   whose notebooks' text does, with the matching line. ⌘⇧F opens Find and
   puts the cursor in its field; Escape clears it. The page searches the
   notebook a moment after typing stops.
+
+  > [!NOTE]
+  > **Unreleased.** Current-section highlighting in Mac Find's outline is
+  > available only from a build of `main` (HEAD), not in the latest release.
 
 - **Running** lists running kernels, each with its memory when the server
   reports it (a Ganymede server does), and the terminals open in any
@@ -357,10 +362,10 @@ notebook.
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release. Removing the duplicate Outline tab from the inspector
-> (keeping the notebook outline in the sidebar's Find tab),
-> current-section highlighting in Mac Outline, routing Command Palette's
-> **Show or Hide Variables** to the native inspector, and pausing variable
-> updates while the inspector is folded are not in the latest release.
+> (keeping the notebook outline in the sidebar's Find tab), routing
+> Command Palette's **Show or Hide Variables** to the native inspector,
+> and pausing variable updates while the inspector is folded are not in
+> the latest release.
 
 ### Status bar
 

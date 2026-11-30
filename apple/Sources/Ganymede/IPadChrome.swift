@@ -73,14 +73,17 @@ struct IPadSidebar: View {
     @State private var searchContents = false
     /// Focus for the iPad Find tab's text field (`⌘⇧F`).
     @FocusState private var findFocused: Bool
-    /// Deferred focus request when `⌘⇧F` switches from another tab before
-    /// the Find text field is mounted.
-    @State private var pendingFindFocus = false
+    /// Deferred focus state machine for `⌘⇧F` across tab switches and collapsed sidebars (#1073).
+    @State private var findFocus = IPadFindFocusState()
     /// The iPad's sidebar: one navigator tab at a time, as the Mac's
     /// (#251). The iPhone's list shows everything at once.
     var tabbed = false
     /// Brings the iPad's sidebar column back when a keyboard shortcut opens a tab.
     var showSidebar: () -> Void = {}
+    /// Scene-level sidebar keyboard shortcut (`⌘4`, `⌘⇧F`) dispatched from `iPadRoot` (#1073).
+    var shortcutAction: IPadSidebarAction? = nil
+    /// Clears `shortcutAction` once handled so remounting the sidebar never replays it (#1073).
+    var onConsumeShortcutAction: () -> Void = {}
     /// The bottom panel, whose terminals the Running tab lists (#251).
     var panel: PanelController
     /// The Running tab's terminal was tapped.
@@ -244,10 +247,38 @@ struct IPadSidebar: View {
             // mustn't take Return in Find or Running.
             .onChange(of: shownTab) { _, next in
                 selection = nil
-                if next != .find { pendingFindFocus = false }
+                if next != .find { findFocus.clear() }
             }
             .onChange(of: findFocused) { _, focused in
-                if focused { pendingFindFocus = false }
+                if focused { findFocus.clear() }
+            }
+            .onChange(of: columnShown) { _, shown in
+                if findFocus.consumeIfReady(shownTab: shownTab, columnShown: shown) {
+                    DispatchQueue.main.async { findFocused = true }
+                }
+            }
+            .onChange(of: shortcutAction, initial: true) { _, action in
+                guard tabbed, let action else { return }
+                onConsumeShortcutAction()
+                let previousTab = shownTab
+                tab = action.tab
+                if action.focusFind {
+                    switch findFocus.requestFocus(
+                        shownTab: previousTab,
+                        columnShown: columnShown,
+                        sidebarWasHidden: action.sidebarWasHidden,
+                        isFocused: findFocused
+                    ) {
+                    case .focusNow:
+                        findFocused = true
+                    case .focusDeferred:
+                        DispatchQueue.main.async { findFocused = true }
+                    case .waitForAppear, .none:
+                        break
+                    }
+                } else {
+                    findFocus.clear()
+                }
             }
             // Another folder: the old one's rows are gone.
             .onChange(of: folder) {
@@ -266,34 +297,11 @@ struct IPadSidebar: View {
                         shownTab: shownTab,
                         runningCount: runningCount,
                         select: {
+                            findFocus.clear()
                             showSidebar()
                             tab = $0
                         }
                     )
-                }
-            }
-            .background {
-                if tabbed {
-                    // ⌘4 (former Outline shortcut) and ⌘⇧F both open Find,
-                    // bringing the sidebar back if hidden (#879).
-                    Group {
-                        Button("Find") {
-                            showSidebar()
-                            tab = .find
-                        }
-                        .keyboardShortcut("4", modifiers: .command)
-                        Button("Find in Notebook") {
-                            showSidebar()
-                            pendingFindFocus = true
-                            tab = .find
-                            findFocused = true
-                        }
-                        .keyboardShortcut("f", modifiers: [.command, .shift])
-                    }
-                    .buttonStyle(.plain)
-                    .opacity(0)
-                    .accessibilityHidden(true)
-                    .frame(width: 0, height: 0)
                 }
             }
     }
@@ -339,7 +347,8 @@ struct IPadSidebar: View {
                 shownTab: shownTab,
                 query: query,
                 page: page,
-                reaskFiles: { search() }
+                reaskFiles: { search() },
+                onClearFocus: { findFocus.clear() }
             ))
             .toolbar {
                 ToolbarItem(placement: .primaryAction) { newMenu }
@@ -556,8 +565,7 @@ struct IPadSidebar: View {
                     .focused($findFocused)
                     .accessibilityIdentifier("find-field")
                     .onAppear {
-                        if pendingFindFocus {
-                            pendingFindFocus = false
+                        if findFocus.consumeIfReady(shownTab: shownTab, columnShown: columnShown) {
                             DispatchQueue.main.async { findFocused = true }
                         }
                     }
@@ -834,10 +842,12 @@ struct IPadSidebar: View {
     }
 
     private func invalidateOrRerunSearch() {
-        guard !FindLayout.normalized(query).isEmpty else { return }
-        if !tabbed || shownTab == .find {
+        switch IPadFindSync.fileActionOnScopeChange(tabbed: tabbed, shownTab: shownTab, query: query) {
+        case .none:
+            break
+        case .search:
             search()
-        } else {
+        case .clearStaleSearch:
             page.run("search", arg: PageState.searchRequest("", in: "", contents: searchContents))
         }
     }
@@ -1214,14 +1224,15 @@ private struct AddsExamples: ViewModifier {
 }
 
 /// Keeps the iPad Find tab's `find-in-notebook` requests in step with the
-/// field, tab switches, page reloads, and sidebar disappearance (#879).
+/// field, tab switches, page reloads, and sidebar disappearance (#879, #1073).
 private struct IPadFindWatchers: ViewModifier {
     var tabbed: Bool
     var shownTab: NavigatorTab
     var query: String
     var page: PageModel
     var reaskFiles: () -> Void
-    @State private var hasActiveFind = false
+    var onClearFocus: () -> Void
+    @State private var sync = IPadFindSync()
 
     private var taskID: String {
         tabbed ? "\(shownTab == .find)|\(query)" : ""
@@ -1231,37 +1242,46 @@ private struct IPadFindWatchers: ViewModifier {
         content
             .task(id: taskID) { await runFind() }
             .onChange(of: page.ready) { _, ready in
-                guard tabbed, shownTab == .find, ready,
-                      FindLayout.shouldReask(query: query, find: page.state.notebookFind) else { return }
-                hasActiveFind = true
-                page.run("find-in-notebook", arg: FindLayout.normalized(query))
+                let action = sync.notePageReady(
+                    tabbed: tabbed,
+                    shownTab: shownTab,
+                    ready: ready,
+                    query: query,
+                    notebookFind: page.state.notebookFind
+                )
+                if case .searchImmediately(let trimmed) = action {
+                    page.run("find-in-notebook", arg: trimmed)
+                }
             }
             .onChange(of: shownTab) { _, next in
-                guard tabbed, next == .find,
-                      FindLayout.shouldReaskFiles(query: query, search: page.state.search) else { return }
-                reaskFiles()
+                if case .search = IPadFindSync.fileActionOnTabChange(
+                    tabbed: tabbed, shownTab: next, query: query, search: page.state.search
+                ) {
+                    reaskFiles()
+                }
             }
             .onDisappear {
-                guard tabbed, hasActiveFind else { return }
-                hasActiveFind = false
-                page.run("find-in-notebook", arg: "")
+                onClearFocus()
+                if case .clearImmediately = sync.noteDisappear(tabbed: tabbed) {
+                    page.run("find-in-notebook", arg: "")
+                }
             }
     }
 
     private func runFind() async {
-        guard tabbed else { return }
-        let trimmed = FindLayout.normalized(query)
-        guard shownTab == .find, !trimmed.isEmpty else {
-            if hasActiveFind {
-                hasActiveFind = false
-                page.run("find-in-notebook", arg: "")
-            }
+        switch sync.notebookAction(tabbed: tabbed, shownTab: shownTab, query: query) {
+        case .none:
             return
+        case .clearImmediately:
+            page.run("find-in-notebook", arg: "")
+        case .searchImmediately(let trimmed):
+            page.run("find-in-notebook", arg: trimmed)
+        case .searchAfterDebounce(let trimmed):
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            sync.markNotebookFindSent()
+            page.run("find-in-notebook", arg: trimmed)
         }
-        try? await Task.sleep(nanoseconds: 250_000_000)
-        guard !Task.isCancelled else { return }
-        hasActiveFind = true
-        page.run("find-in-notebook", arg: trimmed)
     }
 }
 

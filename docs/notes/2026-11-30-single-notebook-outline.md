@@ -14,9 +14,13 @@
     `Touch/IPadSidebarChrome.swift`, `Touch/IPadLayout.swift`):** removed the
     pinned bottom `IPadSidebarOutlineCard` (`showsInlineOutline` /
     `inlineOutlineHeader`) and unified iPad's separate Search and Outline tabs
-    into the same **Find** tab as Mac (`[.files, .find, .running, .recents?,
-.journals]`), with `find-in-notebook` cell search + mounted/machine folder
-    search (`FindLayout.resultsPresentation`), stored `.search`/`.outline`
-    migration via `NavigatorTab.shown`, and `⌘2` / `⌘4` / `⌘⇧F` shortcuts.
-    iPhone keeps its bottom-bar `PhoneOutlineSheet` as its only outline.
+    into the same **Find** tab as Mac
+    (`[.files, .find, .running, .recents?, .journals]`), with `find-in-notebook`
+    cell search + mounted/machine folder search
+    (`FindLayout.resultsPresentation`), stored `.search`/`.outline` migration
+    via `NavigatorTab.shown`, and scene-level `⌘4` / `⌘⇧F` shortcuts (hoisted to
+    `iPadRoot` via `IPadSidebarAction` + `IPadFindFocusState` so they fire even
+    when the sidebar column is collapsed, and lifecycle sync extracted into
+    `IPadFindSync`). iPhone keeps its bottom-bar `PhoneOutlineSheet` as its only
+    outline.
   - Updated Vitest, XCTest, XCUITest suites, `docs/apps.md`, and `README.md`.

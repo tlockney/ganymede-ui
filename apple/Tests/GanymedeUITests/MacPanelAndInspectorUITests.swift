@@ -115,7 +115,7 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         inspectorToggle.click()
         waitFor(inspector, timeout: 10)
         waitFor(element("inspector-title"), timeout: 5)
-        XCTAssertFalse(element("outline-navigator").exists)
+        XCTAssertFalse(inspector.descendants(matching: .any)["outline-navigator"].exists)
         XCTAssertFalse(element("inspector-tab-picker").exists)
 
         let foundAnswer = waitUntil(timeout: 10) {
@@ -147,7 +147,7 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
                 || inspector.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Run a cell'")).firstMatch.exists
         }
         XCTAssertTrue(persistedVariables, "Expected Inspector Variables view to persist across relaunch")
-        XCTAssertFalse(element("outline-navigator").exists)
+        XCTAssertFalse(inspector.descendants(matching: .any)["outline-navigator"].exists)
 
         // Toggle inspector off with ⌥⌘0 (#892).
         app.typeKey("0", modifierFlags: [.command, .option])

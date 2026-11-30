@@ -141,6 +141,8 @@ struct ContentView: View {
     @State private var pageModel = PageModel()
     /// The iPad's sidebar and notebook columns (#208).
     @State private var columns = SidebarColumns.automatic
+    /// Scene-level iPad sidebar keyboard shortcut (`⌘4`, `⌘⇧F`) dispatched from `iPadRoot` (#1073).
+    @State private var iPadSidebarAction: IPadSidebarAction?
     /// The iPhone's page, kept while the folder list shows (#209). A store
     /// is for one place: `switchPlace` makes another.
     @State private var phonePage = WebViewStore(place: .thisDevice, sharesName: true, usesDevice: false)
@@ -749,14 +751,21 @@ struct ContentView: View {
     /// and bottom-panel state (#208, #276, #914).
     private var iPadRoot: some View {
         iPadSplitView
-        // Keep ⌘, opening Settings even when Settings sits in More (#914).
+        // Keep ⌘, (Settings), ⌘4 (Find) and ⌘⇧F (Find in Notebook) active even
+        // when the sidebar column is collapsed (#914, #1073).
         .background {
-            Button("Settings") { openSettingsSheet(tab: nil) }
-                .keyboardShortcut(",")
-                .buttonStyle(.plain)
-                .opacity(0)
-                .accessibilityHidden(true)
-                .frame(width: 0, height: 0)
+            Group {
+                Button("Settings") { openSettingsSheet(tab: nil) }
+                    .keyboardShortcut(",")
+                Button("Find") { triggerIPadSidebar(.find, focusFind: false) }
+                    .keyboardShortcut("4", modifiers: .command)
+                Button("Find in Notebook") { triggerIPadSidebar(.find, focusFind: true) }
+                    .keyboardShortcut("f", modifiers: [.command, .shift])
+            }
+            .buttonStyle(.plain)
+            .opacity(0)
+            .accessibilityHidden(true)
+            .frame(width: 0, height: 0)
         }
         // Every scene has the panel: a machine's terminals run on
         // the machine (#858), the rest on remotes.
@@ -1773,16 +1782,9 @@ struct ContentView: View {
                     startFolderNotice = notice
                 },
                 openFile: openEditor, opened: opened, tabbed: tabbed,
-                showSidebar: {
-                    if workspaceLayout.hidesSidebar {
-                        workspaceLayout.restore()
-                    }
-                    if !NavigatorTab.sidebarColumnShown(
-                        columns, portrait: portrait, compact: sizeClass == .compact
-                    ) {
-                        columns = .shown
-                    }
-                },
+                showSidebar: showIPadSidebar,
+                shortcutAction: tabbed ? iPadSidebarAction : nil,
+                onConsumeShortcutAction: { iPadSidebarAction = nil },
                 panel: panel,
                 showTerminal: showTerminal,
                 columnShown: NavigatorTab.sidebarColumnShown(
@@ -1795,6 +1797,27 @@ struct ContentView: View {
         } else {
             ProgressView()
         }
+    }
+
+    private func showIPadSidebar() {
+        if workspaceLayout.hidesSidebar {
+            workspaceLayout.restore()
+        }
+        if !NavigatorTab.sidebarColumnShown(
+            columns, portrait: portrait, compact: sizeClass == .compact
+        ) {
+            columns = .shown
+        }
+    }
+
+    private func triggerIPadSidebar(_ tab: NavigatorTab, focusFind: Bool) {
+        let wasHidden = !NavigatorTab.sidebarColumnShown(
+            columns, portrait: portrait, compact: sizeClass == .compact
+        )
+        showIPadSidebar()
+        iPadSidebarAction = IPadSidebarAction(
+            tab: tab, focusFind: focusFind, sidebarWasHidden: wasHidden
+        )
     }
 
     private func setIOSMachineFolder(_ newFolder: URL, fallenBackToRoot: Bool = false) {

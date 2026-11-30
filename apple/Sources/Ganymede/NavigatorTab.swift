@@ -229,7 +229,7 @@ enum FindLayout {
             fileMatches: fileCount,
             stoppedEarly: truncated
         )
-        let showsFilesSearchingRow = searchingFiles && hasNotebookRows
+        let showsFilesSearchingRow = searchingFiles && (hasNotebookRows || fileCount > 0)
         let showsFilesTruncatedNote = truncated && (fileCount > 0 || hasNotebookRows)
         let showsFilesSection = fileCount > 0 || showsFilesSearchingRow || hasFileError || showsFilesTruncatedNote
         let showsNoMatchesRow: Bool
@@ -262,6 +262,171 @@ enum FindLayout {
         if notebookMatches > 0 || fileMatches > 0 { return .none }
         if hasNotebook, found == nil { return .searching }
         return searchingFiles ? .searching : .nothing(stoppedEarly: stoppedEarly)
+    }
+}
+
+/// A scene-level sidebar keyboard shortcut dispatched from `iPadRoot` so
+/// `⌘4` and `⌘⇧F` fire even when the `NavigationSplitView` sidebar column is
+/// collapsed (#1073).
+struct IPadSidebarAction: Equatable {
+    let id: UUID
+    let tab: NavigatorTab
+    let focusFind: Bool
+    /// Whether the sidebar column was collapsed when the shortcut fired
+    /// (captured before `showIPadSidebar()` mutates `columns`).
+    let sidebarWasHidden: Bool
+
+    init(id: UUID = UUID(), tab: NavigatorTab, focusFind: Bool, sidebarWasHidden: Bool = false) {
+        self.id = id
+        self.tab = tab
+        self.focusFind = focusFind
+        self.sidebarWasHidden = sidebarWasHidden
+    }
+}
+
+/// Pure focus-request state machine for the iPad Find field (`⌘⇧F`, #1073):
+/// avoids leaving a pending flag stuck when already focused, handles tab
+/// switches and collapsed-sidebar reveals cleanly, and clears on `⌘4`, tab
+/// switch, focus confirmation, or disappear.
+struct IPadFindFocusState: Equatable {
+    enum RequestOutcome: Equatable {
+        case none
+        case focusNow
+        case focusDeferred
+        case waitForAppear
+    }
+
+    private(set) var pending = false
+
+    /// Handles `⌘⇧F`:
+    /// - Already on `.find` with column visible and not revealing: focuses immediately (unless already focused).
+    /// - Already on `.find` while revealing a collapsed column: defers focus async if `columnShown` already flipped,
+    ///   or waits for `columnShown` to become `true`.
+    /// - Switching from another tab: marks `pending = true` until `TextField.onAppear` and `columnShown` are ready.
+    mutating func requestFocus(
+        shownTab: NavigatorTab,
+        columnShown: Bool,
+        sidebarWasHidden: Bool,
+        isFocused: Bool
+    ) -> RequestOutcome {
+        if shownTab == .find {
+            if !sidebarWasHidden && columnShown {
+                pending = false
+                return isFocused ? .none : .focusNow
+            }
+            if columnShown {
+                pending = false
+                return .focusDeferred
+            }
+            pending = true
+            return .none
+        }
+        pending = true
+        return .waitForAppear
+    }
+
+    /// Consumes a pending focus request once the field is mounted on `.find`
+    /// and the sidebar column is visible.
+    mutating func consumeIfReady(shownTab: NavigatorTab, columnShown: Bool) -> Bool {
+        guard pending, shownTab == .find, columnShown else { return false }
+        pending = false
+        return true
+    }
+
+    /// Clears any pending focus request.
+    mutating func clear() {
+        pending = false
+    }
+}
+
+/// Pure state machine coordinating the iPad Find tab's `find-in-notebook` and
+/// file `search` commands across tab switches, query edits, folder/mount
+/// changes, page reloads, and sidebar disappearance (#1073).
+struct IPadFindSync: Equatable {
+    enum NotebookAction: Equatable {
+        case none
+        case clearImmediately
+        case searchAfterDebounce(String)
+        case searchImmediately(String)
+    }
+
+    enum FileAction: Equatable {
+        case none
+        case search(String)
+        case clearStaleSearch
+    }
+
+    private(set) var hasActiveNotebookFind = false
+
+    /// Decides what to do for `find-in-notebook` when `shownTab` or `query` changes.
+    mutating func notebookAction(tabbed: Bool, shownTab: NavigatorTab, query: String) -> NotebookAction {
+        guard tabbed else { return .none }
+        let trimmed = FindLayout.normalized(query)
+        guard shownTab == .find, !trimmed.isEmpty else {
+            if hasActiveNotebookFind {
+                hasActiveNotebookFind = false
+                return .clearImmediately
+            }
+            return .none
+        }
+        return .searchAfterDebounce(trimmed)
+    }
+
+    /// Records that a debounced `find-in-notebook` command was sent (not called
+    /// if the debounce sleep was cancelled first).
+    mutating func markNotebookFindSent() {
+        hasActiveNotebookFind = true
+    }
+
+    /// Re-asks `find-in-notebook` when a reloaded page becomes ready.
+    mutating func notePageReady(
+        tabbed: Bool,
+        shownTab: NavigatorTab,
+        ready: Bool,
+        query: String,
+        notebookFind: PageState.NotebookFind?
+    ) -> NotebookAction {
+        guard tabbed, shownTab == .find, ready,
+              FindLayout.shouldReask(query: query, find: notebookFind) else {
+            return .none
+        }
+        hasActiveNotebookFind = true
+        return .searchImmediately(FindLayout.normalized(query))
+    }
+
+    /// Clears an active notebook find when the sidebar disappears.
+    mutating func noteDisappear(tabbed: Bool) -> NotebookAction {
+        guard tabbed, hasActiveNotebookFind else { return .none }
+        hasActiveNotebookFind = false
+        return .clearImmediately
+    }
+
+    /// Decides the file-search action when `folder` or `mountsVersion` changes.
+    static func fileActionOnScopeChange(
+        tabbed: Bool,
+        shownTab: NavigatorTab,
+        query: String
+    ) -> FileAction {
+        let trimmed = FindLayout.normalized(query)
+        guard !trimmed.isEmpty else { return .none }
+        if !tabbed || shownTab == .find {
+            return .search(trimmed)
+        }
+        return .clearStaleSearch
+    }
+
+    /// Decides whether switching to a tab must re-ask file search.
+    static func fileActionOnTabChange(
+        tabbed: Bool,
+        shownTab: NavigatorTab,
+        query: String,
+        search: PageState.Search?
+    ) -> FileAction {
+        guard tabbed, shownTab == .find,
+              FindLayout.shouldReaskFiles(query: query, search: search) else {
+            return .none
+        }
+        return .search(FindLayout.normalized(query))
     }
 }
 
