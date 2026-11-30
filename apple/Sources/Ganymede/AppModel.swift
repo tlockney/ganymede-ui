@@ -372,6 +372,7 @@ final class AppModel {
             "static_dir": web.path,
             "quiet": true,
         ]
+        AppKernels.mergeStaticHeaders(into: &config)
         if let remote = kernelRemote {
             config.merge(Remote.gatewayServerConfig(for: remote, token: token(for: remote.id))) { $1 }
         }

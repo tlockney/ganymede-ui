@@ -751,6 +751,52 @@ final class KernelProviderClientTests: XCTestCase {
         XCTAssertEqual(kp["enabled"] as? Bool, true)
         let reserve = try XCTUnwrap(kp["reserve"] as? [String: String])
         XCTAssertEqual(reserve[AppKernels.inAppKernelName], req)
+        XCTAssertEqual(reserve[AppKernels.pyodideKernelName], req)
+    }
+
+    func testMultiSpecProviderRegistersAndUnregistersAllInAppSpecs() throws {
+        let pair = try makeSocketPair()
+        defer { Darwin.close(pair.server) }
+
+        let registered = expectation(description: "all specs registered")
+        let client = KernelProviderClient(
+            fileDescriptor: pair.client,
+            token: "tok",
+            specs: AppKernels.providerSpecs,
+            onEvent: { _, _ in },
+            onStateChange: { state in
+                if case .registered(let name) = state, name == AppKernels.inAppKernelName {
+                    registered.fulfill()
+                }
+            }
+        )
+        client.start()
+
+        let hello = try readJSONLine(from: pair.server)
+        XCTAssertEqual(hello["op"] as? String, "hello")
+        try writeJSONLine(["op": "welcome"], to: pair.server)
+
+        let reg1 = try readJSONLine(from: pair.server)
+        XCTAssertEqual(reg1["op"] as? String, "register")
+        XCTAssertEqual((reg1["spec"] as? [String: Any])?["name"] as? String, "cdp-browser")
+        try writeJSONLine(["op": "registered", "name": "cdp-browser"], to: pair.server)
+
+        let reg2 = try readJSONLine(from: pair.server)
+        XCTAssertEqual(reg2["op"] as? String, "register")
+        XCTAssertEqual((reg2["spec"] as? [String: Any])?["name"] as? String, "python")
+        try writeJSONLine(["op": "registered", "name": "python"], to: pair.server)
+
+        wait(for: [registered], timeout: 3.0)
+
+        client.disconnectSync(sendUnregister: true)
+        let unreg1 = try readJSONLine(from: pair.server)
+        let unreg2 = try readJSONLine(from: pair.server)
+        XCTAssertEqual(unreg1["op"] as? String, "unregister")
+        XCTAssertEqual(unreg2["op"] as? String, "unregister")
+        XCTAssertEqual(
+            Set([unreg1["name"] as? String, unreg2["name"] as? String]),
+            Set(["cdp-browser", "python"])
+        )
     }
 
     func testReservationRejectsMissingOrUnsafeIdentifiersAndOmitsReserveWhenUnsigned() throws {

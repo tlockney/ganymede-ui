@@ -475,6 +475,8 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         scripts.addUserScript(ThemeStore.shared.pageScript)
         // The code font (#354), before the page loads.
         scripts.addUserScript(CodeFont.pageScript)
+        // Whether in-app Pyodide may fetch unbundled packages (#292, #294).
+        scripts.addUserScript(PyodideSettings.pageScript())
         // The person's name for the notebook rooms (#606): a machine's
         // window only when its remote's setting says so (#842).
         if let script = PersonName.pageScript(for: loaded, place: place, settings: settings) {

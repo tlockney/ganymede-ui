@@ -49,13 +49,13 @@ enum KernelProviderReservation {
     }
 
     /// Builds a JSON-compatible `ganymede.toml` patch for `[kernel_providers]`.
-    /// When `enabled` is true and `identity` is signed, reserves `kernelName`
+    /// When `enabled` is true and `identity` is signed, reserves `kernelNames`
     /// to that code requirement; on unsigned debug builds (`identity == nil`)
     /// omits `reserve` so the server does not refuse the unsigned app's own
     /// registration.
     static func configPatch(
         enabled: Bool,
-        kernelName: String = AppKernels.inAppKernelName,
+        kernelNames: [String] = AppKernels.inAppKernelNames,
         identity: AppIdentity?
     ) -> [String: Any] {
         var table: [String: Any] = ["enabled": enabled]
@@ -65,7 +65,13 @@ enum KernelProviderReservation {
                bundleIdentifier: identity.bundleIdentifier,
                teamIdentifier: identity.teamIdentifier)
         {
-            table["reserve"] = [kernelName: requirement]
+            var reserve: [String: String] = [:]
+            for name in kernelNames {
+                reserve[name] = requirement
+            }
+            if !reserve.isEmpty {
+                table["reserve"] = reserve
+            }
         }
         return ["kernel_providers": table]
     }
@@ -375,8 +381,8 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
 
     private let ioQueue: DispatchQueue
     private let token: String
-    private let spec: [String: Any]
-    private let kernelName: String
+    private let specs: [[String: Any]]
+    private let specNames: [String]
     private let handshakeTimeout: Duration
     private let onEvent: EventHandler
     private let onStateChange: StateHandler?
@@ -393,8 +399,10 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
     private var readSource: DispatchSourceRead?
     private var handshakeTimer: DispatchSourceTimer?
     private var lineBuffer: KernelProviderLineBuffer
+    private var nextSpecIndex = 0
+    private var registeredNames: [String] = []
 
-    /// Connects to the Unix domain socket at `socketPath`.
+    /// Connects to the Unix domain socket at `socketPath` and registers one spec.
     convenience init(
         socketPath: String,
         token: String,
@@ -405,11 +413,55 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
         onEvent: @escaping EventHandler,
         onStateChange: StateHandler? = nil
     ) throws {
+        try self.init(
+            socketPath: socketPath,
+            token: token,
+            specs: [spec],
+            maxLineBytes: maxLineBytes,
+            handshakeTimeout: handshakeTimeout,
+            writeTimeoutMs: writeTimeoutMs,
+            onEvent: onEvent,
+            onStateChange: onStateChange)
+    }
+
+    /// Connects to the Unix domain socket at `socketPath` and registers `specs`.
+    convenience init(
+        socketPath: String,
+        token: String,
+        specs: [[String: Any]],
+        maxLineBytes: Int = KernelProviderFraming.maxLineBytes,
+        handshakeTimeout: Duration = .seconds(10),
+        writeTimeoutMs: Int32 = 5_000,
+        onEvent: @escaping EventHandler,
+        onStateChange: StateHandler? = nil
+    ) throws {
         let fd = try KernelProviderSocket.connect(path: socketPath)
         self.init(
             fileDescriptor: fd,
             token: token,
-            spec: spec,
+            specs: specs,
+            maxLineBytes: maxLineBytes,
+            handshakeTimeout: handshakeTimeout,
+            writeTimeoutMs: writeTimeoutMs,
+            onEvent: onEvent,
+            onStateChange: onStateChange)
+    }
+
+    /// Wraps an already-connected Unix stream file descriptor registering one spec.
+    convenience init(
+        fileDescriptor: Int32,
+        token: String,
+        spec: [String: Any] = AppKernels.providerSpec,
+        maxLineBytes: Int = KernelProviderFraming.maxLineBytes,
+        handshakeTimeout: Duration = .seconds(10),
+        writeTimeoutMs: Int32 = 5_000,
+        onEvent: @escaping EventHandler,
+        onStateChange: StateHandler? = nil
+    ) {
+        self.init(
+            fileDescriptor: fileDescriptor,
+            token: token,
+            specs: [spec],
             maxLineBytes: maxLineBytes,
             handshakeTimeout: handshakeTimeout,
             writeTimeoutMs: writeTimeoutMs,
@@ -423,7 +475,7 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
     init(
         fileDescriptor: Int32,
         token: String,
-        spec: [String: Any] = AppKernels.providerSpec,
+        specs: [[String: Any]],
         maxLineBytes: Int = KernelProviderFraming.maxLineBytes,
         handshakeTimeout: Duration = .seconds(10),
         writeTimeoutMs: Int32 = 5_000,
@@ -432,9 +484,12 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
     ) {
         self.fd = fileDescriptor
         self.token = token
-        let sanitized = KernelProviderFraming.displayOnlySpec(spec)
-        self.spec = sanitized
-        self.kernelName = (sanitized["name"] as? String ?? AppKernels.inAppKernelName).lowercased()
+        let nonEmpty = specs.isEmpty ? [AppKernels.providerSpec] : specs
+        let sanitized = nonEmpty.map(KernelProviderFraming.displayOnlySpec)
+        self.specs = sanitized
+        self.specNames = sanitized.map {
+            ($0["name"] as? String ?? AppKernels.inAppKernelName).lowercased()
+        }
         self.handshakeTimeout = handshakeTimeout
         self.writeTimeoutMs = writeTimeoutMs
         self.onEvent = onEvent
@@ -605,15 +660,24 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
         let current = state
         switch (current, frame) {
         case (.awaitingWelcome, .welcome):
-            transition(to: .awaitingRegistration(name: kernelName))
-            writeFrameOnIOQueue(KernelProviderFraming.encodeRegister(spec: spec))
+            nextSpecIndex = 1
+            transition(to: .awaitingRegistration(name: specNames[0]))
+            writeFrameOnIOQueue(KernelProviderFraming.encodeRegister(spec: specs[0]))
 
         case (.awaitingWelcome, .welcomeError(let message)):
             closeOnIOQueue(reason: "server refused hello: \(message)", sendUnregister: false)
 
         case (.awaitingRegistration, .registered(let name)):
-            cancelHandshakeTimerOnIOQueue()
-            transition(to: .registered(name: name))
+            registeredNames.append(name)
+            if nextSpecIndex < specs.count {
+                let idx = nextSpecIndex
+                nextSpecIndex += 1
+                transition(to: .awaitingRegistration(name: specNames[idx]))
+                writeFrameOnIOQueue(KernelProviderFraming.encodeRegister(spec: specs[idx]))
+            } else {
+                cancelHandshakeTimerOnIOQueue()
+                transition(to: .registered(name: registeredNames.first ?? name))
+            }
 
         case (.awaitingRegistration, .registerError(_, let message)):
             closeOnIOQueue(reason: "server refused register: \(message)", sendUnregister: false)
@@ -691,13 +755,12 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
         guard !alreadyClosed else { return }
         cancelHandshakeTimerOnIOQueue()
 
-        let wasRegistered = stateLock.withLock { () -> Bool in
-            if case .registered = _state { return true }
-            return false
+        if sendUnregister && !registeredNames.isEmpty && fd >= 0 {
+            for name in registeredNames.reversed() {
+                _ = writeAll(KernelProviderFraming.encodeUnregister(name: name), to: fd)
+            }
         }
-        if sendUnregister && wasRegistered && fd >= 0 {
-            _ = writeAll(KernelProviderFraming.encodeUnregister(name: kernelName), to: fd)
-        }
+        registeredNames.removeAll()
 
         stateLock.withLock {
             live.removeAll()
@@ -786,7 +849,7 @@ final class KernelProviderManager {
             try KernelProviderClient(
                 socketPath: socketPath,
                 token: server.token,
-                spec: AppKernels.providerSpec,
+                specs: AppKernels.providerSpecs,
                 onEvent: onEvent,
                 onStateChange: onStateChange)
         }

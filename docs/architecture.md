@@ -668,23 +668,55 @@ the Mac, an app opened from the Finder takes `PATH` from the login shell
 (`LoginShell.swift`) so kernelspecs that run `node`, `deno` or `python3`
 start.
 
-`AppKernels.swift` registers the app's kernelspec, `cdp-browser`, with
-the embedded server through ganymede-ffi's `ganymede_kernel_register`
-(Ganymede's
+`AppKernels.swift` registers the app's kernelspecs — `cdp-browser`
+("TypeScript (cdp-kernel, in app)") and `python` ("Python (Pyodide, in
+app)") — with the embedded server through ganymede-ffi's
+`ganymede_kernel_register` (Ganymede's
 [in-app kernel design](https://github.com/tlockney/ganymede/blob/main/docs/in-app-kernel.md),
-ganymede#266) each time the server starts. The server then starts,
-messages, interrupts (over the control channel), restarts and stops the
+ganymede#266) each time the server starts (and with a verified Mac
+background server over its kernel provider socket). The server then starts,
+messages, interrupts (over the control channel), restarts and stops each
 kernel like any other, through callbacks on its own threads; Swift takes
 each to the main thread and on to one hidden web view for the whole app,
 on `kernel.html` (`src/kernel-host.ts`), loaded from the server when the
-first kernel starts. That page runs each kernel with cdp-kernel's browser
-build, cells in a Worker, and posts what the kernel sends to
+first kernel starts.
+
+> [!NOTE]
+> **Unreleased.** Running Pyodide (`python`) inside `kernel.html`,
+> cross-origin isolation headers for `/kernel.html` and `/assets/*`, and the
+> native Pyodide package-install setting are available only from a build of
+> `main` (HEAD), not in the latest release.
+
+`src/kernel-host.ts` serves both kernel kinds through one `HostKernel`
+wrapper keyed by the `start` message's `name` (`cdp-browser` or `python`):
+cdp-kernel's browser build for TypeScript, and `startPyodideHostKernel`
+(`src/lib/pyodide-host.ts`) for Python. Both post what the kernel sends to
 `webkit.messageHandlers.kernelHost`; Swift hands it to the server with
 `ganymede_kernel_deliver`. Messages cross as Jupyter JSON strings, binary
-buffers as base64 (`src/lib/kernel-relay.ts`). Swift takes only main-frame
-messages from the server's origin. A restart keeps the kernel id, so each
-start gets a run number, which the page puts on everything it sends:
-a late message from the run before is dropped.
+buffers as base64 (`src/lib/kernel-relay.ts`); `pyodide-coincident.worker.ts`
+and `src/lib/coincident-buffers.ts` preserve binary widget buffers across
+`coincident`'s JSON-serialized worker RPC in both directions. Swift takes
+only main-frame messages from the server's origin. A restart keeps the
+kernel id, so each start gets a run number, which the page puts on
+everything it sends: a late message from the run before is dropped.
+
+The Apple apps merge `AppKernels.staticHeaders` into the embedded server's
+`static_headers` (`Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp` on `/kernel.html`, and
+`Cross-Origin-Embedder-Policy: require-corp` on `/assets/*`), so
+`kernel.html` and its module Workers are cross-origin isolated while
+`index.html` stays un-isolated for notebook outputs and iframes. Cross-origin
+isolation gives Pyodide `SharedArrayBuffer` for in-place `SIGINT` interrupts
+and lets `coincident` bridge `input()` and DriveFS (`open()`) directly to
+`kernel.html` without a service worker. For `python` starts, `AppKernels`
+computes the notebook folder's contents-API path (`location`, respecting
+`MountTable` on iOS and the embedded server's root on macOS), passes the
+native **Install Python packages from the internet** setting
+(`PyodideSettings.swift`), and passes the embedded server's `baseUrl` and
+`token`. `makeHostContentsManager` builds a stock `ContentsManager` with
+`Authorization: token …` and `credentials: 'omit'` (wrapped with
+`wrapDriveContents` for Ganymede's `save` validation) so WebKit never stores
+the server's `Set-Cookie` login cookie in `kernel.html`'s data store (#557).
 
 Since #557 the kernel web view has its own data store, so the notebook
 page's service worker never controls `kernel.html`. The page and its

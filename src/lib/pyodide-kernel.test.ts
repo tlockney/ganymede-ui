@@ -427,6 +427,15 @@ describe('pyodide-kernel', () => {
 
     const on = buildPackagePolicyScript(true, 'http://127.0.0.1:4173/pyodide/');
     expect(on).toContain('allow_internet = True');
+
+    const withDir = buildPackagePolicyScript(true, 'http://127.0.0.1:4173/pyodide/', {
+      mountDrive: true,
+      initialDirectory: 'Ganymede/quote "dir"',
+      params: '{"x":1}',
+    });
+    expect(withDir).toContain('_target = "/drive/" + "Ganymede/quote \\"dir\\""');
+    expect(withDir).toContain('_os.chdir(_target)');
+    expect(withDir).toContain('_os.environ["GANYMEDE_PARAMS"] = "{\\"x\\":1}"');
   });
 
   it('reads Pyodide package-install setting on start and applies changes on kernel restart', async () => {

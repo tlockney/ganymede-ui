@@ -497,6 +497,12 @@ final class SharedConfigTests: XCTestCase {
         XCTAssertEqual(withGateway.config["gateway_url"] as? String, "https://workmbp.tail.ts.net:8888")
         XCTAssertEqual(withGateway.config["gateway_token"] as? String, "secret")
         XCTAssertEqual(withGateway.config["gateway_name"] as? String, "workmbp")
+        let staticHeaders = try XCTUnwrap(withGateway.config["static_headers"] as? [String: any Sendable])
+        let kernelHeaders = try XCTUnwrap(staticHeaders["/kernel.html"] as? [String: any Sendable])
+        XCTAssertEqual(kernelHeaders["Cross-Origin-Opener-Policy"] as? String, "same-origin")
+        XCTAssertEqual(kernelHeaders["Cross-Origin-Embedder-Policy"] as? String, "require-corp")
+        let assetsHeaders = try XCTUnwrap(staticHeaders["/assets/*"] as? [String: any Sendable])
+        XCTAssertEqual(assetsHeaders["Cross-Origin-Embedder-Policy"] as? String, "require-corp")
 
         let withoutGateway = SharedConfig.launchConfig(
             store: store,

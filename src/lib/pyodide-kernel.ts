@@ -6,6 +6,7 @@ import type { IKernel } from '@jupyterlite/services';
 import { PyodideKernel } from '@jupyterlite/pyodide-kernel/lib/kernel';
 import type { IPyodideWorkerKernel } from '@jupyterlite/pyodide-kernel/lib/tokens';
 import assets from 'virtual:pyodide-assets';
+import { decodeCoincidentMessage, encodeCoincidentMessage } from './coincident-buffers';
 import { PYODIDE_INSTALL_PACKAGES_LABEL } from './pyodide-settings';
 import coincidentWorkerUrl from './pyodide-coincident.worker?worker&url';
 
@@ -36,6 +37,56 @@ export interface GanymedePyodideKernelOptions extends PyodideKernel.IOptions {
   localPyodidePrefix?: string;
   /** Shared interrupt buffer passed to Pyodide's `setInterruptBuffer` (#295). */
   interruptBuffer?: Int32Array;
+  /**
+   * Notebook folder path relative to `/drive` (e.g. `""` or `"Ganymede/trips"`),
+   * applied safely with `JSON.stringify` instead of upstream's `location` string
+   * interpolation (#292).
+   */
+  initialDirectory?: string;
+  /** Run parameters (`GANYMEDE_PARAMS` JSON text) exposed in `os.environ` (#292). */
+  params?: string;
+  /** Called when a caller awaits `ready` before Pyodide finishes loading (#292). */
+  onWaitingForReady?: () => void;
+}
+
+/**
+ * Wraps a stock `Contents.IManager` for JupyterLite's `DriveContentsProcessor`:
+ * - `DriveContentsProcessor.mknod` creates a new file with `save(path, { type: 'file' })`
+ *   and no `content`/`format`, which Ganymede's contents API rejects with HTTP 400.
+ * - `DriveContentsProcessor.put` may send `type: 'file', format: 'json'`, which
+ *   Ganymede expects as `format: 'text'` with a string body.
+ */
+export function wrapDriveContents(contents: Contents.IManager): Contents.IManager {
+  return new Proxy(contents, {
+    get(target, prop) {
+      if (prop === 'save') {
+        return (localPath: string, options?: Partial<Contents.IModel>) => {
+          if (options?.type === 'file') {
+            if (options.content === undefined) {
+              return target.save(localPath, {
+                ...options,
+                content: '',
+                format: options.format ?? 'text',
+              });
+            }
+            if (options.format === 'json') {
+              return target.save(localPath, {
+                ...options,
+                content:
+                  typeof options.content === 'string'
+                    ? options.content
+                    : JSON.stringify(options.content),
+                format: 'text',
+              });
+            }
+          }
+          return target.save(localPath, options);
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
 }
 
 /** Whether this page can allocate a `SharedArrayBuffer` for in-place Python interrupts. */
@@ -73,13 +124,40 @@ export function resolvePyodideAssets(
  * - Restores IPython's `execution_count` and input history so the first user
  *   cell sees a clean `In [1]` and empty namespace.
  */
+export interface PackagePolicyScriptOptions {
+  /** Folder relative to `/drive` to `os.chdir` into when `mountDrive` is true. */
+  initialDirectory?: string;
+  mountDrive?: boolean;
+  /** `GANYMEDE_PARAMS` JSON text to expose in `os.environ`, when provided. */
+  params?: string;
+}
+
 export function buildPackagePolicyScript(
   allowPackageInstalls: boolean,
   localPyodidePrefix: string,
+  extra: PackagePolicyScriptOptions = {},
 ): string {
   const pyAllow = allowPackageInstalls ? 'True' : 'False';
   const pySetting = JSON.stringify(PYODIDE_INSTALL_PACKAGES_LABEL);
   const pyPrefix = JSON.stringify(localPyodidePrefix);
+  const envLines: string[] = [];
+  if (extra.mountDrive && extra.initialDirectory) {
+    const cleaned = extra.initialDirectory.replace(/^\/+/, '');
+    if (cleaned) {
+      envLines.push(
+        '    import os as _os',
+        `    _target = "/drive/" + ${JSON.stringify(cleaned)}`,
+        '    if _os.path.isdir(_target):',
+        '        _os.chdir(_target)',
+      );
+    }
+  }
+  if (extra.params !== undefined) {
+    envLines.push(
+      '    import os as _os',
+      `    _os.environ["GANYMEDE_PARAMS"] = ${JSON.stringify(extra.params)}`,
+    );
+  }
 
   return [
     'def _ganymede_setup_package_policy():',
@@ -219,6 +297,7 @@ export function buildPackagePolicyScript(
     '        )',
     '    _pl._query_package = _ganymede_query_package',
     '    _mp_index.query_package = _ganymede_query_package',
+    ...envLines,
     '    ip = get_ipython()',
     '    if ip is not None:',
     '        ip.execution_count = 1',
@@ -270,6 +349,7 @@ export class GanymedePyodideKernel extends PyodideKernel {
   private _executing = false;
   private _startupComplete = false;
   private _pendingStdin?: (value: string | undefined) => void;
+  private _onWaitingForReady?: () => void;
 
   constructor(options: GanymedePyodideKernelOptions) {
     // Only adopt an interrupt buffer when the page is cross-origin isolated so
@@ -277,12 +357,23 @@ export class GanymedePyodideKernel extends PyodideKernel {
     const interruptBuffer = canInterruptInPlace()
       ? (options.interruptBuffer ?? new Int32Array(new SharedArrayBuffer(4)))
       : undefined;
-    super({ ...options, interruptBuffer } as GanymedePyodideKernelOptions);
+    const superOptions: GanymedePyodideKernelOptions = {
+      ...options,
+      interruptBuffer,
+      ...(options.initialDirectory !== undefined ? { location: '' } : {}),
+    };
+    super(superOptions);
     this._interruptBuffer = interruptBuffer;
+    this._onWaitingForReady = options.onWaitingForReady;
 
     const allowPackageInstalls = options.allowPackageInstalls ?? !options.disablePyPIFallback;
     const localPyodidePrefix =
       options.localPyodidePrefix ?? new URL('../', options.pyodideUrl).href;
+    const startupExtra: PackagePolicyScriptOptions = {
+      initialDirectory: options.initialDirectory,
+      mountDrive: Boolean(options.mountDrive),
+      params: options.params,
+    };
 
     const disposed = new Promise<never>((_, reject) => {
       this._rejectOnDispose = () => reject(new Error(`${this.id} was disposed`));
@@ -291,7 +382,9 @@ export class GanymedePyodideKernel extends PyodideKernel {
 
     this._policyReady = Promise.race([
       super.ready
-        .then(() => this._configurePackagePolicy(allowPackageInstalls, localPyodidePrefix))
+        .then(() =>
+          this._configurePackagePolicy(allowPackageInstalls, localPyodidePrefix, startupExtra),
+        )
         .then(() => {
           this._startupComplete = true;
         }),
@@ -309,10 +402,20 @@ export class GanymedePyodideKernel extends PyodideKernel {
     if (options.interruptBuffer && canInterruptInPlace()) {
       const interruptBuffer = options.interruptBuffer;
       const coincidentRemote = remote as IPyodideWorkerKernel & {
+        processWorkerMessage?: (msg: unknown) => void;
         processStdinRequest?: (content: {
           prompt: string;
           password: boolean;
         }) => Promise<string | undefined>;
+      };
+      // `coincident`'s Proxy `get` trap creates a worker-bound RPC stub rather
+      // than returning the previously assigned handler, so invoke `PyodideKernel`'s
+      // `_processWorkerMessage` directly after decoding tagged binary buffers (#292).
+      const processWorkerMessage = (
+        this as unknown as { _processWorkerMessage(msg: unknown): void }
+      )._processWorkerMessage.bind(this);
+      coincidentRemote.processWorkerMessage = msg => {
+        processWorkerMessage(decodeCoincidentMessage(msg));
       };
       coincidentRemote.processStdinRequest = async content => {
         // If SIGINT was already signaled before the worker's stdin RPC reached
@@ -340,6 +443,11 @@ export class GanymedePyodideKernel extends PyodideKernel {
     return this._interruptBuffer;
   }
 
+  /** Whether Pyodide bootstrap and Ganymede's startup script have completed. */
+  get isReady(): boolean {
+    return this._startupComplete;
+  }
+
   protected override initWorker(options: GanymedePyodideKernelOptions): Worker {
     const worker =
       options.interruptBuffer && canInterruptInPlace()
@@ -363,6 +471,9 @@ export class GanymedePyodideKernel extends PyodideKernel {
   }
 
   override get ready(): Promise<void> {
+    if (!this._startupComplete && !this.isDisposed) {
+      this._onWaitingForReady?.();
+    }
     return this._policyReady;
   }
 
@@ -375,6 +486,11 @@ export class GanymedePyodideKernel extends PyodideKernel {
       this._clearInterrupt();
     }
     return super.handleMessage(msg);
+  }
+
+  override async kernelInfoRequest(): Promise<KernelMessage.IInfoReplyMsg['content']> {
+    await this.ready;
+    return super.kernelInfoRequest();
   }
 
   override async executeRequest(
@@ -392,6 +508,36 @@ export class GanymedePyodideKernel extends PyodideKernel {
       this._executing = false;
       this._clearInterrupt();
     }
+  }
+
+  override async commOpen(msg: KernelMessage.ICommOpenMsg): Promise<void> {
+    if (this.canInterruptInPlace) {
+      return await this._remote.commOpen(
+        encodeCoincidentMessage(msg),
+        encodeCoincidentMessage(this.parent),
+      );
+    }
+    return await super.commOpen(msg);
+  }
+
+  override async commMsg(msg: KernelMessage.ICommMsgMsg): Promise<void> {
+    if (this.canInterruptInPlace) {
+      return await this._remote.commMsg(
+        encodeCoincidentMessage(msg),
+        encodeCoincidentMessage(this.parent),
+      );
+    }
+    return await super.commMsg(msg);
+  }
+
+  override async commClose(msg: KernelMessage.ICommCloseMsg): Promise<void> {
+    if (this.canInterruptInPlace) {
+      return await this._remote.commClose(
+        encodeCoincidentMessage(msg),
+        encodeCoincidentMessage(this.parent),
+      );
+    }
+    return await super.commClose(msg);
   }
 
   override async inputReply(content: KernelMessage.IInputReplyMsg['content']): Promise<void> {
@@ -447,12 +593,13 @@ export class GanymedePyodideKernel extends PyodideKernel {
   private async _configurePackagePolicy(
     allowPackageInstalls: boolean,
     localPyodidePrefix: string,
+    extra: PackagePolicyScriptOptions,
   ): Promise<void> {
     if (this.isDisposed) return;
     // Defense-in-depth: ensure the interrupt buffer is zero before running the
     // internal policy-setup snippet.
     this._clearInterrupt();
-    const code = buildPackagePolicyScript(allowPackageInstalls, localPyodidePrefix);
+    const code = buildPackagePolicyScript(allowPackageInstalls, localPyodidePrefix, extra);
     const parent = {
       header: {
         msg_id: 'ganymede-package-policy',
@@ -488,6 +635,9 @@ export function createPyodideKernel(
     browsingContextId?: string;
     mountDrive: boolean;
     allowPackageInstalls?: boolean;
+    initialDirectory?: string;
+    params?: string;
+    onWaitingForReady?: () => void;
   },
 ): GanymedePyodideKernel {
   const allowPackageInstalls = options.allowPackageInstalls ?? true;

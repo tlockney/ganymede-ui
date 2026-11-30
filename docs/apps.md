@@ -218,6 +218,25 @@ Settings > Remotes.
   [device API](device.md); kernels in their own process can't reach the
   app.
 
+  > [!NOTE]
+  > **Unreleased.** The in-app Python (Pyodide) kernel is available only from
+  > a build of `main` (HEAD), not in the latest release.
+
+  On Mac, iPad, and iPhone, the kernel menu also lists **"Python (Pyodide,
+  in app)"** (`python`), running Pyodide inside the app's hidden kernel web
+  view with `numpy`, `pandas`, `matplotlib`, and `ipywidgets` bundled
+  offline. On a Mac with a real Python kernel (`python3`) installed, the
+  installed `python3` stays the default; a notebook naming `python3` on a
+  device with no server Python opens the missing-kernelspec picker offering
+  "Python (Pyodide, in app)" rather than switching silently. Python's
+  `open()` reads and writes files in the notebook's folder (including
+  mounted folders on iPad and iPhone), and Interrupt stops running Python in
+  place via `SharedArrayBuffer` while preserving variables. The toolbar
+  shows **Starting** while Pyodide loads. Control whether `%pip` and
+  `micropip` may install unbundled packages from the internet in **Settings
+  › Kernels › Python (Pyodide)** on Mac or **Settings › Python (Pyodide)**
+  on iPad and iPhone.
+
   The Mac's kernel popover and Kernel > Change Kernel, Settings > Kernels,
   the iPad's kernel menu, and the browser's kernel pickers and Command
   Palette mark kernels that offer the device API with a ◆, and the items
