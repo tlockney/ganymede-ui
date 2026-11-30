@@ -152,6 +152,7 @@ final class UITestHarnessTests: XCTestCase {
 
         let afterFresh = standard.persistentDomain(forName: standardSuite) ?? [:]
         XCTAssertNil(afterFresh["ApplePersistenceIgnoreState"])
+        XCTAssertNil(afterFresh["NSQuitAlwaysKeepsWindows"])
         XCTAssertEqual(afterFresh["NSWindowTabbingEnabled"] as? Bool, true)
         XCTAssertNil(testDefaults.persistentDomain(forName: freshConfig.suiteName)?["ApplePersistenceIgnoreState"])
 
@@ -169,6 +170,7 @@ final class UITestHarnessTests: XCTestCase {
 
         let afterKeepState = standard.persistentDomain(forName: standardSuite) ?? [:]
         XCTAssertNil(afterKeepState["ApplePersistenceIgnoreState"])
+        XCTAssertNil(afterKeepState["NSQuitAlwaysKeepsWindows"])
         XCTAssertEqual(afterKeepState["NSWindowTabbingEnabled"] as? Bool, true)
         XCTAssertNil(testDefaults.persistentDomain(forName: keepStateConfig.suiteName)?["ApplePersistenceIgnoreState"])
     }

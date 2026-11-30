@@ -338,11 +338,10 @@ enum UITestHarness {
             defaults.set(true, forKey: "examplesAdded")
         }
         defaults.set(false, forKey: "NSQuitAlwaysKeepsWindows")
-        standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
-        // Do not write ApplePersistenceIgnoreState to the persistent app domain:
-        // UI tests share the app bundle ID on developer Macs, so persisting it
-        // would disable window restoration for normal launches. UITestCase passes
-        // -ApplePersistenceIgnoreState YES in the launch-argument domain instead.
+        // Do not write ApplePersistenceIgnoreState or NSQuitAlwaysKeepsWindows to
+        // the persistent app domain: UI tests share the app bundle ID on developer
+        // Macs, so persisting them would alter window restoration for normal
+        // launches. UITestCase passes both flags in the launch-argument domain instead.
 
         // Seed `--uitest-remote` / `--uitest-token` so connected-machine tests
         // can target a local `ganymede serve` without UI setup boilerplate.
