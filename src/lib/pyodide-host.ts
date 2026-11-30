@@ -93,13 +93,10 @@ export function makeHostContentsManager(
     const unsafeSuffix =
       suffix !== '' &&
       suffix.split('/').some(seg => {
-        if (seg === '' || seg === '.' || seg === '..') return true;
-        if (/%(?:2e|2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i.test(seg)) return true;
+        if (seg === '' || /%(?:2e|2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i.test(seg)) return true;
         try {
-          const decoded = decodeURIComponent(seg);
-          return (
-            decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')
-          );
+          decodeURIComponent(seg);
+          return false;
         } catch {
           return true;
         }

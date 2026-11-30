@@ -270,7 +270,16 @@ describe('wrapDriveContents and makeHostContentsManager', () => {
     expect(mgr.serverSettings.init.credentials).toBe('omit');
 
     // Empty / invalid roots are refused so macOS `/` or iOS unmounted roots are never exposed.
-    for (const badRoot of [undefined, '', '/', '/Users/alice', '../etc', 'Users/../etc']) {
+    for (const badRoot of [
+      undefined,
+      '',
+      '/',
+      '/Users/alice',
+      'Users/alice/',
+      '../etc',
+      'Users/../etc',
+      'drive%3afoo',
+    ]) {
       expect(() =>
         makeHostContentsManager({ baseUrl: 'http://127.0.0.1:8888/', token: 'tok' }, badRoot),
       ).toThrow();
@@ -322,6 +331,8 @@ describe('wrapDriveContents and makeHostContentsManager', () => {
       '//api/kernels',
       'a//b',
       'drive:../kernels',
+      'drive%3afoo',
+      'drive%3Afoo',
       'C:foo.txt',
       'http://evil.example/x',
     ];
@@ -350,7 +361,7 @@ describe('wrapDriveContents and makeHostContentsManager', () => {
     await expect(mgr.restoreCheckpoint('ok.txt', '../kernels')).rejects.toThrow();
     await expect(mgr.deleteCheckpoint('ok.txt', 'a/b')).rejects.toThrow();
 
-    // Belt-and-suspenders Layer 2: confinedFetch blocks direct escapes even bypassing ContentsManager.
+    // Belt-and-suspenders Layer 2: confinedFetch blocks direct escapes AND unsafe in-root suffixes.
     await expect(mgr.serverSettings.fetch('http://127.0.0.1:8888/api/kernels')).rejects.toThrow();
     await expect(mgr.serverSettings.fetch('http://127.0.0.1:8888/api/terminals')).rejects.toThrow();
     await expect(
@@ -372,8 +383,232 @@ describe('wrapDriveContents and makeHostContentsManager', () => {
     await expect(
       mgr.serverSettings.fetch('http://evil.example/api/contents/Users/alice/trips/a.txt'),
     ).rejects.toThrow();
+    // In-root URLs that WHATWG `new URL` leaves inside `allowedPathname` must be rejected by `unsafeSuffix`.
+    for (const unsafeInRoot of [
+      'http://127.0.0.1:8888/api/contents/Users/alice/trips/a//b',
+      'http://127.0.0.1:8888/api/contents/Users/alice/trips/a%2fb',
+      'http://127.0.0.1:8888/api/contents/Users/alice/trips/a%5cb',
+      'http://127.0.0.1:8888/api/contents/Users/alice/trips/a%00b',
+      'http://127.0.0.1:8888/api/contents/Users/alice/trips/a%2eb',
+      'http://127.0.0.1:8888/api/contents/Users/alice/trips/a%ZZ',
+    ]) {
+      await expect(mgr.serverSettings.fetch(unsafeInRoot)).rejects.toThrow();
+    }
 
     expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Positive control: a legitimate in-root URL reaches `fetchSpy`.
+    await mgr.serverSettings.fetch('http://127.0.0.1:8888/api/contents/Users/alice/trips/ok.txt');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates all 12 methods, save path stripping, and every checkpoint id condition directly on wrapDriveContents without confinedFetch (#292)', async () => {
+    const stub = {
+      get: vi.fn(async (p: string) => ({
+        name: p.split('/').pop() ?? '',
+        path: p,
+        type: 'file',
+        format: 'text',
+        content: 'ok',
+        created: '',
+        last_modified: '',
+        mimetype: null,
+        writable: true,
+      })),
+      getDownloadUrl: vi.fn(async (p: string) => `http://127.0.0.1/files/${p}`),
+      newUntitled: vi.fn(async (opts?: Contents.ICreateOptions) => ({
+        name: 'Untitled',
+        path: `${opts?.path ?? ''}/Untitled`,
+        type: 'file',
+        format: 'text',
+        content: '',
+        created: '',
+        last_modified: '',
+        mimetype: null,
+        writable: true,
+      })),
+      delete: vi.fn(async (_p: string) => {}),
+      rename: vi.fn(async (_oldPath: string, newPath: string) => ({
+        name: newPath.split('/').pop() ?? '',
+        path: newPath,
+        type: 'file',
+        format: 'text',
+        content: '',
+        created: '',
+        last_modified: '',
+        mimetype: null,
+        writable: true,
+      })),
+      overwrite: vi.fn(async (_oldPath: string, newPath: string) => ({
+        name: newPath.split('/').pop() ?? '',
+        path: newPath,
+        type: 'file',
+        format: 'text',
+        content: '',
+        created: '',
+        last_modified: '',
+        mimetype: null,
+        writable: true,
+      })),
+      save: vi.fn(async (p: string, _opts?: Partial<Contents.IModel>) => ({
+        name: p.split('/').pop() ?? '',
+        path: p,
+        type: 'file',
+        format: 'text',
+        content: '',
+        created: '',
+        last_modified: '',
+        mimetype: null,
+        writable: true,
+      })),
+      copy: vi.fn(async (p: string, toDir: string) => ({
+        name: p.split('/').pop() ?? '',
+        path: `${toDir}/${p.split('/').pop() ?? ''}`,
+        type: 'file',
+        format: 'text',
+        content: '',
+        created: '',
+        last_modified: '',
+        mimetype: null,
+        writable: true,
+      })),
+      createCheckpoint: vi.fn(async (_p: string) => ({ id: 'cp1', last_modified: '' })),
+      listCheckpoints: vi.fn(async (_p: string) => [{ id: 'cp1', last_modified: '' }]),
+      restoreCheckpoint: vi.fn(async (_p: string, _id: string) => {}),
+      deleteCheckpoint: vi.fn(async (_p: string, _id: string) => {}),
+    };
+
+    const allSpies = Object.values(stub);
+    const resetAll = () => allSpies.forEach(fn => fn.mockClear());
+    const expectZeroCalls = () => allSpies.forEach(fn => expect(fn).not.toHaveBeenCalled());
+
+    const wrapped = wrapDriveContents(stub as unknown as Contents.IManager, {
+      root: 'Users/alice/trips',
+    });
+
+    // 1. Every one of the 12 methods rejects traversal/unsafe paths with ZERO underlying calls.
+    for (const bad of ['../kernels', 'a/../../etc', 'drive%3afoo', 'a\\b', 'a\0b']) {
+      resetAll();
+      await expect(wrapped.get(bad)).rejects.toThrow();
+      await expect(wrapped.getDownloadUrl(bad)).rejects.toThrow();
+      await expect(wrapped.newUntitled({ path: bad, type: 'file' })).rejects.toThrow();
+      await expect(wrapped.delete(bad)).rejects.toThrow();
+      await expect(wrapped.rename(bad, 'ok.txt')).rejects.toThrow();
+      await expect(wrapped.rename('ok.txt', bad)).rejects.toThrow();
+      await expect(wrapped.overwrite!(bad, 'ok.txt')).rejects.toThrow();
+      await expect(wrapped.overwrite!('ok.txt', bad)).rejects.toThrow();
+      await expect(wrapped.save(bad, { type: 'file', content: 'x' })).rejects.toThrow();
+      await expect(wrapped.copy(bad, '')).rejects.toThrow();
+      await expect(wrapped.copy('ok.txt', bad)).rejects.toThrow();
+      await expect(wrapped.createCheckpoint(bad)).rejects.toThrow();
+      await expect(wrapped.listCheckpoints(bad)).rejects.toThrow();
+      await expect(wrapped.restoreCheckpoint(bad, 'cp1')).rejects.toThrow();
+      await expect(wrapped.deleteCheckpoint(bad, 'cp1')).rejects.toThrow();
+      expectZeroCalls();
+    }
+
+    // 2. Non-root-allowed methods reject empty / root paths with ZERO underlying calls.
+    resetAll();
+    await expect(wrapped.getDownloadUrl('')).rejects.toThrow();
+    await expect(wrapped.delete('')).rejects.toThrow();
+    await expect(wrapped.rename('', 'b.txt')).rejects.toThrow();
+    await expect(wrapped.rename('a.txt', '')).rejects.toThrow();
+    await expect(wrapped.overwrite!('', 'b.txt')).rejects.toThrow();
+    await expect(wrapped.overwrite!('a.txt', '')).rejects.toThrow();
+    await expect(wrapped.save('', { type: 'file', content: '' })).rejects.toThrow();
+    await expect(wrapped.copy('', 'sub')).rejects.toThrow();
+    await expect(wrapped.createCheckpoint('')).rejects.toThrow();
+    await expect(wrapped.listCheckpoints('')).rejects.toThrow();
+    await expect(wrapped.restoreCheckpoint('', 'cp1')).rejects.toThrow();
+    await expect(wrapped.deleteCheckpoint('', 'cp1')).rejects.toThrow();
+    expectZeroCalls();
+
+    // 3. Every individual `validateCheckpointId` guard is uniquely triggered (no `includes('/')` masking).
+    const badCheckpointIds: unknown[] = [
+      123, // non-string
+      '', // empty
+      'a/b', // forward slash
+      'a\\b', // backslash
+      '.', // dot
+      '..', // dot-dot
+      'a\0b', // control char (NUL)
+      'a\x7fb', // control char (DEL)
+      '%2e%2e', // encoded traversal
+      'a%2fb', // encoded slash
+    ];
+    resetAll();
+    for (const badId of badCheckpointIds) {
+      await expect(wrapped.restoreCheckpoint('ok.txt', badId as string)).rejects.toThrow(
+        /Invalid checkpoint id/,
+      );
+      await expect(wrapped.deleteCheckpoint('ok.txt', badId as string)).rejects.toThrow(
+        /Invalid checkpoint id/,
+      );
+    }
+    expectZeroCalls();
+
+    // 4. Positive path prefixing, root stripping, and `save` stripping caller-supplied `path`.
+    resetAll();
+    expect((await wrapped.get('note.txt')).path).toBe('note.txt');
+    expect(stub.get).toHaveBeenCalledWith('Users/alice/trips/note.txt', undefined);
+
+    expect(await wrapped.getDownloadUrl('note.txt')).toBe(
+      'http://127.0.0.1/files/Users/alice/trips/note.txt',
+    );
+    expect(stub.getDownloadUrl).toHaveBeenCalledWith('Users/alice/trips/note.txt');
+
+    expect((await wrapped.newUntitled({ path: 'sub', type: 'file' })).path).toBe('sub/Untitled');
+    expect(stub.newUntitled).toHaveBeenCalledWith({ path: 'Users/alice/trips/sub', type: 'file' });
+
+    await wrapped.delete('note.txt');
+    expect(stub.delete).toHaveBeenCalledWith('Users/alice/trips/note.txt');
+
+    expect((await wrapped.rename('a.txt', 'b.txt')).path).toBe('b.txt');
+    expect(stub.rename).toHaveBeenCalledWith('Users/alice/trips/a.txt', 'Users/alice/trips/b.txt');
+
+    expect((await wrapped.overwrite!('a.txt', 'b.txt')).path).toBe('b.txt');
+    expect(stub.overwrite).toHaveBeenCalledWith(
+      'Users/alice/trips/a.txt',
+      'Users/alice/trips/b.txt',
+    );
+
+    expect(
+      (
+        await wrapped.save('note.txt', {
+          type: 'file',
+          path: '../escaped.txt',
+          content: 'hi',
+          format: 'text',
+        })
+      ).path,
+    ).toBe('note.txt');
+    expect(stub.save).toHaveBeenCalledWith('Users/alice/trips/note.txt', {
+      type: 'file',
+      content: 'hi',
+      format: 'text',
+    });
+    expect('path' in (stub.save.mock.calls[0]![1] as Record<string, unknown>)).toBe(false);
+
+    expect((await wrapped.copy('a.txt', 'sub')).path).toBe('sub/a.txt');
+    expect(stub.copy).toHaveBeenCalledWith('Users/alice/trips/a.txt', 'Users/alice/trips/sub');
+
+    await wrapped.createCheckpoint('note.txt');
+    expect(stub.createCheckpoint).toHaveBeenCalledWith('Users/alice/trips/note.txt');
+    await wrapped.listCheckpoints('note.txt');
+    expect(stub.listCheckpoints).toHaveBeenCalledWith('Users/alice/trips/note.txt');
+    await wrapped.restoreCheckpoint('note.txt', 'cp-1');
+    expect(stub.restoreCheckpoint).toHaveBeenCalledWith('Users/alice/trips/note.txt', 'cp-1');
+    await wrapped.deleteCheckpoint('note.txt', 'cp-1');
+    expect(stub.deleteCheckpoint).toHaveBeenCalledWith('Users/alice/trips/note.txt', 'cp-1');
+
+    // 5. Optional `overwrite` stays undefined when the underlying manager doesn't define it,
+    // and unchrooted mode (`lite.ts:114`) still blocks traversal directly.
+    const { overwrite: _omit, ...withoutOverwrite } = stub;
+    const unchrooted = wrapDriveContents(withoutOverwrite as unknown as Contents.IManager);
+    expect(unchrooted.overwrite).toBeUndefined();
+    resetAll();
+    await expect(unchrooted.delete('../kernels')).rejects.toThrow();
+    expect(stub.delete).not.toHaveBeenCalled();
   });
 });
 
@@ -731,7 +966,7 @@ describe('startPyodideHostKernel', () => {
     ).toBe('b3');
     midBootHost.stop();
 
-    // Case C: Tail kernel_info_request rejection is swallowed safely and still returns to idle.
+    // Case C: Tail kernel_info_request and comm_info_request rejections are swallowed safely and still return to idle.
     const errFactory = makeFakeFactory();
     const errEvents: SentEvent[] = [];
     const errHost = startPyodideHostKernel({
@@ -742,19 +977,23 @@ describe('startPyodideHostKernel', () => {
     });
     errHost.onMessage((c, m) => errEvents.push({ channel: c, msg: m as KernelMessage.IMessage }));
     errFactory.created[0]!.kernelInfoRequest.mockRejectedValueOnce(new Error('boom'));
+    errFactory.created[0]!.commInfoRequest.mockRejectedValueOnce(new Error('comm-boom'));
     errFactory.created[0]!.resolveReady();
     errHost.send('shell', req('shell', 'kernel_info_request', {}, 'ki-boom'));
-    await vi.waitFor(() =>
-      expect(
-        errEvents.some(
-          e =>
-            e.channel === 'iopub' &&
-            e.msg.header.msg_type === 'status' &&
-            (e.msg.parent_header as { msg_id?: string }).msg_id === 'ki-boom' &&
-            (e.msg.content as { execution_state?: string }).execution_state === 'idle',
-        ),
-      ).toBe(true),
-    );
+    errHost.send('shell', req('shell', 'comm_info_request', {}, 'ci-boom'));
+    await vi.waitFor(() => {
+      for (const id of ['ki-boom', 'ci-boom']) {
+        expect(
+          errEvents.some(
+            e =>
+              e.channel === 'iopub' &&
+              e.msg.header.msg_type === 'status' &&
+              (e.msg.parent_header as { msg_id?: string }).msg_id === id &&
+              (e.msg.content as { execution_state?: string }).execution_state === 'idle',
+          ),
+        ).toBe(true);
+      }
+    });
     errHost.stop();
   });
 });

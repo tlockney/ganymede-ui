@@ -391,7 +391,7 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
 
     private let stateLock = NSLock()
     private var _state: State = .connecting
-    private var _wasRegisterRefused = false
+    private var _registerRefusal: RegisterRefusal?
     private var live: [String: Int] = [:]
     private var lastRun = 0
     private var closed = false
@@ -473,12 +473,28 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
         stateLock.withLock { _state }
     }
 
-    /// True when this connection closed specifically because the server refused
-    /// `register` (for example, a local kernelspec with the same name already
-    /// exists on the Mac). `KernelProviderManager` uses this to stop retrying
-    /// that spec without affecting sibling provider sockets (#292).
-    var wasRegisterRefused: Bool {
-        stateLock.withLock { _wasRegisterRefused }
+    /// Classifies a server `register` refusal so transient overlap (a prior
+    /// socket still draining `unregister` or a second app instance exiting)
+    /// retries with backoff while permanent refusals (a local kernelspec is
+    /// already installed or the name is reserved) stop retrying until token
+    /// rotation (#292).
+    enum RegisterRefusal: Equatable, Sendable {
+        case transientConflict
+        case permanent
+    }
+
+    static func classifyRegisterError(_ message: String) -> RegisterRefusal {
+        message.localizedCaseInsensitiveContains("already registered")
+            ? .transientConflict
+            : .permanent
+    }
+
+    /// Non-nil when this connection closed because the server refused
+    /// `register`. `KernelProviderManager` suppresses retries only for
+    /// `.permanent` refusals, while `.transientConflict` retries with backoff
+    /// without affecting sibling provider sockets (#292).
+    var registerRefusal: RegisterRefusal? {
+        stateLock.withLock { _registerRefusal }
     }
 
     /// Stamps `"kernelspec": name` into a provider `start`'s `launch` JSON when
@@ -654,7 +670,7 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
             transition(to: .registered(name: name))
 
         case (.awaitingRegistration, .registerError(_, let message)):
-            stateLock.withLock { _wasRegisterRefused = true }
+            stateLock.withLock { _registerRefusal = Self.classifyRegisterError(message) }
             closeOnIOQueue(reason: "server refused register: \(message)", sendUnregister: false)
 
         case (.registered, .start(let kernelID, let launchJSON)):
@@ -879,7 +895,7 @@ final class KernelProviderManager {
 
     /// Test initializer with custom event/detach hooks and per-spec client factory.
     init(
-        providerSpecs: [[String: Any]],
+        providerSpecs: [[String: Any]] = AppKernels.providerSpecs,
         retryDelays: [Duration] = [.milliseconds(50), .milliseconds(100)],
         onKernelEvent: @escaping @MainActor (KernelEvent, any KernelSink, URL?) -> Void,
         onDetach: @escaping @MainActor (any KernelSink) -> Void,
@@ -1002,7 +1018,7 @@ final class KernelProviderManager {
             NSLog("Ganymede: kernel provider socket %@ (%@) closed: %@", key.socketPath, key.specName, message)
             connections.removeValue(forKey: key)
             onDetach(conn.client)
-            if conn.client.wasRegisterRefused {
+            if conn.client.registerRefusal == .permanent {
                 refusedTokens[key] = conn.token
                 retryAttempts[key] = nil
                 return

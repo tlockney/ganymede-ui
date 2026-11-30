@@ -113,26 +113,11 @@ export function validateSafeDrivePath(
     if (seg === '' || seg === '.' || seg === '..') {
       throw new Error(`Invalid DriveFS path segment: ${JSON.stringify(seg)}`);
     }
-    if (i === 0 && seg.includes(':')) {
+    if (i === 0 && (seg.includes(':') || /%3a/i.test(seg))) {
       throw new Error(`Invalid DriveFS drive prefix in path: ${JSON.stringify(rawPath)}`);
     }
     if (ENCODED_TRAVERSAL_RE.test(seg)) {
       throw new Error(`Invalid DriveFS path: encoded traversal in ${JSON.stringify(rawPath)}`);
-    }
-    try {
-      const decoded = decodeURIComponent(seg);
-      if (
-        decoded === '.' ||
-        decoded === '..' ||
-        decoded.includes('/') ||
-        decoded.includes('\\') ||
-        hasControlChar(decoded) ||
-        (i === 0 && decoded.includes(':'))
-      ) {
-        throw new Error(`Invalid DriveFS path: decoded traversal in ${JSON.stringify(rawPath)}`);
-      }
-    } catch (err) {
-      if (!(err instanceof URIError)) throw err;
     }
   }
   return segments.join('/');
@@ -140,18 +125,16 @@ export function validateSafeDrivePath(
 
 /**
  * Validates a non-empty confined root folder (e.g. `"Users/alice/trips"` or
- * `"Ganymede/trips"`). Returns `null` when empty, leading-slash, or unsafe so
- * DriveFS is never mounted on `/` or an invalid location (#292, #557).
+ * `"Ganymede/trips"`). Returns `null` when empty, leading/trailing-slash, or
+ * unsafe so DriveFS is never mounted on `/` or an invalid location (#292, #557).
  */
 export function normalizeConfinedRoot(rawRoot: string | undefined): string | null {
   if (!rawRoot || typeof rawRoot !== 'string') return null;
-  if (rawRoot.startsWith('/') || rawRoot.endsWith('/')) return null;
   try {
-    const normalized = validateSafeDrivePath(rawRoot, {
+    return validateSafeDrivePath(rawRoot, {
       allowEmpty: false,
       allowLeadingSlash: false,
     });
-    return normalized || null;
   } catch {
     return null;
   }

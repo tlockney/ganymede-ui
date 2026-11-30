@@ -1850,6 +1850,30 @@ final class KernelHostTests: XCTestCase {
 
         let (deleted, _) = try await request(server, "DELETE", "/api/kernels/\(id)")
         XCTAssertEqual(deleted, 204)
+
+        // Start a Python session directly at the server root (`location == ""`) and
+        // verify AppKernels withholds `start["contents"]` (and its token) (#292, #557).
+        let (rootCreated, rootSession) = try await request(
+            server, "POST", "/api/sessions",
+            #"{"path": "RootPy.ipynb", "type": "notebook", "name": "RootPy.ipynb", "kernel": {"name": "python"}}"#)
+        XCTAssertEqual(rootCreated, 201, rootSession)
+        let rootObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(rootSession.utf8)) as? [String: Any])
+        let rootID = try XCTUnwrap((rootObj["kernel"] as? [String: Any])?["id"] as? String)
+        try await eventually("root python kernel idle") {
+            try await self.request(server, "GET", "/api/kernels/\(rootID)").1.contains(#""execution_state":"idle""#)
+        }
+        let rootStartInfo = try await kernels.webView.callAsyncJavaScript(
+            "return window.starts.find(s => s.kernel === id) ?? null",
+            arguments: ["id": rootID],
+            in: nil,
+            contentWorld: .page
+        ) as? [String: Any]
+        let rootStart = try XCTUnwrap(rootStartInfo)
+        XCTAssertEqual(rootStart["name"] as? String, "python")
+        XCTAssertEqual(rootStart["location"] as? String, "")
+        XCTAssertNil(rootStart["contents"], "AppKernels must withhold contents/token when location is empty")
+        let (rootDeleted, _) = try await request(server, "DELETE", "/api/kernels/\(rootID)")
+        XCTAssertEqual(rootDeleted, 204)
     }
 
     func testContentsLocationMapsSingleRootSymlinksAndMultiRootMounts() throws {
@@ -1891,6 +1915,17 @@ final class KernelHostTests: XCTestCase {
                 launchRoot: URL(fileURLWithPath: "/Users/alice", isDirectory: true)
             ),
             "Users/alice/trips"
+        )
+        // Standalone kernel launch (neither `cwd` nor `JPY_SESSION_NAME`) falls back to `launchRoot`.
+        let standaloneLaunch = #"{"kernelspec":"python","env":{}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(
+                in: standaloneLaunch,
+                mountTable: nil,
+                contentsRoot: macRoot,
+                launchRoot: URL(fileURLWithPath: "/Users/alice", isDirectory: true)
+            ),
+            "Users/alice"
         )
         // Notebook directly at filesystem root `/` (no launchRoot) yields "" so DriveFS refuses to mount `/`.
         let fsRootSession = #"{"kernelspec":"python","env":{"JPY_SESSION_NAME":"/Demo.ipynb"}}"#

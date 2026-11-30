@@ -71,12 +71,15 @@ final class PyodideSettingsTests: XCTestCase {
             "PageScripts.install must register PyodideSettings.pageScript"
         )
 
+        #if os(macOS)
         view.loadHTMLString("<!doctype html><title>py-flag</title><body>ok</body>", baseURL: nil)
         try await waitFor(view, "document.title === 'py-flag' && document.readyState === 'complete'")
         let initial = try await view.evaluateJavaScript("window.ganymedePyodideInstallPackages") as? Bool
         XCTAssertEqual(initial, false)
+        #endif
 
         // Wire the same observer pattern as WebViewCoordinator.makeWebView and toggle the setting live.
+        let observerFired = expectation(description: "pyodideSettingsChanged observer fired")
         let observer = observePyodideSettings { [weak view] in
             guard let view else { return }
             PageScripts.install(
@@ -86,18 +89,25 @@ final class PyodideSettingsTests: XCTestCase {
                 settings: settings,
                 pyodideDefaults: store
             )
+            #if os(macOS)
             view.evaluateJavaScript(PyodideSettings.updateScript(defaults: store), completionHandler: nil)
+            #endif
+            observerFired.fulfill()
         }
         defer { withExtendedLifetime(observer) {} }
 
         PyodideSettings.setAllowPackageInstalls(true, defaults: store)
+        await fulfillment(of: [observerFired], timeout: 5.0)
+        #if os(macOS)
         try await waitFor(view, "window.ganymedePyodideInstallPackages === true")
+        #endif
 
         let updatedSources = view.configuration.userContentController.userScripts.map(\.source)
         XCTAssertTrue(updatedSources.contains("window.ganymedePyodideInstallPackages = true;"))
         XCTAssertFalse(updatedSources.contains("window.ganymedePyodideInstallPackages = false;"))
     }
 
+    #if os(macOS)
     @MainActor
     private func waitFor(_ view: WKWebView, _ script: String, timeout: TimeInterval = 20) async throws {
         let deadline = Date().addingTimeInterval(timeout)
@@ -107,4 +117,5 @@ final class PyodideSettingsTests: XCTestCase {
         }
         XCTFail("timed out waiting for \(script)")
     }
+    #endif
 }

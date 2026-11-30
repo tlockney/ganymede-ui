@@ -232,6 +232,13 @@ test('runs Pyodide through the Apple kernel web view relay: picker, loading stat
 
   // Page 1: the hidden kernel web view (`kernel.html`).
   const kernelPage = await context.newPage();
+  const kernelApiPaths: string[] = [];
+  kernelPage.on('request', req => {
+    const u = new URL(req.url());
+    if (u.pathname.startsWith('/api/')) {
+      kernelApiPaths.push(u.pathname);
+    }
+  });
   let kernelReady!: () => void;
   const kernelHostReady = new Promise<void>(r => (kernelReady = r));
 
@@ -669,37 +676,42 @@ test('runs Pyodide through the Apple kernel web view relay: picker, loading stat
 
     // 5. Confined File I/O via stock `ContentsManager` chrooted to `relay-sub/`:
     // verifies incoming binary comms arrived intact, reads/writes in `/drive`,
-    // and confirms parent/API traversal escapes are blocked.
+    // proves raw DriveFS RPC works for an in-folder file (positive control),
+    // and confirms parent/API traversal escapes are blocked without DataCloneError.
     const cell2 = await runCell(
       uiPage,
       [
-        'import os, pyodide_js',
+        'import js, os, pyodide_js',
+        'from pyodide.ffi import jsnull, to_js',
         'content = open("hello.txt").read().strip()',
         'with open("from-pyodide.txt", "w") as f:',
         '    f.write("written via relay:" + content)',
         'api = pyodide_js.FS.lookupPath("/drive").node.mount.type.API',
-        'def _blocked(p):',
-        '    try:',
-        '        return api.request({"method": "get", "path": p}) is None',
-        '    except Exception:',
-        '        return True',
-        'escaped_parent = not _blocked("../relay-outside-secret.txt")',
-        'escaped_api = not _blocked("../kernels")',
+        'def _rpc_get(p):',
+        '    req = to_js({"method": "get", "path": p}, dict_converter=js.Object.fromEntries)',
+        '    return api.request(req)',
+        'ok_res = _rpc_get("hello.txt")',
+        'assert ok_res not in (None, jsnull) and ok_res.content.strip() == "hello from ganymede disk", f"positive control failed: {ok_res!r}"',
+        'parent_res = _rpc_get("../relay-outside-secret.txt")',
+        'api_res = _rpc_get("../kernels")',
         'joined_bin = ",".join(received_bin)',
-        'f"{os.getcwd()}|{content}|{joined_bin}|parent={escaped_parent}|api={escaped_api}"',
+        'f"{os.getcwd()}|{content}|{joined_bin}|ok={ok_res not in (None, jsnull)}|parent={parent_res not in (None, jsnull)}|api={api_res not in (None, jsnull)}"',
       ].join('\n'),
       2,
     );
     await expect(
       cell2.locator('.jp-OutputArea-output').filter({
         hasText:
-          '/drive|hello from ganymede disk|open:89504e4700ff2a,msg:deadbeef01|parent=False|api=False',
+          '/drive|hello from ganymede disk|open:89504e4700ff2a,msg:deadbeef01|ok=True|parent=False|api=False',
       }),
     ).toBeVisible({ timeout: 60_000 });
     await waitForIdle(uiPage, 30_000);
     expect(readFileSync(join(subDir, 'from-pyodide.txt'), 'utf8')).toBe(
       'written via relay:hello from ganymede disk',
     );
+    expect(kernelApiPaths).toContain('/api/contents/relay-sub/hello.txt');
+    expect(kernelApiPaths.some(p => p.includes('relay-outside-secret'))).toBe(false);
+    expect(kernelApiPaths.some(p => p.startsWith('/api/kernels'))).toBe(false);
 
     // 6. In-place interrupt via SharedArrayBuffer preserves variables.
     const cell3 = await runCell(uiPage, 'print("LOOPING", flush=True)\nwhile True:\n    pass', 3);
@@ -741,7 +753,7 @@ test('runs Pyodide through the Apple kernel web view relay: picker, loading stat
     await uiPage.close();
   } finally {
     await kernelPage.close();
-    rmSync(subDir, { recursive: true, force: true });
+    rmSync(subDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     rmSync(outsideFile, { force: true });
   }
 });

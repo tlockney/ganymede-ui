@@ -761,7 +761,6 @@ final class KernelProviderClientTests: XCTestCase {
 
         var starts: [(kernel: String, launch: String, root: URL?)] = []
         let manager = KernelProviderManager(
-            providerSpecs: AppKernels.providerSpecs,
             retryDelays: [.milliseconds(40), .milliseconds(80)],
             onKernelEvent: { event, _, root in
                 if case .start(let kernel, _, let launch) = event {
@@ -850,7 +849,6 @@ final class KernelProviderClientTests: XCTestCase {
         var connectNames: [String] = []
         var starts: [(kernel: String, launch: String)] = []
         let manager = KernelProviderManager(
-            providerSpecs: AppKernels.providerSpecs,
             retryDelays: [.milliseconds(40), .milliseconds(80)],
             onKernelEvent: { event, _, _ in
                 if case .start(let kernel, _, let launch) = event {
@@ -892,7 +890,7 @@ final class KernelProviderClientTests: XCTestCase {
             if name == "python" {
                 pyPeer = peer
                 try writeJSONLine(
-                    ["op": "registered", "name": "python", "error": "already exists"],
+                    ["op": "registered", "name": "python", "error": "a kernelspec named python is installed already"],
                     to: peer)
             } else {
                 tsPeer = peer
@@ -945,6 +943,74 @@ final class KernelProviderClientTests: XCTestCase {
             manager.state(for: tsKey) == .registered(name: "cdp-browser")
                 && manager.state(for: pyKey) == .registered(name: "python")
         }
+
+        manager.disconnectAll(synchronous: true)
+    }
+
+    @MainActor
+    func testManagerDefaultInitRegistersBothSpecsAndRetriesTransientAlreadyRegisteredConflict() async throws {
+        let listener = try TempUnixListener()
+        defer { listener.close() }
+
+        var connectNames: [String] = []
+        // Exercises the production initializer's default `providerSpecs` (`AppKernels.providerSpecs`).
+        let manager = KernelProviderManager(
+            kernels: AppKernels(),
+            retryDelays: [.milliseconds(40), .milliseconds(80)],
+            makeClient: { server, socketPath, spec, onEvent, onStateChange in
+                connectNames.append((spec["name"] as? String ?? "").lowercased())
+                return try KernelProviderClient(
+                    socketPath: socketPath, token: server.token,
+                    spec: spec, onEvent: onEvent, onStateChange: onStateChange)
+            })
+
+        let server = ThisMacServer(
+            pid: 6006, url: URL(string: "http://127.0.0.1:8888/")!, token: "tok-transient",
+            root: URL(fileURLWithPath: "/Users/me", isDirectory: true), version: "0.19.1",
+            kernelProvidersSocket: listener.path)
+        let tsKey = KernelProviderManager.ConnectionKey(
+            pid: 6006, socketPath: listener.path, specName: AppKernels.inAppKernelName)
+        let pyKey = KernelProviderManager.ConnectionKey(
+            pid: 6006, socketPath: listener.path, specName: AppKernels.pyodideKernelName)
+
+        manager.sync(servers: [server])
+
+        var peers: [Int32] = []
+        defer { for fd in peers { Darwin.close(fd) } }
+        for _ in 0..<2 {
+            let accepted = await listener.acceptAsync()
+            let peer = try XCTUnwrap(accepted)
+            peers.append(peer)
+            _ = try readJSONLine(from: peer) // hello
+            try writeJSONLine(["op": "welcome"], to: peer)
+            let reg = try readJSONLine(from: peer)
+            let name = try XCTUnwrap((reg["spec"] as? [String: Any])?["name"] as? String)
+            if name == "python" {
+                // Transient overlap from a prior draining provider socket: must retry, not wedge.
+                try writeJSONLine(
+                    ["op": "registered", "name": "python", "error": "a kernelspec named python is already registered"],
+                    to: peer)
+            } else {
+                try writeJSONLine(["op": "registered", "name": name], to: peer)
+            }
+        }
+
+        // python retries after the transient conflict and registers once the stale socket clears.
+        let retryAccepted = await listener.acceptAsync()
+        let retryPeer = try XCTUnwrap(retryAccepted)
+        peers.append(retryPeer)
+        _ = try readJSONLine(from: retryPeer) // hello
+        try writeJSONLine(["op": "welcome"], to: retryPeer)
+        let retryReg = try readJSONLine(from: retryPeer)
+        XCTAssertEqual((retryReg["spec"] as? [String: Any])?["name"] as? String, "python")
+        try writeJSONLine(["op": "registered", "name": "python"], to: retryPeer)
+
+        await eventually("both specs registered after transient conflict retry") {
+            manager.state(for: tsKey) == .registered(name: "cdp-browser")
+                && manager.state(for: pyKey) == .registered(name: "python")
+        }
+        XCTAssertEqual(connectNames.filter { $0 == "cdp-browser" }.count, 1)
+        XCTAssertEqual(connectNames.filter { $0 == "python" }.count, 2)
 
         manager.disconnectAll(synchronous: true)
     }
