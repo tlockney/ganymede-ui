@@ -66,7 +66,14 @@ import {
   watchWritable,
   type WritableWatcher,
 } from '../lib/room-readonly';
-import { NotebookRoom, RoomSaver, trustFromFile, watchRemoteOutputs } from '../lib/room';
+import {
+  isRoomUnsupported,
+  NotebookRoom,
+  RoomSaver,
+  trustFromFile,
+  watchRemoteOutputs,
+} from '../lib/room';
+import type { ServerCapabilities } from '../lib/server-capabilities';
 import {
   type Problem,
   changedOnDisk,
@@ -118,11 +125,18 @@ import { handOff, handedOff, notFound, renameFile, renamedPath, shownHandoff } f
 import type { NotebookWidgets } from '../lib/widgets';
 import { type OutlineItem, outlineOf } from '../lib/outline';
 import { type NotebookFind, findInNotebook } from '../lib/notebook-find';
-import { attachDevice, type DevicePromptState, promptClick } from '../lib/device-remote';
+import {
+  attachDevice,
+  type DeviceDialogState,
+  type DevicePromptState,
+  promptClick,
+  promptDialog,
+} from '../lib/device-remote';
 import { attachSqlFiles } from '../lib/sql-files';
 import { canAnswer } from '@tlockney/ganymede-device/frontend';
 import { declareDevice } from '../lib/kernel-relay';
 import { guardReload, reloadPage } from '../lib/reload';
+import { DeviceDialog } from './DeviceDialog';
 import { DevicePrompt } from './DevicePrompt';
 import { kernelVersionLine } from '../lib/kernel-version';
 import { type LastReading, diedOutOfMemory, useLastKernelReading } from '../lib/kernel-usage';
@@ -173,6 +187,12 @@ export type NotebookController = {
   saveAttention?: boolean;
   /** Reason the save needs attention (`save_error` or copy reason), when known. */
   saveAttentionDetail?: string;
+  /** A save write is currently in flight (#808). */
+  saving?: boolean;
+  /** Offline/disconnected with unsaved or local-recovery edits not yet synced (#808). */
+  offlineEdits?: boolean;
+  /** A save attempt timed out or dropped before confirmation, until a later save succeeds (#808). */
+  saveUnconfirmed?: boolean;
   /** Open the recovery copies review sheet when server recovery copies exist (#831). */
   reviewRecovery?: () => void;
   /**
@@ -309,6 +329,8 @@ export type NotebookController = {
 type Props = {
   backend: Backend;
   path: string;
+  /** Detected server capabilities (#706). */
+  capabilities?: ServerCapabilities;
   /** Where the server runs kernels, when that is a remote (#832). */
   places?: KernelPlaces;
   /**
@@ -364,6 +386,8 @@ type Open = {
   saver: Saver;
   /** The notebook's document room, when it lives in one (#183). */
   room?: NotebookRoom;
+  /** Opened via the contents API because the server has no document rooms (#706). */
+  nonLive: boolean;
   /**
    * Before a run of the selected cells (or `all`): starts the kernel when
    * none is running and they include a code cell. False when there is none
@@ -394,6 +418,8 @@ type Open = {
   track<T>(p: Promise<T>): Promise<T>;
   /** The tracked calls still under way. */
   busy: Set<Promise<unknown>>;
+  /** Remote `device` comm answerer: disposed immediately on switch/unmount so open dialogs close. */
+  device: IDisposable;
   disposables: IDisposable[];
 };
 
@@ -501,6 +527,7 @@ class FileLocked extends Error {}
 export function NotebookPane({
   backend,
   path,
+  capabilities,
   places,
   native,
   findQuery,
@@ -519,10 +546,16 @@ export function NotebookPane({
   const { services } = backend;
   /** Whether notebooks may live in the server's rooms (#183). */
   const rooms = backend.config.kind === 'ganymede';
+  // In `kernels: 'page'` mode, `services.serverSettings` points to the in-page
+  // JupyterLite server while `services.contents.serverSettings` points to the
+  // real HTTP server (matching `trustNotebook` and `fetchExport`).
+  const roomServerSettings = services.contents?.serverSettings ?? services.serverSettings;
   // The problem notice's kernel list follows installs and removals (#350).
   useSignals(services.kernelspecs.specsChanged);
   const host = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<Open>();
+  const openRef = useRef<Open>(undefined);
+  openRef.current = open;
   /** Why the file couldn't be opened. */
   const [error, setError] = useState<unknown>();
   useEffect(() => {
@@ -536,9 +569,12 @@ export function NotebookPane({
   /** The running kernel's implementation and version (#693), once it has replied. */
   const [kernelVersion, setKernelVersion] = useState<string>();
   // The kernel's memory while the notebook is shown, so a death can say
-  // it ran out (#241): not from a backend whose kernels run in the page.
+  // it ran out (#241): not from a backend whose kernels run in the page, or
+  // a server confirmed to lack jupyter-resource-usage (#706).
   const memory = useLastKernelReading(
-    backend.config.kind === 'ganymede' && backend.config.kernels !== 'page'
+    backend.config.kind === 'ganymede' &&
+      backend.config.kernels !== 'page' &&
+      capabilities?.resourceUsage !== false
       ? services.serverSettings
       : undefined,
     kernelId,
@@ -594,6 +630,8 @@ export function NotebookPane({
   const [notice, setNoticeState] = useState<Notice>();
   /** A server kernel's `device` call waiting on a click, in a browser. */
   const [devicePrompt, setDevicePrompt] = useState<DevicePromptState>();
+  /** A server kernel's `device.ui.*` modal dialog, in a browser (#568). */
+  const [deviceDialog, setDeviceDialog] = useState<DeviceDialogState>();
   const setNotice = (problem: Problem | undefined, retry?: () => void) =>
     setNoticeState(problem && { problem, retry });
   /**
@@ -672,6 +710,25 @@ export function NotebookPane({
   /** A connected machine stopped answering (#701). */
   const [roomOffline, setRoomOffline] = useState(false);
   const roomOfflineRef = useRef(false);
+  /** Browser network offline state for non-room server backends (#808). */
+  const [browserOffline, setBrowserOffline] = useState(
+    () => typeof navigator !== 'undefined' && navigator.onLine === false,
+  );
+  useEffect(() => {
+    const onOffline = () => setBrowserOffline(true);
+    const onOnline = () => setBrowserOffline(false);
+    setBrowserOffline(typeof navigator !== 'undefined' && navigator.onLine === false);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, []);
+  /** A save write is currently in flight (#808). */
+  const [saving, setSaving] = useState(false);
+  /** A save timed out or dropped before confirmation, until a later save succeeds (#808). */
+  const [saveUnconfirmed, setSaveUnconfirmed] = useState(false);
   const watcherRef = useRef<WritableWatcher>(undefined);
   type ExpandedEntry =
     | { cell: Cell; opener?: HTMLElement; target: ExpandedTarget & { kind: 'source' } }
@@ -686,12 +743,19 @@ export function NotebookPane({
   const openExpandedSourceRef = useRef<(cell: Cell, opener?: HTMLElement) => void>(() => {});
   const openExpandedTableRef = useRef<(target: OutputExpandTarget) => void>(() => {});
 
+  /** Dismissed the quiet non-live editing note for this open notebook (#706). */
+  const [nonLiveDismissed, setNonLiveDismissed] = useState(false);
+  useEffect(() => {
+    setNonLiveDismissed(false);
+  }, [services, path]);
+
   // Load the file, build the notebook, and join its session.
   useEffect(() => {
     let cancelled = false;
     let current: Open | undefined;
     /** The room joined for this open, until `current` holds it. */
     let joinedRoom: NotebookRoom | undefined;
+    let roomUnsupported = false;
     setJoined(false);
     setError(undefined);
     // A fresh copy of the file: nothing to lock against yet.
@@ -699,6 +763,8 @@ export function NotebookPane({
     lockedAt.current = undefined;
     reloading.current = false;
     setLocked(false);
+    setSaving(false);
+    setSaveUnconfirmed(false);
     readOnlyRef.current = false;
     setReadOnly(false);
     setNoticeState(n => (n?.problem.kind === 'save-conflict' ? undefined : n));
@@ -716,7 +782,9 @@ export function NotebookPane({
       // (#183): edits from a Claude session or another window show up live,
       // and the server saves the file. Elsewhere, or if the server has no
       // rooms, it loads and saves through the contents API.
-      const roomSettings = rooms ? services.serverSettings : undefined;
+      const roomSettings = rooms
+        ? (services.contents?.serverSettings ?? services.serverSettings)
+        : undefined;
       const [room, widgets] = await Promise.all([
         roomSettings
           ? NotebookRoom.join({
@@ -749,6 +817,10 @@ export function NotebookPane({
                 setNotice(roomClosed(basename(path), why));
               },
             }).catch((e: unknown) => {
+              if (isRoomUnsupported(e)) {
+                roomUnsupported = true;
+                return undefined;
+              }
               console.warn(`Couldn’t join the room for ${path}; using the contents API:`, e);
               return undefined;
             })
@@ -977,14 +1049,24 @@ export function NotebookPane({
       // the file held.
       session.kernelChanged.connect(outputLabels.refresh);
       const beforeSave = () => notebookWidgets.saveState(model);
+      const onSaving = (next: boolean) => {
+        if (!cancelled) setSaving(next);
+      };
+      const onUnconfirmed = (next: boolean) => {
+        if (cancelled) return;
+        setSaveUnconfirmed(next);
+        if (!next) clearNotice('save-failed');
+      };
       const saver: Saver = room
-        ? new RoomSaver({ room, path, model, beforeSave })
+        ? new RoomSaver({ room, path, model, beforeSave, onSaving, onUnconfirmed })
         : new NotebookSaver({
             contents: services.contents,
             path,
             model,
             lastModified: file!.last_modified,
             beforeSave,
+            onSaving,
+            onUnconfirmed,
           });
       const onKey = (e: KeyboardEvent) => {
         if ((e.target as Element | null)?.closest('.expanded-view')) return;
@@ -1002,6 +1084,22 @@ export function NotebookPane({
       // (Shift+Enter) wins over the editor's own binding for the key.
       document.addEventListener('keydown', onKey, true);
 
+      const deviceAsker = () => {
+        const kernel = session.kernelDisplayName;
+        const file = basename(saver.path);
+        return kernel ? `${file} (${kernel})` : file;
+      };
+      // `device` for cells on server kernels (#568): the app's bridge,
+      // or in a browser web APIs behind a click and modal `ui.*` dialogs.
+      const device = attachDevice(session, {
+        // A machine's kernels get no `device` of this device's (#701),
+        // unless the machine's setting lets them and this window
+        // registered the remote handler (#877).
+        disabled: onMachine && !canAnswer(),
+        click: promptClick(setDevicePrompt, deviceAsker),
+        dialog: promptDialog(setDeviceDialog, deviceAsker),
+      });
+
       current = {
         notebook,
         model,
@@ -1009,6 +1107,7 @@ export function NotebookPane({
         widgets: notebookWidgets,
         saver,
         room,
+        nonLive: roomUnsupported,
         ensureKernel,
         runActive,
         commands,
@@ -1019,6 +1118,7 @@ export function NotebookPane({
         joining,
         track,
         busy,
+        device,
         disposables: [
           editing,
           cellControls,
@@ -1034,19 +1134,7 @@ export function NotebookPane({
             isDisposed: false,
           },
           notebookWidgets,
-          // `device` for cells on server kernels (#568): the
-          // app's bridge, or in a browser web APIs behind a click.
-          attachDevice(session, {
-            // A machine's kernels get no `device` of this device's (#701),
-            // unless the machine's setting lets them and this window
-            // registered the remote handler (#877).
-            disabled: onMachine && !canAnswer(),
-            click: promptClick(setDevicePrompt, () => {
-              const kernel = session.kernelDisplayName;
-              const file = basename(saver.path);
-              return kernel ? `${file} (${kernel})` : file;
-            }),
-          }),
+          device,
           // Register local data files with DuckDB wasm for browser / in-app kernels (#678).
           attachSqlFiles(
             session,
@@ -1086,11 +1174,15 @@ export function NotebookPane({
     });
     return () => {
       cancelled = true;
+      if (openRef.current === current) openRef.current = undefined;
       const done = current;
       if (!done) {
         joinedRoom?.dispose();
         return;
       }
+      // Cancel any open browser device dialog or click prompt right away,
+      // even when an async save defers full teardown (#568).
+      done.device.dispose();
       const teardown = () => {
         done.disposables.forEach(d => d.dispose());
         // After React's commit: JupyterLab's React-based widgets unmount
@@ -1120,7 +1212,7 @@ export function NotebookPane({
       // why it failed (#224).
       const save = () => {
         if (
-          !done.model.dirty ||
+          (!done.model.dirty && !done.saver.unconfirmed) ||
           locked.current ||
           readOnlyRef.current ||
           reloading.current ||
@@ -1129,7 +1221,7 @@ export function NotebookPane({
           return undefined;
         }
         const to = done.saver.path;
-        return done.saver.save({ ifDirty: true }).then(
+        return done.saver.save(done.saver.unconfirmed ? {} : { ifDirty: true }).then(
           () => {
             if (!done.model.dirty) {
               void getLocalRecoveryStore().remove(recoveryScope, to);
@@ -1533,9 +1625,12 @@ export function NotebookPane({
   useEffect(() => {
     if (!open) return;
     const { model, saver } = open;
+    let active = true;
+    const stale = () => !active || openRef.current !== open || model.isDisposed;
     const autosave = () => {
-      if (!model.dirty || locked.current || readOnlyRef.current || gone.current) return;
+      if (stale() || !model.dirty || locked.current || readOnlyRef.current || gone.current) return;
       saver.save({ ifDirty: true }).catch(e => {
+        if (stale()) return;
         localSnapshotApiRef.current?.captureNow('save_failed', messageOf(e));
         if (e instanceof SaveConflict) {
           lock(open, e.lastModified);
@@ -1546,7 +1641,7 @@ export function NotebookPane({
     };
     const onHidden = () => document.visibilityState === 'hidden' && autosave();
     const onUnload = (e: BeforeUnloadEvent) => {
-      if (!model.dirty || readOnlyRef.current) return;
+      if ((!model.dirty && !saver.unconfirmed) || readOnlyRef.current) return;
       e.preventDefault();
       // Older browsers ask only when returnValue is set.
       e.returnValue = '';
@@ -1554,12 +1649,13 @@ export function NotebookPane({
     // A reload the page starts saves first: the Apple apps' web view
     // doesn't ask on beforeunload (#375).
     const unguard = guardReload(async () => {
-      if (!model.dirty || readOnlyRef.current) return true;
+      if (stale() || (!model.dirty && !saver.unconfirmed) || readOnlyRef.current) return true;
       if (locked.current || gone.current) return false;
       try {
-        await saver.save({ ifDirty: true });
+        await saver.save(saver.unconfirmed ? {} : { ifDirty: true });
         return true;
       } catch (e) {
+        if (stale()) return false;
         localSnapshotApiRef.current?.captureNow('save_failed', messageOf(e));
         // As autosave: lock on a change on disk, else say why, so a No
         // to the question leaves the reason on the pane.
@@ -1573,6 +1669,7 @@ export function NotebookPane({
     document.addEventListener('visibilitychange', onHidden);
     window.addEventListener('beforeunload', onUnload);
     return () => {
+      active = false;
       unguard();
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onHidden);
@@ -1656,12 +1753,32 @@ export function NotebookPane({
       setRecoverySupported(true);
       return;
     }
-    return watchRoomSaveState(room.notebook, setSaveState);
+    const stopSaveState = watchRoomSaveState(room.notebook, setSaveState);
+    // A subsequent room autosave confirming persistence clears any earlier
+    // unconfirmed save (#808). Restrict `dirty -> false` to remote Yjs
+    // transactions (`!tr.local`) so local metadata writes that restore
+    // `wasDirty = false` (syncLanguage, trust, download) cannot clear it.
+    const ystate = room.notebook.ystate;
+    const onRoomSaved = (event: { keysChanged: Set<string> }, tr: { local: boolean }) => {
+      if (room.notebook.isDisposed) return;
+      const confirmedSave = event.keysChanged.has('save') && ystate.get('save') === 'saved';
+      const becameClean =
+        !tr.local &&
+        event.keysChanged.has('dirty') &&
+        ystate.get('dirty') === false &&
+        readRoomSaveState(room.notebook).save !== 'failed';
+      if (confirmedSave || becameClean) open.saver.clearUnconfirmed();
+    };
+    ystate?.observe(onRoomSaved);
+    return () => {
+      stopSaveState();
+      ystate?.unobserve(onRoomSaved);
+    };
   }, [open]);
 
   useEffect(() => {
     const room = open?.room;
-    const settings = services.serverSettings;
+    const settings = roomServerSettings;
     if (!open || !room || !settings || !recoverySupportedRef.current) {
       if (open && (!room || !settings || !recoverySupportedRef.current)) {
         setServerRecoveryChecked(true);
@@ -1717,7 +1834,7 @@ export function NotebookPane({
     return () => {
       cancelled = true;
     };
-  }, [open, services.serverSettings, saveState.recovery?.id]);
+  }, [open, roomServerSettings, saveState.recovery?.id]);
 
   // Check IndexedDB for a local unsaved recovery snapshot on notebook open (#808).
   useEffect(() => {
@@ -1749,7 +1866,7 @@ export function NotebookPane({
   const serverCopyIdsKey = (recoveryCopies ?? []).map(c => c.id).join(',');
   const localDedupKey =
     open?.room &&
-    services.serverSettings &&
+    roomServerSettings &&
     recoverySupported &&
     localCopy &&
     (recoveryCopies?.length ?? 0) > 0
@@ -1757,11 +1874,11 @@ export function NotebookPane({
       : undefined;
 
   useEffect(() => {
-    if (!localDedupKey || !open || !services.serverSettings || !localCopy || !recoveryCopies) {
+    if (!localDedupKey || !open || !roomServerSettings || !localCopy || !recoveryCopies) {
       return;
     }
     let cancelled = false;
-    const settings = services.serverSettings;
+    const settings = roomServerSettings;
     const targetPath = open.saver.path;
     const candidates = recoveryCopies.slice(0, 3);
     void (async () => {
@@ -1784,7 +1901,7 @@ export function NotebookPane({
     return () => {
       cancelled = true;
     };
-  }, [localDedupKey, open, services.serverSettings, localCopy, recoveryCopies, recoveryScope]);
+  }, [localDedupKey, open, roomServerSettings, localCopy, recoveryCopies, recoveryScope]);
 
   // Snapshot dirty edits into IndexedDB (debounced while editing, immediate on
   // failed save, offline edits, visibilitychange to hidden, and pagehide) and
@@ -1960,9 +2077,13 @@ export function NotebookPane({
   const localOnlyBanner = Boolean(visibleLocalCopy && !saveAttention);
   const hasSaveAttention = Boolean(saveAttention);
   const saveAttentionDetail = saveAttention?.detail;
+  const isOffline = open?.room
+    ? roomOffline && !roomClosedState
+    : backend.config.kind === 'ganymede' && browserOffline;
+  const offlineEdits = Boolean(open && isOffline && (dirty || visibleLocalCopy));
   const hasServerRecoveryCopies = Boolean(
     open?.room &&
-    services.serverSettings &&
+    roomServerSettings &&
     recoverySupported &&
     ((recoveryCopies?.length ?? 0) > 0 || Boolean(visibleSaveState.recovery)),
   );
@@ -2225,10 +2346,14 @@ export function NotebookPane({
       readOnly,
       saveAttention: hasSaveAttention,
       saveAttentionDetail,
+      saving,
+      offlineEdits,
+      saveUnconfirmed,
       reviewRecovery: canReviewRecovery ? openRecovery : undefined,
       save: async () => {
+        const stale = () => openRef.current !== open || model.isDisposed;
         // Deleted or owned by another server: nothing saves here.
-        if (gone.current || readOnlyRef.current) return false;
+        if (stale() || gone.current || readOnlyRef.current) return false;
         // Changed on disk: say so again, with what unlocks it.
         if (locked.current) {
           locked.current = changedOnDisk(basename(saver.path), model.dirty);
@@ -2238,6 +2363,7 @@ export function NotebookPane({
         try {
           await saver.save();
         } catch (e) {
+          if (stale()) return false;
           localSnapshotApiRef.current?.captureNow('save_failed', messageOf(e));
           if (e instanceof SaveConflict) {
             lock(open, e.lastModified);
@@ -2246,6 +2372,7 @@ export function NotebookPane({
           setNotice(saveFailed(fileName, e), () => void controller.save());
           return false;
         }
+        if (stale()) return true;
         if (!model.dirty) localSnapshotApiRef.current?.clearNow();
         clearNotice('save-conflict', 'save-failed');
         return true;
@@ -2262,6 +2389,7 @@ export function NotebookPane({
         if (model.dirty) localSnapshotApiRef.current?.clearNow();
         // The teardown lets the edits go; the load rejoins the kernel.
         reloading.current = true;
+        openRef.current = undefined;
         setOpen(undefined);
         setAttempt(a => a + 1);
         return true;
@@ -2482,6 +2610,9 @@ export function NotebookPane({
     readOnly,
     hasSaveAttention,
     saveAttentionDetail,
+    saving,
+    offlineEdits,
+    saveUnconfirmed,
     canReviewRecovery,
     openRecovery,
     lock,
@@ -2782,12 +2913,29 @@ export function NotebookPane({
           readOnly={readOnly}
           name={basename(path)}
           path={path}
-          roomSettings={rooms ? services.serverSettings : undefined}
+          roomSettings={open.room ? roomServerSettings : undefined}
           positionKey={{ server: recentsKey(backend.config), path }}
           startAt={startAtRef.current}
           onActiveCellChange={setJournalCell}
           onOpenAsNotebook={() => controllerRef.current?.toggleJournal()}
         />
+      )}
+      {open.nonLive && !nonLiveDismissed && !journal && (
+        <div className="nonlive-notice" role="note" aria-label="Live editing unavailable">
+          <span className="nonlive-notice-text">
+            Live editing isn’t available on this server (<code>jupyter-collaboration</code> is not
+            installed); edits save directly to the server.
+          </span>
+          <button
+            type="button"
+            className="nonlive-notice-dismiss"
+            aria-label="Dismiss"
+            title="Dismiss"
+            onClick={() => setNonLiveDismissed(true)}
+          >
+            ×
+          </button>
+        </div>
       )}
       {!journal && !cantEdit && <KeyboardBar notebook={open.notebook} commands={open.commands} />}
       {menu && (
@@ -2803,6 +2951,7 @@ export function NotebookPane({
       )}
       {expanded && <ExpandedView target={expanded.target} onClose={() => setExpanded(undefined)} />}
       {devicePrompt && <DevicePrompt prompt={devicePrompt} />}
+      {deviceDialog && <DeviceDialog key={deviceDialog.id} dialog={deviceDialog} />}
       {notice && (
         <ProblemNotice
           problem={
@@ -2835,7 +2984,7 @@ export function NotebookPane({
         <RecoverySheet
           path={open.saver.path}
           name={basename(open.saver.path)}
-          settings={services.serverSettings}
+          settings={roomServerSettings}
           hasServerRecovery={hasServerRecoveryCopies}
           contents={services.contents}
           initialSummary={visibleSaveState.recovery}
@@ -2854,6 +3003,7 @@ export function NotebookPane({
             await getLocalRecoveryStore().remove(recoveryScope, open.saver.path);
             localCopyRef.current = undefined;
             setLocalCopy(undefined);
+            open.saver.clearUnconfirmed();
             clearNotice('save-conflict', 'save-failed');
             locked.current = undefined;
             lockedAt.current = undefined;
@@ -2879,6 +3029,7 @@ export function NotebookPane({
             await getLocalRecoveryStore().remove(recoveryScope, targetPath);
             localCopyRef.current = undefined;
             setLocalCopy(undefined);
+            open.saver.clearUnconfirmed();
             clearNotice('save-conflict', 'save-failed');
             locked.current = undefined;
             lockedAt.current = undefined;

@@ -360,16 +360,23 @@ window's page, on the Mac, iPad and iPhone and in a browser, read-only:
   number while it fits; decimals wider than 18 digits show as exact text
   and sort as text.
 
+> [!NOTE]
+> **Unreleased.** HTTP `Range` previews for CSV and TSV files over 256 MB are
+> available only from a build of `main` (HEAD), not in the latest release,
+> which refuses CSV and TSV files over 256 MB before fetching.
+
 Large files are read in part so a phone doesn't run out of memory: a CSV
-or TSV shows its first 10,000 rows (the bar says so; the page reads at most
-the first 8 MB), and a Parquet file shows its first 10,000 rows. Before
-reading, the view asks the file's size and refuses a CSV or TSV over 256 MB,
-a JSON file over 16 MB and a Parquet file over 64 MB, because the server
-reads a whole file into memory to send any of it. For those, New Notebook
-from File queries the file with DuckDB, and Open as Text shows a JSON file.
-Text is read as UTF-8, or UTF-16 when the file starts with a byte order
-mark; a file in another encoding (Latin-1, Windows-1252) shows replacement
-characters where its text doesn't fit.
+or TSV shows its first 10,000 rows (the bar says so; the page requests at
+most the first 8 MB with an HTTP `Range` header, so Ganymede 0.13.0 or later
+streams only that preview from disk even for files over 256 MB), and a
+Parquet file shows its first 10,000 rows. Against servers that ignore `Range`
+and on the in-browser backend, CSV and TSV files over 256 MB are still
+refused; JSON files over 16 MB and Parquet files over 64 MB are refused
+before reading since those formats must be read whole. For those, New
+Notebook from File queries the file with DuckDB, and Open as Text shows a
+JSON file. Text is read as UTF-8, or UTF-16 when the file starts with a byte
+order mark; a file in another encoding (Latin-1, Windows-1252) shows
+replacement characters where its text doesn't fit.
 
 **Open as Text** opens the file in the editor above (the apps; a browser has
 no editor), and **New Notebook from File** writes a notebook beside the
@@ -420,23 +427,29 @@ file, so it needs the cell ids of a nbformat 4.5 notebook.
 The actions use the app's own server, and start it if no window has.
 Runs go through the server, as an agent's do: a window showing the
 notebook sees the outputs arrive, and they are saved with it. They use
-the notebook's kernel from its kernelspec, on this Mac or the remote
-kernels run on, never the in-app TypeScript kernel, which only a window
-reaches. Run Notebook with Parameters is the exception: it runs the
-notebook in a new kernel of its own, so a window shows nothing of it and
-nothing is saved. That kernel can be the in-app TypeScript kernel, whose
-cells read the parameters as `jupyter.params`, even when no Ganymede
-notebook window is open (via the offscreen host window). The actions are
-on the Mac only for now.
+the notebook's kernel from its kernelspec — an installed kernel on this
+Mac, a kernel on the remote server kernels run on, or the in-app
+TypeScript kernel, which the app registers with its server (kept alive
+via an offscreen host window on the Mac, or in the foreground on iPad
+and iPhone). Run Notebook with Parameters runs the notebook in a new
+kernel of its own, so a window shows nothing of it and nothing is saved,
+and its cells read the parameters as `jupyter.params`.
+
+> [!NOTE]
+> **Unreleased.** On `main` (HEAD), the same notebook actions also work
+> on iPad and iPhone (with kept permissions listed under Settings ›
+> Shortcuts Permissions); the latest release ships them on the Mac only.
 
 Run Notebook, Run Notebook with Parameters and Run Cell ask the first
 time they run a notebook, as [links](#links) do, with "Always allow"
-kept per notebook and listed under Settings › General › Links. A run
-with parameters asks on its own. The question is a dialog on the Mac, so a
-Shortcut run by an automation waits for an answer the first time: run it
-once by hand and choose "Always allow" before automating it. If the
-notebook is changed outside the app after that (git, iCloud from another
-Mac), the next automated run asks again.
+kept per notebook and listed under Settings › General › Links on the
+Mac (and Settings › Shortcuts Permissions on iPad and iPhone). A run
+with parameters asks on its own. The question is a dialog on the Mac (and
+a Shortcuts choice prompt on iPad and iPhone), so a Shortcut run by an
+automation waits for an answer the first time: run it once by hand and
+choose "Always allow" before automating it. If the notebook is changed
+outside the app after that (git, iCloud from another device), the next
+automated run asks again.
 
 ### Links
 
@@ -925,15 +938,16 @@ keys are kept in the keychain too.
   path, kernel version, kernel switcher and Where Kernels Run. At full
   width the trailing controls stay in a fixed order: Trust and Notebook
   Access while they apply, **Notebook | Journal**, the orange **Run**
-  capsule (Run, Run menu and Interrupt), Share, and **⋯** (journal toggle,
+  capsule (Run, Run menu and Interrupt), Share, **⋯** (journal toggle,
   cell insertion and type, Save, Rename…, Shut Down Other Kernels,
   Terminals, Terminal Panel, Fill the Screen, Open Folder, Keyboard
-  Shortcuts and Settings). In narrow Split View under 600 points wide,
+  Shortcuts and Settings), and the inspector button while a notebook is
+  open. In narrow Split View under 600 points wide,
   the kernel chip shrinks to its status dot (VoiceOver still reads the
   full status) with Run inside its menu, while **Notebook | Journal**
   stays visible and Share moves into **⋯**. With a keyboard, hold ⌘ to see
   the commands: New Notebook ⌘N, Save ⌘S, Run All ⇧⌘↩, Interrupt ⌘.,
-  Find ⌘F, Settings ⌘,.
+  Find ⌘F, Show/Hide Inspector ⌥⌘0, Settings ⌘,.
 
 - A text file opens over the notebook, one at a time; Close (which asks to
   save) or opening a notebook from the sidebar goes back to it, saving
@@ -942,12 +956,37 @@ keys are kept in the keychain too.
   handle to resize it, use its arrows to have it fill the screen and
   back, and hide it with its chevron, the toolbar's panel button or
   `` ⌃` ``; hidden, its shells keep running. The toolbar's Fill the
-  Screen hides the sidebar and panel until it is tapped again.
+  Screen hides the sidebar, panel and inspector until it is tapped again.
 - Outline lists the open notebook's headings, indented by level; tap one
   to go to its cell. In portrait the sidebar then gets out of the way.
 
-- The Mac's inspector (Outline and Variables) isn't on the iPad yet
-  ([#249](https://github.com/tlockney/ganymede-ui/issues/249)).
+#### Inspector
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+The iPad inspector, toggled from the trailing toolbar button or View ›
+Show/Hide Inspector (`⌥⌘0`), shows **Outline** (the open notebook's
+headings, highlighting the current section and jumping to its cell on tap)
+and **Variables** (name, type and value from a kernel that speaks the
+debugger protocol, expanding objects a level at a time). The built-in
+agent tab joins later ([#123](https://github.com/tlockney/ganymede-ui/issues/123)).
+
+- **Landscape (wide):** opens as a trailing column beside the notebook
+  whenever the scene is regular width, wider than tall, and has room for
+  both the notebook and inspector (`>= 580` points in the detail area).
+  Drag its leading handle to resize it, or tap its arrows button to fill
+  the screen (hiding the sidebar, notebook and bottom panel) and back.
+- **Portrait or narrow Split View:** opens as a resizable sheet
+  (half-height or full-height, with an expand button and Done) so the
+  notebook is never squeezed. Rotating between landscape and portrait
+  moves the inspector between column and sheet while keeping its open
+  state and selected tab, and clears column fill cleanly.
+- Like the Mac, the inspector only appears while a notebook is open (not
+  on the start screen, a data file, a DuckDB console or a text editor);
+  your choice to show it, its tab and its column width are kept per
+  scene.
 
 ### iPhone
 
@@ -998,6 +1037,36 @@ Terminals and text files cover the screen.
   keyboard attached, the notebook's keyboard shortcuts, listed and rebound
   in place. The API key goes to the Keychain. The page's own Settings,
   Keyboard Shortcuts and Connect open this screen.
+- **Shortcuts**:
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
+
+  The Shortcuts app, Spotlight and Siri expose Ganymede's full set of
+  notebook actions (`Open Notebook`, `New Notebook`, `Run Notebook`,
+  `Run Notebook with Parameters`, `Run Cell`, `Get Notebook Outputs`,
+  `Control Notebook Kernel` and `List Notebooks`), matching the
+  [Mac's Shortcuts actions](#shortcuts). The Notebook picker lists
+  recently opened notebooks (persisted across launches) plus notebooks
+  in the currently open folder, the app's Documents folder, and any
+  folder granted in Settings › Link Folders. `Open Notebook` opens
+  Ganymede in the foreground (asking to switch folders if the notebook
+  is in Documents or another granted folder, and triggering downloads
+  for evicted iCloud Drive files). All server-backed actions — `New
+Notebook`, `Run Notebook`, `Run Notebook with Parameters`, `Run Cell`,
+  `Get Notebook Outputs`, `Control Notebook Kernel` and `List Notebooks`
+  — operate only on files inside the folder Ganymede currently serves.
+  Because iOS stops an in-app kernel shortly after suspending the app,
+  `Run Notebook`, `Run Notebook with Parameters`, `Run Cell` and
+  `Control Notebook Kernel` bring Ganymede to the foreground when
+  running on this device (or targeting the in-app TypeScript kernel),
+  and run in the background without switching apps when kernels run on
+  a configured remote server (Settings › Remotes). First-run
+  confirmations use a native Shortcuts choice prompt (**Run Once**,
+  **Always Allow**, **Cancel**), and kept permissions can be reviewed or
+  revoked under Settings › Shortcuts Permissions.
+
 - **Links**: other apps can open a notebook with a `ganymede://open`
   link, in the folder Ganymede has open or one you granted in
   Settings › Link Folders; see [Links](#links).
@@ -1031,28 +1100,54 @@ Terminals and text files cover the screen.
   `Examples` folder stays deleted.
 
 - **Run Script on Device** (Shortcuts, Mac too; experimental, off until
-  Settings › Device › Run Scripts from Shortcuts): runs a `.ts` or `.js`
-  file, or an `.ipynb` notebook's code cells, on this device with no
-  window and no kernel, on JavaScriptCore. The action's text, link and
-  files are `device.input`; it returns the text or link the script hands
-  to `device.output()`, or else its top-level `return` value. It can't
-  show a prompt, so a `device` call that needs a permission works only if
-  that notebook was allowed with Always; a file Shortcuts passes as a copy,
-  with no location, gets no permissions. No imports. The time limit (30
-  seconds by default, 60 at most) stops waiting for the script, but a loop
-  that never yields isn't stopped and holds up the app until it ends.
+  Settings › Device › Run Scripts from Shortcuts): runs a recent notebook
+  picked from the action's **Notebook** parameter, or a `.ts`, `.js` or
+  `.ipynb` file passed to **Script**, on this device with no window and no
+  kernel, on JavaScriptCore. The action's text, link and files are
+  `device.input`; it returns a Script Output with the text, typed URL and
+  files the script hands to `device.output()` (or its top-level `return`
+  value as text when it doesn't call `device.output()`). It can't show a
+  prompt, so a `device` call that needs a permission works only if that
+  notebook was allowed with Always; a file Shortcuts passes as a copy with
+  no location is keyed by its SHA-256 content hash (`shortcuts/<sha256>`)
+  so two scripts with the same name never collide, and gets no pre-existing
+  permissions. No imports, and `fetch` streams responses up to 16 MiB,
+  cancelling immediately if a response body's `Content-Length` or received
+  bytes cross the cap. Evaluation runs off the main thread so the time limit (30 seconds by
+  default, 60 at most) stops waiting without freezing the app even on a
+  loop that never yields, though JavaScriptCore has no public API to
+  interrupt a tight loop on its worker thread.
+
+  > [!NOTE]
+  > **Unreleased.** Returning output files and a typed URL, picking from
+  > recent notebooks, off-main-thread evaluation, content-hash keying for
+  > locationless copies, and the streamed 16 MiB `fetch` cap are available
+  > only from a build of `main` (HEAD), not in the latest release.
 
 - **Run a Notebook** (the share sheet, Mac too; experimental, off until
   Settings › Device › Run Notebooks from the Share Sheet): runs one of the
   notebooks added under that switch on what you share, with no window:
-  the first text and link, and files up to 16 MiB together, as
+  the first text and link, and files and images up to 16 MiB together, as
   `device.input`. It shows what the notebook hands to `device.output()`
   (or its `return` value) and hands that back to the app you shared from.
-  It runs a copy taken when the notebook was added; add it again to
+  It runs a copy that Ganymede refreshes when you save the notebook in the
+  app, and whose path follows renames and folder moves in the app so kept
+  answers carry over; if you edit the file outside the app, add it again to
   update it. As with Run Script on Device, it can't show a prompt, so a
   permissioned call works only if the notebook was allowed with Always;
-  location, motion, contacts and reminders are the namespaces it has. The
-  time limit is 20 seconds.
+  location, maps, motion, contacts, reminders, calendar and vision are the
+  namespaces it has. The time limit is 20 seconds, and on iPhone and iPad a
+  run stops waiting early if the extension runs low on memory (as with the
+  time limit, JavaScriptCore has no public API to interrupt a tight loop on
+  its worker thread).
+
+  > [!NOTE]
+  > **Unreleased.** `device.calendar`, `device.maps` and `device.vision` in
+  > the share sheet, automatic copy refresh on save, path tracking across
+  > renames and moves, `UIImage`/`NSImage` encoding, size-checked temporary
+  > file loading, and the iOS low-memory guard are available only from a
+  > build of `main` (HEAD), not in the latest release (in the latest release,
+  > add a notebook again to update its copy).
 
 - **Notebook widgets** (home screen and desktop, Mac too;
   experimental, off until Settings › Device › Notebook Widgets): a cell
@@ -1114,8 +1209,47 @@ asking again for its check period.
 A connected machine is another computer running `ganymede serve`: a Mac
 mini, a laptop, a cloud box where an agent keeps a journal. Its files, its
 live notebooks and its kernels open in the app next to this device's. Each
-remote in Settings > Remotes that has a server URL is a machine; a remote
-with only SSH stays in Settings for shells.
+remote in Settings > Remotes that has a server URL or an SSH tunnel is a
+machine; a remote with only SSH (and the tunnel off) stays in Settings for
+shells.
+
+### Connecting over an SSH tunnel
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+In Settings > Remotes, any remote with **Connect with SSH** on can turn on
+**Connect machine over SSH tunnel** to reach a machine's loopback
+`ganymede serve` without exposing it on the network or typing a URL or
+token:
+
+- **Automatic port and token discovery.** Over the same SSH session,
+  Ganymede runs `ganymede info --json` and inspects live `jpserver-*.json`
+  entries in the remote's Jupyter runtime directory, verifies that the
+  discovered server listens on loopback (`127.0.0.1`, `localhost`, or
+  `::1`), opens a local port forward bound strictly to `127.0.0.1` on an
+  ephemeral port, and mounts `http://127.0.0.1:<port>` under
+  `/machines/{id}/` with the discovered token kept in memory only (never
+  written to defaults, the keychain, logs, or the web page).
+- **Optional auto-start.** Turn on **Start ganymede serve if not running**
+  to launch `ganymede serve --ip 127.0.0.1 --port 0` detached over SSH
+  (scoping `--root-dir` to the remote's configured Start folder when that
+  directory exists) and poll until the server is ready.
+- **Reconnect with backoff.** When the SSH connection drops (or the remote
+  `ganymede serve` restarts on a new port), Ganymede unmounts the machine
+  before closing the local listener so open notebooks go read-only with the
+  `Reconnecting…` banner, then reconnects with capped exponential backoff
+  (1s up to 30s), re-reading the remote port and token on each reconnect.
+- **Mac, iPad and iPhone.** The Mac app uses `/usr/bin/ssh` in ControlMaster
+  mode (so `~/.ssh/config`, the SSH agent, `ProxyJump`, and `known_hosts`
+  apply). The iPad and iPhone app reuses its in-process `swift-nio-ssh`
+  client with the app's keychain ed25519 key (or Tailscale SSH) and TOFU
+  host-key store, tearing down active forwards when the app goes to the
+  background (after saving open notebook edits) and reconnecting when it
+  returns to the foreground.
+
+### Places and windows
 
 - **Places.** On the Mac and iPad the top of the sidebar names the place
   you are in, with a dot for reachable or offline, and lists the others.

@@ -21,10 +21,12 @@ struct IPadRedesignedToolbar: ToolbarContent {
     var newTerminal: TerminalTarget?
     var panelShown: Bool
     var mainFills: Bool
+    var inspectorShown: Bool
     var onRename: () -> Void
     var onOpenTerminal: (TerminalRequest) -> Void
     var onTogglePanel: () -> Void
     var onToggleMainFill: () -> Void
+    var onToggleInspector: () -> Void
     var onOpenSettings: () -> Void
     var onOpenFolder: () -> Void
 
@@ -132,7 +134,24 @@ struct IPadRedesignedToolbar: ToolbarContent {
                 shareMenu
             }
             moreMenu
+            if page.state.hasNotebook {
+                inspectorToggle
+            }
         }
+    }
+
+    /// Trailing inspector toggle (#276), shown only while a notebook is open.
+    private var inspectorToggle: some View {
+        Button(action: onToggleInspector) {
+            Label(
+                inspectorShown ? "Hide Inspector" : "Show Inspector",
+                systemImage: "sidebar.trailing"
+            )
+        }
+        .labelStyle(.iconOnly)
+        .accessibilityLabel(inspectorShown ? "Hide Inspector" : "Show Inspector")
+        .accessibilityValue(inspectorShown ? "Shown" : "Hidden")
+        .accessibilityIdentifier("inspector-toggle")
     }
 
     private var titleStack: some View {
@@ -268,7 +287,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
 
     @ViewBuilder
     private var workspaceItems: some View {
-        let remotes = model.remotes.filter { $0.hasServer || $0.ssh != nil }
+        let remotes = model.remotes.filter { $0.hasMachine || $0.ssh != nil }
         Menu {
             if let newTerminal {
                 Button("New Terminal") { onOpenTerminal(TerminalRequest(target: newTerminal)) }
@@ -280,7 +299,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
                         onOpenTerminal(TerminalRequest(target: .ssh(remote.id)))
                     }
                 }
-                if remote.hasServer {
+                if remote.hasMachine {
                     Button("\(remote.title) (Server)") {
                         onOpenTerminal(TerminalRequest(target: .server(remote.id)))
                     }

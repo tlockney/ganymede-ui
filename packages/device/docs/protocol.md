@@ -136,6 +136,9 @@ standard base64 string with padding: `{ "base64": "iVBORw0KGgo=" }`.
 | `location.watch` | `{ accuracy? }` | a stream ("Streams" below) of fixes as `location.current` answers them; the queue keeps 16. Needs the location permission |
 | `location.geocode` | `{ address }` | `[{ name?, street?, city?, region?, postalCode?, country?, countryCode?, latitude?, longitude? }]`, best match first, `[]` when none |
 | `location.reverseGeocode` | `{ latitude, longitude }` | places as `location.geocode` answers them |
+| `maps.search` | `{ query, near?: { latitude, longitude, radiusMeters? }, limit? }`: `radiusMeters` > 0 (default 10,000, capped at 500,000); `limit` integer 1 to 50 (default 25) | `[{ name?, latitude, longitude, address?, phone?, url?, category? }]`, relevance order, `[]` when none match |
+| `maps.directions` | `{ from: { latitude, longitude }, to: { latitude, longitude }, transport?, alternatives? }`: `transport` `driving` (default), `walking` or `transit`; `alternatives` boolean (default `false`) | `[{ name, distanceMeters, expectedTravelTimeSeconds, transport, advisories: string[], steps: [{ instructions, distanceMeters }] }]` |
+| `maps.travelTime` | `{ from: { latitude, longitude }, to: { latitude, longitude }, transport? }`: `transport` `driving` (default), `walking` or `transit` | `{ expectedTravelTimeSeconds, distanceMeters, expectedArrivalDate?, transport }`; `expectedArrivalDate` as ISO 8601 when known |
 | `motion.watch` | `{ interval? }`, seconds, 0.01 to 1, 0.1 by default | a stream ("Streams" below) of samples as `motion.latest` answers them. Needs the motion permission |
 | `motion.latest` | `{}` | `{ attitude: { roll, pitch, yaw }, rotationRate, gravity, userAcceleration, timestamp }`: radians, radians per second and g (each `{ x, y, z }`), milliseconds since 1970. Needs the motion permission |
 | `contacts.search` | `{ query }` | contacts (below) whose name matches; by email or phone number when the query is one. Needs the contacts permission |
@@ -149,6 +152,13 @@ standard base64 string with padding: `{ "base64": "iVBORw0KGgo=" }`.
 | `reminders.add` | `{ reminder }`: `{ title, notes?, due?, priority?, calendar? }` | the new reminder's id |
 | `reminders.complete`, `reminders.uncomplete` | `{ id }` | `true`, or `false` when there was none |
 | `reminders.delete` | `{ id }` | `true`, or `false` when there was none |
+| `calendar.calendars` | `{}` | `[{ id, title, color?, readOnly, source?, isDefault }]`, the event calendars. Needs the calendar permission (full access) |
+| `calendar.events` | `{ start, end, calendar?, limit? }`: `start` and `end` as ISO 8601 date-times with timezone (`end >= start`), `limit` 1 to 1,000 (200 by default) | events (below) overlapping the range, sorted by start time, capped at `limit` |
+| `calendar.add` | `{ event }`: `{ title, start, end, allDay?, calendar?, location?, notes?, url? }` | the saved event record |
+| `calendar.update` | `{ id, patch }`: `patch` has any of `{ title, start, end, allDay, calendar, location, notes, url }`; `null` clears `location`, `notes` or `url` | the updated event record |
+| `calendar.delete` | `{ id }` | `true`, or `false` when there was none |
+| `vision.recognizeText` | `{ image, languages?, accurate?, languageCorrection? }`, `image` decodable bytes up to 16 MiB | `{ text, blocks: [{ text, confidence, box }] }` with top-left normalized `[0, 1]` `box: { x, y, width, height }` ("Vision" below) |
+| `vision.barcodes` | `{ image, symbologies? }`, `image` decodable bytes up to 16 MiB | `[{ payload, symbology, confidence, box }]` with canonical symbology names and top-left normalized `[0, 1]` boxes ("Vision" below) |
 
 `hello` is called once per Worker start, before the first cell. A method
 missing from `capabilities` is never sent: the TypeScript side rejects it
@@ -172,13 +182,28 @@ Location is when in use only: the app asks with
 reads `reducedAccuracy` when the person turned precise location off,
 which still lets calls through with coarser fixes. Each `current` and
 `watch` has a Core Location manager of its own; a cancel, `stream.close`
-or the kernel's release stops it. Geocoding (CLGeocoder) needs the
+or the kernel's release stops it. Geocoding uses MapKit
+(`MKGeocodingRequest` and `MKReverseGeocodingRequest`) and needs the
 network but no permission. The app turns the namespace on with
 `DeviceBridge.addLocation()`, and needs
 `NSLocationWhenInUseUsageDescription` in its Info.plist and, on a Mac
 with the hardened runtime, the `com.apple.security.personal-information.location`
 entitlement. With Location Services off, `current` and `watch` reject
 `denied`; a fix that can't be had (no signal) rejects `failed`.
+
+Maps (`device.maps`) runs stateless queries over Apple MapKit
+(`MKLocalSearch`, `MKDirections`, `MKDirections.calculateETA`) using
+non-deprecated macOS/iOS 26 APIs (`MKMapItem(location:address:)`,
+`MKMapItem.location`, `MKMapItem.address`). It needs the network, not
+location permission or a ledger prompt, never reads the device's own
+location unless the cell passes coordinates explicitly, and works in
+headless runs too. The app turns the namespace on with
+`DeviceBridge.addMaps()`. For `maps.search`, `MKError.placemarkNotFound`
+answers `[]`; for `maps.directions` and `maps.travelTime`,
+`MKError.directionsNotFound` fails `failed` (note that MapKit generally
+supports `transit` only for `maps.travelTime`). Network, throttling, and
+server errors fail `failed`. On-device only: none of `maps.*` is in the
+remote subset.
 
 Motion is iPad and iPhone only: `DeviceBridge.addMotion()` does
 nothing where Core Motion has no device motion, so a Mac never lists it.
@@ -233,6 +258,24 @@ recurrence, alarms, subtasks, and making or renaming lists. A bad call
 fails `failed` before any prompt. The app turns the namespace on with
 `DeviceBridge.addReminders()`, and needs
 `NSRemindersFullAccessUsageDescription` and, on a sandboxed Mac, the
+`com.apple.security.personal-information.calendars` entitlement.
+
+A calendar event is a plain record: `{ id, title, start, end, allDay,
+calendar, location?, notes?, url? }`. `calendar` is the event calendar's
+id; `start` and `end` are ISO 8601 date-times with timezone (Gregorian,
+years 0001–9999); read events carry whatever `url` EventKit stored, while
+`calendar.add` and `calendar.update` require an `http` or `https` URL.
+Missing optional fields are left out.
+`calendar.events` queries EventKit's `predicateForEvents` (which returns
+at most four years per query), sorts by `(start, end, id)`, and caps the
+result at `limit` (default 200, max 1,000). With write-only access
+(`writeOnly`), only `calendar.add` goes through; the other methods reject
+`denied`. Not wrapped: recurrence, alarms, attendees, and making or
+renaming calendars. A bad call fails `failed` before any prompt. EventKit
+queries and saves run off the main thread on a serial queue. The app
+turns the namespace on with `DeviceBridge.addCalendar()`, and needs
+`NSCalendarsFullAccessUsageDescription` and, on a Mac with the hardened
+runtime or sandbox, the
 `com.apple.security.personal-information.calendars` entitlement.
 
 ## Streams
@@ -423,54 +466,134 @@ shares the bridge's store.
 
 ## Secrets
 
-This section describes the per-notebook store as built (#113), which
-the apps don't register. It is being replaced by one shared set of
-named secrets with access granted per notebook and per name:
-[secrets.md](secrets.md).
-
-`device.secrets` keeps strings a notebook saved, such as an API token,
-in the keychain. The app turns it on with `DeviceBridge.addSecrets()`; a
-Settings screen lists names (never values) and deletes them with its own
-`NotebookSecrets()`, which shares the bridge's store.
+`device.secrets` keeps one shared set of named secrets, such as API
+tokens, in the system keychain on this device, with access granted per
+notebook and per name through the ledger ([secrets.md](secrets.md)).
+Each credential is stored once under its name; notebooks that need the
+same credential share it by asking for the same name. The app turns it
+on with `DeviceBridge.addSecrets()`, and Settings › Device lists each
+secret with the notebooks that may read or change it, when each last
+read it, and Add / Change Value / Show Value (after device owner
+authentication) / Delete / Delete Unused controls. (The Swift bridge
+still holds the unregistered per-notebook `NotebookSecrets` from #113
+until the Swift follow-up PRs replace it with `SharedSecrets`; see
+[secrets.md](secrets.md#pull-requests).)
 
 | Call | Params | Result |
 | --- | --- | --- |
-| `secrets.get` | `{ name }` | the value, or `null` when the notebook has none by that name |
-| `secrets.set` | `{ name, value }` | `null` once saved, in place of one by the same name |
-| `secrets.delete` | `{ name }` | `true`, or `false` when there was none |
-| `secrets.list` | `{}` | the notebook's names, sorted |
+| `secrets.get` | `{ name }` | the value, or `null` when no secret has that name |
+| `secrets.set` | `{ name, value }` | `null` once replaced; fails `failed` when no secret has that name |
+| `secrets.delete` | `{ name }` | `true`, or `false` when no secret had that name |
+| `secrets.list` | `{}` | sorted names of existing secrets this notebook has a kept read grant for |
 
-- Capability `secrets`, with no system permission: the ledger's prompt
-  is the only consent, and `secrets.authorizationStatus` reads the
-  ledger alone. A headless run needs a kept "always".
-- Per notebook: the keychain account is `<notebook path>\0<name>`, so a
-  notebook never sees another's names. `notebookMoved` re-keys them. A
-  rename the keychain refuses (locked before the first unlock) is kept,
-  in UserDefaults so it survives a relaunch, and applied before the
-  next secrets call or Settings listing; until it applies, secrets calls
-  fail, so a notebook later saved at the old path can't read what was
-  under it. Only the two paths a stuck rename names wait; other
-  notebooks' calls go on. `NotebookSecrets.pendingMoves` and `settle()`
-  show and retry them, and `forgetPendingMoves()` drops one the keychain
-  keeps refusing, leaving the secrets under the old path for Settings
-  to delete.
-- Names are 1 to 128 UTF-16 code units without NUL; values are strings
-  up to 64 KiB as UTF-8. Anything else fails `failed`.
-- `KeychainSecretStore`: generic passwords under service
-  `ganymede.device.secrets`, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`,
-  never synced; on the Mac in the data protection keychain, which needs
-  a signed app. So a headless run can read them while the device is
-  locked, once it has been unlocked since it started; before that a call
-  fails `unavailable`. `KeychainSecretStore(accessGroup:)` shares them
-  with the app's extensions (phase-4.md, part 2), which needs
-  `keychain-access-groups` on the app and each extension. Items saved
-  without a group sit in the app's default one and queries with a group
-  don't find them, so an app that starts passing the group copies its
-  existing items into it once, as for the ledger's App Group suite.
-  Pass the same suite as `NotebookSecrets(defaults:)` then, so an
-  extension sees the app's pending renames and doesn't read under a path
-  the app hasn't settled.
-- On-device only: none of these is in the remote subset.
+- **Names and values.** A name is 1 to 64 ASCII letters, digits, `.`,
+  `_` or `-` (`/^[A-Za-z0-9._-]{1,64}$/`), matched without regard to
+  case: `"GitHub"` and `"github"` are one secret. Both the TypeScript
+  client and the host check names and values before any prompt and fail
+  `failed` on anything else. TypeScript forwards `name` with its caller
+  casing so the host can keep the first spelling for the keychain label
+  while lowercasing it for matching, the keychain account, and ledger
+  capabilities. Values are strings up to 64 KiB as UTF-8. The bridge
+  never logs a value or puts one in an error message.
+- **Per-name ledger capabilities.** Namespace `secrets`, with no system
+  permission: the ledger is the only consent. The bridge keys each
+  named call with `setLedgerCapability` using the lowercase name, as
+  `shortcuts.run` keys by `shortcuts:<name>`:
+  - `secrets:<name>` — read (`secrets.get`). The prompt runs before the
+    keychain lookup, so a notebook learns nothing about which names
+    exist without a yes. When the name isn't saved and the call came
+    from a window, the prompt offers a secure text field ("Enter it
+    now"): the person enters the value, it is saved under that name,
+    read access is granted as answered, and `get` returns the value.
+  - `secrets.set:<name>` — replace (`secrets.set`). Separate from read
+    access; replaces an existing secret's value for every notebook that
+    reads it. The prompt names the notebooks that read it and offers
+    Allow Once, Always Allow (for unattended token refreshes), and Don't
+    Allow. Only the person creates names (in Settings or `get`'s "enter
+    it now" prompt): calling `set` for a name that isn't saved fails
+    `failed` (`no secret named “<name>”: add it in Settings › Device`)
+    before any prompt, preventing name squatting.
+  - `secrets.delete:<name>` — delete (`secrets.delete`). Removes the
+    keychain item for every notebook and returns whether there was one.
+    Uses its own capability so refusing a delete doesn't keep a deny on
+    `secrets.set:<name>`. Its prompt offers Allow Once and Don't Allow,
+    where Don't Allow answers `nil` to the ledger (refusing this call
+    only and keeping nothing), so delete is never kept and always asks.
+  - All three capabilities are narrower than `secrets`: a kept `"deny"`
+    for `secrets` refuses every name (including `secrets.list`, which
+    fails `denied`), and a kept `"always"` for `secrets` lets none
+    through.
+- **`secrets.list` and declarations.** `secrets.list` returns, sorted,
+  the names this notebook has a kept read `"always"` (`secrets:<name>`)
+  for that currently exist in the keychain; it never prompts and never
+  reveals other names. `secrets.requestAuthorization` asks nothing (no
+  single answer to keep, as for `shortcuts`). A notebook can declare
+  `secrets:<name>` entries in `metadata.ganymede.device` (for example
+  `["secrets:github"]`), which `DeviceBridge.undecided` lets through so
+  the app asks for read access at open; a bare `"secrets"` declaration
+  asks nothing.
+- **Ledger rows and file stamps.** Access is stored as ordinary ledger
+  rows `(notebook path, secrets:<name>)` and `(notebook path,
+  secrets.set:<name>)` with file stamps (`FileStamp`: size, mtime,
+  inode). When the notebook file changes outside the app (or is gone
+  while its directory exists), its grants drop and the next call asks
+  again; the keychain item itself stays. Renaming or moving a notebook
+  inside the app moves its ledger rows and read-time keys through
+  `notebookMoved` without touching the keychain (no pending-rename
+  machinery is needed).
+- **Keychain layout and index.** `KeychainSecretStore` stores one
+  generic password per name; all `SecItem*` calls run off the main actor
+  on a shared serial background queue (`SecretStore` and
+  `NotebookSecrets`'s store methods are asynchronous, and
+  `NotebookSecrets` serializes operations per `pendingKey` across
+  instances — including separate `UserDefaults(suiteName:)` handles to
+  the same suite — so renames and concurrent calls don't interleave):
+  - `kSecAttrService`: `ganymede.device.secrets`; `kSecAttrAccount`:
+    the lowercase name; `kSecAttrLabel`: `Ganymede secret “<label>”`
+    using the spelling first saved (set on `SecItemAdd`, left unchanged
+    on `SecItemUpdate`).
+  - `kSecAttrSynchronizable`: `false` (never synced via iCloud
+    Keychain).
+  - `kSecAttrAccessible`:
+    `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, so headless runs
+    can read while locked once unlocked since boot; calls before the
+    first unlock fail `unavailable`.
+  - On macOS, `kSecUseDataProtectionKeychain`: `true` (requires a signed
+    app).
+  - `kSecAttrAccessGroup`: `<team>.ganymede.device`, shared with the
+    app's extensions (`phase-4.md`, part 2) via `keychain-access-groups`
+    on the app and each extension.
+  - Metadata and last-read timestamps sit in the App Group UserDefaults
+    suite, one key per fact (with the keychain as the source of truth):
+    `ganymede.device.secrets.meta.<name>` (saved/changed timestamps and
+    writer notebook path or `"Settings"`, written only by the app) and
+    `ganymede.device.secrets.read.<name>\u{1F}<notebook path>` (last-read
+    date, updated at most once an hour by the app or extensions, keeping
+    the later date; renamed on `notebookMoved` and deleted with the
+    secret).
+- **Headless runs.** A run with no window (Shortcuts' Run Script on
+  Device, the share sheet, a widget refresh) has no prompter:
+  - `secrets.get` answers only with a kept read `"always"` for the name,
+    otherwise `denied`; a missing name with a kept `"always"` answers
+    `null` (no "enter it now" path without a window).
+  - `secrets.set` requires a kept change `"always"` for the name and an
+    existing secret (never creates names); otherwise `denied` (or `failed`
+    when the secret doesn't exist).
+  - `secrets.delete` is never kept, so it always fails `denied`.
+  - `secrets.list` behaves as in a window.
+  - `hello` takes the asking owner and notebook, listing `secrets.*`
+    methods in a headless run only when that notebook has a kept
+    `"always"` for some `secrets:<name>` capability; each call still
+    checks its own name and capability.
+- **Error codes and scope.** Invalid names or values, or `secrets.set`
+  for an unsaved name, fail `failed` before any prompt. Refused or
+  missing per-name grants, a kept `"deny"` on `secrets`, a missing
+  notebook identity (`setNotebook`), or disallowed headless calls fail
+  `denied`. Keychain access before first unlock fails `unavailable`.
+  Aborting or interrupting a call while a prompt is up fails
+  `cancelled`. On-device only: none of `secrets.*` is in the remote
+  subset or the browser fallback; a remote kernel's call answers
+  `unavailable` without a prompt.
 
 ## Shortcuts
 
@@ -519,6 +642,42 @@ are its own. Share one `ShortcutCalls` between the app's bridges.
   UTF-8; anything else fails `failed` before the prompt.
 - Not in a headless run (it brings another app forward, as a dialog
   would) and not over remote kernels.
+
+## Vision
+
+`device.vision` runs Apple's Vision framework (`VNRecognizeTextRequest`
+and `VNDetectBarcodesRequest`) locally on image bytes the cell already
+holds. The app turns it on with `DeviceBridge.addVision()`.
+
+| Call | Params | Result |
+| --- | --- | --- |
+| `vision.recognizeText` | `{ image, languages?, accurate?, languageCorrection? }`: `image` is decodable bytes (`{ base64 }`, non-empty, up to 16 MiB); `languages` is a list of non-empty BCP 47 tags (automatic language detection when omitted or empty); `accurate` (`true` by default: `.accurate` vs `.fast`); `languageCorrection` (`true` by default) | `{ text, blocks }`, where `blocks` is `[{ text, confidence, box }]` in Vision's reading order and `text` is `blocks.map(b => b.text).join("\n")` |
+| `vision.barcodes` | `{ image, symbologies? }`: `image` as above; `symbologies` is a list of canonical names (all supported symbologies when omitted; `[]` returns `[]` after validating the image) | `[{ payload, symbology, confidence, box }]`, or `[]` when none are found |
+
+- **Bounding boxes.** Every `box` is `{ x, y, width, height }` normalized
+  to `[0, 1]` with its origin at the **top-left** of the upright image
+  (`y = 1 - rect.origin.y - rect.size.height`, clamped to `[0, 1]`),
+  matching canvas and CSS coordinates. Image decoding uses ImageIO
+  (`CGImageSourceCreateWithData` / `CGImageSourceCreateImageAtIndex`) and
+  passes the image's EXIF `CGImagePropertyOrientation` to
+  `VNImageRequestHandler`.
+- **Canonical symbology names.** `symbologies` accepts and results report
+  exact camelCase names matching `VNBarcodeSymbology`: `aztec`, `codabar`,
+  `code39`, `code39Checksum`, `code39FullASCII`, `code39FullASCIIChecksum`,
+  `code93`, `code93i`, `code128`, `dataMatrix`, `ean8`, `ean13`,
+  `gs1DataBar`, `gs1DataBarExpanded`, `gs1DataBarLimited`, `i2of5`,
+  `i2of5Checksum`, `itf14`, `microPDF417`, `microQR`, `msiPlessey`,
+  `pdf417`, `qr`, `upce`. Any unknown name rejects `failed` instead of
+  being silently ignored.
+- **Execution and cancellation.** Inference runs off the main actor on a
+  dedicated background queue. Cancelling a call invokes `VNRequest.cancel()`
+  on the active request and guarantees the reply fires at most once.
+- **Validation.** Missing, empty, oversized (`> 16 MiB`), or non-decodable
+  image bytes, and options of the wrong type, reject `failed`.
+- **No permission, headless allowed, on-device only.** Local compute on
+  bytes the cell already holds needs no system permission and no ledger
+  prompt, so it works in headless runs (Share Sheet and Shortcuts) too.
+  None of its methods are in the remote subset (`deviceRemote`).
 
 ## Permissions
 
@@ -800,7 +959,7 @@ own, which changes nothing:
 
 A notebook page in a browser has no Swift bridge, so it passes
 `answerDevice` a `forward` that answers with web APIs:
-`browserForward({ click })` from `src/browser.ts`
+`browserForward({ click, dialog })` from `src/browser.ts`
 (`@tlockney/ganymede-device/browser`). Its `hello` says
 `platform: "browser"` and lists what the browser has, within the remote
 subset (the browser column of `src/support.ts`; a test checks the two
@@ -815,15 +974,24 @@ resolves to. `detail`, when set, is what the call carries, for the
 prompt to preview: the text `clipboard.writeText` copies, or the text
 (else the URL) `share` shares. It comes whole; the page truncates it.
 
-- One prompt shows at a time, in the order the calls came, as the
-  app's dialog queue does; a call cancelled while it waits shows none.
+For `ui.*` (`ui.alert`, `ui.confirm`, `ui.prompt`, `ui.actionSheet`,
+`ui.pickDate`), the forward calls the page's `dialog(request)`, which
+renders an accessible modal dialog over the notebook (never
+`window.alert`, `window.confirm`, or `window.prompt`) and resolves with
+the person's answer (`null` for a dismissed alert, prompt, action sheet
+or date picker; `false` for a dismissed confirm).
+
+- One prompt or dialog shows at a time, in the order the calls came, as
+  the app's dialog queue does; a call cancelled while it waits shows none.
 - A prompt the person dismisses answers as a cancel does on the device:
   `[]` for the pickers, `false` for `share` and `files.export`, and
-  `cancelled` for the rest. A prompt taken down because the kernel sent
-  a cancel (`signal` aborts) fails the call `cancelled`. The browser
-  refusing after the click (`NotAllowedError`) fails it `denied`.
+  `cancelled` for the rest. A prompt or dialog taken down because the
+  kernel sent a cancel (`signal` aborts) fails the call `cancelled`. The
+  browser refusing after the click (`NotAllowedError`) fails it `denied`.
 - Without `click`, the methods that need one (`browserClick` in
-  `src/support.ts`) are left out of `hello`.
+  `src/support.ts`) are left out of `hello`. Without `dialog`, the `ui.*`
+  methods are left out of `hello` (and `browserCapabilities()` omits them
+  unless `canDialog` is `true`).
 - `info` has the screen, appearance and locale; no model, battery or
   `isPad` (a browser on an iPad can't tell).
 - Clipboard reads and writes, `openURL` (a new tab, `noopener`; `inApp`
@@ -842,8 +1010,9 @@ prompt to preview: the text `clipboard.writeText` copies, or the text
   started. At most 32 play at once per owner.
 - `sound.play` plays at once when the page may autoplay, and otherwise
   asks for a click.
-- The `ui.*` dialogs aren't answered yet: the page would draw them, and
-  no page does so far.
+- `ui.*` dialogs validate their parameters before entering the queue and
+  return the same wire shapes as Swift (`ui.pickDate` serializes dates as
+  ISO 8601 strings via `toISOString()`).
 
 
 ## In an embedded engine

@@ -20,7 +20,13 @@ import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
 import type { INotebookModel } from '@jupyterlab/notebook';
 import { WebsocketProvider } from 'y-websocket';
-import type { SaveOptions, Saver } from './saver';
+import {
+  isSaveUnconfirmed,
+  SAVE_TIMEOUT_MS,
+  SaveUnconfirmed,
+  type SaveOptions,
+  type Saver,
+} from './saver';
 import { sameOutputs } from './trust';
 
 /** `jupyter-collaboration`'s raw message type: a JSON string. */
@@ -28,9 +34,6 @@ const MSG_RAW = 2;
 
 /** How long the first sync may take before the pane gives up on the room. */
 export const SYNC_TIMEOUT_MS = 15_000;
-
-/** How long a save may take to answer. */
-const SAVE_TIMEOUT_MS = 30_000;
 
 /**
  * How long a save waits for a dropped connection to come back and sync,
@@ -40,6 +43,31 @@ export const RECONNECT_WAIT_MS = 10_000;
 
 /** What a room's `save` answers. */
 export type SaveStatus = 'success' | 'failed' | 'skipped';
+
+/**
+ * Thrown by {@link NotebookRoom.join} when `PUT /api/collaboration/session/...`
+ * returns HTTP 404, 405, or 501 — meaning the server does not implement
+ * `jupyter-collaboration` rooms (such as a stock `jupyter_server`, #706).
+ * Distinct from transient errors (500, 401/403, network failure, or a dropped
+ * room socket).
+ */
+export class RoomUnsupportedError extends Error {
+  readonly status: number;
+
+  constructor(
+    status: number,
+    message = `This server does not support document rooms (HTTP ${status})`,
+  ) {
+    super(message);
+    this.name = 'RoomUnsupportedError';
+    this.status = status;
+  }
+}
+
+/** Whether `error` is a {@link RoomUnsupportedError}. */
+export function isRoomUnsupported(error: unknown): error is RoomUnsupportedError {
+  return error instanceof RoomUnsupportedError;
+}
 
 /** Why a room closed for good. */
 export type RoomClosed =
@@ -180,7 +208,9 @@ export class NotebookRoom {
     this.provider.on('connection-close', event => {
       // A save sent on this connection can't be answered on the next one.
       for (const { reject } of this.saves.values()) {
-        reject(new Error('The connection to the server dropped before the save was confirmed'));
+        reject(
+          new SaveUnconfirmed('The connection to the server dropped before the save was confirmed'),
+        );
       }
       this.saves.clear();
       // The server restarted: its session id changed, and it asks clients
@@ -206,9 +236,11 @@ export class NotebookRoom {
 
   /**
    * Join the room for the notebook at `path` and wait for its first sync.
-   * Undefined when the server has no rooms (or no file there): the caller
-   * goes through the contents API instead. Throws if the room joined but
-   * didn't sync in time.
+   * Throws {@link RoomUnsupportedError} when the server answers 404, 405, or
+   * 501 to the collaboration session request (no `jupyter-collaboration`
+   * extension). Returns undefined for other non-ok session responses or
+   * network errors so the caller can fall back to the contents API. Throws
+   * if the room joined but didn't sync in time.
    */
   static async join(o: RoomOptions): Promise<NotebookRoom | undefined> {
     const session = await requestSession(o.settings, o.path);
@@ -300,7 +332,7 @@ export class NotebookRoom {
     return new Promise<SaveStatus>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.saves.delete(id);
-        reject(new Error('The server didn’t answer the save'));
+        reject(new SaveUnconfirmed('The server didn’t answer the save'));
       }, SAVE_TIMEOUT_MS);
       this.saves.set(id, {
         resolve: status => {
@@ -374,7 +406,11 @@ export class NotebookRoom {
 
 type Session = { format: string; type: string; fileId: string; sessionId: string };
 
-/** The room's session for `path`, or undefined when the server has no rooms. */
+/**
+ * The room's session for `path`, throwing {@link RoomUnsupportedError} when
+ * the server has no collaboration session route (404, 405, or 501), or
+ * undefined on other HTTP/network errors or a malformed payload.
+ */
 async function requestSession(
   settings: ServerConnection.ISettings,
   path: string,
@@ -389,6 +425,9 @@ async function requestSession(
     );
   } catch {
     return undefined;
+  }
+  if (response.status === 404 || response.status === 405 || response.status === 501) {
+    throw new RoomUnsupportedError(response.status);
   }
   if (!response.ok) return undefined;
   const body = (await response.json().catch(() => undefined)) as Partial<Session> | undefined;
@@ -411,6 +450,11 @@ async function requestSession(
 export class RoomSaver implements Saver {
   readonly live = true;
   private queue: Promise<void> = Promise.resolve();
+  private pending = 0;
+  private activeWrites = 0;
+  private savingState = false;
+  private unconfirmedState = false;
+  private disposed = false;
 
   constructor(
     private readonly o: {
@@ -419,11 +463,39 @@ export class RoomSaver implements Saver {
       model: INotebookModel;
       /** Runs just before each save: widget state goes into the model. */
       beforeSave?: () => void;
+      /** Called whenever the in-flight saving state changes (#808). */
+      onSaving?: (saving: boolean) => void;
+      /** Called whenever the unconfirmed-save state changes (#808). */
+      onUnconfirmed?: (unconfirmed: boolean) => void;
     },
   ) {}
 
   get path(): string {
     return this.o.path;
+  }
+
+  get saving(): boolean {
+    return this.savingState;
+  }
+
+  get unconfirmed(): boolean {
+    return this.unconfirmedState;
+  }
+
+  clearUnconfirmed(): void {
+    this.setUnconfirmed(false);
+  }
+
+  private setSaving(next: boolean): void {
+    if (this.savingState === next) return;
+    this.savingState = next;
+    if (!this.disposed) this.o.onSaving?.(next);
+  }
+
+  private setUnconfirmed(next: boolean): void {
+    if (this.unconfirmedState === next) return;
+    this.unconfirmedState = next;
+    if (!this.disposed) this.o.onUnconfirmed?.(next);
   }
 
   /**
@@ -432,17 +504,34 @@ export class RoomSaver implements Saver {
    * room's version of that part isn't in the file.
    */
   save(options: SaveOptions = {}): Promise<void> {
-    const run = this.queue.then(async () => {
-      const { room, model, beforeSave } = this.o;
-      if (options.ifDirty && !model.dirty) return;
-      beforeSave?.();
-      const status = await room.save();
-      if (status === 'failed') {
-        throw new Error(
-          'the file changed on disk at the same time; its version of the cells you both changed was kept',
-        );
-      }
-    });
+    this.pending++;
+    const run = this.queue
+      .then(async () => {
+        const { room, model, beforeSave } = this.o;
+        if (options.ifDirty && !model.dirty) return;
+        this.activeWrites++;
+        this.setSaving(true);
+        try {
+          beforeSave?.();
+          const status = await room.save();
+          if (status === 'failed') {
+            throw new Error(
+              'the file changed on disk at the same time; its version of the cells you both changed was kept',
+            );
+          }
+          if (!this.disposed) this.setUnconfirmed(false);
+        } catch (e) {
+          if (isSaveUnconfirmed(e)) this.setUnconfirmed(true);
+          throw e;
+        } finally {
+          this.activeWrites--;
+          if (this.activeWrites === 0 && this.pending <= 1) this.setSaving(false);
+        }
+      })
+      .finally(() => {
+        this.pending--;
+        if (this.pending === 0 && this.activeWrites === 0) this.setSaving(false);
+      });
     this.queue = run.catch(() => {});
     return run;
   }
@@ -469,7 +558,9 @@ export class RoomSaver implements Saver {
     return Promise.resolve(false);
   }
 
-  dispose(): void {}
+  dispose(): void {
+    this.disposed = true;
+  }
 }
 
 /**

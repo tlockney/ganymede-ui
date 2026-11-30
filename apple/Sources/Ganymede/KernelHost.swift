@@ -94,15 +94,18 @@ final class KernelHost: NSObject {
             bridge.addNotifications(notifications)
         }
         bridge.addLocation()
+        bridge.addMaps()
         bridge.addMotion()
         bridge.addPhotoSaving()
         bridge.addCameraCapture()
         bridge.addContacts()
         bridge.addReminders()
+        bridge.addCalendar()
         bridge.addBluetooth()
         bridge.addFolders(folders)
         bridge.addHostEvents()
         bridge.addShortcuts(shortcuts)
+        bridge.addVision()
         // Notebook widgets (#436), off until Settings › Device turns them
         // on: what a run publishes goes to the App Group, where the
         // widget reads it. The switch is read on each call (#494), so it

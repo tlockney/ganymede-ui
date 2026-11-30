@@ -8,13 +8,16 @@ import type * as nbformat from '@jupyterlab/nbformat';
 import * as Y from 'yjs';
 import {
   awarenessUser,
+  isRoomUnsupported,
   NotebookRoom,
   pageUserName,
   RoomSaver,
+  RoomUnsupportedError,
   trustFromFile,
   trustHere,
   watchRemoteOutputs,
 } from './room';
+import { SAVE_TIMEOUT_MS, SaveUnconfirmed } from './saver';
 
 function settingsAnswering(status: number, body: unknown) {
   const fetch = vi.fn(
@@ -36,7 +39,9 @@ function settingsAnswering(status: number, body: unknown) {
 describe('NotebookRoom.join', () => {
   it('asks the server for the file’s room session', async () => {
     const { settings, fetch } = settingsAnswering(404, { message: 'nope' });
-    await NotebookRoom.join({ settings, path: 'moons/Io one.ipynb' });
+    await expect(NotebookRoom.join({ settings, path: 'moons/Io one.ipynb' })).rejects.toThrow(
+      RoomUnsupportedError,
+    );
     const [request] = fetch.mock.calls[0] as unknown as [Request];
     // makeRequest adds a cache-busting query.
     expect(request.url.split('?')[0]).toBe(
@@ -46,9 +51,42 @@ describe('NotebookRoom.join', () => {
     expect(await request.json()).toEqual({ format: 'json', type: 'notebook' });
   });
 
-  it('is undefined when the server has no rooms, so the pane uses the contents API', async () => {
-    const { settings } = settingsAnswering(404, { message: 'Not Found' });
+  it.each([404, 405, 501])(
+    'throws RoomUnsupportedError when the session route answers %i (#706)',
+    async status => {
+      const { settings } = settingsAnswering(status, { message: 'Not Found' });
+      let caught: unknown;
+      try {
+        await NotebookRoom.join({ settings, path: 'Io.ipynb' });
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).toBeInstanceOf(RoomUnsupportedError);
+      expect(isRoomUnsupported(caught)).toBe(true);
+      expect((caught as RoomUnsupportedError).status).toBe(status);
+    },
+  );
+
+  it.each([500, 401, 403])(
+    'returns undefined (not RoomUnsupportedError) when the session route answers %i (#706)',
+    async status => {
+      const { settings } = settingsAnswering(status, { message: 'error' });
+      expect(await NotebookRoom.join({ settings, path: 'Io.ipynb' })).toBeUndefined();
+    },
+  );
+
+  it('returns undefined (not RoomUnsupportedError) on a network failure (#706)', async () => {
+    const fetch = vi.fn(async () => {
+      throw new TypeError('Failed to fetch');
+    });
+    const settings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:1/',
+      wsUrl: 'ws://127.0.0.1:1/',
+      token: 't',
+      fetch: fetch as unknown as typeof globalThis.fetch,
+    });
     expect(await NotebookRoom.join({ settings, path: 'Io.ipynb' })).toBeUndefined();
+    expect(isRoomUnsupported(new Error('other'))).toBe(false);
   });
 
   it('is undefined when the answer has no file id', async () => {
@@ -100,6 +138,75 @@ describe('RoomSaver', () => {
     const { saver } = roomSaver();
     await saver.move(async () => ({ path: 'moons/Io.ipynb' }));
     expect(saver.path).toBe('moons/Io.ipynb');
+  });
+
+  it('tracks saving without flickering across overlapping saves, and tracks unconfirmed until confirmed (#808)', async () => {
+    const model = new NotebookModel();
+    model.dirty = true;
+    const savingEvents: boolean[] = [];
+    const unconfirmedEvents: boolean[] = [];
+    const resolvers: Array<{
+      resolve: (v: 'success' | 'failed' | 'skipped') => void;
+      reject: (e: Error) => void;
+    }> = [];
+    const room = {
+      save: vi.fn(
+        () =>
+          new Promise<'success' | 'failed' | 'skipped'>((resolve, reject) => {
+            resolvers.push({ resolve, reject });
+          }),
+      ),
+    };
+    const saver = new RoomSaver({
+      room: room as unknown as NotebookRoom,
+      path: 'Io.ipynb',
+      model,
+      onSaving: s => savingEvents.push(s),
+      onUnconfirmed: u => unconfirmedEvents.push(u),
+    });
+
+    // Clean ifDirty skip does not flicker saving.
+    model.dirty = false;
+    await saver.save({ ifDirty: true });
+    expect(savingEvents).toEqual([]);
+    expect(saver.saving).toBe(false);
+
+    // Overlapping saves keep saving true across both without false flicker.
+    model.dirty = true;
+    const first = saver.save();
+    const second = saver.save();
+    await vi.waitFor(() => expect(resolvers).toHaveLength(1));
+    expect(saver.saving).toBe(true);
+    expect(savingEvents).toEqual([true]);
+
+    resolvers[0]!.reject(new SaveUnconfirmed('The server didn’t answer the save'));
+    await expect(first).rejects.toBeInstanceOf(SaveUnconfirmed);
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+    expect(saver.unconfirmed).toBe(true);
+    expect(saver.saving).toBe(true);
+    expect(savingEvents).toEqual([true]);
+    expect(unconfirmedEvents).toEqual([true]);
+
+    // A 'skipped' reply from the server (already clean) confirms persistence and clears unconfirmed.
+    resolvers[1]!.resolve('skipped');
+    await second;
+    expect(saver.saving).toBe(false);
+    expect(saver.unconfirmed).toBe(false);
+    expect(savingEvents).toEqual([true, false]);
+    expect(unconfirmedEvents).toEqual([true, false]);
+
+    // A confirmed failure ('failed') or offline pre-send error does not set unconfirmed.
+    const failedSave = saver.save();
+    await vi.waitFor(() => expect(resolvers).toHaveLength(3));
+    resolvers[2]!.resolve('failed');
+    await expect(failedSave).rejects.toThrow('changed on disk at the same time');
+    expect(saver.unconfirmed).toBe(false);
+
+    const offlineSave = saver.save();
+    await vi.waitFor(() => expect(resolvers).toHaveLength(4));
+    resolvers[3]!.reject(new Error('Not connected to the notebook’s room'));
+    await expect(offlineSave).rejects.toThrow('Not connected');
+    expect(saver.unconfirmed).toBe(false);
   });
 });
 
@@ -283,7 +390,10 @@ describe('NotebookRoom connection', () => {
     ws.open();
     const started = Date.now();
     ws.serverClose(4404, 'deleted');
-    await expect(join).rejects.toThrow('closed the notebook’s room');
+    const err = await join.catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain('closed the notebook’s room');
+    expect(isRoomUnsupported(err)).toBe(false);
     expect(Date.now() - started).toBeLessThan(1_000);
     expect(onClosed).not.toHaveBeenCalled();
   });
@@ -349,7 +459,7 @@ describe('NotebookRoom connection', () => {
     room.dispose();
   });
 
-  it('fails a save whose connection drops before the answer', async () => {
+  it('fails a save whose connection drops before the answer with SaveUnconfirmed', async () => {
     const { join } = joining();
     const ws = await socket();
     ws.open();
@@ -358,8 +468,30 @@ describe('NotebookRoom connection', () => {
     const saving = room.save();
     await vi.waitFor(() => expect(ws.sent.some(isSave)).toBe(true));
     ws.serverClose(1006);
-    await expect(saving).rejects.toThrow('dropped before the save was confirmed');
+    const err = await saving.catch(e => e);
+    expect(err).toBeInstanceOf(SaveUnconfirmed);
+    expect(err.message).toContain('dropped before the save was confirmed');
     room.dispose();
+  });
+
+  it('rejects with SaveUnconfirmed when the server does not answer a save in time (#808)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { join } = joining();
+      const ws = await socket();
+      ws.open();
+      ws.sync();
+      const room = (await join)!;
+      const saving = room.save().catch(e => e);
+      await vi.waitFor(() => expect(ws.sent.some(isSave)).toBe(true));
+      await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS);
+      const err = await saving;
+      expect(err).toBeInstanceOf(SaveUnconfirmed);
+      expect(err.message).toContain('didn’t answer the save');
+      room.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('answers a save from the server’s reply', async () => {
