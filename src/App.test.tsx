@@ -1004,6 +1004,59 @@ describe('App', () => {
     expect(await screen.findByRole('complementary', { name: 'Variables' })).toBeInTheDocument();
   });
 
+  it('routes Command Palette toggle-variables to the native inspector in the Apple apps (#249, #276)', async () => {
+    const postInspector = vi.fn();
+    vi.stubGlobal('webkit', {
+      messageHandlers: {
+        state: { postMessage: vi.fn() },
+        inspector: { postMessage: postInspector },
+      },
+    });
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?chrome=native&kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    // Open Command Palette and run "Show or Hide Variables".
+    expect(await window.ganymede!.command('command-palette')).toBe(true);
+    const input = await screen.findByRole('combobox', { name: 'Command' });
+    await userEvent.type(input, 'Variables');
+    await userEvent.click(await screen.findByRole('option', { name: /Show or Hide Variables/ }));
+
+    expect(postInspector).toHaveBeenCalledTimes(1);
+    expect(postInspector).toHaveBeenCalledWith('variables');
+    expect(screen.queryByRole('complementary', { name: 'Variables' })).not.toBeInTheDocument();
+
+    // Direct native command invocation also routes to the native inspector.
+    expect(await window.ganymede!.command('toggle-variables')).toBe(true);
+    expect(postInspector).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('complementary', { name: 'Variables' })).not.toBeInTheDocument();
+  });
+
+  it('routes Toolbar Show Variables to the native inspector when the handler is present (#249, #276)', async () => {
+    const postInspector = vi.fn();
+    vi.stubGlobal('webkit', {
+      messageHandlers: {
+        inspector: { postMessage: postInspector },
+      },
+    });
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    await userEvent.click(screen.getByTitle('More'));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Show Variables' }));
+
+    expect(postInspector).toHaveBeenCalledTimes(1);
+    expect(postInspector).toHaveBeenCalledWith('variables');
+    expect(screen.queryByRole('complementary', { name: 'Variables' })).not.toBeInTheDocument();
+  });
+
   it('does nothing for go-to-definition and rename-symbol with no notebook open (#676)', async () => {
     render(<App />);
     await waitFor(() => expect(window.ganymede).toBeDefined());
@@ -4154,6 +4207,45 @@ describe('multi-root mounts (#465)', () => {
     });
     expect(within(files).getByText('Deep')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Sub' })).toBeInTheDocument();
+  });
+
+  it('closes an open notebook and DuckDB console in browser mode when their mount disappears on resync (#1048)', async () => {
+    const discard = vi.fn();
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), discard };
+    const { tree, setActiveMounts } = setupMultiRootApp('/?kernels=server&open=Notes%2FPlan.ipynb');
+
+    render(<App />);
+    expect(await screen.findByTestId('pane')).toHaveTextContent('Notes/Plan.ipynb');
+    await waitFor(() => expect(MultiRootEventSocket.instances).toHaveLength(1));
+
+    // Remove Notes without a live event and trigger a resync (diffMounts synthetic removal).
+    tree[''] = tree[''].filter(i => i.name !== 'Notes');
+    delete tree.Notes;
+    setActiveMounts([{ name: 'Ganymede', writable: true }]);
+    act(() => window.dispatchEvent(new Event('online')));
+
+    await waitFor(() => expect(screen.queryByTestId('pane')).toBeNull());
+    expect(discard).toHaveBeenCalled();
+
+    // Open a DuckDB console under a mount in browser mode, then remove that mount via resync.
+    tree[''].push({ name: 'Work', type: 'directory' });
+    tree.Work = [];
+    setActiveMounts([
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: true },
+    ]);
+    act(() => window.dispatchEvent(new Event('online')));
+    const files = await screen.findByRole('list', { name: 'Files' });
+    expect(await within(files).findByText('Work')).toBeInTheDocument();
+    expect(await window.ganymede!.command('new-duckdb-console', 'Work')).toBe(true);
+    expect(await screen.findByTestId('duck-console')).toHaveAttribute('data-folder', 'Work');
+
+    tree[''] = tree[''].filter(i => i.name !== 'Work');
+    delete tree.Work;
+    setActiveMounts([{ name: 'Ganymede', writable: true }]);
+    act(() => window.dispatchEvent(new Event('online')));
+
+    await waitFor(() => expect(screen.queryByTestId('duck-console')).toBeNull());
   });
 });
 
