@@ -65,8 +65,8 @@ public final class EngineDevice {
         bridge.hasKeptAccess(namespace, for: owner)
     }
 
-    /// Makes this context a run the share sheet, Shortcuts or a widget
-    /// started: `hello` lists `input` and `output`, `device.input` reads
+    /// Makes this context a run the share sheet or Shortcuts started:
+    /// `hello` lists `input` and `output`, `device.input` reads
     /// `input`, and each `device.output(...)` calls `output`. Call it
     /// before the preload runs.
     public func attachRun(_ input: RunInput, output: @escaping @MainActor (RunOutput) -> Void) {
@@ -75,7 +75,7 @@ public final class EngineDevice {
 
     /// `input` and `output`, which only a run answers.
     private func answerRun(_ method: String, _ call: [String: Any]) -> [String: Any] {
-        guard let run else { return DeviceBridge.error("unavailable", "\(method) is only in a run the share sheet, Shortcuts or a widget started") }
+        guard let run else { return DeviceBridge.error("unavailable", "\(method) is only in a run the share sheet or Shortcuts started") }
         do {
             if method == "input" { return ["result": try run.input.reply()] }
             run.output(try RunOutput(call["params"] as? [String: Any] ?? [:]))
