@@ -113,6 +113,7 @@ import { refreshKernelsOnReturn } from './lib/kernel-refresh';
 import { StorageNotice } from './components/StorageNotice';
 import { UpdateNotice } from './components/UpdateNotice';
 import { useServerUpdate } from './lib/update-notice';
+import { useServerCapabilities } from './lib/server-capabilities';
 import { RunSheet } from './components/RunSheet';
 import { runAvailable, runWithParams } from './lib/run';
 import { EXPORT_FORMATS, type ExportFormat } from './lib/export';
@@ -1103,6 +1104,8 @@ export function App() {
   );
   // Newer `ganymede` binary reported by `GET /api/update` (#826): web UI only.
   const { update: serverUpdate, dismiss: dismissServerUpdate } = useServerUpdate(backend);
+  // Server capabilities (Ganymede vs standard Jupyter server, #706).
+  const capabilities = useServerCapabilities(backend);
   useSignals(backend?.services.sessions.runningChanged, backend?.services.kernelspecs.specsChanged);
   useEffect(
     () => (backend ? refreshKernelsOnReturn(backend.services.kernelspecs) : undefined),
@@ -1110,9 +1113,12 @@ export function App() {
   );
   const sessions = [...(backend?.services.sessions.running() ?? [])];
   // Each kernel's memory for the app's Running list (#241), as the page's
-  // sidebar asks for it: not from a backend whose kernels all run in the page.
+  // sidebar asks for it: not from a backend whose kernels all run in the page
+  // or a server confirmed to lack jupyter-resource-usage (#706).
   const memory = useKernelMemory(
-    backend?.config.kind === 'ganymede' && backend.config.kernels !== 'page'
+    backend?.config.kind === 'ganymede' &&
+      backend.config.kernels !== 'page' &&
+      capabilities?.resourceUsage !== false
       ? backend.services.serverSettings
       : undefined,
     sessions.flatMap(s => (s.kernel ? [s.kernel.id] : [])),
@@ -1370,6 +1376,7 @@ export function App() {
         {!native && (
           <Sidebar
             backend={backend}
+            capabilities={capabilities}
             visible={sidebarOpen}
             connecting={connecting}
             openPath={openPath}
@@ -1479,6 +1486,7 @@ export function App() {
                 key={`${backend.config.kind}:${openPath}`}
                 backend={backend}
                 path={openPath}
+                capabilities={capabilities}
                 places={places}
                 native={native}
                 findQuery={findQuery}
@@ -1585,6 +1593,15 @@ export function App() {
       {sheetOpen && !probing && (
         <ConnectSheet
           initial={config}
+          capabilities={
+            backend?.config.kind === 'ganymede' &&
+            config &&
+            sameBackend(backend.config, config) &&
+            !connecting &&
+            !error
+              ? capabilities
+              : undefined
+          }
           error={error}
           connecting={connecting}
           // Without a backend, Cancel goes back to the start screen. The
