@@ -1340,10 +1340,15 @@ struct NotebookStatusMenu: View {
         if let path = page.state.path {
             Section("File") {
                 Text(path)
-                if page.state.saveAttention == true {
-                    Button("Review Recovery Copies…") {
-                        page.run("review-recovery")
+                Text(header.save)
+                if let detail = header.saveDetail {
+                    Text(detail)
+                }
+                if let action = header.saveMenuAction {
+                    Button(action.title) {
+                        page.run(action.command)
                     }
+                    .disabled(action.isDisabled)
                 }
             }
         }
@@ -1534,7 +1539,7 @@ struct IPadNotebookToolbar: ToolbarContent {
     @ViewBuilder
     private var fileItems: some View {
         Button { page.run("save") } label: { Label("Save", systemImage: "square.and.arrow.down") }
-            .disabled(!page.state.dirty || page.state.readOnly == true)
+            .disabled(!page.state.canSave)
         Button(action: rename) { Label("Rename…", systemImage: "pencil") }
             .disabled(!page.state.canRename)
         if bottom {
