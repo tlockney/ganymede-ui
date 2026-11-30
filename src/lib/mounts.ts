@@ -433,6 +433,7 @@ export function useMounts(
           closeFallbackSocket = gaveUp ? undefined : close;
         }
         for (const change of changes) {
+          if (stopped) break;
           onEventRef.current?.(change);
         }
         return result;

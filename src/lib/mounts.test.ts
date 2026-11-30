@@ -1120,6 +1120,57 @@ describe('useMounts', () => {
     });
     expect(calls).toBe(1);
   });
+
+  it('stops delivering remaining synthetic resync changes if onEvent unmounts the hook', async () => {
+    let list: Mount[] = [
+      { name: 'Ganymede', writable: true },
+      { name: 'Notes', writable: true },
+    ];
+    let calls = 0;
+    const fake = fakeServices({ '': [] });
+    const stream = new Stream<unknown, unknown>({});
+    (fake.services as unknown as { events: { stream: typeof stream } }).events = { stream };
+    (fake.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        fetch: (async () => {
+          calls += 1;
+          return new Response(JSON.stringify(list), { status: 200 });
+        }) as typeof fetch,
+      });
+    const backend = fakeBackend(fake.services);
+    const seen: (Mount[] | null)[] = [];
+    const received: MountEvent[] = [];
+    const handle: { unmount?: () => void } = {};
+
+    const { unmount } = render(
+      createElement(Probe, {
+        backend,
+        onEvent: (e: MountEvent) => {
+          received.push(e);
+          handle.unmount?.();
+        },
+        onValue: (m: Mount[] | null) => seen.push(m),
+      }),
+    );
+    handle.unmount = unmount;
+    await waitFor(() => expect(seen.at(-1)).toHaveLength(2));
+    expect(calls).toBe(1);
+
+    // Multi-change resync batch [removed Notes, added Work]: unmounting on the first
+    // change must stop delivery of the remaining synthetic change.
+    list = [
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: true },
+    ];
+    act(() => window.dispatchEvent(new Event('online')));
+    await waitFor(() => expect(calls).toBe(2));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(received).toEqual([{ action: 'removed', name: 'Notes', writable: true }]);
+  });
 });
 
 describe('applyMountEvent and diffMounts', () => {

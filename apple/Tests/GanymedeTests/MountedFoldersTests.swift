@@ -484,6 +484,10 @@ final class MountedFoldersTests: XCTestCase {
             },
             guardDirty: { targets in
                 scopedGuardCalls += 1
+                if scopedGuardCalls > 3 {
+                    XCTFail("unexpected extra guard pass (\(scopedGuardCalls))")
+                    return false
+                }
                 if scopedGuardCalls == 1 {
                     // win1 saves cleanly (dirty -> false); win2 fails and user chooses Remove Without Saving.
                     XCTAssertEqual(targets.count, 2)
@@ -630,6 +634,10 @@ final class MountedFoldersTests: XCTestCase {
             },
             guardDirty: { targets in
                 guardPasses.append(targets.map { $0.name() })
+                if guardPasses.count > 2 {
+                    XCTFail("unexpected extra guard pass: \(guardPasses)")
+                    return false
+                }
                 return await coordinator.guardSwitch(
                     targets: targets,
                     action: .removingFolder("Notes"),
@@ -672,6 +680,86 @@ final class MountedFoldersTests: XCTestCase {
         XCTAssertEqual(win2.saveCalls, 1, "Explicitly discarded Window 2 was not re-prompted")
         XCTAssertEqual(win3.saveCalls, 1, "Un-attempted Window 3 was saved rather than silently discarded")
         XCTAssertTrue(win1.closed && win2.closed && win3.closed)
+    }
+
+    /// Save-timeout scenario (#1031): when a dirty window's save returns `.timedOut`
+    /// and the user chooses Remove Without Saving, it enters `approvedDiscards` and
+    /// removal proceeds cleanly without looping or re-prompting.
+    @MainActor
+    func testMultiRootLifecycleRemoveFolderApprovesTimedOutSaveDiscardWithoutLooping() async {
+        final class FakePage {
+            var path: String?
+            var dirty: Bool
+            var saveCalls = 0
+            var closed = false
+            init(path: String, dirty: Bool) {
+                self.path = path
+                self.dirty = dirty
+            }
+        }
+
+        let timedOutWin = FakePage(path: "Notes/slow.ipynb", dirty: true)
+        let coordinator = SwitchSaveCoordinator(afterAlertDismiss: {})
+        var guardCalls = 0
+        var seenTimedOutPrompt = false
+        var removeCalls = 0
+
+        let removed = await MultiRootLifecycle.removeFolder(
+            mountName: "Notes",
+            openTextFiles: { [] },
+            openPages: {
+                [
+                    MultiRootLifecycle.RemovalPage(
+                        id: ObjectIdentifier(timedOutWin),
+                        path: { timedOutWin.path },
+                        isDirty: { timedOutWin.dirty },
+                        displayName: { timedOutWin.path ?? "" },
+                        save: {
+                            timedOutWin.saveCalls += 1
+                            return .timedOut
+                        },
+                        download: {},
+                        close: { timedOutWin.closed = true }
+                    ),
+                ]
+            },
+            guardDirty: { targets in
+                guardCalls += 1
+                if guardCalls > 1 {
+                    XCTFail("timed-out window was re-prompted instead of approved for discard")
+                    return false
+                }
+                return await coordinator.guardSwitch(
+                    targets: targets,
+                    action: .removingFolder("Notes"),
+                    askChoice: { prompt in
+                        XCTAssertEqual(prompt.notebookName, "Notes/slow.ipynb")
+                        XCTAssertTrue(prompt.timedOut)
+                        XCTAssertEqual(prompt.discardButtonTitle, "Remove Without Saving")
+                        seenTimedOutPrompt = true
+                        return .switchWithoutSaving
+                    },
+                    commit: {}
+                )
+            },
+            serialize: { work in await work() },
+            isStillMounted: { true },
+            removeFromServer: {
+                removeCalls += 1
+                return .success(())
+            },
+            finishCleanup: { pages in
+                for p in pages { p.close() }
+            },
+            onError: { XCTFail("unexpected error: \($0)") }
+        )
+
+        XCTAssertTrue(removed)
+        XCTAssertTrue(seenTimedOutPrompt)
+        XCTAssertEqual(guardCalls, 1)
+        XCTAssertEqual(timedOutWin.saveCalls, 1)
+        XCTAssertEqual(removeCalls, 1)
+        XCTAssertTrue(timedOutWin.closed)
     }
 
     // MARK: - Multi-Root Adapters
