@@ -22,7 +22,7 @@ final class IPadTabStoreTests: XCTestCase {
         language: String? = "typescript"
     ) -> PageState {
         var s = PageState()
-        s.backend = "local"
+        s.backend = PageState.Backend(label: "Local", detail: "")
         s.path = path
         s.title = title
         s.dirty = dirty
