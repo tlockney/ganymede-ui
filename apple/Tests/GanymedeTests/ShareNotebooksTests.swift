@@ -389,6 +389,27 @@ final class ShareNotebooksTests: XCTestCase {
             _ = try? store.refresh(at: $0)
         }
         XCTAssertEqual(try store.data(for: entry), Data("v2".utf8))
+
+        // Multi-root PageRoot resolves mounted paths and ignores unknown/traversal paths (#465).
+        let mountB = folder.appendingPathComponent("MountB", isDirectory: true)
+        try FileManager.default.createDirectory(at: mountB, withIntermediateDirectories: true)
+        let mounted = mountB.appendingPathComponent("Note.ipynb")
+        try Data("m1".utf8).write(to: mounted)
+        let multiRoot = PageRoot(
+            url: root,
+            mounts: MountTable([.init(name: "Ganymede", url: root), .init(name: "Notes", url: mountB)])
+        )
+        var resolvedURLs: [URL] = []
+        DocumentEffects.notifyLocalSave(wasDirty: true, isDirty: false, path: "Unknown/Note.ipynb", in: .thisDevice, pageRoot: multiRoot) {
+            resolvedURLs.append($0)
+        }
+        DocumentEffects.notifyLocalSave(wasDirty: true, isDirty: false, path: "Notes/../Local/Saved.ipynb", in: .thisDevice, pageRoot: multiRoot) {
+            resolvedURLs.append($0)
+        }
+        DocumentEffects.notifyLocalSave(wasDirty: true, isDirty: false, path: "Notes/Note.ipynb", in: .thisDevice, pageRoot: multiRoot) {
+            resolvedURLs.append($0)
+        }
+        XCTAssertEqual(resolvedURLs.map(\.standardizedFileURL.path), [mounted.standardizedFileURL.path])
     }
 
     func testInputTakesTheFirstTextAndLinkAndEveryFile() {
@@ -461,6 +482,30 @@ final class ShareNotebooksTests: XCTestCase {
     func testNoGroupInATestBundle() {
         XCTAssertNil(AppGroup.id)
         XCTAssertNil(AppGroup.ledgerStore())
+        XCTAssertNil(AppGroup.keychainAccessGroup)
+    }
+
+    func testKeychainAccessGroupRequiresTeamPrefix() {
+        XCTAssertNil(AppGroup.usableKeychainGroup(nil))
+        XCTAssertNil(AppGroup.usableKeychainGroup(""))
+        XCTAssertNil(AppGroup.usableKeychainGroup("ganymede.device"))
+        XCTAssertEqual(AppGroup.usableKeychainGroup("ABCDE12345.ganymede.device"), "ABCDE12345.ganymede.device")
+    }
+
+    @MainActor
+    func testShareBridgeAndShareModelRegisterSecrets() {
+        let bridge = ShareBridge.make(ledgerStore: MemoryLedgerStore())
+        for method in [
+            "secrets.get",
+            "secrets.set",
+            "secrets.delete",
+            "secrets.list",
+            "secrets.authorizationStatus",
+            "secrets.requestAuthorization",
+        ] {
+            XCTAssertTrue(bridge.capabilities.contains(method), "ShareBridge.make should register \(method)")
+            XCTAssertTrue(ShareModel.bridge.capabilities.contains(method), "ShareModel.bridge should register \(method)")
+        }
     }
 
     /// #1012: The Share extension's `ShareBridge.make` (used by `ShareModel.bridge`)

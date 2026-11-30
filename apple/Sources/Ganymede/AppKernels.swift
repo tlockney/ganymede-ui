@@ -54,8 +54,9 @@ final class AppKernels: NSObject {
 
     let webView: WKWebView
     /// ganymede-device's `device` handler, for cells.
-    private let device: DeviceBridge
+    let device: DeviceBridge
     private let folders: FolderGrants
+    private let secrets: SharedSecrets
     /// Offered share-sheet notebooks, updated alongside the ledger on rename (#476).
     private let shareNotebooks: ShareNotebooks?
     /// The permission ledger's prompt (#383); the bridge holds it weakly.
@@ -100,8 +101,12 @@ final class AppKernels: NSObject {
     #endif
 
     /// What notebook paths in `launch` are under when relative: the app
-    /// server's root folder. The ledger keeps each notebook by absolute path.
+    /// server's root folder (single-root mode). The ledger keeps each notebook
+    /// by absolute path.
     var notebookRoot: URL?
+    /// Active named mounts when the embedded server runs in multi-root mode
+    /// (iOS, #465). Takes precedence over `notebookRoot` when non-nil.
+    var mountTable: MountTable?
     /// Each kernel's notebook, as an absolute path, and its `device` owner
     /// in the kernel page. The bridge needs both to know whose call is whose.
     private var notebooks: [String: String] = [:]
@@ -118,6 +123,7 @@ final class AppKernels: NSObject {
         device: DeviceBridge? = nil,
         prompts: DialogPresenter? = nil,
         folders: FolderGrants? = nil,
+        secrets: SharedSecrets? = nil,
         shareNotebooks: ShareNotebooks? = nil,
         maxLostRestarts: Int = 3,
         lostRestartWindow: TimeInterval = 300,
@@ -140,10 +146,12 @@ final class AppKernels: NSObject {
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: Self.kernelStore)
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
         let folders = folders ?? FolderGrants()
+        let secrets = secrets ?? AppGroup.sharedSecrets()
         self.folders = folders
+        self.secrets = secrets
         self.shareNotebooks = shareNotebooks ?? ShareNotebooks.shared()
-        self.device = device ?? KernelHost.systemBridge(folders: folders)
-        prompter = AppLedgerPrompter(presenter: prompts, host: { nil })
+        self.device = device ?? KernelHost.systemBridge(folders: folders, secrets: secrets)
+        prompter = AppLedgerPrompter(presenter: prompts, ledger: self.device.ledger, secrets: secrets, host: { nil })
         super.init()
         if self.device.dialogHost == nil {
             self.device.dialogHost = { [weak self] owner in
@@ -458,9 +466,8 @@ final class AppKernels: NSObject {
             let byKernel = open.filter { $0.state.kernelID == kernel }
             if let match = preferredPage(in: byKernel)?.webView { return match }
         }
-        if let notebook {
-            let resolved = resolve(notebook)
-            let byPath = open.filter { $0.state.path.map(resolve) == resolved }
+        if let notebook, let resolved = resolve(notebook) {
+            let byPath = open.filter { $0.state.path.flatMap(resolve) == resolved }
             if let match = preferredPage(in: byPath)?.webView { return match }
             let byLent = hosts.compactMap { entry -> WKWebView? in
                 guard let view = entry.view, entry.notebook == resolved, isLiveHostView(view) else { return nil }
@@ -534,7 +541,12 @@ final class AppKernels: NSObject {
             lastRun += 1
             runs[kernel] = Run(number: lastRun, server: server, serverRun: serverRun)
             updateActivity()
-            notebooks[kernel] = Self.notebook(in: launch).map { Self.resolve($0, under: root ?? notebookRoot) }
+            notebooks[kernel] = Self.notebook(in: launch).flatMap { path in
+                if let root {
+                    return Self.resolve(path, under: root)
+                }
+                return self.resolve(path)
+            }
             tellBridge(kernel)
             var start: [String: Any] = ["kernel": kernel, "op": "start", "run": lastRun]
             start["params"] = Self.params(in: launch)
@@ -719,6 +731,7 @@ final class AppKernels: NSObject {
         }
         let paths = Set(device.ledger.grants.map(\.notebook))
             .union(folders.grants.map(\.notebook))
+            .union(secrets.trackedNotebooks())
             .union(device.publishedWidgetNotebooks)
             .union(notebooks.values)
         for path in paths.sorted() {
@@ -739,9 +752,13 @@ final class AppKernels: NSObject {
         device.notebookDeleted(path)
     }
 
-    /// A notebook path from the server as the ledger keeps it.
-    private func resolve(_ path: String) -> String {
-        Self.resolve(path, under: notebookRoot)
+    /// A notebook path from the server as the ledger keeps it, or `nil` in
+    /// multi-root mode when the path does not lie inside any active mount.
+    private func resolve(_ path: String) -> String? {
+        if let mountTable {
+            return mountTable.resolveNotebookPath(path)
+        }
+        return Self.resolve(path, under: notebookRoot)
     }
 
     /// `path` under `root` as the ledger keeps it: joined to `root` when

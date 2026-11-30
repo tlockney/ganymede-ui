@@ -224,13 +224,20 @@ final class WebViewStore {
     }()
 
     /// Loads the page off screen, if it isn't already.
-    func load(_ url: URL, page: PageModel, onOpenFile: @escaping (String) -> Void) {
+    func load(_ url: URL, page: PageModel, pageRoot: PageRoot, onOpenFile: @escaping (String) -> Void) {
         let view = webView
+        coordinator.update(place: place, pageRoot: pageRoot, sharesName: sharesName)
         // After the view exists: setting `page` hands it the view.
         coordinator.page = page
         coordinator.onOpenFile = onOpenFile
         coordinator.load(url, in: view)
         park()
+    }
+
+    /// Updates the parked coordinator's active mount table / page root when
+    /// folders are added or removed while on the iPhone list screen (#465).
+    func update(pageRoot: PageRoot) {
+        coordinator.update(place: place, pageRoot: pageRoot, sharesName: sharesName)
     }
 
     /// The server stopped (a restart reuses its port, so the page's URL
@@ -341,9 +348,9 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         self.place = place
         self.sharesName = sharesName
         self.usesDevice = usesDevice
-        // The app's own server's root, which this device's page paths are
-        // from, until the window passes its own (#883).
-        self.pageRoot = pageRoot ?? PageRoot(url: AppModel.shared.serverRootFolder)
+        // The app's own server's root (or named mounts on iOS, #465), which
+        // this device's page paths are from, until the window passes its own (#883).
+        self.pageRoot = pageRoot ?? AppModel.shared.pageRoot(for: place)
         super.init()
     }
 
@@ -371,6 +378,9 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         let nameBefore = place.allows(.personName, settings)
         pageRoot = root
         sharesName = name
+        if place.allows(.deviceLedger, settings) {
+            kernels.setPageRoot(root)
+        }
         guard place.allows(.personName, settings) != nameBefore,
               PersonName.name != nil, let view = webView, loaded != nil
         else { return }
@@ -414,6 +424,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     /// The page's side of the app's kernels and `device` (ganymede-ui#99).
     private let kernels = KernelHost()
     private var codeFontObserver: CodeFontObserver?
+    private var themeObserver: ThemeObserver?
     private var activeDownloadWaiter: DownloadWaiter?
     #if os(iOS)
     /// Where each download is written before the share sheet offers it.
@@ -448,7 +459,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     }
 
     /// Every user script the page gets, replacing any already there: add
-    /// a new one here, since a code font change reinstalls them all.
+    /// a new one here, since a code font or theme change reinstalls them all.
     /// `loaded`: the page's URL, the in-app server's, whose origin alone
     /// gets the person's name. `settings`: the window's, for whether a
     /// machine's window gets the name (#842) and what else a place grants
@@ -460,6 +471,8 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         scripts.removeAllUserScripts()
         // The page's error reports follow the app's choice (#318, #319).
         scripts.addUserScript(CrashReports.shared.pageScript)
+        // The UI theme and appearance (#856), before the page loads.
+        scripts.addUserScript(ThemeStore.shared.pageScript)
         // The code font (#354), before the page loads.
         scripts.addUserScript(CodeFont.pageScript)
         // The person's name for the notebook rooms (#606): a machine's
@@ -496,10 +509,16 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         // The code font (#354) as it changes: a reload must get the new
         // setting too, so the scripts are installed again.
         codeFontObserver = observeCodeFont(markdown: true) { [weak self, weak view] in
-            guard let view else { return }
-            guard let self else { return }
+            guard let view, let self else { return }
             Self.installPageScripts(on: view, loaded: self.loaded, place: self.place, settings: self.settings)
             view.evaluateJavaScript(CodeFont.updateScript, completionHandler: nil)
+        }
+        // The UI theme and appearance (#856) as they change: reinstall scripts
+        // for future reloads and push live updates to loaded pages.
+        themeObserver = observeAppTheme { [weak self, weak view] in
+            guard let view, let self else { return }
+            Self.installPageScripts(on: view, loaded: self.loaded, place: self.place, settings: self.settings)
+            view.evaluateJavaScript(ThemeStore.shared.updateScript, completionHandler: nil)
         }
         let handlers = view.configuration.userContentController
         // The page's sidebar opens text files in the app's editor (#122).
@@ -554,11 +573,11 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         #endif
         // The person's name, for this server's origin only (#606).
         Self.installPageScripts(on: view, loaded: url, place: place, settings: settings)
-        // The ledger keeps notebooks by absolute path (#383): this device's,
-        // and this Mac's own server's under its `root_dir` (#883), since
-        // those notebooks are this Mac's too. A machine's aren't (#877).
+        // The ledger keeps notebooks by absolute path (#383): this device's
+        // (resolved through its named mounts on iOS, #465), and this Mac's own
+        // server's under its `root_dir` (#883). A machine's aren't (#877).
         if place.allows(.deviceLedger, settings) {
-            kernels.notebookRoot = pageRoot.url
+            kernels.setPageRoot(pageRoot)
         }
         // The page a machine's kernel calls must come from, and what it
         // asked goes when it loads again (#877). This device's windows

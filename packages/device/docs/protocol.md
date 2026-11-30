@@ -474,10 +474,7 @@ same credential share it by asking for the same name. The app turns it
 on with `DeviceBridge.addSecrets()`, and Settings › Device lists each
 secret with the notebooks that may read or change it, when each last
 read it, and Add / Change Value / Show Value (after device owner
-authentication) / Delete / Delete Unused controls. (The Swift bridge
-still holds the unregistered per-notebook `NotebookSecrets` from #113
-until the Swift follow-up PRs replace it with `SharedSecrets`; see
-[secrets.md](secrets.md#pull-requests).)
+authentication) / Delete / Delete Unused controls through `SharedSecrets`.
 
 | Call | Params | Result |
 | --- | --- | --- |
@@ -504,18 +501,23 @@ until the Swift follow-up PRs replace it with `SharedSecrets`; see
     exist without a yes. When the name isn't saved and the call came
     from a window, the prompt offers a secure text field ("Enter it
     now"): the person enters the value, it is saved under that name,
-    read access is granted as answered, and `get` returns the value.
+    read access is granted once the save succeeds, and `get` returns the
+    value.
   - `secrets.set:<name>` — replace (`secrets.set`). Separate from read
     access; replaces an existing secret's value for every notebook that
     reads it. The prompt names the notebooks that read it and offers
     Allow Once, Always Allow (for unattended token refreshes), and Don't
     Allow. Only the person creates names (in Settings or `get`'s "enter
-    it now" prompt): calling `set` for a name that isn't saved fails
-    `failed` (`no secret named “<name>”: add it in Settings › Device`)
-    before any prompt, preventing name squatting.
+    it now" prompt): in a window, calling `set` for a name that isn't
+    saved fails `failed`
+    (`no secret named “<name>”: add it in Settings › Device`) before any
+    prompt, preventing name squatting.
   - `secrets.delete:<name>` — delete (`secrets.delete`). Removes the
-    keychain item for every notebook and returns whether there was one.
-    Uses its own capability so refusing a delete doesn't keep a deny on
+    keychain item for every notebook, revokes kept `"always"` grants for
+    `secrets:<name>` and `secrets.set:<name>` across all notebooks
+    (leaving `"deny"` answers intact so re-adding the name later grants
+    no access), and returns whether there was one. Uses its own
+    capability so refusing a delete doesn't keep a deny on
     `secrets.set:<name>`. Its prompt offers Allow Once and Don't Allow,
     where Don't Allow answers `nil` to the ledger (refusing this call
     only and keeping nothing), so delete is never kept and always asks.
@@ -536,18 +538,17 @@ until the Swift follow-up PRs replace it with `SharedSecrets`; see
   rows `(notebook path, secrets:<name>)` and `(notebook path,
   secrets.set:<name>)` with file stamps (`FileStamp`: size, mtime,
   inode). When the notebook file changes outside the app (or is gone
-  while its directory exists), its grants drop and the next call asks
-  again; the keychain item itself stays. Renaming or moving a notebook
-  inside the app moves its ledger rows and read-time keys through
-  `notebookMoved` without touching the keychain (no pending-rename
-  machinery is needed).
+  while its directory is accessible), its grants drop and the next call
+  asks again; the keychain item itself stays. Renaming or moving a
+  notebook inside the app moves its ledger rows and read-time keys
+  through `notebookMoved` without touching the keychain (no
+  pending-rename machinery is needed).
 - **Keychain layout and index.** `KeychainSecretStore` stores one
   generic password per name; all `SecItem*` calls run off the main actor
   on a shared serial background queue (`SecretStore` and
-  `NotebookSecrets`'s store methods are asynchronous, and
-  `NotebookSecrets` serializes operations per `pendingKey` across
-  instances — including separate `UserDefaults(suiteName:)` handles to
-  the same suite — so renames and concurrent calls don't interleave):
+  `SharedSecrets`'s store methods are asynchronous, and `SharedSecrets`
+  serializes operations per `gateKey` across instances — including
+  separate `UserDefaults(suiteName:)` handles to the same suite):
   - `kSecAttrService`: `ganymede.device.secrets`; `kSecAttrAccount`:
     the lowercase name; `kSecAttrLabel`: `Ganymede secret “<label>”`
     using the spelling first saved (set on `SecItemAdd`, left unchanged
@@ -560,13 +561,14 @@ until the Swift follow-up PRs replace it with `SharedSecrets`; see
     first unlock fail `unavailable`.
   - On macOS, `kSecUseDataProtectionKeychain`: `true` (requires a signed
     app).
-  - `kSecAttrAccessGroup`: `<team>.ganymede.device`, shared with the
-    app's extensions (`phase-4.md`, part 2) via `keychain-access-groups`
-    on the app and each extension.
+  - `kSecAttrAccessGroup`: `<team>.ganymede.device` on iOS (via
+    `keychain-access-groups` on the app and each extension), and the
+    team-prefixed App Group on Developer ID macOS builds (which ship
+    without an embedded provisioning profile).
   - Metadata and last-read timestamps sit in the App Group UserDefaults
     suite, one key per fact (with the keychain as the source of truth):
-    `ganymede.device.secrets.meta.<name>` (saved/changed timestamps and
-    writer notebook path or `"Settings"`, written only by the app) and
+    `ganymede.device.secrets.meta.<name>` (label, saved/changed
+    timestamps, and writer notebook path or `"Settings"`) and
     `ganymede.device.secrets.read.<name>\u{1F}<notebook path>` (last-read
     date, updated at most once an hour by the app or extensions, keeping
     the later date; renamed on `notebookMoved` and deleted with the
@@ -576,23 +578,26 @@ until the Swift follow-up PRs replace it with `SharedSecrets`; see
   - `secrets.get` answers only with a kept read `"always"` for the name,
     otherwise `denied`; a missing name with a kept `"always"` answers
     `null` (no "enter it now" path without a window).
-  - `secrets.set` requires a kept change `"always"` for the name and an
-    existing secret (never creates names); otherwise `denied` (or `failed`
-    when the secret doesn't exist).
+  - `secrets.set` checks kept change `"always"` for the name *before*
+    checking whether the secret exists, so an ungranted headless call
+    always fails `denied` (never leaking whether a name exists); with a
+    kept `"always"`, an absent name fails `failed`.
   - `secrets.delete` is never kept, so it always fails `denied`.
   - `secrets.list` behaves as in a window.
   - `hello` takes the asking owner and notebook, listing `secrets.*`
     methods in a headless run only when that notebook has a kept
-    `"always"` for some `secrets:<name>` capability; each call still
+    `"always"` for some `secrets:<name>` or `secrets.set:<name>`
+    capability (and no kept `"deny"` for `secrets`); each call still
     checks its own name and capability.
-- **Error codes and scope.** Invalid names or values, or `secrets.set`
-  for an unsaved name, fail `failed` before any prompt. Refused or
-  missing per-name grants, a kept `"deny"` on `secrets`, a missing
-  notebook identity (`setNotebook`), or disallowed headless calls fail
-  `denied`. Keychain access before first unlock fails `unavailable`.
-  Aborting or interrupting a call while a prompt is up fails
-  `cancelled`. On-device only: none of `secrets.*` is in the remote
-  subset or the browser fallback; a remote kernel's call answers
+- **Error codes and scope.** Invalid names or values, or a windowed
+  `secrets.set` for an unsaved name (or headless `secrets.set` with a
+  kept `"always"` whose item was removed), fail `failed` before any
+  prompt. Refused or missing per-name grants, a kept `"deny"` on
+  `secrets`, a missing notebook identity (`setNotebook`), or disallowed
+  headless calls fail `denied`. Keychain access before first unlock
+  fails `unavailable`. Aborting or interrupting a call while a prompt is
+  up fails `cancelled`. On-device only: none of `secrets.*` is in the
+  remote subset or the browser fallback; a remote kernel's call answers
   `unavailable` without a prompt.
 
 ## Shortcuts
@@ -1096,31 +1101,37 @@ to 5).
 
 ### A run's input and output
 
-A context the share sheet, Shortcuts or a widget started gets
-`engine.attachRun(input) { output in ... }` before its preload runs.
-Its `hello` then lists `input` and `output`:
+A headless runner calls `engine.attachRun(input) { output in ... }`
+before its preload runs (used by the share sheet and Shortcuts; widget
+background refreshes run through `ScriptRunner` too, attaching an empty
+`RunInput()` and ignoring `result.output`, since widgets publish via
+`device.widget.update`). Its `hello` then lists `input` and `output`:
 
 | Call | Params | Result |
 | --- | --- | --- |
-| `input` | `{}` | `{ text?, url?, files: [{ name, type, data }] }`: what the run was given. The preload reads it once, as `device.input` |
-| `output` | `{ text?, url?, files: [{ name, data }] }`, at least one | `null`; Swift's `output` closure gets a `RunOutput`. A later call replaces it |
+| `input` | `{}` | `{ text?, url?, files: [{ name, type, data }] }`: what the run was given (`{ files: [] }` in a widget background refresh). The preload reads it once, as `device.input` |
+| `output` | `{ text?, url?, files: [{ name, data }] }`, at least one | `null`; Swift's `output` closure gets a `RunOutput`. A later call replaces it (ignored by widget background refreshes) |
 
-Any other context (a notebook's, the page, a remote kernel) answers both
-`unavailable`, and `device.input` is `null` there. Files cross as plain
-`{ name, type, data }` objects: an engine without a web view has no
-`File`.
+Any context without `attachRun` (a notebook's, the page, a remote
+kernel) answers both `unavailable`, and `device.input` is `null` there.
+Files cross as plain `{ name, type, data }` objects: an engine without a
+web view has no `File`.
 
 ## Widgets
 
-`device.widget.update(kind, content)` publishes what a widget shows,
-since a widget can't run a script itself. The app turns it on with
+`device.widget.update(kind, content)` publishes what a widget shows. By
+default a widget shows only what a run last published; with opt-in
+background refresh enabled, the widget extension can also rerun an added
+notebook copy headless using `DeviceBridge.addWidgets(_:enabled:)` on a
+`UserDefaultsWidgetStore(..., reloadsTimelines: false)` so a timeline
+refresh doesn't trigger a recursive reload. The app turns it on with
 `DeviceBridge.addWidgets(_:enabled:)`; the widget extension reads the same
 `UserDefaultsWidgetStore` (on the App Group suite, with
 `UserDefaultsWidgetStore.read(_:)` from its timeline provider).
 
 | Call | Params | Result |
 | --- | --- | --- |
-| `widget.update` | `{ kind, content }` | `null` once stored; WidgetKit reloads the timelines |
+| `widget.update` | `{ kind, content }` | `null` once stored; WidgetKit reloads the timelines (unless `reloadsTimelines: false` inside a widget refresh) |
 
 - `kind` is 1 to 64 ASCII letters, digits, `.`, `_` or `-`. Content is
   kept per notebook and kind, newest first, 16 per notebook; `notebookMoved`

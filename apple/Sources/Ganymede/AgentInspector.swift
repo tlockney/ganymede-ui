@@ -253,6 +253,8 @@ struct AgentInspectorView: View {
     /// Called after jumping to a proposed cell edit (e.g. to dismiss an iPad sheet or exit fill mode).
     var onJump: () -> Void = {}
 
+    @Environment(\.appTheme) private var appTheme
+    @Environment(\.colorScheme) private var colorScheme
     @State private var draft = ""
 
     var body: some View {
@@ -320,8 +322,8 @@ struct AgentInspectorView: View {
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color.accentColor.opacity(0.16), in: Capsule())
-                    .foregroundStyle(Color.accentColor)
+                    .background(ThemeColor(.accentSoft), in: Capsule())
+                    .foregroundStyle(ThemeColor(.accentText))
                     .help("Code and shell commands run without asking for the rest of this conversation")
             }
             Button("New") {
@@ -430,10 +432,13 @@ struct AgentInspectorView: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .background(
+            appTheme.color(.accent, for: colorScheme).opacity(0.08),
+            in: RoundedRectangle(cornerRadius: 8)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.accentColor.opacity(0.4), lineWidth: 1)
+                .stroke(appTheme.color(.accent, for: colorScheme).opacity(0.4), lineWidth: 1)
         )
     }
 
@@ -478,7 +483,7 @@ struct AgentInspectorView: View {
         .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.accentColor.opacity(0.35), lineWidth: 1)
+                .stroke(appTheme.color(.accent, for: colorScheme).opacity(0.35), lineWidth: 1)
         )
     }
 
@@ -540,6 +545,8 @@ struct AgentInspectorView: View {
 
 private struct AgentMessageRow: View {
     let message: AgentMessage
+    @Environment(\.appTheme) private var appTheme
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let isUser = message.role == "user"
@@ -563,7 +570,7 @@ private struct AgentMessageRow: View {
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            isUser ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05),
+            isUser ? appTheme.color(.accentSoft, for: colorScheme) : Color.primary.opacity(0.05),
             in: RoundedRectangle(cornerRadius: 8)
         )
     }

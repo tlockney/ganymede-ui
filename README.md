@@ -49,7 +49,13 @@ additional packages with `%pip install` or `micropip.install` from the matching
 Pyodide package index and PyPI (`pyemscripten_2026_0` and pure-Python wheels)
 when **Settings > Install Python packages from the internet** is on (the
 default); turning it off keeps Python strictly offline (`ganymede-ui:pyodide`
-in local storage). Compared with
+in local storage). Interrupting running Python cells in place
+(`KeyboardInterrupt`) uses `SharedArrayBuffer`, which requires cross-origin
+isolation (`Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp`, set by `npm run dev` and
+`npm run preview` and configurable on `ganymede serve` via `[static_headers]`
+in `ganymede.toml`); without cross-origin isolation, interrupting Python
+restarts the kernel and shows a notice explaining why. Compared with
 JupyterLab, the web app is the notebook alone (a file list, the running
 kernels, no terminals, consoles or extensions; the Mac, iPad and iPhone apps
 add terminals and a text editor); compared with JupyterLite, it also runs
@@ -297,6 +303,21 @@ over the version that locked it. A newer change locks it again.
 When you have no unsaved edits and no cell is running, nothing here can be
 lost, so the notebook takes the new version in place instead of locking:
 the kernel keeps running and the scroll position stays.
+
+### Themes and appearance
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+Settings > Theme chooses between four curated themes — **Ganymede** (the
+default), **Tahoe**, **Solarized**, and **Nord** — each with verified Light
+and Dark variants, alongside an **Appearance** override (**System**,
+**Light**, or **Dark**). Picking a theme or appearance previews live in the
+page before you click **Save** (Cancel or Escape restores the previous
+setting) and is stored in the browser (`localStorage`). In the Mac, iPad,
+and iPhone apps, the theme and appearance live in Settings > Appearance and
+drive both notebook pages and native app chrome.
 
 ### Code font
 
