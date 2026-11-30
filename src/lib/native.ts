@@ -512,6 +512,21 @@ export function showAppSettings(tab: SettingsTab): boolean {
   return true;
 }
 
+/** The tabs of the Apple apps' native inspector (#123, #249, #276). */
+export type InspectorTab = 'outline' | 'variables' | 'agent';
+
+/**
+ * Asks the app to toggle its native inspector on `tab`; false in a browser
+ * (or on iPhone, which has no `inspector` handler), so the page toggles its
+ * own inspector panel instead.
+ */
+export function showNativeInspector(tab: InspectorTab): boolean {
+  const h = handler('inspector');
+  if (!h) return false;
+  h.postMessage(tab);
+  return true;
+}
+
 /** Tells the app what it shows: see `PageState`. */
 export function postState(state: PageState): void {
   handler('state')?.postMessage(state);
@@ -544,6 +559,7 @@ const APP_HANDLERS = [
   'state',
   'document',
   'settings',
+  'inspector',
   'openFile',
   'openTab',
   'agent',

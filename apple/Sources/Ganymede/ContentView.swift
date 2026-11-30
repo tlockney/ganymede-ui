@@ -554,15 +554,17 @@ struct ContentView: View {
         }
         // The keyboard follows the fill: the notebook under a filled panel
         // or inspector is out of sight, so it mustn't keep the keys
-        // (command mode would edit cells unseen). A panel terminal that
-        // has them keeps them; restoring gives them back to the notebook.
+        // (command mode would edit cells unseen). A panel terminal or
+        // inspector that has them keeps them; restoring gives them back
+        // to the notebook.
         .onChange(of: layout.filled) { _, filled in
+            syncVariablesInspection()
             guard let window = tabController.hostWindow else { return }
             switch filled {
             case .panel?:
                 if !terminalHasKeyboard(in: window) { window.makeFirstResponder(nil) }
             case .inspector?:
-                window.makeFirstResponder(nil)
+                if !inspectorHasKeyboard(in: window) { window.makeFirstResponder(nil) }
             case .notebook?:
                 break
             case nil:
@@ -588,31 +590,54 @@ struct ContentView: View {
             inspector: inspector, shows: showsNotebook, fillsWindow: layout.filled == .inspector
         ) { layout.restore() })
         .focusedSceneValue(\.windowFill, activeIsTerminal ? nil : WindowFill(filled: layout.filled) {
-            // The area with the keyboard: a panel terminal, or the notebook.
+            // The area with the keyboard: a panel terminal, the inspector, or the notebook.
             if layout.filled != nil {
                 layout.restore()
             } else if panel.isShown, let window = tabController.hostWindow, terminalHasKeyboard(in: window) {
                 layout.toggle(.panel)
+            } else if inspector.isVisible, let window = tabController.hostWindow, inspectorHasKeyboard(in: window) {
+                layout.toggle(.inspector)
             } else {
                 layout.toggle(.notebook)
             }
         })
         .onAppear {
-            inspector.isShown = inspectorShown
-            inspector.tab = InspectorTab(rawValue: inspectorTab) ?? .outline
-            inspector.resize(to: inspectorWidth, available: .infinity)
+            let initialShown = UITestHarness.isActive
+                ? (UITestHarness.defaults.object(forKey: "uitest.inspector.shown") as? Bool ?? inspectorShown)
+                : inspectorShown
+            let initialTab = UITestHarness.isActive
+                ? (UITestHarness.defaults.string(forKey: "uitest.inspector.tab") ?? inspectorTab)
+                : inspectorTab
+            let savedWidth = UITestHarness.isActive
+                ? UITestHarness.defaults.double(forKey: "uitest.inspector.width")
+                : 0
+            let initialWidth = savedWidth > 0 ? savedWidth : inspectorWidth
+            inspector.isShown = initialShown
+            inspector.tab = InspectorTab(rawValue: initialTab) ?? .outline
+            inspector.resize(to: initialWidth, available: .infinity)
             syncVariablesInspection()
         }
         .onChange(of: inspector.isShown) { _, shown in
             inspectorShown = shown
+            if UITestHarness.isActive {
+                UITestHarness.defaults.set(shown, forKey: "uitest.inspector.shown")
+            }
             layout.noteChange(of: .inspector, shown: shown)
             syncVariablesInspection()
         }
         .onChange(of: inspector.tab) { _, new in
             inspectorTab = new.rawValue
+            if UITestHarness.isActive {
+                UITestHarness.defaults.set(new.rawValue, forKey: "uitest.inspector.tab")
+            }
             syncVariablesInspection()
         }
-        .onChange(of: inspector.width) { _, new in inspectorWidth = new }
+        .onChange(of: inspector.width) { _, new in
+            inspectorWidth = new
+            if UITestHarness.isActive {
+                UITestHarness.defaults.set(new, forKey: "uitest.inspector.width")
+            }
+        }
         // A page loaded again forgets it was asked.
         .onChange(of: activePage?.page.state.variables == nil) { _, _ in
             tabController.ensureVariablesInspectionOnReload(wantsVariables: wantsVariables)
@@ -1059,11 +1084,11 @@ struct ContentView: View {
     }
 
     private var wantsVariables: Bool {
-        inspector.isShown && showsNotebook && inspector.tab == .variables
+        inspector.wantsVariables(showsNotebook: showsNotebook, in: layout)
     }
 
     private var wantsAgent: Bool {
-        inspector.isShown && showsNotebook && inspector.tab == .agent
+        inspector.wantsAgent(showsNotebook: showsNotebook, in: layout)
     }
 
     private func syncVariablesInspection() {
@@ -1598,7 +1623,10 @@ struct ContentView: View {
                 WorkspaceTabHost(
                     controller: tabController,
                     onOpenFile: openFile,
-                    onOpenTabRequest: openTab
+                    onOpenTabRequest: openTab,
+                    onInspector: { inspectorTab in
+                        inspector.toggle(inspectorTab, in: &layout)
+                    }
                 )
                     .frame(maxHeight: panelFills ? FoldedStrip.thickness : .infinity)
                     .overlay {
@@ -2446,7 +2474,11 @@ struct ContentView: View {
                 // A page loaded for another place gets its own handlers: this
                 // device's page is not a machine's (#758).
                 WebView(
-                    url: url, page: pageModel, onOpenFile: openEditor, store: isPhone ? phonePage : nil,
+                    url: url, page: pageModel, onOpenFile: openEditor,
+                    onInspector: isPhone ? nil : { inspectorTab in
+                        inspector.toggle(inspectorTab, in: &workspaceLayout, onScreen: inspectorOnScreen)
+                    },
+                    store: isPhone ? phonePage : nil,
                     place: place, sharesName: sharesName(for: place), usesDevice: usesDevice(for: place),
                     pageRoot: pageRoot
                 )
@@ -2631,10 +2663,18 @@ private struct IPadInspectorSync: ViewModifier {
     @Binding var agentSync: AgentInspectionSync
     @Binding var workspaceLayout: IPadWorkspaceLayout
 
+    private var wantsVariables: Bool {
+        inspector.wantsVariables(in: workspaceLayout)
+    }
+
+    private var wantsAgent: Bool {
+        inspector.wantsAgent(in: workspaceLayout)
+    }
+
     @MainActor
     private func syncSubscriptions() {
-        variablesSync.sync(wantsVariables: inspector.wantsVariables, page: page)
-        agentSync.sync(wantsAgent: inspector.wantsAgent, page: page)
+        variablesSync.sync(wantsVariables: wantsVariables, page: page)
+        agentSync.sync(wantsAgent: wantsAgent, page: page)
     }
 
     func body(content: Content) -> some View {
@@ -2672,21 +2712,24 @@ private struct IPadInspectorSync: ViewModifier {
             .onChange(of: mode) { _, newMode in
                 workspaceLayout.noteInspectorModeChange(to: newMode)
             }
+            .onChange(of: workspaceLayout.filled) { _, _ in
+                syncSubscriptions()
+            }
             .onChange(of: page.ready) { _, ready in
-                variablesSync.notePageReady(ready, wantsVariables: inspector.wantsVariables, page: page)
-                agentSync.notePageReady(ready, wantsAgent: inspector.wantsAgent, page: page)
+                variablesSync.notePageReady(ready, wantsVariables: wantsVariables, page: page)
+                agentSync.notePageReady(ready, wantsAgent: wantsAgent, page: page)
             }
             .onChange(of: page.state.variables != nil) { _, hasVariables in
                 variablesSync.noteVariablesPresence(
                     hasVariables: hasVariables,
-                    wantsVariables: inspector.wantsVariables,
+                    wantsVariables: wantsVariables,
                     page: page
                 )
             }
             .onChange(of: page.agent.snapshot != nil) { _, hasSnapshot in
                 agentSync.noteSnapshotPresence(
                     hasSnapshot: hasSnapshot,
-                    wantsAgent: inspector.wantsAgent,
+                    wantsAgent: wantsAgent,
                     page: page
                 )
             }

@@ -22,6 +22,15 @@ enum InspectorTab: String, CaseIterable, Identifiable {
         case .agent: "sparkles"
         }
     }
+
+    /// A tab the page names (`inspector` message, `showNativeInspector` in
+    /// `native.ts`), or nil for anything else (#249, #276).
+    init?(message body: Any) {
+        guard let name = body as? String, let tab = InspectorTab(rawValue: name) else {
+            return nil
+        }
+        self = tab
+    }
 }
 
 /// One window's right inspector (#249, #276): whether it shows, which tab, and
@@ -73,6 +82,36 @@ final class InspectorController {
         isShown = true
     }
 
+    /// Toggles `tab` from a page command such as the Command Palette's
+    /// `toggle-variables` (#249, #276): hides the inspector when it is already
+    /// on screen on `tab`, otherwise shows it on `tab` (restoring a fill
+    /// layout that had folded it away). Does nothing when unavailable.
+    func toggle(_ tab: InspectorTab, in layout: inout WindowLayout) {
+        guard available else { return }
+        if layout.shows(.inspector, normally: isShown) && self.tab == tab {
+            isShown = false
+            layout.noteChange(of: .inspector, shown: false)
+        } else {
+            if layout.folds(.inspector) { layout.restore() }
+            show(tab)
+        }
+    }
+
+    /// Toggles `tab` on iPad from a page command such as the Command Palette's
+    /// `toggle-variables` (#249, #276): hides the inspector when it is already
+    /// on screen on `tab`, otherwise shows it on `tab` (clearing any notebook
+    /// or bottom-panel fill that had hidden it). Does nothing when unavailable.
+    func toggle(_ tab: InspectorTab, in workspaceLayout: inout IPadWorkspaceLayout, onScreen: Bool) {
+        guard available else { return }
+        if onScreen && self.tab == tab {
+            isShown = false
+            workspaceLayout.noteInspectorToggle(nowShown: false)
+        } else {
+            show(tab)
+            workspaceLayout.noteInspectorToggle(nowShown: true)
+        }
+    }
+
     /// Sets the width, kept between `minWidth` and `maxWidth` and leaving
     /// the notebook `notebookRoom` of a window `available` wide.
     func resize(to width: Double, available: Double) {
@@ -93,6 +132,36 @@ final class InspectorController {
     /// Whether the page should post built-in agent snapshots for it: on
     /// screen, on Agent (#123, #249, #276).
     var wantsAgent: Bool { isVisible && tab == .agent }
+
+    /// Whether the Mac page should read variables for this inspector given
+    /// `showsNotebook` and the window's fill `layout` (#249): stops polling
+    /// while another area fills the window over a folded inspector.
+    func wantsVariables(showsNotebook: Bool, in layout: WindowLayout) -> Bool {
+        showsNotebook && tab == .variables && layout.shows(.inspector, normally: isShown)
+    }
+
+    /// Whether the Mac page should post built-in agent snapshots for this
+    /// inspector given `showsNotebook` and the window's fill `layout`
+    /// (#123, #249): pauses bridge snapshots while another area fills the
+    /// window over a folded inspector.
+    func wantsAgent(showsNotebook: Bool, in layout: WindowLayout) -> Bool {
+        showsNotebook && tab == .agent && layout.shows(.inspector, normally: isShown)
+    }
+
+    /// Whether the iPad page should read variables for this inspector given the
+    /// scene's fill `workspaceLayout` (#249, #276): stops polling while the
+    /// notebook or bottom panel fills the screen over the hidden inspector.
+    func wantsVariables(in workspaceLayout: IPadWorkspaceLayout) -> Bool {
+        wantsVariables && (workspaceLayout.filled == nil || workspaceLayout.filled == .inspector)
+    }
+
+    /// Whether the iPad page should post built-in agent snapshots for this
+    /// inspector given the scene's fill `workspaceLayout` (#123, #249, #276):
+    /// pauses bridge snapshots while the notebook or bottom panel fills the
+    /// screen over the hidden inspector.
+    func wantsAgent(in workspaceLayout: IPadWorkspaceLayout) -> Bool {
+        wantsAgent && (workspaceLayout.filled == nil || workspaceLayout.filled == .inspector)
+    }
 
     /// Empty/status copy shown in `VariablesInspector` when no rows are ready.
     nonisolated static func variablesMessage(for variables: PageState.Variables?) -> String {

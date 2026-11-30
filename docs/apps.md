@@ -130,8 +130,9 @@ hidden, its tab and its expanded folders across launches.
   this window's place: the notebook, the agent's name and "running" while
   the agent is in it, otherwise when it last wrote ("2 min ago"). Click
   one to open it, or right-click to open it in a new tab. The server is
-  asked every 5 seconds while the tab shows; an older server's 404
-  (before ganymede#893) says it is too old to list journals.
+  asked every 5 seconds while the tab shows; a server without the rooms
+  list (a standard Jupyter server or Ganymede before ganymede#893) says
+  journals aren't available on that server.
 
 The foot of the sidebar names the window's folder: its name, over the
 folder it is in and the place, as "moons" over "~/notes · This Mac" (the
@@ -153,8 +154,15 @@ Settings > Remotes.
   doing — Idle, Running, Starting, Restarting, Stopping, Stopped, or
   Connecting while it reaches a kernel that runs on a remote. Under the title, when there
   is something to say, it says where the notebook stands: "Edited" with
-  unsaved changes, and "Locked: changed on disk" while the file changed
-  under you. A saved file adds nothing there; the kernel button's help and
+  unsaved changes, "Saving" while a save is in flight, "Offline edits"
+  while disconnected with unsaved or local-recovery edits, "Save
+  unconfirmed" when a save timed out or dropped before confirmation (until
+  a later save confirms), "Save needs attention" when a room save failed
+  or has a recovery copy, "Read-only" when another server owns the
+  notebook, and "Locked: changed on disk" while the file changed under
+  you. Warning states highlight in red and show details (with Retry Save
+  or Review Recovery Copies… where applicable) in the kernel popover. A
+  saved file adds nothing there; the kernel button's help and
   popover say where it is saved. A kernel that isn't installed reads "julia
   not installed · Choose Kernel" beside a warning triangle. The button's
   mark is a solid blue dot while the kernel waits, a small spinner while
@@ -164,6 +172,12 @@ Settings > Remotes.
   Log, where kernels run and the kernels to change to, and hovering it
   shows the whole status line. A console's or a folder's window keeps the
   system's own title, with the kernel's button beside it.
+
+  > [!NOTE]
+  > **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
+  > states (and Retry Save in the kernel popover) are available only from a
+  > build of `main` (HEAD), not in the latest release.
+
 - The toolbar's controls stay in one order, so none moves under the
   pointer: the title and the kernel's button; Trust and Notebook Access, which
   are there only while they apply; Notebook | Journal, the notebook's two
@@ -300,10 +314,15 @@ Settings > Remotes.
 
 The inspector on the window's right, shown with View > Show Inspector
 (⌥⌘0) or the toolbar button, has two tabs: Outline, the open notebook's
-headings, and Variables, what its cells defined (name, type and a short
-value; objects expand a level at a time), read again after each run from
-a kernel that speaks the debugger protocol. Drag its left edge to resize
-it. The window keeps whether it shows, its tab and its width.
+headings (highlighting the current section), and Variables, what its cells
+defined (name, type and a short value; objects expand a level at a time),
+read again after each run from a kernel that speaks the debugger protocol.
+Drag its left edge to resize it. The window keeps whether it shows, its
+tab and its width. Command Palette's **Show or Hide Variables** and
+**Show or Hide Agent** toggle the native inspector on their tabs instead
+of opening a separate web panel, and variable and agent updates pause
+automatically whenever the inspector is folded behind a filled notebook or
+panel.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not the
@@ -323,11 +342,19 @@ they show no inspector, no toolbar button, and a disabled View > Show
 Inspector. Your choice to show it is kept: it comes back when the tab shows
 a notebook.
 
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. Current-section highlighting in Mac Outline,
+> routing Command Palette's **Show or Hide Variables** and **Show or Hide
+> Agent** to the native inspector, and pausing variable and agent updates
+> while the inspector is folded are not in the latest release.
+
 ### Status bar
 
 A slim bar under the page in a Mac notebook window shows the notebook's
 save state on the left — `Saved on This Mac` (or the machine's name),
-`Edited`, `Locked: changed on disk`, `Save needs attention`, or
+`Edited`, `Saving`, `Offline edits`, `Save unconfirmed`,
+`Locked: changed on disk`, `Save needs attention`, or
 `Read-only` — and the running kernel's
 package and version (`cdp-kernel 0.17.0 · node 24.11.0`) and memory
 usage on the right when available. View > Show Status Bar (`⌘/`) toggles
@@ -336,14 +363,25 @@ notebook — consoles, folders, data files, and a machine tab with no
 notebook open — leave the bar empty so switching tabs keeps the
 page at one height.
 
+> [!NOTE]
+> **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
+> states in the Mac status bar are available only from a build of `main`
+> (HEAD), not in the latest release.
+
 ### Filling the window
 
 Any of the notebook, the bottom panel and the inspector can fill the
 window: the arrows button in the panel's or inspector's header, or View >
 Fill Window (⇧⌘↩), which fills it with the panel when a panel terminal
-has the keyboard and with the notebook otherwise. The other areas fold
-into thin strips at the window's edges; clicking one, the same button,
-⇧⌘↩, or showing the sidebar, panel or inspector brings the layout back.
+has the keyboard, the inspector when the inspector has the keyboard, and
+the notebook otherwise. The other areas fold into thin strips at the
+window's edges; clicking one, the same button, ⇧⌘↩, or showing the
+sidebar, panel or inspector brings the layout back.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. Having `⇧⌘↩` fill the window with the inspector
+> when the inspector has the keyboard is not in the latest release.
 
 ### Text files
 
@@ -992,8 +1030,13 @@ keys are kept in the keychain too.
 - The navigation bar matches the page surface and shows the notebook's
   display title (`metadata.title`, first level-1 heading, or file name
   without its date) beside a **kernel chip** (`dot · language · runs on`,
-  such as `TypeScript · Studio Mac`); tapping the chip opens the file
-  path, kernel version, kernel switcher and Where Kernels Run. At full
+  such as `TypeScript · Studio Mac`). At full width, a compact save note
+  appears under the title when there is something to say (`Edited`,
+  `Saving`, `Offline edits`, `Save unconfirmed`, `Save needs attention`,
+  `Read-only`, or `Locked: changed on disk`), highlighting warning states
+  in red; tapping the chip opens the file path, save state, warning
+  details (with **Retry Save** or **Review Recovery Copies…** where
+  applicable), kernel version, kernel switcher and Where Kernels Run. At full
   width the trailing controls stay in a fixed order: Trust and Notebook
   Access while they apply, **Notebook | Journal**, the orange **Run**
   capsule (Run, Run menu and Interrupt), Share, **⋯** (journal toggle,
@@ -1003,9 +1046,17 @@ keys are kept in the keychain too.
   open. In narrow Split View under 600 points wide,
   the kernel chip shrinks to its status dot (VoiceOver still reads the
   full status) with Run inside its menu, while **Notebook | Journal**
-  stays visible and Share moves into **⋯**. With a keyboard, hold ⌘ to see
-  the commands: New Notebook ⌘N, Save ⌘S, Run All ⇧⌘↩, Interrupt ⌘.,
-  Find ⌘F, Show/Hide Inspector ⌥⌘0, Settings ⌘,.
+  and the inspector button stay visible and Share moves into **⋯**. With
+  a keyboard, hold ⌘ to see the commands: New Notebook ⌘N, Save ⌘S, Run
+  All ⇧⌘↩, Interrupt ⌘., Find ⌘F, Show/Hide Inspector ⌥⌘0, Settings ⌘,.
+
+  > [!NOTE]
+  > **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
+  > states, red warning emphasis for non-locked save warnings under the
+  > title, and the save state, warning details, **Retry Save**, and
+  > **Review Recovery Copies…** items in the iPad kernel chip menu are
+  > available only from a build of `main` (HEAD), not in the latest
+  > release.
 
 - A text file opens over the notebook, one at a time; Close (which asks to
   save) or opening a notebook from the sidebar goes back to it, saving
@@ -1024,16 +1075,18 @@ keys are kept in the keychain too.
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release.
 
-The iPad inspector, toggled from the trailing toolbar button or View ›
-Show/Hide Inspector (`⌥⌘0`), has three tabs: **Outline** (the open
-notebook's headings, highlighting the current section and jumping to its
-cell on tap), **Variables** (name, type and value from a kernel that
-speaks the debugger protocol, expanding objects a level at a time), and
-**Agent** (the optional built-in agent, off by default in Settings ›
-Agent until turned on, letting you chat about the open notebook, inspect
-workspace files, review inline **Accept / Reject** proposals for cell
-edits, and approve kernel execution, server shell commands, or workspace
-file writes).
+The iPad inspector, toggled from the trailing toolbar button, View ›
+Show/Hide Inspector (`⌥⌘0`), or Command Palette's **Show or Hide
+Variables** / **Show or Hide Agent** (which toggle the native inspector
+on their tabs instead of opening a separate web panel), has three tabs:
+**Outline** (the open notebook's headings, highlighting the current
+section and jumping to its cell on tap), **Variables** (name, type and
+value from a kernel that speaks the debugger protocol, expanding objects
+a level at a time), and **Agent** (the optional built-in agent, off by
+default in Settings › Agent until turned on, letting you chat about the
+open notebook, inspect workspace files, review inline **Accept / Reject**
+proposals for cell edits, and approve kernel execution, server shell
+commands, or workspace file writes).
 
 - **Landscape (wide):** opens as a trailing column beside the notebook
   whenever the scene is regular width, wider than tall, and has room for
@@ -1048,7 +1101,8 @@ file writes).
 - Like the Mac, the inspector only appears while a notebook is open (not
   on the start screen, a data file, a DuckDB console or a text editor);
   your choice to show it, its tab and its column width are kept per
-  scene.
+  scene, and variable and agent updates pause whenever the notebook or
+  bottom panel fills the screen over the inspector.
 
 ### iPhone
 
@@ -1061,16 +1115,25 @@ to return to the list.
 
 - **Header:** The navigation bar shows the notebook's display title
   (`metadata.title`, else the first level-1 heading, else the file name
-  without a leading date prefix), with a compact save/lock note when
-  edited or locked, and the **⋯** menu at the top right keeping every
+  without a leading date prefix), with a compact save note when edited,
+  saving, offline, unconfirmed, read-only, needing attention, or locked,
+  and the **⋯** menu at the top right keeping every
   action (View as Journal / Open as Notebook, Insert Code or Markdown
   Cell, Cell Type, Shut Down Other Kernels, Save, Rename…, Share, Trust
   Notebook, Notebook Access…, Keyboard Shortcuts and Settings). Under it,
   a subtle navy-to-orange gradient strip holds the compact **kernel
   chip** (`● TS · This iPhone` or `Studio Mac`, opening the file path,
+  save state, warning details and any recovery or retry action,
   kernel version, kernel switcher and Where Kernels Run, with VoiceOver
   reading the full status line) beside the **Notebook | Journal**
   switcher.
+
+  > [!NOTE]
+  > **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
+  > states, along with warning details, **Retry Save**, and **Review
+  > Recovery Copies…** in the kernel chip menu, are available only from a
+  > build of `main` (HEAD), not in the latest release.
+
 - **Floating glass bottom bar:** In Notebook mode, one floating glass
   capsule holds the **Outline** button, a **`< 3 / 14 >` cell stepper**
   (stepping cells with previous/next buttons and showing the current
@@ -1346,6 +1409,30 @@ token:
   background (after saving open notebook edits) and reconnecting when it
   returns to the foreground.
 
+### Standard Jupyter servers
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+A connected machine can also run a standard `jupyter_server` instead of
+`ganymede serve`, authenticated with a token (`Authorization: token`):
+
+- **Capability detection in Settings › Remotes.** On Mac, iPad and iPhone,
+  Settings › Remotes probes each machine with lightweight, read-only GET
+  requests (honoring custom base paths, tokens, and connected SSH tunnels,
+  never following HTTP redirects) and labels it **Ganymede** or **Jupyter
+  Server**. Opening **Edit** shows the detected server kind and whether
+  live editing, journals, and kernel memory usage are available, with a
+  **Check Server** / **Check Again** button.
+- **Graceful degradation.** Without `jupyter-collaboration`, notebooks
+  open and save directly through the contents API with a quiet notice in
+  the notebook pane and a note in Settings › Remotes. Without Ganymede's
+  rooms list (`/api/collaboration/rooms`), the native **Journals** tab
+  says journals aren't available on that server and stops polling. Without
+  `jupyter-resource-usage`, kernel memory is omitted quietly in the
+  Running list, kernel popover, and status bar.
+
 ### Places and windows
 
 - **Places.** On the Mac and iPad the top of the sidebar names the place
@@ -1405,8 +1492,9 @@ token:
   own: the same path on this device and on a machine stay apart.
 - **Journals** lists the notebooks an agent is in on that machine now, or
   last changed: the agent's name, "running" while it is there, otherwise
-  when it last wrote. Picking one opens the notebook. It needs a machine
-  whose Ganymede lists open rooms (ganymede#893); an older one says so.
+  when it last wrote. Picking one opens the notebook. It needs a Ganymede
+  server that lists open rooms (ganymede#893); a standard Jupyter server
+  or older Ganymede says journals aren't available on that server.
   On the Mac this is the native sidebar's Journals tab.
 - **Your name.** With each edit you make in a machine's notebook, your
   Mac account's name goes to that machine's rooms, so the agents and

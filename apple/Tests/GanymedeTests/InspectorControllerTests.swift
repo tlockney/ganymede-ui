@@ -125,6 +125,210 @@ final class InspectorControllerTests: XCTestCase {
         XCTAssertFalse(shows(.console(folder: URL(fileURLWithPath: "/tmp", isDirectory: true), id: UUID())))
     }
 
+    // MARK: Native Command Palette routing & fill-aware variable polling (#249, #276)
+
+    func testInspectorTabParsesMessageBody() {
+        XCTAssertEqual(InspectorTab(message: "outline"), .outline)
+        XCTAssertEqual(InspectorTab(message: "variables"), .variables)
+        XCTAssertEqual(InspectorTab(message: "agent"), .agent)
+        XCTAssertNil(InspectorTab(message: "unknown"))
+        XCTAssertNil(InspectorTab(message: ""))
+        XCTAssertNil(InspectorTab(message: 42))
+    }
+
+    func testToggleTabShowsSwitchesHidesAndRestoresFoldedLayout() {
+        let inspector = InspectorController()
+        var layout = WindowLayout()
+
+        // Hidden -> shows on .variables.
+        inspector.toggle(.variables, in: &layout)
+        XCTAssertTrue(inspector.isShown)
+        XCTAssertEqual(inspector.tab, .variables)
+        XCTAssertNil(layout.filled)
+
+        // Shown on .variables -> hides.
+        inspector.toggle(.variables, in: &layout)
+        XCTAssertFalse(inspector.isShown)
+
+        // Shown on .outline -> switches to .variables without hiding.
+        inspector.show(.outline)
+        inspector.toggle(.variables, in: &layout)
+        XCTAssertTrue(inspector.isShown)
+        XCTAssertEqual(inspector.tab, .variables)
+
+        // Shown on .variables -> switches to .agent without hiding.
+        inspector.toggle(.agent, in: &layout)
+        XCTAssertTrue(inspector.isShown)
+        XCTAssertEqual(inspector.tab, .agent)
+
+        // Folded behind a filled notebook -> restores layout and keeps .variables visible.
+        inspector.toggle(.variables, in: &layout)
+        layout.toggle(.notebook)
+        XCTAssertTrue(layout.folds(.inspector))
+        inspector.toggle(.variables, in: &layout)
+        XCTAssertNil(layout.filled)
+        XCTAssertTrue(inspector.isShown)
+        XCTAssertEqual(inspector.tab, .variables)
+
+        // Filled with the inspector itself on .variables -> hides and restores layout.
+        layout.toggle(.inspector)
+        inspector.toggle(.variables, in: &layout)
+        XCTAssertFalse(inspector.isShown)
+        XCTAssertNil(layout.filled)
+
+        // Unavailable (e.g. non-notebook tab) -> no-op.
+        inspector.available = false
+        inspector.toggle(.variables, in: &layout)
+        XCTAssertFalse(inspector.isShown)
+    }
+
+    func testToggleTabOnIPadShowsSwitchesHidesAndClearsConflictingFill() {
+        let inspector = InspectorController()
+        var layout = IPadWorkspaceLayout()
+
+        // Hidden -> shows on .variables.
+        inspector.toggle(.variables, in: &layout, onScreen: false)
+        XCTAssertTrue(inspector.isShown)
+        XCTAssertEqual(inspector.tab, .variables)
+        XCTAssertNil(layout.filled)
+
+        // Shown on .variables and on screen -> hides.
+        inspector.toggle(.variables, in: &layout, onScreen: true)
+        XCTAssertFalse(inspector.isShown)
+
+        // Shown on .outline and on screen -> switches to .variables without hiding.
+        inspector.show(.outline)
+        inspector.toggle(.variables, in: &layout, onScreen: true)
+        XCTAssertTrue(inspector.isShown)
+        XCTAssertEqual(inspector.tab, .variables)
+
+        // Shown on .variables and on screen -> switches to .agent without hiding.
+        inspector.toggle(.agent, in: &layout, onScreen: true)
+        XCTAssertTrue(inspector.isShown)
+        XCTAssertEqual(inspector.tab, .agent)
+
+        // Hidden behind a filled notebook -> clears fill and keeps .variables shown.
+        inspector.toggle(.variables, in: &layout, onScreen: true)
+        layout.toggleMainFill()
+        XCTAssertFalse(layout.isInspectorOnScreen(inspectorVisible: inspector.isVisible, mode: .column))
+        inspector.toggle(.variables, in: &layout, onScreen: false)
+        XCTAssertNil(layout.filled)
+        XCTAssertTrue(inspector.isShown)
+        XCTAssertEqual(inspector.tab, .variables)
+
+        // Filling the screen with the inspector on .variables -> hides and clears fill.
+        layout.toggleInspectorFill(inspectorVisible: inspector.isVisible, mode: .column)
+        XCTAssertEqual(layout.filled, .inspector)
+        inspector.toggle(.variables, in: &layout, onScreen: true)
+        XCTAssertFalse(inspector.isShown)
+        XCTAssertNil(layout.filled)
+
+        // Unavailable (e.g. non-notebook or editor over notebook) -> no-op.
+        inspector.available = false
+        inspector.toggle(.variables, in: &layout, onScreen: false)
+        XCTAssertFalse(inspector.isShown)
+    }
+
+    func testWantsVariablesStopsWhenFoldedUnderFilledArea() {
+        let inspector = InspectorController()
+        var layout = WindowLayout()
+        inspector.show(.variables)
+
+        XCTAssertTrue(inspector.wantsVariables(showsNotebook: true, in: layout))
+        XCTAssertFalse(inspector.wantsVariables(showsNotebook: false, in: layout))
+
+        // Filling the window with notebook or panel folds the inspector -> stop polling.
+        layout.toggle(.notebook)
+        XCTAssertFalse(inspector.wantsVariables(showsNotebook: true, in: layout))
+
+        layout.toggle(.panel)
+        XCTAssertFalse(inspector.wantsVariables(showsNotebook: true, in: layout))
+
+        // Filling with the inspector itself keeps variables active.
+        layout.toggle(.inspector)
+        XCTAssertTrue(inspector.wantsVariables(showsNotebook: true, in: layout))
+
+        // Switching to Outline stops polling even while filling.
+        inspector.tab = .outline
+        XCTAssertFalse(inspector.wantsVariables(showsNotebook: true, in: layout))
+
+        // Restoring with Variables selected resumes polling.
+        inspector.tab = .variables
+        layout.restore()
+        XCTAssertTrue(inspector.wantsVariables(showsNotebook: true, in: layout))
+    }
+
+    func testWantsAgentStopsWhenFoldedUnderFilledArea() {
+        let inspector = InspectorController()
+        var layout = WindowLayout()
+        inspector.show(.agent)
+
+        XCTAssertTrue(inspector.wantsAgent(showsNotebook: true, in: layout))
+        XCTAssertFalse(inspector.wantsAgent(showsNotebook: false, in: layout))
+
+        // Filling the window with notebook or panel folds the inspector -> pause bridge snapshots.
+        layout.toggle(.notebook)
+        XCTAssertFalse(inspector.wantsAgent(showsNotebook: true, in: layout))
+
+        layout.toggle(.panel)
+        XCTAssertFalse(inspector.wantsAgent(showsNotebook: true, in: layout))
+
+        // Filling with the inspector itself keeps agent snapshots active.
+        layout.toggle(.inspector)
+        XCTAssertTrue(inspector.wantsAgent(showsNotebook: true, in: layout))
+
+        // Switching to Outline pauses snapshots even while filling.
+        inspector.tab = .outline
+        XCTAssertFalse(inspector.wantsAgent(showsNotebook: true, in: layout))
+
+        // Restoring with Agent selected resumes snapshots.
+        inspector.tab = .agent
+        layout.restore()
+        XCTAssertTrue(inspector.wantsAgent(showsNotebook: true, in: layout))
+    }
+
+    func testIPadWantsVariablesPausesWhileNotebookOrPanelFillsScreen() {
+        let inspector = InspectorController()
+        var layout = IPadWorkspaceLayout()
+        inspector.show(.variables)
+
+        XCTAssertTrue(inspector.wantsVariables(in: layout))
+
+        layout.toggleMainFill()
+        XCTAssertFalse(inspector.wantsVariables(in: layout))
+
+        layout.setPanelFills(true)
+        XCTAssertFalse(inspector.wantsVariables(in: layout))
+
+        layout.restore()
+        layout.toggleInspectorFill(inspectorVisible: inspector.isVisible, mode: .column)
+        XCTAssertTrue(inspector.wantsVariables(in: layout))
+
+        inspector.available = false
+        XCTAssertFalse(inspector.wantsVariables(in: layout))
+    }
+
+    func testIPadWantsAgentPausesWhileNotebookOrPanelFillsScreen() {
+        let inspector = InspectorController()
+        var layout = IPadWorkspaceLayout()
+        inspector.show(.agent)
+
+        XCTAssertTrue(inspector.wantsAgent(in: layout))
+
+        layout.toggleMainFill()
+        XCTAssertFalse(inspector.wantsAgent(in: layout))
+
+        layout.setPanelFills(true)
+        XCTAssertFalse(inspector.wantsAgent(in: layout))
+
+        layout.restore()
+        layout.toggleInspectorFill(inspectorVisible: inspector.isVisible, mode: .column)
+        XCTAssertTrue(inspector.wantsAgent(in: layout))
+
+        inspector.available = false
+        XCTAssertFalse(inspector.wantsAgent(in: layout))
+    }
+
     // MARK: Width clamping, messages, and variables sync (#276)
 
     func testClampEnforcesMinMaxAndNotebookRoom() {

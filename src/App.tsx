@@ -99,6 +99,7 @@ import {
   runningSessions,
   searchRequest,
   showAppSettings,
+  showNativeInspector,
   type RunningSession,
   type PageState,
   type SearchRequest,
@@ -483,6 +484,9 @@ export function App() {
   const inspectorTabRef = useRef(inspectorTab);
   inspectorTabRef.current = inspectorTab;
   const toggleInspectorTab = useCallback((tab: InspectorTab) => {
+    // In the Mac and iPad apps, route to the native inspector instead of
+    // opening a duplicate web Variables / Agent panel (#123, #249, #276).
+    if (showNativeInspector(tab)) return;
     setInspectorOpen(open => {
       if (open && inspectorTabRef.current === tab) return false;
       setInspectorTab(tab);
