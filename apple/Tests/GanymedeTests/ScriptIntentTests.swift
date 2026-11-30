@@ -367,6 +367,38 @@ final class ScriptIntentTests: XCTestCase {
         XCTAssertEqual(resolved.map(\.id), [alpha.standardizedFileURL.path])
     }
 
+    func testScriptNotebookQueryDeduplicatesSymlinkAliasesInRecentAndEntitiesFor() async throws {
+        let first = try writeFile("Target.ipynb", content: "{}")
+        let second = try writeFile("Other.ipynb", content: "{}")
+        let alias = root.appendingPathComponent("TargetAlias.ipynb")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: first)
+
+        // Feed raw `[first, alias, second]` directly (bypassing `RecentNotebookStore`, as macOS
+        // `NSDocumentController.shared.recentDocumentURLs` does) so `ScriptNotebooks.recent()`
+        // itself must deduplicate the symlink alias against its target (#1033).
+        RunScriptIntent.environment = makeEnvironment(
+            engineText: nil,
+            recentNotebooks: { [first, alias, second] }
+        )
+
+        let query = ScriptNotebookQuery()
+        let suggested = try await query.suggestedEntities()
+        XCTAssertEqual(
+            suggested.map(\.id),
+            [first.standardizedFileURL.path, second.standardizedFileURL.path],
+            "ScriptNotebooks.recent() must deduplicate symlink aliases against their target"
+        )
+
+        // Pass `[first.path, alias.path, second.path]` directly to `entities(for:)` so
+        // `ScriptNotebooks.entities(for:)` itself must deduplicate symlink aliases (#1033).
+        let resolved = try await query.entities(for: [first.path, alias.path, second.path])
+        XCTAssertEqual(
+            resolved.map(\.id),
+            [first.standardizedFileURL.path, second.standardizedFileURL.path],
+            "ScriptNotebooks.entities(for:) must deduplicate symlink aliases against their target"
+        )
+    }
+
     // MARK: RunScriptIntent.perform() end-to-end
 
     func testPerformThrowsWhenDisabledOrMissingBothInputs() async throws {

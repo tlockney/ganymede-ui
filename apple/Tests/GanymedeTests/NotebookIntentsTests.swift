@@ -1072,6 +1072,53 @@ final class NotebookIntentsTests: XCTestCase {
         let both = RecentNotebookStore(defaults: defaults)
         XCTAssertEqual(both.urls.map(\.lastPathComponent), ["canonical-newest.ipynb"])
         XCTAssertNil(defaults.object(forKey: RecentNotebookStore.legacyDefaultsKey))
+
+        // 4) `replace(with:)` with unchanged `urls` while a stray legacy key exists still removes the legacy key (#1033).
+        defaults.set([nb1.path], forKey: RecentNotebookStore.legacyDefaultsKey)
+        both.replace(with: [nb3])
+        XCTAssertNil(
+            defaults.object(forKey: RecentNotebookStore.legacyDefaultsKey),
+            "replace(with:) with unchanged URLs must still remove a stray legacy key"
+        )
+        XCTAssertEqual(
+            defaults.stringArray(forKey: RecentNotebookStore.defaultsKey),
+            [nb3.standardizedFileURL.path]
+        )
+
+        // 5) `clear()` / `replace(with: [])` on a fresh store (`defaultsKey == nil`, `urls == []`) writes `[]`
+        //    so a later stray legacy key cannot resurrect old entries (#1033).
+        let freshSuite = "RecentNotebookStore-fresh-\(UUID().uuidString)"
+        let freshDefaults = try XCTUnwrap(UserDefaults(suiteName: freshSuite))
+        defer { freshDefaults.removePersistentDomain(forName: freshSuite) }
+        let fresh = RecentNotebookStore(defaults: freshDefaults)
+        XCTAssertNil(freshDefaults.object(forKey: RecentNotebookStore.defaultsKey))
+        fresh.clear()
+        XCTAssertEqual(
+            freshDefaults.stringArray(forKey: RecentNotebookStore.defaultsKey),
+            [],
+            "clear() on a fresh store must persist [] to canonical defaultsKey"
+        )
+        freshDefaults.set([nb1.path], forKey: RecentNotebookStore.legacyDefaultsKey)
+        let freshReloaded = RecentNotebookStore(defaults: freshDefaults)
+        XCTAssertTrue(freshReloaded.urls.isEmpty, "Freshly cleared store must not resurrect legacy entries")
+        XCTAssertNil(freshDefaults.object(forKey: RecentNotebookStore.legacyDefaultsKey))
+
+        // 6) `replace(with:)` when canonical is absent and a legacy key is present writes canonical & deletes legacy (#1033).
+        let legacySuite = "RecentNotebookStore-legacy-replace-\(UUID().uuidString)"
+        let legacyDefaults = try XCTUnwrap(UserDefaults(suiteName: legacySuite))
+        defer { legacyDefaults.removePersistentDomain(forName: legacySuite) }
+        let pendingStore = RecentNotebookStore(defaults: legacyDefaults)
+        legacyDefaults.set([nb1.path], forKey: RecentNotebookStore.legacyDefaultsKey)
+        XCTAssertNil(legacyDefaults.object(forKey: RecentNotebookStore.defaultsKey))
+        pendingStore.replace(with: [nb2])
+        XCTAssertEqual(
+            legacyDefaults.stringArray(forKey: RecentNotebookStore.defaultsKey),
+            [nb2.standardizedFileURL.path]
+        )
+        XCTAssertNil(
+            legacyDefaults.object(forKey: RecentNotebookStore.legacyDefaultsKey),
+            "replace(with:) must delete the legacy key when writing canonical"
+        )
     }
 
     // MARK: iOS path containment & LinkOpener intent routing
@@ -1479,18 +1526,56 @@ final class NotebookIntentsTests: XCTestCase {
         kernels.showing("a.ipynb", in: windowlessUI)
         XCTAssertTrue(kernels.webView.superview === windowlessUI)
         #else
-        // On macOS too, showing(_:in:) on an unlent windowed WKWebView must not attach webView (#1033).
+        // On macOS too, showing(_:in:) on an unlent windowed WKWebView (never lent or already unlent)
+        // must not trigger keepInWindow() even when another lent host is in a visible window (#1033).
         let kernels = AppKernels()
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
-            styleMask: [.titled],
-            backing: .buffered,
-            defer: false
-        )
+        let makeWindow = { () -> NSWindow in
+            let w = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            w.isReleasedWhenClosed = false
+            return w
+        }
+        let firstWindow = makeWindow()
+        let lentWindow = makeWindow()
+        let unlentWindow = makeWindow()
+        defer {
+            firstWindow.close()
+            lentWindow.close()
+            unlentWindow.close()
+        }
+
+        let firstUI = WKWebView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        let lentUI = WKWebView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
         let unlentUI = WKWebView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
-        window.contentView?.addSubview(unlentUI)
+        firstWindow.contentView?.addSubview(firstUI)
+        firstWindow.orderFront(nil)
+        unlentWindow.contentView?.addSubview(unlentUI)
+        unlentWindow.orderFront(nil)
+
+        // Lend windowed firstUI, lend windowless lentUI, then unlend firstUI so webView is detached
+        // while lentUI remains in `hosts`, then mount lentUI into a visible window.
+        kernels.lend(firstUI)
+        XCTAssertTrue(kernels.webView.superview === firstUI)
+        kernels.lend(lentUI)
+        kernels.unlend(firstUI)
+        XCTAssertNil(kernels.webView.superview)
+        lentWindow.contentView?.addSubview(lentUI)
+        lentWindow.orderFront(nil)
+        XCTAssertTrue(lentWindow.isVisible)
+
+        // Neither a never-lent windowed view nor an already-unlent windowed view may trigger attachment.
         kernels.showing("unlent.ipynb", in: unlentUI)
-        XCTAssertNil(kernels.webView.superview, "showing(_:in:) must not attach webView to an unlent WKWebView")
+        XCTAssertNil(kernels.webView.superview, "showing(_:in:) on a never-lent WKWebView must not trigger keepInWindow()")
+        kernels.showing("unlent.ipynb", in: firstUI)
+        XCTAssertNil(kernels.webView.superview, "showing(_:in:) on an already-unlent WKWebView must not trigger keepInWindow()")
+
+        // Calling showing(_:in:) on the lent host attaches webView to it.
+        kernels.showing("a.ipynb", in: lentUI)
+        XCTAssertTrue(kernels.webView.superview === lentUI, "showing(_:in:) on a lent windowed host must attach webView")
         #endif
     }
 
