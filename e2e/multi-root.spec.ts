@@ -18,6 +18,7 @@ const MULTI_TOKEN = 'multi-root-token';
 const MULTI_URL = `http://127.0.0.1:${MULTI_PORT}`;
 
 const BASE = join(tmpdir(), `ganymede-ui-e2e-multi-${process.pid}`);
+const CONFIG_DIR = join(BASE, 'config');
 const DIR_A = join(BASE, 'alpha');
 const DIR_B = join(BASE, 'beta');
 const NOTE_A = 'Alpha Notes.ipynb';
@@ -27,6 +28,7 @@ let server: ChildProcess;
 
 test.beforeAll(async () => {
   rmSync(BASE, { recursive: true, force: true });
+  mkdirSync(CONFIG_DIR, { recursive: true });
   mkdirSync(DIR_A, { recursive: true });
   mkdirSync(DIR_B, { recursive: true });
   copyFileSync(join(FIXTURES, FIXTURE), join(DIR_A, NOTE_A));
@@ -51,9 +53,15 @@ test.beforeAll(async () => {
     ],
     {
       stdio: ['ignore', 'ignore', 'inherit'],
-      // Isolate from any user ~/.config/ganymede/ganymede.toml that sets root_dir,
-      // which cannot be combined with --mount.
-      env: { ...process.env, XDG_CONFIG_HOME: join(BASE, 'config') },
+      // Isolate from any developer config (GANYMEDE_CONFIG_DIR, XDG_CONFIG_HOME,
+      // %APPDATA%, or legacy JUPYTER_CONFIG_DIR) that sets root_dir, which
+      // cannot be combined with --mount.
+      env: {
+        ...process.env,
+        GANYMEDE_CONFIG_DIR: CONFIG_DIR,
+        JUPYTER_CONFIG_DIR: CONFIG_DIR,
+        XDG_CONFIG_HOME: CONFIG_DIR,
+      },
     },
   );
 
@@ -66,8 +74,8 @@ test.beforeAll(async () => {
 
   const deadline = Date.now() + 30_000;
   for (;;) {
-    if (server.exitCode !== null) {
-      throw new Error(`multi-root ganymede serve exited with code ${server.exitCode}`);
+    if (server.exitCode !== null || server.signalCode !== null) {
+      throw new Error(`multi-root ganymede serve exited (${server.exitCode ?? server.signalCode})`);
     }
     try {
       const res = await fetch(`${MULTI_URL}/api/status?token=${MULTI_TOKEN}`);
@@ -84,11 +92,11 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  if (server && server.exitCode === null) {
+  if (server?.pid !== undefined && server.exitCode === null && server.signalCode === null) {
     const exited = new Promise(r => server.once('exit', r));
     server.kill('SIGTERM');
     await Promise.race([exited, new Promise(r => setTimeout(r, 5_000))]);
-    if (server.exitCode === null) server.kill('SIGKILL');
+    if (server.exitCode === null && server.signalCode === null) server.kill('SIGKILL');
   }
   rmSync(BASE, { recursive: true, force: true });
 });

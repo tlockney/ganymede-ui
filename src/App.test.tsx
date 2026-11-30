@@ -4141,6 +4141,8 @@ describe('multi-root mounts (#465)', () => {
       { name: 'Work', writable: true },
     ]);
     act(() => window.dispatchEvent(new Event('online')));
+    const files = await screen.findByRole('list', { name: 'Files' });
+    expect(await within(files).findByText('Work')).toBeInTheDocument();
     expect(await window.ganymede!.command('new-duckdb-console', 'Work')).toBe(true);
     expect(await screen.findByTestId('duck-console')).toHaveAttribute('data-folder', 'Work');
 
