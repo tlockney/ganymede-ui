@@ -85,6 +85,7 @@ final class LinkOpener {
         mounts: @escaping @MainActor () -> [MountMapping],
         serverReady: @escaping @MainActor () -> Bool,
         attachFolder: @escaping @MainActor (URL) async -> MountedFolder?,
+        openSettings: (SettingsTab?) -> Void = { _ in },
         show: @escaping @MainActor (String) -> Void
     ) {
         pending = nil
@@ -100,6 +101,7 @@ final class LinkOpener {
             request,
             mounts: mounts,
             serverReady: serverReady,
+            openSettings: openSettings,
             deferNotices: false,
             attachFolder: attachFolder,
             show: show)
@@ -142,17 +144,20 @@ final class LinkOpener {
         _ request: AppURL,
         mounts: @escaping @MainActor () -> [MountMapping],
         serverReady: @escaping @MainActor () -> Bool,
+        openSettings: (SettingsTab?) -> Void = { _ in },
         deferNotices: Bool,
         failureTitle: String = LinkOpener.linkFailureTitle,
         attachFolder: @escaping @MainActor (URL) async -> MountedFolder?,
         show: @escaping @MainActor (String) -> Void
     ) {
+        if request.dispatchSettings(openSettings) { return }
         let target: LinkFolders.Target
         switch request.command {
         case .open(let path): target = .path(path)
         case .openInFolder(let folder, let file): target = .inFolder(folder: folder, file: file)
         case .new: return fail(AppURLError.macOnly("new"), title: failureTitle, deferred: deferNotices)
         case .run: return fail(AppURLError.macOnly("run"), title: failureTitle, deferred: deferNotices)
+        case .settings: return
         }
 
         let activeMounts = mounts()
@@ -277,7 +282,14 @@ final class LinkOpener {
     /// `root` is the folder the app serves, as last asked for; `served`
     /// the folder its running server was started on (nil while none is
     /// up). They differ during a restart.
-    func handle(_ url: URL, root: URL, served: URL?, openFiles: () -> [String], show: (String) -> Void) {
+    func handle(
+        _ url: URL,
+        root: URL,
+        served: URL?,
+        openFiles: () -> [String],
+        openSettings: (SettingsTab?) -> Void = { _ in },
+        show: (String) -> Void
+    ) {
         pending = nil
         pendingApiPath = nil
         let request: AppURL
@@ -287,7 +299,10 @@ final class LinkOpener {
             fail(error)
             return
         }
-        open(request, root: root, served: served, openFiles: openFiles, deferNotices: false, show: show)
+        open(
+            request, root: root, served: served, openFiles: openFiles,
+            openSettings: openSettings, deferNotices: false, show: show
+        )
     }
 
     nonisolated static let linkFailureTitle = "Ganymede couldn’t open the link"
@@ -349,15 +364,23 @@ final class LinkOpener {
     }
 
     private func open(
-        _ request: AppURL, root: URL, served: URL?, openFiles: () -> [String], deferNotices: Bool,
-        failureTitle: String = LinkOpener.linkFailureTitle, show: (String) -> Void
+        _ request: AppURL,
+        root: URL,
+        served: URL?,
+        openFiles: () -> [String],
+        openSettings: (SettingsTab?) -> Void = { _ in },
+        deferNotices: Bool,
+        failureTitle: String = LinkOpener.linkFailureTitle,
+        show: (String) -> Void
     ) {
+        if request.dispatchSettings(openSettings) { return }
         let target: LinkFolders.Target
         switch request.command {
         case .open(let path): target = .path(path)
         case .openInFolder(let folder, let file): target = .inFolder(folder: folder, file: file)
         case .new: return fail(AppURLError.macOnly("new"), title: failureTitle, deferred: deferNotices)
         case .run: return fail(AppURLError.macOnly("run"), title: failureTitle, deferred: deferNotices)
+        case .settings: return
         }
 
         // The open folder first, with no bookmark resolved: a file in it
