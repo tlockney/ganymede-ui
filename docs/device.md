@@ -530,8 +530,8 @@ notebook and per name:
   (Touch ID, Face ID, or passcode), and clean up secrets flagged
   **Unused** (unread for 90 days, or no notebook allowed for 30 days).
 - **On-device only.** Remote kernels and browsers never receive
-  `device.secrets`. Headless runs (Shortcuts and the share sheet) use
-  only kept **Always Allow** grants.
+  `device.secrets`. Headless runs (Shortcuts, the share sheet and widget
+  background refreshes) use only kept **Always Allow** grants.
 
 ```ts
 const token = await device.secrets.get('github');

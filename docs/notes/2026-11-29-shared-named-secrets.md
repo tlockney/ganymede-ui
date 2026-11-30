@@ -1,6 +1,6 @@
 ## 2026-11-29, Shared named device.secrets (#1020)
 
-Replaced the unregistered per-notebook secrets store with shared named `device.secrets` and per-notebook, per-name ledger grants (`secrets:<name>`, `secrets.set:<name>`, `secrets.delete:<name>`), wired into the Mac, iPad, and iPhone app bridges (`KernelHost.systemBridge` / `AppKernels`), the Share extension bridge (`ShareBridge.make` in `ShareBridge.swift`), and Settings › Device › Secrets.
+Replaced the unregistered per-notebook secrets store with shared named `device.secrets` and per-notebook, per-name ledger grants (`secrets:<name>`, `secrets.set:<name>`, `secrets.delete:<name>`), wired into the Mac, iPad, and iPhone app bridges (`KernelHost.systemBridge` / `AppKernels`), the Share extension bridge (`ShareBridge.make` in `ShareBridge.swift`), the Widget extension's background refresh bridge (`WidgetRefresher.makeBridge` in `WidgetRefresh.swift`), and Settings › Device › Secrets.
 
 Key details and lessons:
 
