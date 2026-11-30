@@ -674,6 +674,8 @@ targets:
       - path: Sources/Ganymede/FileSearch.swift
       - path: Sources/Ganymede/Terminal/SSHKey.swift
       - path: Sources/Ganymede/Terminal/SSHSignIn.swift
+      - path: Sources/Ganymede/SSHTunnel.swift
+      - path: Sources/Ganymede/MacSSHTunnelConnector.swift
       - path: Sources/Ganymede/Editor/TextFile.swift
       # The request that names the file's place (#855).
       - path: Sources/Ganymede/Editor/EditorRequest.swift
@@ -705,6 +707,8 @@ targets:
       - path: Sources/Ganymede/Runner/ScriptIntents.swift
       - path: Sources/Share/ShareNotebooks.swift
       - path: Sources/Share/ShareInput.swift
+      - path: Sources/Share/ShareMemoryGuard.swift
+      - path: Sources/Share/ShareViewController.swift
       - path: Sources/Share/ShareBridge.swift
       - path: Sources/Share/AppGroup.swift
       - path: Sources/Widgets/WidgetState.swift
@@ -796,6 +800,7 @@ targets:
       - path: Sources/Ganymede/FileSearch.swift
       - path: Sources/Ganymede/Terminal/SSHKey.swift
       - path: Sources/Ganymede/Terminal/SSHSignIn.swift
+      - path: Sources/Ganymede/SSHTunnel.swift
       - path: Sources/Ganymede/Editor/TextFile.swift
       # The request that names the file's place (#855).
       - path: Sources/Ganymede/Editor/EditorRequest.swift
@@ -813,12 +818,15 @@ targets:
       - path: Sources/Ganymede/LinkFolders.swift
       - path: Sources/Ganymede/LinkOpener.swift
       - path: Sources/Ganymede/AppMCP.swift
+      - path: Sources/Ganymede/NotebookIntents.swift
       - path: Sources/Ganymede/AppTailnet.swift
       - path: Sources/Ganymede/HelpLinks.swift
       - path: Sources/Ganymede/Runner/ScriptRunner.swift
       - path: Sources/Ganymede/Runner/ScriptIntents.swift
       - path: Sources/Share/ShareNotebooks.swift
       - path: Sources/Share/ShareInput.swift
+      - path: Sources/Share/ShareMemoryGuard.swift
+      - path: Sources/Share/ShareViewController.swift
       - path: Sources/Share/ShareBridge.swift
       - path: Sources/Share/AppGroup.swift
       - path: Sources/Widgets/WidgetState.swift
@@ -833,6 +841,7 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) GANYMEDE_TESTS
   GanymedeUITests:
     type: bundle.ui-testing
     platform: macOS

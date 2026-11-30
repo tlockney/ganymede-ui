@@ -500,6 +500,157 @@ export interface DeviceLocation extends Authorization {
   reverseGeocode(position: { latitude: number; longitude: number }, options?: CallOptions): Promise<Place[]>;
 }
 
+/** A coordinate on the globe, in degrees. */
+export interface MapCoordinate {
+  /** Degrees north of the equator (-90 to 90). */
+  latitude: number;
+  /** Degrees east of Greenwich (-180 to 180). */
+  longitude: number;
+}
+
+/** Mode of travel for `device.maps.directions` and `device.maps.travelTime`. */
+export type MapTransport = "driving" | "walking" | "transit";
+
+/** Options for `device.maps.search`. */
+export interface MapSearchOptions extends CallOptions {
+  /** Center and optional radius in metres (more than 0; 10,000 by default, capped at 500,000) to bias results around. */
+  near?: { latitude: number; longitude: number; radiusMeters?: number };
+  /** Maximum number of places to return (1 to 50; 25 by default). */
+  limit?: number;
+}
+
+/** A place found by `device.maps.search`. */
+export interface MapPlace {
+  /** The place's name, when known. */
+  name?: string;
+  /** Degrees north of the equator. */
+  latitude: number;
+  /** Degrees east of Greenwich. */
+  longitude: number;
+  /** Formatted street address, when known. */
+  address?: string;
+  /** Phone number, when known. */
+  phone?: string;
+  /** Web address, when known. */
+  url?: string;
+  /** MapKit point-of-interest category identifier, when known. */
+  category?: string;
+}
+
+/** Options for `device.maps.directions`. */
+export interface MapDirectionsOptions extends CallOptions {
+  /** Mode of travel: `"driving"` (the default), `"walking"` or `"transit"`. MapKit generally supports `"transit"` only for `travelTime()`. */
+  transport?: MapTransport;
+  /** Whether to ask MapKit for alternate routes; `false` by default. */
+  alternatives?: boolean;
+}
+
+/** One turn-by-turn step along a `MapRoute`. */
+export interface MapRouteStep {
+  /** Spoken or written instruction for this step. */
+  instructions: string;
+  /** Distance covered by this step, in metres. */
+  distanceMeters: number;
+}
+
+/** A route returned by `device.maps.directions`. */
+export interface MapRoute {
+  /** Short name for the route, such as a highway or main street. */
+  name: string;
+  /** Total distance of the route, in metres. */
+  distanceMeters: number;
+  /** Estimated travel time, in seconds. */
+  expectedTravelTimeSeconds: number;
+  /** Mode of travel for this route. */
+  transport: MapTransport;
+  /** Advisory notices for the route, such as tolls or seasonal closures. */
+  advisories: string[];
+  /** Turn-by-turn steps along the route. */
+  steps: MapRouteStep[];
+}
+
+/** Options for `device.maps.travelTime`. */
+export interface MapTravelTimeOptions extends CallOptions {
+  /** Mode of travel: `"driving"` (the default), `"walking"` or `"transit"`. */
+  transport?: MapTransport;
+}
+
+/** A travel-time estimate from `device.maps.travelTime`. */
+export interface MapTravelTime {
+  /** Estimated travel time, in seconds. */
+  expectedTravelTimeSeconds: number;
+  /** Estimated route distance, in metres. */
+  distanceMeters: number;
+  /** Expected arrival time as an ISO 8601 timestamp, when known. */
+  expectedArrivalDate?: string;
+  /** Mode of travel used for the estimate. */
+  transport: MapTransport;
+}
+
+/**
+ * Local place search, directions and travel-time estimates over Apple
+ * MapKit, on the Mac, iPad and iPhone. Needs the network, not location
+ * permission: queries never read the device's own position unless the
+ * cell passes coordinates explicitly. Works in headless runs too.
+ */
+export interface Maps {
+  /**
+   * Searches for places matching a natural-language query.
+   *
+   * @param query A place name, category or address, as a person would type in Apple Maps.
+   * @param options `near` to bias around a coordinate and radius, `limit` (1 to 50; 25 by default), and the call's `signal`. Cancel stops the search and rejects `cancelled`.
+   * @returns Matching places ordered by relevance, or `[]` when none match.
+   * @throws {DeviceError} `failed` when `query` is empty, `near` or `limit` is out of range, or Apple Maps can't be reached.
+   * @example
+   * ```ts
+   * const cafes = await device.maps.search("coffee", {
+   *   near: { latitude: 45.5231, longitude: -122.6765, radiusMeters: 2000 },
+   *   limit: 5,
+   * });
+   * for (const place of cafes) console.log(place.name, place.address);
+   * ```
+   */
+  search(query: string, options?: MapSearchOptions): Promise<MapPlace[]>;
+  /**
+   * Calculates routes between two coordinates.
+   *
+   * @param from Starting coordinate (`latitude` and `longitude`).
+   * @param to Destination coordinate (`latitude` and `longitude`).
+   * @param options `transport` (`"driving"` by default, `"walking"` or `"transit"`), `alternatives` (`false` by default), and the call's `signal`. Cancel stops the calculation and rejects `cancelled`.
+   * @returns One or more routes with distances, travel times, advisories and turn-by-turn steps.
+   * @throws {DeviceError} `failed` when coordinates or options aren't valid, no route can be found, or Apple Maps can't be reached.
+   * @example
+   * ```ts
+   * const [route] = await device.maps.directions(
+   *   { latitude: 45.5231, longitude: -122.6765 },
+   *   { latitude: 45.5898, longitude: -122.5951 },
+   *   { transport: "driving" },
+   * );
+   * if (route) console.log(route.name, `${(route.distanceMeters / 1000).toFixed(1)} km`);
+   * ```
+   */
+  directions(from: MapCoordinate, to: MapCoordinate, options?: MapDirectionsOptions): Promise<MapRoute[]>;
+  /**
+   * Estimates travel time and distance between two coordinates.
+   *
+   * @param from Starting coordinate (`latitude` and `longitude`).
+   * @param to Destination coordinate (`latitude` and `longitude`).
+   * @param options `transport` (`"driving"` by default, `"walking"` or `"transit"`), and the call's `signal`. Cancel stops the calculation and rejects `cancelled`.
+   * @returns Travel time in seconds, distance in metres, mode of travel and expected arrival timestamp.
+   * @throws {DeviceError} `failed` when coordinates or `transport` aren't valid, no route can be found, or Apple Maps can't be reached.
+   * @example
+   * ```ts
+   * const eta = await device.maps.travelTime(
+   *   { latitude: 45.5231, longitude: -122.6765 },
+   *   { latitude: 45.5898, longitude: -122.5951 },
+   *   { transport: "transit" },
+   * );
+   * console.log(Math.round(eta.expectedTravelTimeSeconds / 60), "min");
+   * ```
+   */
+  travelTime(from: MapCoordinate, to: MapCoordinate, options?: MapTravelTimeOptions): Promise<MapTravelTime>;
+}
+
 /** A direction or rate along the device's three axes. */
 export interface Vector3 {
   /** Along the short side, to the right with the screen facing you. */
@@ -1769,6 +1920,108 @@ export interface Shortcuts extends Authorization {
   run(name: string, options?: RunShortcutOptions): Promise<string | null>;
 }
 
+/** A normalized rectangle in `[0, 1]` with its origin at the top-left of the image. */
+export interface VisionBox {
+  /** Left edge, from 0 (left) to 1 (right). */
+  x: number;
+  /** Top edge, from 0 (top) to 1 (bottom). */
+  y: number;
+  /** Width as a fraction of the image's width. */
+  width: number;
+  /** Height as a fraction of the image's height. */
+  height: number;
+}
+
+/** Options for `device.vision.recognizeText`. */
+export interface RecognizeTextOptions extends CallOptions {
+  /** Preferred BCP 47 language tags in priority order, such as `["en-US", "fr-FR"]`. Automatic when omitted. */
+  languages?: string[];
+  /** Use Vision's accurate recognition level (`true`, the default) or fast (`false`). */
+  accurate?: boolean;
+  /** Apply Vision's language correction (`true` by default). */
+  languageCorrection?: boolean;
+}
+
+/** One block of text recognized by `device.vision.recognizeText`. */
+export interface VisionTextBlock {
+  /** The recognized string. */
+  text: string;
+  /** Recognition confidence, from 0 to 1. */
+  confidence: number;
+  /** Normalized bounding box with top-left origin. */
+  box: VisionBox;
+}
+
+/** Text recognized in an image by `device.vision.recognizeText`. */
+export interface VisionTextResult {
+  /** All recognized blocks joined by newlines in reading order. */
+  text: string;
+  /** Each recognized block with its confidence and top-left normalized bounding box. */
+  blocks: VisionTextBlock[];
+}
+
+/** Options for `device.vision.barcodes`. */
+export interface BarcodeOptions extends CallOptions {
+  /** Canonical symbology names to detect, such as `["qr", "ean13"]`. All supported symbologies when omitted. */
+  symbologies?: string[];
+}
+
+/** One barcode or QR code detected by `device.vision.barcodes`. */
+export interface VisionBarcode {
+  /** The decoded string payload. */
+  payload: string;
+  /** Canonical symbology name, such as `"qr"`, `"ean13"` or `"code128"`. */
+  symbology: string;
+  /** Detection confidence, from 0 to 1. */
+  confidence: number;
+  /** Normalized bounding box with top-left origin. */
+  box: VisionBox;
+}
+
+/**
+ * On-device text recognition (OCR) and barcode/QR detection over Apple's
+ * Vision framework. Runs locally on image bytes the cell already holds, so
+ * it needs no permission and works in headless runs too. Bounding boxes are
+ * normalized to `[0, 1]` with their origin at the top-left of the image.
+ */
+export interface Vision {
+  /**
+   * Recognizes text in an image.
+   *
+   * @param image Decodable image bytes (such as PNG, JPEG or HEIC), at most 16 MiB.
+   * @param options `languages` for preferred BCP 47 tags, `accurate` (`true` by default), `languageCorrection` (`true` by default), and the call's `signal`. Cancel stops recognition and rejects `cancelled`.
+   * @returns The recognized text joined by newlines and its blocks in reading order.
+   * @throws {DeviceError} `failed` when `image` is empty, over 16 MiB or not a decodable image, or an option has the wrong type.
+   * @example
+   * ```ts
+   * const [photo] = await device.photos.pick();
+   * if (photo) {
+   *   const { text, blocks } = await device.vision.recognizeText(photo, { languages: ["en-US"] });
+   *   console.log(text, blocks.length);
+   * }
+   * ```
+   */
+  recognizeText(image: Bytes, options?: RecognizeTextOptions): Promise<VisionTextResult>;
+  /**
+   * Detects barcodes and QR codes in an image.
+   *
+   * @param image Decodable image bytes (such as PNG, JPEG or HEIC), at most 16 MiB.
+   * @param options `symbologies` to filter by canonical names such as `"qr"` or `"ean13"`, and the call's `signal`. Cancel stops detection and rejects `cancelled`.
+   * @returns Each detected barcode with its payload, symbology, confidence and top-left normalized box, or `[]` when none are found.
+   * @throws {DeviceError} `failed` when `image` is empty, over 16 MiB or not a decodable image, or `symbologies` names an unknown symbology.
+   * @example
+   * ```ts
+   * const png = await device.clipboard.readImage();
+   * if (png) {
+   *   for (const code of await device.vision.barcodes(png, { symbologies: ["qr"] })) {
+   *     console.log(code.symbology, code.payload, code.box);
+   *   }
+   * }
+   * ```
+   */
+  barcodes(image: Bytes, options?: BarcodeOptions): Promise<VisionBarcode[]>;
+}
+
 /** Options for `device.folders.pick`. */
 export interface PickFolderOptions extends CallOptions {
   /** Ask for writing too, not only reading. `false` by default. */
@@ -2041,6 +2294,8 @@ export interface Device {
   readonly notifications: Notifications;
   /** Where the device is, and geocoding: see `DeviceLocation`. */
   readonly location: DeviceLocation;
+  /** Local place search, directions and travel time over MapKit: see `Maps`. */
+  readonly maps: Maps;
   /** The motion sensors, on iPad and iPhone: see `DeviceMotion`. */
   readonly motion: DeviceMotion;
   /** The person's contacts: see `Contacts`. */
@@ -2081,6 +2336,8 @@ export interface Device {
   readonly secrets: Secrets;
   /** The person's Shortcuts, on iPad, iPhone and Mac: see `Shortcuts`. */
   readonly shortcuts: Shortcuts;
+  /** On-device Vision OCR and barcode/QR detection: see `Vision`. */
+  readonly vision: Vision;
 }
 
 /** Asks the host who it is. Rejects when there is no host to ask. */
@@ -2592,6 +2849,51 @@ export function createDevice(transport: DeviceTransport, info: DeviceInfo, devic
         return places("location.reverseGeocode", await call("location.reverseGeocode", { latitude, longitude }, options));
       },
     },
+    maps: {
+      async search(query, options = {}) {
+        if (typeof query !== "string" || query.trim() === "") {
+          throw new DeviceError("failed", "maps.search needs a query");
+        }
+        const { signal, near, limit } = options;
+        let checkedNear: { latitude: number; longitude: number; radiusMeters?: number } | undefined;
+        if (near !== undefined) {
+          if (!isRecord(near) || !isLatitude(near.latitude) || !isLongitude(near.longitude)) {
+            throw new DeviceError("failed", "maps.search: near needs a latitude (-90 to 90) and longitude (-180 to 180)");
+          }
+          if (near.radiusMeters !== undefined && (typeof near.radiusMeters !== "number" || !Number.isFinite(near.radiusMeters) || near.radiusMeters <= 0)) {
+            throw new DeviceError("failed", "maps.search: near.radiusMeters must be a positive number");
+          }
+          checkedNear = {
+            latitude: near.latitude,
+            longitude: near.longitude,
+            ...(near.radiusMeters !== undefined ? { radiusMeters: near.radiusMeters } : {}),
+          };
+        }
+        if (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > MAX_MAP_SEARCH_LIMIT)) {
+          throw new DeviceError("failed", `maps.search: limit must be a whole number from 1 to ${MAX_MAP_SEARCH_LIMIT}`);
+        }
+        return mapPlaces("maps.search", await call("maps.search", { query, ...defined({ near: checkedNear, limit }) }, { signal }));
+      },
+      async directions(from, to, options = {}) {
+        const origin = checkMapCoordinate("maps.directions", "from", from);
+        const destination = checkMapCoordinate("maps.directions", "to", to);
+        const { signal, transport, alternatives } = options;
+        checkMapTransport("maps.directions", transport);
+        if (alternatives !== undefined && typeof alternatives !== "boolean") {
+          throw new DeviceError("failed", "maps.directions: alternatives must be true or false");
+        }
+        const params = { from: origin, to: destination, ...defined({ transport, alternatives }) };
+        return mapRoutes("maps.directions", await call("maps.directions", params, { signal }));
+      },
+      async travelTime(from, to, options = {}) {
+        const origin = checkMapCoordinate("maps.travelTime", "from", from);
+        const destination = checkMapCoordinate("maps.travelTime", "to", to);
+        const { signal, transport } = options;
+        checkMapTransport("maps.travelTime", transport);
+        const params = { from: origin, to: destination, ...defined({ transport }) };
+        return mapTravelTime("maps.travelTime", await call("maps.travelTime", params, { signal }));
+      },
+    },
     motion: {
       ...permission("motion"),
       watch(options = {}) {
@@ -2840,6 +3142,35 @@ export function createDevice(transport: DeviceTransport, info: DeviceInfo, devic
         const names = await call("secrets.list", {}, options);
         if (!Array.isArray(names) || !names.every((n) => typeof n === "string")) throw new DeviceError("failed", "the host's secrets.list reply is malformed");
         return names;
+      },
+    },
+    vision: {
+      async recognizeText(image, options = {}) {
+        const { signal, languages, accurate, languageCorrection } = options;
+        if (languages !== undefined && (!Array.isArray(languages) || languages.some((l) => typeof l !== "string" || l.trim() === ""))) {
+          throw new DeviceError("failed", "vision.recognizeText: languages must be an array of non-empty language tags");
+        }
+        if (accurate !== undefined && typeof accurate !== "boolean") {
+          throw new DeviceError("failed", "vision.recognizeText: accurate must be true or false");
+        }
+        if (languageCorrection !== undefined && typeof languageCorrection !== "boolean") {
+          throw new DeviceError("failed", "vision.recognizeText: languageCorrection must be true or false");
+        }
+        // Checked first, so a host without it fails `unavailable` before a Blob is read.
+        requireMethod("vision.recognizeText");
+        const bytes = await imageBytes("vision.recognizeText", image);
+        const result = await call("vision.recognizeText", { image: bytes, ...defined({ languages, accurate, languageCorrection }) }, { signal });
+        return visionTextResult(result);
+      },
+      async barcodes(image, options = {}) {
+        const { signal, symbologies } = options;
+        if (symbologies !== undefined && (!Array.isArray(symbologies) || symbologies.some((s) => typeof s !== "string" || s.trim() === ""))) {
+          throw new DeviceError("failed", "vision.barcodes: symbologies must be an array of non-empty symbology names");
+        }
+        requireMethod("vision.barcodes");
+        const bytes = await imageBytes("vision.barcodes", image);
+        const result = await call("vision.barcodes", { image: bytes, ...defined({ symbologies }) }, { signal });
+        return visionBarcodes(result);
       },
     },
   };
@@ -3196,6 +3527,91 @@ function places(method: string, value: unknown): Place[] {
   });
 }
 
+const MAX_MAP_SEARCH_LIMIT = 50;
+const MAP_TRANSPORTS: readonly MapTransport[] = ["driving", "walking", "transit"];
+
+function isMapTransport(value: unknown): value is MapTransport {
+  return typeof value === "string" && (MAP_TRANSPORTS as readonly string[]).includes(value);
+}
+
+function checkMapTransport(method: string, transport: unknown): void {
+  if (transport !== undefined && !isMapTransport(transport)) {
+    throw new DeviceError("failed", `${method}: transport must be "driving", "walking" or "transit"`);
+  }
+}
+
+function checkMapCoordinate(method: string, label: string, value: unknown): MapCoordinate {
+  if (!isRecord(value) || !isLatitude(value.latitude) || !isLongitude(value.longitude)) {
+    throw new DeviceError("failed", `${method}: ${label} needs a latitude (-90 to 90) and longitude (-180 to 180)`);
+  }
+  return { latitude: value.latitude, longitude: value.longitude };
+}
+
+function finiteNonNegative(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/** A host's `maps.search` reply, checked. */
+function mapPlaces(method: string, value: unknown): MapPlace[] {
+  if (!Array.isArray(value)) throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+  return value.map((item): MapPlace => {
+    if (!isRecord(item) || !isLatitude(item.latitude) || !isLongitude(item.longitude)) {
+      throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+    }
+    const place: MapPlace = { latitude: item.latitude, longitude: item.longitude };
+    for (const key of ["name", "address", "phone", "url", "category"] as const) {
+      if (typeof item[key] === "string" && item[key] !== "") place[key] = item[key];
+    }
+    return place;
+  });
+}
+
+/** A host's `maps.directions` reply, checked. */
+function mapRoutes(method: string, value: unknown): MapRoute[] {
+  const malformed = () => new DeviceError("failed", `the host's ${method} reply is malformed`);
+  if (!Array.isArray(value)) throw malformed();
+  return value.map((item): MapRoute => {
+    if (!isRecord(item) || typeof item.name !== "string" || !isMapTransport(item.transport)) throw malformed();
+    const distanceMeters = finiteNonNegative(item.distanceMeters);
+    const expectedTravelTimeSeconds = finiteNonNegative(item.expectedTravelTimeSeconds);
+    if (distanceMeters === undefined || expectedTravelTimeSeconds === undefined) throw malformed();
+    if (!Array.isArray(item.advisories) || !item.advisories.every((a): a is string => typeof a === "string")) throw malformed();
+    if (!Array.isArray(item.steps)) throw malformed();
+    const steps = item.steps.map((step): MapRouteStep => {
+      if (!isRecord(step) || typeof step.instructions !== "string") throw malformed();
+      const stepDistance = finiteNonNegative(step.distanceMeters);
+      if (stepDistance === undefined) throw malformed();
+      return { instructions: step.instructions, distanceMeters: stepDistance };
+    });
+    return {
+      name: item.name,
+      distanceMeters,
+      expectedTravelTimeSeconds,
+      transport: item.transport,
+      advisories: [...item.advisories],
+      steps,
+    };
+  });
+}
+
+/** A host's `maps.travelTime` reply, checked. */
+function mapTravelTime(method: string, value: unknown): MapTravelTime {
+  const malformed = () => new DeviceError("failed", `the host's ${method} reply is malformed`);
+  if (!isRecord(value) || !isMapTransport(value.transport)) throw malformed();
+  const expectedTravelTimeSeconds = finiteNonNegative(value.expectedTravelTimeSeconds);
+  const distanceMeters = finiteNonNegative(value.distanceMeters);
+  if (expectedTravelTimeSeconds === undefined || distanceMeters === undefined) throw malformed();
+  const out: MapTravelTime = {
+    expectedTravelTimeSeconds,
+    distanceMeters,
+    transport: value.transport,
+  };
+  if (typeof value.expectedArrivalDate === "string" && value.expectedArrivalDate !== "") {
+    out.expectedArrivalDate = value.expectedArrivalDate;
+  }
+  return out;
+}
+
 /** Three finite numbers under `keys`, or undefined. */
 function triple<K extends string>(value: unknown, keys: readonly [K, K, K]): Record<K, number> | undefined {
   if (!isRecord(value)) return undefined;
@@ -3276,6 +3692,52 @@ async function audioBytes(method: string, data: Bytes): Promise<Uint8Array> {
   if (bytes.byteLength === 0) throw new DeviceError("failed", `${method} needs some bytes`);
   if (bytes.byteLength > MAX_BINARY_BYTES) throw new DeviceError("failed", `${method}: sounds are limited to ${MAX_BINARY_BYTES} bytes`);
   return bytes;
+}
+
+/** Image bytes for Vision, checked non-empty and within the binary limit before the host is asked. */
+async function imageBytes(method: string, image: Bytes): Promise<Uint8Array> {
+  const bytes = await toBytes(image);
+  if (bytes.byteLength === 0) throw new DeviceError("failed", `${method} needs image bytes`);
+  return bytes;
+}
+
+function visionBox(method: string, value: unknown): VisionBox {
+  if (!isRecord(value)) throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+  const x = finite(value.x);
+  const y = finite(value.y);
+  const width = finite(value.width);
+  const height = finite(value.height);
+  if (x === undefined || y === undefined || width === undefined || height === undefined) {
+    throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+  }
+  return { x, y, width, height };
+}
+
+function visionTextResult(value: unknown): VisionTextResult {
+  const method = "vision.recognizeText";
+  if (!isRecord(value) || typeof value.text !== "string" || !Array.isArray(value.blocks)) {
+    throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+  }
+  const blocks = value.blocks.map((item): VisionTextBlock => {
+    const confidence = isRecord(item) ? finite(item.confidence) : undefined;
+    if (!isRecord(item) || typeof item.text !== "string" || confidence === undefined) {
+      throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+    }
+    return { text: item.text, confidence, box: visionBox(method, item.box) };
+  });
+  return { text: value.text, blocks };
+}
+
+function visionBarcodes(value: unknown): VisionBarcode[] {
+  const method = "vision.barcodes";
+  if (!Array.isArray(value)) throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+  return value.map((item): VisionBarcode => {
+    const confidence = isRecord(item) ? finite(item.confidence) : undefined;
+    if (!isRecord(item) || typeof item.payload !== "string" || typeof item.symbology !== "string" || confidence === undefined) {
+      throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+    }
+    return { payload: item.payload, symbology: item.symbology, confidence, box: visionBox(method, item.box) };
+  });
 }
 
 /** A name a file can be saved under as it is: no slashes, NUL, `.` or `..`. */

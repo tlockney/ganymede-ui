@@ -136,6 +136,9 @@ standard base64 string with padding: `{ "base64": "iVBORw0KGgo=" }`.
 | `location.watch` | `{ accuracy? }` | a stream ("Streams" below) of fixes as `location.current` answers them; the queue keeps 16. Needs the location permission |
 | `location.geocode` | `{ address }` | `[{ name?, street?, city?, region?, postalCode?, country?, countryCode?, latitude?, longitude? }]`, best match first, `[]` when none |
 | `location.reverseGeocode` | `{ latitude, longitude }` | places as `location.geocode` answers them |
+| `maps.search` | `{ query, near?: { latitude, longitude, radiusMeters? }, limit? }`: `radiusMeters` > 0 (default 10,000, capped at 500,000); `limit` integer 1 to 50 (default 25) | `[{ name?, latitude, longitude, address?, phone?, url?, category? }]`, relevance order, `[]` when none match |
+| `maps.directions` | `{ from: { latitude, longitude }, to: { latitude, longitude }, transport?, alternatives? }`: `transport` `driving` (default), `walking` or `transit`; `alternatives` boolean (default `false`) | `[{ name, distanceMeters, expectedTravelTimeSeconds, transport, advisories: string[], steps: [{ instructions, distanceMeters }] }]` |
+| `maps.travelTime` | `{ from: { latitude, longitude }, to: { latitude, longitude }, transport? }`: `transport` `driving` (default), `walking` or `transit` | `{ expectedTravelTimeSeconds, distanceMeters, expectedArrivalDate?, transport }`; `expectedArrivalDate` as ISO 8601 when known |
 | `motion.watch` | `{ interval? }`, seconds, 0.01 to 1, 0.1 by default | a stream ("Streams" below) of samples as `motion.latest` answers them. Needs the motion permission |
 | `motion.latest` | `{}` | `{ attitude: { roll, pitch, yaw }, rotationRate, gravity, userAcceleration, timestamp }`: radians, radians per second and g (each `{ x, y, z }`), milliseconds since 1970. Needs the motion permission |
 | `contacts.search` | `{ query }` | contacts (below) whose name matches; by email or phone number when the query is one. Needs the contacts permission |
@@ -154,6 +157,8 @@ standard base64 string with padding: `{ "base64": "iVBORw0KGgo=" }`.
 | `calendar.add` | `{ event }`: `{ title, start, end, allDay?, calendar?, location?, notes?, url? }` | the saved event record |
 | `calendar.update` | `{ id, patch }`: `patch` has any of `{ title, start, end, allDay, calendar, location, notes, url }`; `null` clears `location`, `notes` or `url` | the updated event record |
 | `calendar.delete` | `{ id }` | `true`, or `false` when there was none |
+| `vision.recognizeText` | `{ image, languages?, accurate?, languageCorrection? }`, `image` decodable bytes up to 16 MiB | `{ text, blocks: [{ text, confidence, box }] }` with top-left normalized `[0, 1]` `box: { x, y, width, height }` ("Vision" below) |
+| `vision.barcodes` | `{ image, symbologies? }`, `image` decodable bytes up to 16 MiB | `[{ payload, symbology, confidence, box }]` with canonical symbology names and top-left normalized `[0, 1]` boxes ("Vision" below) |
 
 `hello` is called once per Worker start, before the first cell. A method
 missing from `capabilities` is never sent: the TypeScript side rejects it
@@ -185,6 +190,20 @@ network but no permission. The app turns the namespace on with
 with the hardened runtime, the `com.apple.security.personal-information.location`
 entitlement. With Location Services off, `current` and `watch` reject
 `denied`; a fix that can't be had (no signal) rejects `failed`.
+
+Maps (`device.maps`) runs stateless queries over Apple MapKit
+(`MKLocalSearch`, `MKDirections`, `MKDirections.calculateETA`) using
+non-deprecated macOS/iOS 26 APIs (`MKMapItem(location:address:)`,
+`MKMapItem.location`, `MKMapItem.address`). It needs the network, not
+location permission or a ledger prompt, never reads the device's own
+location unless the cell passes coordinates explicitly, and works in
+headless runs too. The app turns the namespace on with
+`DeviceBridge.addMaps()`. For `maps.search`, `MKError.placemarkNotFound`
+answers `[]`; for `maps.directions` and `maps.travelTime`,
+`MKError.directionsNotFound` fails `failed` (note that MapKit generally
+supports `transit` only for `maps.travelTime`). Network, throttling, and
+server errors fail `failed`. On-device only: none of `maps.*` is in the
+remote subset.
 
 Motion is iPad and iPhone only: `DeviceBridge.addMotion()` does
 nothing where Core Motion has no device motion, so a Mac never lists it.
@@ -523,7 +542,12 @@ until the Swift follow-up PRs replace it with `SharedSecrets`; see
   `notebookMoved` without touching the keychain (no pending-rename
   machinery is needed).
 - **Keychain layout and index.** `KeychainSecretStore` stores one
-  generic password per name:
+  generic password per name; all `SecItem*` calls run off the main actor
+  on a shared serial background queue (`SecretStore` and
+  `NotebookSecrets`'s store methods are asynchronous, and
+  `NotebookSecrets` serializes operations per `pendingKey` across
+  instances — including separate `UserDefaults(suiteName:)` handles to
+  the same suite — so renames and concurrent calls don't interleave):
   - `kSecAttrService`: `ganymede.device.secrets`; `kSecAttrAccount`:
     the lowercase name; `kSecAttrLabel`: `Ganymede secret “<label>”`
     using the spelling first saved (set on `SecItemAdd`, left unchanged
@@ -618,6 +642,42 @@ are its own. Share one `ShortcutCalls` between the app's bridges.
   UTF-8; anything else fails `failed` before the prompt.
 - Not in a headless run (it brings another app forward, as a dialog
   would) and not over remote kernels.
+
+## Vision
+
+`device.vision` runs Apple's Vision framework (`VNRecognizeTextRequest`
+and `VNDetectBarcodesRequest`) locally on image bytes the cell already
+holds. The app turns it on with `DeviceBridge.addVision()`.
+
+| Call | Params | Result |
+| --- | --- | --- |
+| `vision.recognizeText` | `{ image, languages?, accurate?, languageCorrection? }`: `image` is decodable bytes (`{ base64 }`, non-empty, up to 16 MiB); `languages` is a list of non-empty BCP 47 tags (automatic language detection when omitted or empty); `accurate` (`true` by default: `.accurate` vs `.fast`); `languageCorrection` (`true` by default) | `{ text, blocks }`, where `blocks` is `[{ text, confidence, box }]` in Vision's reading order and `text` is `blocks.map(b => b.text).join("\n")` |
+| `vision.barcodes` | `{ image, symbologies? }`: `image` as above; `symbologies` is a list of canonical names (all supported symbologies when omitted; `[]` returns `[]` after validating the image) | `[{ payload, symbology, confidence, box }]`, or `[]` when none are found |
+
+- **Bounding boxes.** Every `box` is `{ x, y, width, height }` normalized
+  to `[0, 1]` with its origin at the **top-left** of the upright image
+  (`y = 1 - rect.origin.y - rect.size.height`, clamped to `[0, 1]`),
+  matching canvas and CSS coordinates. Image decoding uses ImageIO
+  (`CGImageSourceCreateWithData` / `CGImageSourceCreateImageAtIndex`) and
+  passes the image's EXIF `CGImagePropertyOrientation` to
+  `VNImageRequestHandler`.
+- **Canonical symbology names.** `symbologies` accepts and results report
+  exact camelCase names matching `VNBarcodeSymbology`: `aztec`, `codabar`,
+  `code39`, `code39Checksum`, `code39FullASCII`, `code39FullASCIIChecksum`,
+  `code93`, `code93i`, `code128`, `dataMatrix`, `ean8`, `ean13`,
+  `gs1DataBar`, `gs1DataBarExpanded`, `gs1DataBarLimited`, `i2of5`,
+  `i2of5Checksum`, `itf14`, `microPDF417`, `microQR`, `msiPlessey`,
+  `pdf417`, `qr`, `upce`. Any unknown name rejects `failed` instead of
+  being silently ignored.
+- **Execution and cancellation.** Inference runs off the main actor on a
+  dedicated background queue. Cancelling a call invokes `VNRequest.cancel()`
+  on the active request and guarantees the reply fires at most once.
+- **Validation.** Missing, empty, oversized (`> 16 MiB`), or non-decodable
+  image bytes, and options of the wrong type, reject `failed`.
+- **No permission, headless allowed, on-device only.** Local compute on
+  bytes the cell already holds needs no system permission and no ledger
+  prompt, so it works in headless runs (Share Sheet and Shortcuts) too.
+  None of its methods are in the remote subset (`deviceRemote`).
 
 ## Permissions
 

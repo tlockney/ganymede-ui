@@ -161,6 +161,9 @@ test("the support matrix has a row for every method the device calls, and no oth
   await device.location.watch().next().catch(() => {}); // null isn't a stream
   await device.location.geocode("Paris").catch(() => {});
   await device.location.reverseGeocode({ latitude: 0, longitude: 0 }).catch(() => {});
+  await device.maps.search("coffee").catch(() => {});
+  await device.maps.directions({ latitude: 0, longitude: 0 }, { latitude: 1, longitude: 1 }).catch(() => {});
+  await device.maps.travelTime({ latitude: 0, longitude: 0 }, { latitude: 1, longitude: 1 }).catch(() => {});
   await device.motion.watch().next().catch(() => {}); // null isn't a stream
   await device.motion.latest().catch(() => {}); // null isn't a sample
   await device.contacts.search("a").catch(() => {}); // null isn't a list
@@ -192,6 +195,8 @@ test("the support matrix has a row for every method the device calls, and no oth
   await device.secrets.delete("a").catch(() => {}); // null isn't a boolean
   await device.secrets.list().catch(() => {}); // null isn't a list
   await device.shortcuts.run("a");
+  await device.vision.recognizeText(new Uint8Array([1])).catch(() => {}); // null isn't a text result
+  await device.vision.barcodes(new Uint8Array([1])).catch(() => {}); // null isn't a list
   const quiet = console.error;
   console.error = () => {}; // null isn't a stream
   device.on("locale", () => {});

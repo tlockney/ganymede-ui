@@ -732,6 +732,39 @@ describe('secondary metadata text and native palettes (#814, #856)', () => {
       );
     });
   }
+
+  for (const theme of THEMES) {
+    for (const scheme of schemes) {
+      it(`the non-live editing notice and its dismiss button read at ${AA}:1 in ${theme.id} ${scheme}, still and on hover (#706, #856)`, () => {
+        const vars = variables(scheme, theme);
+        const page = color(resolve('var(--window-bg)', vars));
+        const surface = over(
+          color(resolve(decl(app, '.nonlive-notice', 'background', scheme)!, vars)),
+          page,
+        );
+        const text = color(resolve(decl(app, '.nonlive-notice', 'color', scheme)!, vars));
+        expect(contrast(over(text, surface), surface)).toBeGreaterThanOrEqual(AA);
+
+        const codeBg = over(
+          color(resolve(decl(app, '.nonlive-notice code', 'background', scheme)!, vars)),
+          surface,
+        );
+        const codeFg = color(resolve(decl(app, '.nonlive-notice code', 'color', scheme)!, vars));
+        expect(contrast(over(codeFg, codeBg), codeBg)).toBeGreaterThanOrEqual(AA);
+
+        const dismiss = color(
+          resolve(decl(app, '.nonlive-notice-dismiss', 'color', scheme)!, vars),
+        );
+        expect(contrast(over(dismiss, surface), surface)).toBeGreaterThanOrEqual(AA);
+
+        const dismissHover = over(
+          color(resolve(decl(app, '.nonlive-notice-dismiss:hover', 'background', scheme)!, vars)),
+          surface,
+        );
+        expect(contrast(over(dismiss, dismissHover), dismissHover)).toBeGreaterThanOrEqual(AA);
+      });
+    }
+  }
 });
 
 describe('device dialogs (#568, #856)', () => {

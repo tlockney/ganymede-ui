@@ -86,6 +86,9 @@ such API.
 | [`device.location.watch(options?)`](#device-location-watch-options) | Fixes as the device moves, for `for await`, until the loop ends or the cell is interrupted. |
 | [`device.location.geocode(address, options?)`](#device-location-geocode-address-options) | The places an address may be. |
 | [`device.location.reverseGeocode(position, options?)`](#device-location-reversegeocode-position-options) | What is at a position, such as a fix from `current()`. |
+| [`device.maps.search(query, options?)`](#device-maps-search-query-options) | Searches for places matching a natural-language query. |
+| [`device.maps.directions(from, to, options?)`](#device-maps-directions-from-to-options) | Calculates routes between two coordinates. |
+| [`device.maps.travelTime(from, to, options?)`](#device-maps-traveltime-from-to-options) | Estimates travel time and distance between two coordinates. |
 | [`device.motion.authorizationStatus(options?)`](#device-motion-authorizationstatus-options) | Reads the permission's status, without asking. |
 | [`device.motion.isAuthorized(options?)`](#device-motion-isauthorized-options) | Whether the permission is granted, without asking. |
 | [`device.motion.requestAuthorization(options?)`](#device-motion-requestauthorization-options) | Asks the person when they haven't been asked (the app's prompt for this notebook, then the system's where there is one), and resolves with the status after it; otherwise resolves with the status as it is. |
@@ -140,6 +143,8 @@ such API.
 | [`device.secrets.set(name, value, options?)`](#device-secrets-set-name-value-options) | Replaces an existing secret's value for every notebook that reads it. |
 | [`device.secrets.delete(name, options?)`](#device-secrets-delete-name-options) | Deletes a shared secret for every notebook. |
 | [`device.secrets.list(options?)`](#device-secrets-list-options) | The names of existing secrets this notebook has kept read access for, never their values. |
+| [`device.vision.recognizeText(image, options?)`](#device-vision-recognizetext-image-options) | Recognizes text in an image. |
+| [`device.vision.barcodes(image, options?)`](#device-vision-barcodes-image-options) | Detects barcodes and QR codes in an image. |
 | [`player.play(options?)`](#player-play-options) | Plays from the current time. |
 | [`player.pause(options?)`](#player-pause-options) | Pauses at the current time. |
 | [`player.stop(options?)`](#player-stop-options) | Pauses and goes back to the start. |
@@ -382,6 +387,7 @@ if (page) await device.output({ text: `Summary of ${page}: ...` });
 | `sound` | `Sound` | Sound playback: see `Sound`. |
 | `notifications` | `Notifications` | Local notifications after a delay: see `Notifications`. |
 | `location` | `DeviceLocation` | Where the device is, and geocoding: see `DeviceLocation`. |
+| `maps` | `Maps` | Local place search, directions and travel time over MapKit: see `Maps`. |
 | `motion` | `DeviceMotion` | The motion sensors, on iPad and iPhone: see `DeviceMotion`. |
 | `contacts` | `Contacts` | The person's contacts: see `Contacts`. |
 | `camera` | `Camera` | The system camera: see `Camera`. |
@@ -393,6 +399,7 @@ if (page) await device.output({ text: `Summary of ${page}: ...` });
 | `input` | `RunInput \| null` | What this run was given, when the share sheet, Shortcuts or a widget started it; `null` in a notebook. |
 | `secrets` | `Secrets` | Named secrets in the keychain, granted per notebook and per name: see `Secrets`. |
 | `shortcuts` | `Shortcuts` | The person's Shortcuts, on iPad, iPhone and Mac: see `Shortcuts`. |
+| `vision` | `Vision` | On-device Vision OCR and barcode/QR detection: see `Vision`. |
 
 ## `device.clipboard`
 
@@ -1395,6 +1402,116 @@ Needs the network, not the location permission.
 ```ts
 const [here] = await device.location.reverseGeocode(await device.location.current());
 console.log(here?.city);
+```
+
+## `device.maps`
+
+Local place search, directions and travel-time estimates over Apple
+MapKit, on the Mac, iPad and iPhone. Needs the network, not location
+permission: queries never read the device's own position unless the
+cell passes coordinates explicitly. Works in headless runs too.
+
+### `device.maps.search(query, options?)`
+
+```ts
+search(query: string, options?: MapSearchOptions): Promise<MapPlace[]>;
+```
+
+Searches for places matching a natural-language query.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `query` | `string` | yes | A place name, category or address, as a person would type in Apple Maps. |
+| `options` | `MapSearchOptions` | no | `near` to bias around a coordinate and radius, `limit` (1 to 50; 25 by default), and the call's `signal`. Cancel stops the search and rejects `cancelled`. |
+
+**Returns** `Promise<MapPlace[]>`: Matching places ordered by relevance, or `[]` when none match.
+
+**Throws** `DeviceError`: `failed` when `query` is empty, `near` or `limit` is out of range, or Apple Maps can't be reached.
+
+**Availability**
+
+| In the app | Permission | Remote kernel | Browser |
+| --- | --- | --- | --- |
+| yes | none | no | no |
+
+MapKit local search. Needs the network, not location permission; never reads the device's location unless coordinates are passed.
+
+```ts
+const cafes = await device.maps.search("coffee", {
+  near: { latitude: 45.5231, longitude: -122.6765, radiusMeters: 2000 },
+  limit: 5,
+});
+for (const place of cafes) console.log(place.name, place.address);
+```
+
+### `device.maps.directions(from, to, options?)`
+
+```ts
+directions(from: MapCoordinate, to: MapCoordinate, options?: MapDirectionsOptions): Promise<MapRoute[]>;
+```
+
+Calculates routes between two coordinates.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `from` | `MapCoordinate` | yes | Starting coordinate (`latitude` and `longitude`). |
+| `to` | `MapCoordinate` | yes | Destination coordinate (`latitude` and `longitude`). |
+| `options` | `MapDirectionsOptions` | no | `transport` (`"driving"` by default, `"walking"` or `"transit"`), `alternatives` (`false` by default), and the call's `signal`. Cancel stops the calculation and rejects `cancelled`. |
+
+**Returns** `Promise<MapRoute[]>`: One or more routes with distances, travel times, advisories and turn-by-turn steps.
+
+**Throws** `DeviceError`: `failed` when coordinates or options aren't valid, no route can be found, or Apple Maps can't be reached.
+
+**Availability**
+
+| In the app | Permission | Remote kernel | Browser |
+| --- | --- | --- | --- |
+| yes | none | no | no |
+
+MapKit route calculation. Needs the network, not location permission; transit is generally supported only by `travelTime()`.
+
+```ts
+const [route] = await device.maps.directions(
+  { latitude: 45.5231, longitude: -122.6765 },
+  { latitude: 45.5898, longitude: -122.5951 },
+  { transport: "driving" },
+);
+if (route) console.log(route.name, `${(route.distanceMeters / 1000).toFixed(1)} km`);
+```
+
+### `device.maps.travelTime(from, to, options?)`
+
+```ts
+travelTime(from: MapCoordinate, to: MapCoordinate, options?: MapTravelTimeOptions): Promise<MapTravelTime>;
+```
+
+Estimates travel time and distance between two coordinates.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `from` | `MapCoordinate` | yes | Starting coordinate (`latitude` and `longitude`). |
+| `to` | `MapCoordinate` | yes | Destination coordinate (`latitude` and `longitude`). |
+| `options` | `MapTravelTimeOptions` | no | `transport` (`"driving"` by default, `"walking"` or `"transit"`), and the call's `signal`. Cancel stops the calculation and rejects `cancelled`. |
+
+**Returns** `Promise<MapTravelTime>`: Travel time in seconds, distance in metres, mode of travel and expected arrival timestamp.
+
+**Throws** `DeviceError`: `failed` when coordinates or `transport` aren't valid, no route can be found, or Apple Maps can't be reached.
+
+**Availability**
+
+| In the app | Permission | Remote kernel | Browser |
+| --- | --- | --- | --- |
+| yes | none | no | no |
+
+MapKit ETA calculation. Needs the network, not location permission.
+
+```ts
+const eta = await device.maps.travelTime(
+  { latitude: 45.5231, longitude: -122.6765 },
+  { latitude: 45.5898, longitude: -122.5951 },
+  { transport: "transit" },
+);
+console.log(Math.round(eta.expectedTravelTimeSeconds / 60), "min");
 ```
 
 ## `device.motion`
@@ -2905,6 +3022,82 @@ Sorted names of existing secrets this notebook has a kept read grant for; never 
 console.log(await device.secrets.list()); // ["github"]
 ```
 
+## `device.vision`
+
+On-device text recognition (OCR) and barcode/QR detection over Apple's
+Vision framework. Runs locally on image bytes the cell already holds, so
+it needs no permission and works in headless runs too. Bounding boxes are
+normalized to `[0, 1]` with their origin at the top-left of the image.
+
+Available on the Mac, iPad and iPhone, including headless runs (Share Sheet and Shortcuts). See `docs/protocol.md` for the full list of 24 canonical barcode symbology names.
+
+### `device.vision.recognizeText(image, options?)`
+
+```ts
+recognizeText(image: Bytes, options?: RecognizeTextOptions): Promise<VisionTextResult>;
+```
+
+Recognizes text in an image.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `image` | `Bytes` | yes | Decodable image bytes (such as PNG, JPEG or HEIC), at most 16 MiB. |
+| `options` | `RecognizeTextOptions` | no | `languages` for preferred BCP 47 tags, `accurate` (`true` by default), `languageCorrection` (`true` by default), and the call's `signal`. Cancel stops recognition and rejects `cancelled`. |
+
+**Returns** `Promise<VisionTextResult>`: The recognized text joined by newlines and its blocks in reading order.
+
+**Throws** `DeviceError`: `failed` when `image` is empty, over 16 MiB or not a decodable image, or an option has the wrong type.
+
+**Availability**
+
+| In the app | Permission | Remote kernel | Browser |
+| --- | --- | --- | --- |
+| yes | none | no | no |
+
+On-device Vision OCR with top-left normalized bounding boxes; image bytes at most 16 MiB.
+
+```ts
+const [photo] = await device.photos.pick();
+if (photo) {
+  const { text, blocks } = await device.vision.recognizeText(photo, { languages: ["en-US"] });
+  console.log(text, blocks.length);
+}
+```
+
+### `device.vision.barcodes(image, options?)`
+
+```ts
+barcodes(image: Bytes, options?: BarcodeOptions): Promise<VisionBarcode[]>;
+```
+
+Detects barcodes and QR codes in an image.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `image` | `Bytes` | yes | Decodable image bytes (such as PNG, JPEG or HEIC), at most 16 MiB. |
+| `options` | `BarcodeOptions` | no | `symbologies` to filter by canonical names such as `"qr"` or `"ean13"`, and the call's `signal`. Cancel stops detection and rejects `cancelled`. |
+
+**Returns** `Promise<VisionBarcode[]>`: Each detected barcode with its payload, symbology, confidence and top-left normalized box, or `[]` when none are found.
+
+**Throws** `DeviceError`: `failed` when `image` is empty, over 16 MiB or not a decodable image, or `symbologies` names an unknown symbology.
+
+**Availability**
+
+| In the app | Permission | Remote kernel | Browser |
+| --- | --- | --- | --- |
+| yes | none | no | no |
+
+On-device Vision barcode and QR detection with top-left normalized bounding boxes; image bytes at most 16 MiB.
+
+```ts
+const png = await device.clipboard.readImage();
+if (png) {
+  for (const code of await device.vision.barcodes(png, { symbologies: ["qr"] })) {
+    console.log(code.symbology, code.payload, code.box);
+  }
+}
+```
+
 ## `SoundPlayer`
 
 A loaded sound a cell controls, from `device.sound.player`: a
@@ -3626,6 +3819,102 @@ A place a geocode found. Every part is there only when known.
 | `latitude` | `number` | no | Degrees north of the equator. |
 | `longitude` | `number` | no | Degrees east of Greenwich. |
 
+### `MapCoordinate`
+
+A coordinate on the globe, in degrees.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `latitude` | `number` | yes | Degrees north of the equator (-90 to 90). |
+| `longitude` | `number` | yes | Degrees east of Greenwich (-180 to 180). |
+
+### `MapTransport`
+
+Mode of travel for `device.maps.directions` and `device.maps.travelTime`.
+
+```ts
+export type MapTransport = "driving" | "walking" | "transit";
+```
+
+### `MapSearchOptions`
+
+Options for `device.maps.search`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `near` | `{ latitude: number; longitude: number; radiusMeters?: number }` | no | Center and optional radius in metres (more than 0; 10,000 by default, capped at 500,000) to bias results around. |
+| `limit` | `number` | no | Maximum number of places to return (1 to 50; 25 by default). |
+
+It also takes [`CallOptions`](#calloptions)'s properties.
+
+### `MapPlace`
+
+A place found by `device.maps.search`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | `string` | no | The place's name, when known. |
+| `latitude` | `number` | yes | Degrees north of the equator. |
+| `longitude` | `number` | yes | Degrees east of Greenwich. |
+| `address` | `string` | no | Formatted street address, when known. |
+| `phone` | `string` | no | Phone number, when known. |
+| `url` | `string` | no | Web address, when known. |
+| `category` | `string` | no | MapKit point-of-interest category identifier, when known. |
+
+### `MapDirectionsOptions`
+
+Options for `device.maps.directions`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `transport` | `MapTransport` | no | Mode of travel: `"driving"` (the default), `"walking"` or `"transit"`. MapKit generally supports `"transit"` only for `travelTime()`. |
+| `alternatives` | `boolean` | no | Whether to ask MapKit for alternate routes; `false` by default. |
+
+It also takes [`CallOptions`](#calloptions)'s properties.
+
+### `MapRouteStep`
+
+One turn-by-turn step along a `MapRoute`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `instructions` | `string` | yes | Spoken or written instruction for this step. |
+| `distanceMeters` | `number` | yes | Distance covered by this step, in metres. |
+
+### `MapRoute`
+
+A route returned by `device.maps.directions`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | `string` | yes | Short name for the route, such as a highway or main street. |
+| `distanceMeters` | `number` | yes | Total distance of the route, in metres. |
+| `expectedTravelTimeSeconds` | `number` | yes | Estimated travel time, in seconds. |
+| `transport` | `MapTransport` | yes | Mode of travel for this route. |
+| `advisories` | `string[]` | yes | Advisory notices for the route, such as tolls or seasonal closures. |
+| `steps` | `MapRouteStep[]` | yes | Turn-by-turn steps along the route. |
+
+### `MapTravelTimeOptions`
+
+Options for `device.maps.travelTime`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `transport` | `MapTransport` | no | Mode of travel: `"driving"` (the default), `"walking"` or `"transit"`. |
+
+It also takes [`CallOptions`](#calloptions)'s properties.
+
+### `MapTravelTime`
+
+A travel-time estimate from `device.maps.travelTime`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `expectedTravelTimeSeconds` | `number` | yes | Estimated travel time, in seconds. |
+| `distanceMeters` | `number` | yes | Estimated route distance, in metres. |
+| `expectedArrivalDate` | `string` | no | Expected arrival time as an ISO 8601 timestamp, when known. |
+| `transport` | `MapTransport` | yes | Mode of travel used for the estimate. |
+
 ### `MotionWatchOptions`
 
 Options for `device.motion.watch`.
@@ -3921,6 +4210,69 @@ One item in a folder, from `Folder.entries()`.
 | `kind` | `"file" \| "directory" \| "link"` | yes | `"link"` is a symlink. Reading it follows it while its target stays in the folder; `remove` takes away the link, not what it points to. |
 | `size` | `number` | no | Bytes, for a file. |
 | `modified` | `Date` | no | When its contents last changed. |
+
+### `VisionBox`
+
+A normalized rectangle in `[0, 1]` with its origin at the top-left of the image.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `x` | `number` | yes | Left edge, from 0 (left) to 1 (right). |
+| `y` | `number` | yes | Top edge, from 0 (top) to 1 (bottom). |
+| `width` | `number` | yes | Width as a fraction of the image's width. |
+| `height` | `number` | yes | Height as a fraction of the image's height. |
+
+### `RecognizeTextOptions`
+
+Options for `device.vision.recognizeText`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `languages` | `string[]` | no | Preferred BCP 47 language tags in priority order, such as `["en-US", "fr-FR"]`. Automatic when omitted. |
+| `accurate` | `boolean` | no | Use Vision's accurate recognition level (`true`, the default) or fast (`false`). |
+| `languageCorrection` | `boolean` | no | Apply Vision's language correction (`true` by default). |
+
+It also takes [`CallOptions`](#calloptions)'s properties.
+
+### `VisionTextBlock`
+
+One block of text recognized by `device.vision.recognizeText`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `text` | `string` | yes | The recognized string. |
+| `confidence` | `number` | yes | Recognition confidence, from 0 to 1. |
+| `box` | `VisionBox` | yes | Normalized bounding box with top-left origin. |
+
+### `VisionTextResult`
+
+Text recognized in an image by `device.vision.recognizeText`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `text` | `string` | yes | All recognized blocks joined by newlines in reading order. |
+| `blocks` | `VisionTextBlock[]` | yes | Each recognized block with its confidence and top-left normalized bounding box. |
+
+### `BarcodeOptions`
+
+Options for `device.vision.barcodes`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `symbologies` | `string[]` | no | Canonical symbology names to detect, such as `["qr", "ean13"]`. All supported symbologies when omitted. |
+
+It also takes [`CallOptions`](#calloptions)'s properties.
+
+### `VisionBarcode`
+
+One barcode or QR code detected by `device.vision.barcodes`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `payload` | `string` | yes | The decoded string payload. |
+| `symbology` | `string` | yes | Canonical symbology name, such as `"qr"`, `"ean13"` or `"code128"`. |
+| `confidence` | `number` | yes | Detection confidence, from 0 to 1. |
+| `box` | `VisionBox` | yes | Normalized bounding box with top-left origin. |
 
 ### `AuthorizationStatus`
 
