@@ -930,7 +930,7 @@ struct ContentView: View {
 
     private var iOSSettingsSheet: some View {
         NavigationStack(path: $settingsPath) {
-            SettingsScreen(page: pageModel) { sheetState.settings = false }
+            SettingsScreen(page: pageModel) { sheetState.dismissSettings() }
         }
         .environment(model)
         .modifier(LinkAlert(links: links, isEnabled: !coverShown, grant: startGrant, change: changeFolder))
@@ -940,7 +940,7 @@ struct ContentView: View {
     }
 
     private var iOSAPIReferenceSheet: some View {
-        APIReferenceSheet { sheetState.apiReference = false }
+        APIReferenceSheet { sheetState.dismissAPIReference() }
             .modifier(LinkAlert(links: links, isEnabled: !coverShown, grant: startGrant, change: changeFolder))
             .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard, isEnabled: !coverShown))
             .modifier(FolderErrorAlert(model: model, isEnabled: !coverShown))
@@ -982,8 +982,11 @@ struct ContentView: View {
         iOSSpotlightAndLinks
         // Opened again from the root, not where the last visit ended.
         .sheet(isPresented: $sheetState.settings, onDismiss: {
-            settingsPath = []
+            let reopensSettings = sheetState.pendingSettings
             sheetState.settingsDismissed(coverShown: coverShown)
+            if !reopensSettings || !sheetState.settings {
+                settingsPath = []
+            }
         }) {
             iOSSettingsSheet
         }

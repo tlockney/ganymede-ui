@@ -243,12 +243,12 @@ final class APIReferenceSchemeHandler: NSObject, WKURLSchemeHandler {
 final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
     let root: URL
     private let themeStore: ThemeStore
+    private let notificationCenter: NotificationCenter
+    private let foregroundNotification: Notification.Name?
     private(set) var loadedURL: URL?
     private weak var webView: WKWebView?
     private var themeObserver: ThemeObserver?
-    #if os(iOS)
     private var foregroundObserver: ForegroundObserver?
-    #endif
     private(set) var needsReloadAfterTermination = false
     private var terminatedURL: URL?
     var openExternally: (URL) -> Void
@@ -258,13 +258,25 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         root: URL,
         themeStore: ThemeStore? = nil,
         openExternally: ((URL) -> Void)? = nil,
-        isBackgrounded: (() -> Bool)? = nil
+        isBackgrounded: (() -> Bool)? = nil,
+        notificationCenter: NotificationCenter = .default,
+        foregroundNotification: Notification.Name? = nil
     ) {
         self.root = root
         self.themeStore = themeStore ?? .shared
         self.openExternally = openExternally ?? Self.defaultOpenExternally
         self.isBackgrounded = isBackgrounded ?? Self.defaultIsBackgrounded
+        self.notificationCenter = notificationCenter
+        self.foregroundNotification = foregroundNotification ?? Self.defaultForegroundNotification
         super.init()
+    }
+
+    private static var defaultForegroundNotification: Notification.Name? {
+        #if os(iOS)
+        UIApplication.didBecomeActiveNotification
+        #else
+        nil
+        #endif
     }
 
     private static func defaultOpenExternally(_ url: URL) {
@@ -315,11 +327,14 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
             self.installPageScripts(on: view)
             view.evaluateJavaScript(self.themeStore.updateScript, completionHandler: nil)
         }
-        #if os(iOS)
-        foregroundObserver = ForegroundObserver(name: UIApplication.didBecomeActiveNotification) { [weak self] in
-            self?.reloadIfTerminated()
+        if let foregroundNotification {
+            foregroundObserver = ForegroundObserver(
+                name: foregroundNotification,
+                center: notificationCenter
+            ) { [weak self] in
+                self?.reloadIfTerminated()
+            }
         }
-        #endif
         #if os(macOS)
         view.setValue(false, forKey: "drawsBackground")
         #else
@@ -408,22 +423,26 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     }
 }
 
-#if os(iOS)
 /// Self-unregistering main-actor notification token for foreground recovery.
-private final class ForegroundObserver {
+final class ForegroundObserver {
+    private let center: NotificationCenter
     private let token: NSObjectProtocol
 
-    init(name: Notification.Name, onFire: @escaping @MainActor () -> Void) {
-        token = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+    init(
+        name: Notification.Name,
+        center: NotificationCenter = .default,
+        onFire: @escaping @MainActor () -> Void
+    ) {
+        self.center = center
+        token = center.addObserver(forName: name, object: nil, queue: .main) { _ in
             Task { @MainActor in onFire() }
         }
     }
 
     deinit {
-        NotificationCenter.default.removeObserver(token)
+        center.removeObserver(token)
     }
 }
-#endif
 
 /// Coordinates mutually exclusive Settings and API Reference sheets on iOS so
 /// UIKit never receives overlapping modal presentations and full-screen covers
@@ -433,12 +452,28 @@ struct IOSSheetCoordinator: Equatable, Sendable {
     var apiReference = false
     var pendingSettings = false
     var pendingAPIReference = false
+    private(set) var dismissingSettings = false
+    private(set) var dismissingAPIReference = false
 
     enum GrantPickerTarget: Equatable, Sendable {
         case cover
         case settings
         case apiReference
         case root
+    }
+
+    mutating func dismissSettings() {
+        if settings {
+            settings = false
+            dismissingSettings = true
+        }
+    }
+
+    mutating func dismissAPIReference() {
+        if apiReference {
+            apiReference = false
+            dismissingAPIReference = true
+        }
     }
 
     mutating func requestSettings(coverShown: Bool) {
@@ -448,8 +483,11 @@ struct IOSSheetCoordinator: Equatable, Sendable {
             return
         }
         if apiReference {
-            pendingSettings = true
             apiReference = false
+            dismissingAPIReference = true
+            pendingSettings = true
+        } else if dismissingAPIReference || dismissingSettings {
+            pendingSettings = true
         } else {
             pendingSettings = false
             settings = true
@@ -463,8 +501,11 @@ struct IOSSheetCoordinator: Equatable, Sendable {
             return
         }
         if settings {
-            pendingAPIReference = true
             settings = false
+            dismissingSettings = true
+            pendingAPIReference = true
+        } else if dismissingSettings || dismissingAPIReference {
+            pendingAPIReference = true
         } else {
             pendingAPIReference = false
             apiReference = true
@@ -473,19 +514,27 @@ struct IOSSheetCoordinator: Equatable, Sendable {
 
     mutating func settingsDismissed(coverShown: Bool) {
         settings = false
-        guard pendingAPIReference else { return }
-        pendingAPIReference = false
-        if !coverShown {
-            apiReference = true
-        }
+        dismissingSettings = false
+        presentPendingIfReady(coverShown: coverShown)
     }
 
     mutating func apiReferenceDismissed(coverShown: Bool) {
         apiReference = false
-        guard pendingSettings else { return }
+        dismissingAPIReference = false
+        presentPendingIfReady(coverShown: coverShown)
+    }
+
+    private mutating func presentPendingIfReady(coverShown: Bool) {
+        guard !dismissingSettings, !dismissingAPIReference, !settings, !apiReference else { return }
+        let wantSettings = pendingSettings
+        let wantAPIReference = pendingAPIReference
         pendingSettings = false
-        if !coverShown {
+        pendingAPIReference = false
+        guard !coverShown else { return }
+        if wantSettings {
             settings = true
+        } else if wantAPIReference {
+            apiReference = true
         }
     }
 

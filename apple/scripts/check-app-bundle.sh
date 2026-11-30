@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Checks what the Mac or iOS app bundle must carry, whatever its configuration:
-# ci.yml runs it on the Debug build its tests ran, and release-app.sh on
-# the archived Release build before re-signing and notarizing it
-# (main-build.yml and release.yml, #549). PlistBuddy's own errors stay
-# on stderr, so a failure says whether the file or the key is missing.
+# ci.yml runs it on the Debug macOS and iOS Simulator builds its tests ran,
+# release-app.sh on the archived Mac Release build before re-signing and
+# notarizing it (main-build.yml and release.yml, #549), and release-ios.sh on
+# the archived iOS Release build before export (#423). PlistBuddy's own errors
+# stay on stderr, so a failure says whether the file or the key is missing.
 #
 #   apple/scripts/check-app-bundle.sh path/to/Ganymede.app
 set -euo pipefail

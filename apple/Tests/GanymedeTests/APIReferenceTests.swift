@@ -1,3 +1,6 @@
+#if os(iOS)
+import UIKit
+#endif
 import WebKit
 import XCTest
 
@@ -415,6 +418,10 @@ final class APIReferenceTests: XCTestCase {
 
     // MARK: - Coordinator live delegate & termination wiring
 
+    #if os(macOS)
+    // Live WKWebView page loads and JS clicks run on macOS; GanymedeTests-iOS
+    // executes hostless without a UIApplication, where launching an iOS
+    // WebContent process hangs until idle exit.
     @MainActor
     func testCoordinatorDecidePolicyForAndCreateWebViewWithWiring() async throws {
         // Write a minimal interactive reference.html plus an index.html that
@@ -501,6 +508,7 @@ final class APIReferenceTests: XCTestCase {
         }
         XCTAssertEqual(webView.url?.absoluteString, "ganymede-reference://app/reference.html?page=widgets")
     }
+    #endif
 
     @MainActor
     func testCoordinatorRecoveryURLAndTerminationHandling() {
@@ -551,6 +559,103 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertEqual(webView.loadedRequests.map(\.url), [widgetsURL])
     }
 
+    @MainActor
+    private func verifyForegroundNotificationReload(
+        coordinator: APIReferenceWebCoordinator,
+        setBackgrounded: (Bool) -> Void,
+        postNotification: () -> Void
+    ) async throws {
+        let widgetsURL = APIReferenceResources.pageURL(page: "widgets")
+        // Exercises makeWebView() delegate, scheme-handler, and ForegroundObserver
+        // registration without launching a WebContent process (safe in hostless
+        // GanymedeTests-iOS as well as macOS).
+        let configuredWebView = coordinator.makeWebView()
+        XCTAssertTrue(configuredWebView.navigationDelegate === coordinator)
+        XCTAssertTrue(configuredWebView.uiDelegate === coordinator)
+        XCTAssertTrue(
+            configuredWebView.configuration.urlSchemeHandler(forURLScheme: APIReferenceResources.scheme)
+                is APIReferenceSchemeHandler
+        )
+
+        let spy = SpyWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        spy.stubbedURL = widgetsURL
+        defer { _ = configuredWebView }
+
+        // Background termination defers reload until the foreground notification arrives.
+        setBackgrounded(true)
+        coordinator.webViewWebContentProcessDidTerminate(spy)
+        XCTAssertTrue(coordinator.needsReloadAfterTermination)
+        XCTAssertTrue(spy.loadedRequests.isEmpty, "must not reload while backgrounded")
+
+        // Posting the foreground notification triggers the deferred reload via ForegroundObserver.
+        setBackgrounded(false)
+        postNotification()
+
+        let reloadDeadline = Date().addingTimeInterval(5)
+        while Date() < reloadDeadline, coordinator.needsReloadAfterTermination {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertFalse(coordinator.needsReloadAfterTermination)
+        XCTAssertEqual(
+            spy.loadedRequests.map(\.url),
+            [widgetsURL],
+            "foreground notification did not trigger deferred WebView reload"
+        )
+    }
+
+    @MainActor
+    func testForegroundObserverNotificationTriggersDeferredReloadAndUnregistersOnDeinit() async throws {
+        let center = NotificationCenter()
+        let name = Notification.Name("GanymedeAPIReferenceTestForeground")
+        var backgrounded = false
+        let coordinator = APIReferenceWebCoordinator(
+            root: root,
+            isBackgrounded: { backgrounded },
+            notificationCenter: center,
+            foregroundNotification: name
+        )
+
+        try await verifyForegroundNotificationReload(
+            coordinator: coordinator,
+            setBackgrounded: { backgrounded = $0 },
+            postNotification: { center.post(name: name, object: nil) }
+        )
+
+        // Verify ForegroundObserver removes its token from the center on deinit.
+        var fireCount = 0
+        var observer: ForegroundObserver? = ForegroundObserver(name: name, center: center) {
+            fireCount += 1
+        }
+        _ = observer
+        center.post(name: name, object: nil)
+        let fireDeadline = Date().addingTimeInterval(5)
+        while Date() < fireDeadline, fireCount == 0 {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(fireCount, 1)
+
+        observer = nil
+        center.post(name: name, object: nil)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertEqual(fireCount, 1, "ForegroundObserver must unregister on deinit")
+    }
+
+    #if os(iOS)
+    @MainActor
+    func testIOSDidBecomeActiveNotificationTriggersDeferredReload() async throws {
+        var backgrounded = false
+        // Uses production defaults (NotificationCenter.default + UIApplication.didBecomeActiveNotification).
+        let coordinator = APIReferenceWebCoordinator(root: root, isBackgrounded: { backgrounded })
+        try await verifyForegroundNotificationReload(
+            coordinator: coordinator,
+            setBackgrounded: { backgrounded = $0 },
+            postNotification: {
+                NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+            }
+        )
+    }
+    #endif
+
     // MARK: - iOS sheet / full-screen cover state machine
 
     func testIOSSheetCoordinatorPreventsOverlappingSheetsAndClearsStalePendingFlags() {
@@ -568,11 +673,19 @@ final class APIReferenceTests: XCTestCase {
         state.requestSettings(coverShown: false)
         XCTAssertFalse(state.apiReference)
         XCTAssertFalse(state.settings, "must wait for UIKit dismiss before presenting Settings")
+        XCTAssertTrue(state.dismissingAPIReference)
         XCTAssertTrue(state.pendingSettings)
         XCTAssertFalse(state.pendingAPIReference)
 
+        // Repeated requestSettings while API Reference is still dismissing must stay queued.
+        state.requestSettings(coverShown: false)
+        XCTAssertFalse(state.settings, "repeated requestSettings must not collide with in-flight dismissal")
+        XCTAssertTrue(state.dismissingAPIReference)
+        XCTAssertTrue(state.pendingSettings)
+
         state.apiReferenceDismissed(coverShown: false)
         XCTAssertTrue(state.settings)
+        XCTAssertFalse(state.dismissingAPIReference)
         XCTAssertFalse(state.pendingSettings)
         XCTAssertEqual(state.grantPickerTarget(coverShown: false), .settings)
 
@@ -580,32 +693,72 @@ final class APIReferenceTests: XCTestCase {
         state.requestAPIReference(coverShown: false)
         XCTAssertFalse(state.settings)
         XCTAssertFalse(state.apiReference)
+        XCTAssertTrue(state.dismissingSettings)
         XCTAssertTrue(state.pendingAPIReference)
         XCTAssertFalse(state.pendingSettings)
 
+        // Repeated requestAPIReference while Settings is still dismissing must stay queued.
+        state.requestAPIReference(coverShown: false)
+        XCTAssertFalse(state.apiReference, "repeated requestAPIReference must not collide with in-flight dismissal")
+        XCTAssertTrue(state.dismissingSettings)
+        XCTAssertTrue(state.pendingAPIReference)
+
         state.settingsDismissed(coverShown: false)
         XCTAssertTrue(state.apiReference)
+        XCTAssertFalse(state.dismissingSettings)
         XCTAssertFalse(state.pendingAPIReference)
 
-        // Opposite transition before onDismiss clears stale pending flag.
+        // Opposite transition before onDismiss clears stale pendingSettings and waits for dismiss.
         state.requestSettings(coverShown: false)
+        XCTAssertTrue(state.dismissingAPIReference)
         XCTAssertTrue(state.pendingSettings)
         state.requestAPIReference(coverShown: false)
         XCTAssertFalse(state.pendingSettings, "requestAPIReference must clear stale pendingSettings")
-        XCTAssertTrue(state.apiReference)
+        XCTAssertTrue(state.pendingAPIReference)
+        XCTAssertFalse(state.apiReference, "must wait for API Reference dismissal to finish before re-presenting")
         state.apiReferenceDismissed(coverShown: false)
+        XCTAssertTrue(state.apiReference)
         XCTAssertFalse(state.settings, "stale Settings sheet must not present after dismiss")
+        XCTAssertFalse(state.dismissingAPIReference)
+        state.dismissAPIReference()
+        XCTAssertTrue(state.dismissingAPIReference)
+        state.apiReferenceDismissed(coverShown: false)
+        XCTAssertFalse(state.apiReference)
+        XCTAssertFalse(state.dismissingAPIReference)
 
-        // Same reverse cancellation: Settings -> requestAPIReference -> requestSettings clears pendingAPIReference.
+        // Symmetric reverse: Settings -> requestAPIReference -> requestSettings before onDismiss.
         state.requestSettings(coverShown: false)
         XCTAssertTrue(state.settings)
         state.requestAPIReference(coverShown: false)
+        XCTAssertTrue(state.dismissingSettings)
         XCTAssertTrue(state.pendingAPIReference)
         state.requestSettings(coverShown: false)
         XCTAssertFalse(state.pendingAPIReference, "requestSettings must clear stale pendingAPIReference")
-        XCTAssertTrue(state.settings)
+        XCTAssertTrue(state.pendingSettings)
+        XCTAssertFalse(state.settings, "must wait for Settings dismissal to finish before re-presenting")
         state.settingsDismissed(coverShown: false)
+        XCTAssertTrue(state.settings)
         XCTAssertFalse(state.apiReference)
+        XCTAssertFalse(state.dismissingSettings)
+
+        // Done-button dismissal followed by immediate request stays queued until onDismiss.
+        state.dismissSettings()
+        XCTAssertFalse(state.settings)
+        XCTAssertTrue(state.dismissingSettings)
+        state.requestAPIReference(coverShown: false)
+        XCTAssertFalse(state.apiReference)
+        XCTAssertTrue(state.pendingAPIReference)
+        state.settingsDismissed(coverShown: false)
+        XCTAssertTrue(state.apiReference)
+        state.dismissAPIReference()
+        XCTAssertTrue(state.dismissingAPIReference)
+        state.requestSettings(coverShown: false)
+        XCTAssertFalse(state.settings)
+        XCTAssertTrue(state.pendingSettings)
+        state.apiReferenceDismissed(coverShown: false)
+        XCTAssertTrue(state.settings)
+        state.dismissSettings()
+        state.settingsDismissed(coverShown: false)
 
         // Full-screen cover guards: neither sheet opens behind a cover and root alerts stay off.
         state.requestAPIReference(coverShown: true)
@@ -617,13 +770,61 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertFalse(state.rootAlertsEnabled(coverShown: true))
         XCTAssertEqual(state.grantPickerTarget(coverShown: true), .cover)
 
-        // Pending transition dropped if a cover appeared before onDismiss completed.
+        // Cover requests clear already-dirty pending flags in all four combinations.
+        state.requestAPIReference(coverShown: false)
+        state.requestSettings(coverShown: false)
+        XCTAssertTrue(state.pendingSettings)
+        state.requestSettings(coverShown: true)
+        XCTAssertFalse(state.pendingSettings, "requestSettings(coverShown: true) must clear dirty pendingSettings")
+        XCTAssertFalse(state.settings)
+        state.apiReferenceDismissed(coverShown: false)
+        XCTAssertFalse(state.settings)
+
+        state.requestAPIReference(coverShown: false)
+        state.requestSettings(coverShown: false)
+        XCTAssertTrue(state.pendingSettings)
+        state.requestAPIReference(coverShown: true)
+        XCTAssertFalse(state.pendingSettings, "requestAPIReference(coverShown: true) must clear dirty pendingSettings")
+        XCTAssertFalse(state.pendingAPIReference)
+        state.apiReferenceDismissed(coverShown: false)
+        XCTAssertFalse(state.settings)
+        XCTAssertFalse(state.apiReference)
+
+        state.requestSettings(coverShown: false)
+        state.requestAPIReference(coverShown: false)
+        XCTAssertTrue(state.pendingAPIReference)
+        state.requestAPIReference(coverShown: true)
+        XCTAssertFalse(state.pendingAPIReference, "requestAPIReference(coverShown: true) must clear dirty pendingAPIReference")
+        XCTAssertFalse(state.apiReference)
+        state.settingsDismissed(coverShown: false)
+        XCTAssertFalse(state.apiReference)
+
+        state.requestSettings(coverShown: false)
+        state.requestAPIReference(coverShown: false)
+        XCTAssertTrue(state.pendingAPIReference)
+        state.requestSettings(coverShown: true)
+        XCTAssertFalse(state.pendingAPIReference, "requestSettings(coverShown: true) must clear dirty pendingAPIReference")
+        XCTAssertFalse(state.pendingSettings)
+        state.settingsDismissed(coverShown: false)
+        XCTAssertFalse(state.settings)
+        XCTAssertFalse(state.apiReference)
+
+        // Pending transition dropped if a cover appeared before onDismiss completed (both directions).
         state.requestSettings(coverShown: false)
         state.requestAPIReference(coverShown: false)
         XCTAssertTrue(state.pendingAPIReference)
         state.settingsDismissed(coverShown: true)
         XCTAssertFalse(state.apiReference)
         XCTAssertFalse(state.pendingAPIReference)
+        XCTAssertFalse(state.dismissingSettings)
+
+        state.requestAPIReference(coverShown: false)
+        state.requestSettings(coverShown: false)
+        XCTAssertTrue(state.pendingSettings)
+        state.apiReferenceDismissed(coverShown: true)
+        XCTAssertFalse(state.settings)
+        XCTAssertFalse(state.pendingSettings)
+        XCTAssertFalse(state.dismissingAPIReference)
     }
 
     // MARK: - Theme sync bridge
