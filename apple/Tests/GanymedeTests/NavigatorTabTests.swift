@@ -219,17 +219,31 @@ final class NavigatorTabTests: XCTestCase {
     func testIPadFindFocusStateAvoidsStickingAndHandlesCollapsedSidebar() {
         var focus = IPadFindFocusState()
 
-        // Already on Find, column visible, already focused -> no-op and never leaves pending true.
+        // Already on Find, column visible, already focused -> no-op and clears any prior pending flag.
+        _ = focus.requestFocus(shownTab: .files, columnShown: true, sidebarWasHidden: false, isFocused: false)
+        XCTAssertTrue(focus.pending)
         XCTAssertEqual(
             focus.requestFocus(shownTab: .find, columnShown: true, sidebarWasHidden: false, isFocused: true),
             .none)
         XCTAssertFalse(focus.pending)
         XCTAssertFalse(focus.consumeIfReady(shownTab: .find, columnShown: true))
 
-        // Already on Find, column visible, unfocused -> focuses immediately without leaving pending true.
+        // Already on Find, column visible, unfocused -> focuses immediately and clears any prior pending flag.
+        _ = focus.requestFocus(shownTab: .files, columnShown: true, sidebarWasHidden: false, isFocused: false)
+        XCTAssertTrue(focus.pending)
         XCTAssertEqual(
             focus.requestFocus(shownTab: .find, columnShown: true, sidebarWasHidden: false, isFocused: false),
             .focusNow)
+        XCTAssertFalse(focus.pending)
+
+        // Already on Find with column not yet visible (even if sidebarWasHidden is false) -> waits for columnShown.
+        XCTAssertEqual(
+            focus.requestFocus(shownTab: .find, columnShown: false, sidebarWasHidden: false, isFocused: false),
+            .none)
+        XCTAssertTrue(focus.pending)
+        XCTAssertFalse(focus.consumeIfReady(shownTab: .find, columnShown: false))
+        XCTAssertTrue(focus.pending)
+        XCTAssertTrue(focus.consumeIfReady(shownTab: .find, columnShown: true))
         XCTAssertFalse(focus.pending)
 
         // Switching from Files while column is visible -> waits for TextField.onAppear, consumes once.
@@ -238,6 +252,7 @@ final class NavigatorTabTests: XCTestCase {
             .waitForAppear)
         XCTAssertTrue(focus.pending)
         XCTAssertFalse(focus.consumeIfReady(shownTab: .files, columnShown: true))
+        XCTAssertTrue(focus.pending)
         XCTAssertTrue(focus.consumeIfReady(shownTab: .find, columnShown: true))
         XCTAssertFalse(focus.pending)
         XCTAssertFalse(focus.consumeIfReady(shownTab: .find, columnShown: true))
@@ -251,7 +266,9 @@ final class NavigatorTabTests: XCTestCase {
         XCTAssertTrue(focus.consumeIfReady(shownTab: .find, columnShown: true))
         XCTAssertFalse(focus.pending)
 
-        // Already on Find while sidebar was hidden and SwiftUI already flipped columnShown in the same pass -> deferred focus.
+        // Already on Find while sidebar was hidden and SwiftUI already flipped columnShown -> deferred focus and clears pending.
+        _ = focus.requestFocus(shownTab: .files, columnShown: false, sidebarWasHidden: true, isFocused: false)
+        XCTAssertTrue(focus.pending)
         XCTAssertEqual(
             focus.requestFocus(shownTab: .find, columnShown: true, sidebarWasHidden: true, isFocused: false),
             .focusDeferred)
@@ -274,6 +291,12 @@ final class NavigatorTabTests: XCTestCase {
         XCTAssertEqual(
             sync.notePageReady(tabbed: false, shownTab: .find, ready: true, query: "plume", notebookFind: nil),
             .none)
+        XCTAssertFalse(sync.hasActiveNotebookFind)
+
+        // Blank/whitespace queries on Find while inactive do not search or clear.
+        XCTAssertEqual(sync.notebookAction(tabbed: true, shownTab: .find, query: ""), .none)
+        XCTAssertEqual(sync.notebookAction(tabbed: true, shownTab: .find, query: "  \n"), .none)
+        XCTAssertFalse(sync.hasActiveNotebookFind)
 
         // Cancelled debounce before send does not trigger a spurious clear on tab switch or disappear.
         XCTAssertEqual(sync.notebookAction(tabbed: true, shownTab: .find, query: "  plume "), .searchAfterDebounce("plume"))
@@ -281,15 +304,25 @@ final class NavigatorTabTests: XCTestCase {
         XCTAssertEqual(sync.notebookAction(tabbed: true, shownTab: .files, query: "plume"), .none)
         XCTAssertEqual(sync.noteDisappear(tabbed: true), .none)
 
-        // Once sent, clearing the field or leaving Find emits clearImmediately once.
+        // Once sent, clearing the field on Find emits clearImmediately once.
         XCTAssertEqual(sync.notebookAction(tabbed: true, shownTab: .find, query: "plume"), .searchAfterDebounce("plume"))
         sync.markNotebookFindSent()
+        XCTAssertTrue(sync.hasActiveNotebookFind)
+        XCTAssertEqual(sync.notebookAction(tabbed: true, shownTab: .find, query: "   "), .clearImmediately)
+        XCTAssertFalse(sync.hasActiveNotebookFind)
+        XCTAssertEqual(sync.notebookAction(tabbed: true, shownTab: .find, query: ""), .none)
+
+        // Once sent, leaving Find also emits clearImmediately once, while !tabbed is a no-op even if active.
+        XCTAssertEqual(sync.notebookAction(tabbed: true, shownTab: .find, query: "plume"), .searchAfterDebounce("plume"))
+        sync.markNotebookFindSent()
+        XCTAssertTrue(sync.hasActiveNotebookFind)
+        XCTAssertEqual(sync.notebookAction(tabbed: false, shownTab: .files, query: ""), .none)
         XCTAssertTrue(sync.hasActiveNotebookFind)
         XCTAssertEqual(sync.notebookAction(tabbed: true, shownTab: .files, query: "plume"), .clearImmediately)
         XCTAssertFalse(sync.hasActiveNotebookFind)
         XCTAssertEqual(sync.notebookAction(tabbed: true, shownTab: .files, query: "plume"), .none)
 
-        // Reload while on Find re-asks immediately when answer is missing or stale, not when current or not ready.
+        // Reload while on Find re-asks immediately when answer is missing or stale, not when current, blank, or not ready.
         XCTAssertEqual(
             sync.notePageReady(tabbed: true, shownTab: .find, ready: false, query: "plume", notebookFind: nil),
             .none)
@@ -297,30 +330,46 @@ final class NavigatorTabTests: XCTestCase {
             sync.notePageReady(tabbed: true, shownTab: .files, ready: true, query: "plume", notebookFind: nil),
             .none)
         XCTAssertEqual(
+            sync.notePageReady(tabbed: true, shownTab: .find, ready: true, query: "  ", notebookFind: nil),
+            .none)
+        XCTAssertEqual(
             sync.notePageReady(tabbed: true, shownTab: .find, ready: true, query: "plume", notebookFind: find("plume", cells: [0])),
             .none)
+        XCTAssertFalse(sync.hasActiveNotebookFind)
+        XCTAssertEqual(
+            sync.notePageReady(tabbed: true, shownTab: .find, ready: true, query: "  plume ", notebookFind: find("other", cells: [0])),
+            .searchImmediately("plume"))
+        XCTAssertTrue(sync.hasActiveNotebookFind)
         XCTAssertEqual(
             sync.notePageReady(tabbed: true, shownTab: .find, ready: true, query: "  plume ", notebookFind: nil),
             .searchImmediately("plume"))
         XCTAssertTrue(sync.hasActiveNotebookFind)
 
-        // Sidebar disappear clears active notebook find once.
+        // Sidebar disappear clears active notebook find only when tabbed, and only once.
+        XCTAssertEqual(sync.noteDisappear(tabbed: false), .none)
+        XCTAssertTrue(sync.hasActiveNotebookFind)
         XCTAssertEqual(sync.noteDisappear(tabbed: true), .clearImmediately)
         XCTAssertFalse(sync.hasActiveNotebookFind)
         XCTAssertEqual(sync.noteDisappear(tabbed: true), .none)
 
-        // File search on folder/mount scope changes: runs when on Find or iPhone, clears stale search off Find.
+        // File search on folder/mount scope changes: runs when on Find or iPhone, clears stale search off Find, skips blank.
         XCTAssertEqual(IPadFindSync.fileActionOnScopeChange(tabbed: true, shownTab: .find, query: "  "), .none)
+        XCTAssertEqual(IPadFindSync.fileActionOnScopeChange(tabbed: true, shownTab: .files, query: "  "), .none)
+        XCTAssertEqual(IPadFindSync.fileActionOnScopeChange(tabbed: false, shownTab: .files, query: "  "), .none)
         XCTAssertEqual(IPadFindSync.fileActionOnScopeChange(tabbed: true, shownTab: .find, query: " io "), .search("io"))
         XCTAssertEqual(IPadFindSync.fileActionOnScopeChange(tabbed: false, shownTab: .files, query: " io "), .search("io"))
         XCTAssertEqual(IPadFindSync.fileActionOnScopeChange(tabbed: true, shownTab: .files, query: "io"), .clearStaleSearch)
 
-        // Returning to Find re-asks file search only when stale/missing.
+        // Returning to Find re-asks file search only when stale or missing for a non-blank query.
         let ioSearch = PageState.Search(
             query: "io", matches: [], searching: false, truncated: false, error: nil, opensFiles: true)
+        let otherSearch = PageState.Search(
+            query: "europa", matches: [], searching: false, truncated: false, error: nil, opensFiles: true)
         XCTAssertEqual(IPadFindSync.fileActionOnTabChange(tabbed: true, shownTab: .files, query: "io", search: nil), .none)
         XCTAssertEqual(IPadFindSync.fileActionOnTabChange(tabbed: false, shownTab: .find, query: "io", search: nil), .none)
+        XCTAssertEqual(IPadFindSync.fileActionOnTabChange(tabbed: true, shownTab: .find, query: "  ", search: nil), .none)
         XCTAssertEqual(IPadFindSync.fileActionOnTabChange(tabbed: true, shownTab: .find, query: "io", search: ioSearch), .none)
+        XCTAssertEqual(IPadFindSync.fileActionOnTabChange(tabbed: true, shownTab: .find, query: " io ", search: otherSearch), .search("io"))
         XCTAssertEqual(IPadFindSync.fileActionOnTabChange(tabbed: true, shownTab: .find, query: " io ", search: nil), .search("io"))
     }
 
