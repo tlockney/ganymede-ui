@@ -396,6 +396,7 @@ export function useMounts(
     const stream = backend.config.kernels !== 'page' ? backend.services.events?.stream : undefined;
 
     const load = async (): Promise<FetchMountsResult | null> => {
+      if (stopped) return null;
       controller.abort();
       const current = new AbortController();
       controller = current;
@@ -462,6 +463,9 @@ export function useMounts(
         setState({ backend, mounts: next });
       }
       onEventRef.current?.(event);
+      // Re-fetch canonical mounts and abort/supersede any older in-flight
+      // `load()` via `controller.abort()` / `++seq` so a stale HTTP snapshot
+      // can never overwrite this live WebSocket event (#1031).
       void load();
     };
 
