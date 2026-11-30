@@ -65,10 +65,13 @@ public final class EngineDevice {
         bridge.hasKeptAccess(namespace, for: owner)
     }
 
-    /// Makes this context a run the share sheet or Shortcuts started:
-    /// `hello` lists `input` and `output`, `device.input` reads
-    /// `input`, and each `device.output(...)` calls `output`. Call it
-    /// before the preload runs.
+    /// Attaches a headless run context (such as the share sheet or
+    /// Shortcuts; `ScriptRunner` also attaches an empty `RunInput()`
+    /// for widget background refreshes and ignores `result.output`
+    /// because widgets publish via `device.widget.update`): `hello`
+    /// lists `input` and `output`, `device.input` reads `input`, and
+    /// each `device.output(...)` calls `output`. Call it before the
+    /// preload runs.
     public func attachRun(_ input: RunInput, output: @escaping @MainActor (RunOutput) -> Void) {
         run = (input, output)
     }

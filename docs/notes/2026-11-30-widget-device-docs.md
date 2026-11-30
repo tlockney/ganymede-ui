@@ -19,8 +19,9 @@ Follow-up from Round 6 review of #1005 (#494):
   [`packages/device/swift/Sources/DeviceBridge/Engine.swift`](../../packages/device/swift/Sources/DeviceBridge/Engine.swift),
   and [`docs/device.md`](../device.md): `device.output` hands results back to
   the share sheet or Shortcuts, while widget background refreshes publish
-  through `device.widget.update` (even though `ScriptRunner` shares `attachRun`
-  with an empty `RunInput()` and discards `result.output`).
+  through `device.widget.update` (`ScriptRunner` still calls `attachRun` with
+  an empty `RunInput()`, so `hello` lists `input`/`output`, `device.input` is
+  `{ files: [] }`, and `WidgetRefresher` ignores `result.output`).
 - Regenerated [`packages/device/docs/reference.md`](../../packages/device/docs/reference.md),
   rebuilt `@tlockney/ganymede-device`, regenerated the
   [`docs/device.md`](../device.md) method table, and added the standard

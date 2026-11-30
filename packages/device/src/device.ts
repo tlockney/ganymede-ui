@@ -2321,7 +2321,9 @@ export interface Device {
   /**
    * Hands `result` back to whatever started this run: the share sheet's
    * host app, or the Shortcut's next action. A later call replaces it.
-   * In a notebook there is nothing to hand it to.
+   * Widget background refreshes ignore `device.output()` (publish via
+   * `device.widget.update`), and in a notebook there is nothing to hand
+   * it to.
    *
    * @param result `text`, `url` and `files` (together at most 16 MiB).
    * @param options The call's `signal`. Cancel rejects `cancelled`.

@@ -1101,21 +1101,21 @@ to 5).
 
 ### A run's input and output
 
-A context the share sheet or Shortcuts started gets
-`engine.attachRun(input) { output in ... }` before its preload runs
-(widget background refreshes publish via `device.widget.update` instead
-of returning `device.output`). Its `hello` then lists `input` and
-`output`:
+A headless runner calls `engine.attachRun(input) { output in ... }`
+before its preload runs (used by the share sheet and Shortcuts; widget
+background refreshes run through `ScriptRunner` too, attaching an empty
+`RunInput()` and ignoring `result.output`, since widgets publish via
+`device.widget.update`). Its `hello` then lists `input` and `output`:
 
 | Call | Params | Result |
 | --- | --- | --- |
-| `input` | `{}` | `{ text?, url?, files: [{ name, type, data }] }`: what the run was given. The preload reads it once, as `device.input` |
-| `output` | `{ text?, url?, files: [{ name, data }] }`, at least one | `null`; Swift's `output` closure gets a `RunOutput`. A later call replaces it |
+| `input` | `{}` | `{ text?, url?, files: [{ name, type, data }] }`: what the run was given (`{ files: [] }` in a widget background refresh). The preload reads it once, as `device.input` |
+| `output` | `{ text?, url?, files: [{ name, data }] }`, at least one | `null`; Swift's `output` closure gets a `RunOutput`. A later call replaces it (ignored by widget background refreshes) |
 
-Any other context (a notebook's, the page, a remote kernel) answers both
-`unavailable`, and `device.input` is `null` there. Files cross as plain
-`{ name, type, data }` objects: an engine without a web view has no
-`File`.
+Any context without `attachRun` (a notebook's, the page, a remote
+kernel) answers both `unavailable`, and `device.input` is `null` there.
+Files cross as plain `{ name, type, data }` objects: an engine without a
+web view has no `File`.
 
 ## Widgets
 
