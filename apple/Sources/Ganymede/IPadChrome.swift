@@ -99,7 +99,7 @@ struct IPadSidebar: View {
     /// checker in `body`.
     private var journalsPollID: String {
         let server: String = model.serverURL?.absoluteString ?? ""
-        return server + "|" + String(showsJournals)
+        return server + "|" + place.mountPath + "|" + String(showsJournals)
     }
 
     /// Whether this sidebar renders multiple mounted folders on this device (#465).
@@ -363,9 +363,10 @@ struct IPadSidebar: View {
     }
 
     /// Asks the place's server for its rooms every few seconds while they
-    /// show, and not again once it says it is too old; cancelled when the
-    /// tab hides or the server (its address and token) changes.
+    /// show, and not again once it says journals aren't available; cancelled
+    /// when the tab hides or the server (its address and token) changes.
     private func pollJournals() async {
+        journals = nil
         guard showsJournals, let server = model.serverURL else { return }
         while !Task.isCancelled {
             let answer = await Journals.fetch(place: place, server: server)
@@ -1306,11 +1307,13 @@ struct NotebookTitle: View {
     }
 }
 
-/// The status line as a menu (#812): tapping it shows the file, the kernel's
-/// version, the kernels to change to and where kernels run. The iPad shows
-/// the line in full and the iPhone its short form; the accessibility label
-/// is the full text on both. It is red while the kernel is missing or saving
-/// is locked.
+/// The status line as a menu (#812): tapping it shows the file, save status
+/// and any warning detail or recovery/retry action, the kernel's version,
+/// the kernels to change to and where kernels run. The iPad shows the line
+/// in full and the iPhone its short form; the accessibility label is the
+/// full text on both. It is red while the kernel is missing or the save
+/// state needs attention (`locked`, `saveAttention`, `offlineEdits`, or an
+/// unconfirmed save while not retrying).
 struct NotebookStatusMenu: View {
     let header: HeaderStatus
     var page: PageModel
@@ -1340,10 +1343,15 @@ struct NotebookStatusMenu: View {
         if let path = page.state.path {
             Section("File") {
                 Text(path)
-                if page.state.saveAttention == true {
-                    Button("Review Recovery Copies…") {
-                        page.run("review-recovery")
+                Text(header.save)
+                if let detail = header.saveDetail {
+                    Text(detail)
+                }
+                if let action = header.saveMenuAction {
+                    Button(action.title) {
+                        page.run(action.command)
                     }
+                    .disabled(action.isDisabled)
                 }
             }
         }
@@ -1534,7 +1542,7 @@ struct IPadNotebookToolbar: ToolbarContent {
     @ViewBuilder
     private var fileItems: some View {
         Button { page.run("save") } label: { Label("Save", systemImage: "square.and.arrow.down") }
-            .disabled(!page.state.dirty || page.state.readOnly == true)
+            .disabled(!page.state.canSave)
         Button(action: rename) { Label("Rename…", systemImage: "pencil") }
             .disabled(!page.state.canRename)
         if bottom {
