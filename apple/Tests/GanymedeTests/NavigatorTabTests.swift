@@ -4,26 +4,18 @@ import XCTest
 final class NavigatorTabTests: XCTestCase {
     private let id = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
 
-    func testTheMacHasFindInPlaceOfSearchAndOutline() {
-        XCTAssertEqual(
-            NavigatorTab.tabs(for: .thisDevice, on: .mac),
-            [.files, .find, .running, .recents, .journals])
-        XCTAssertEqual(
-            NavigatorTab.tabs(for: .machine(id), on: .mac),
-            [.files, .find, .running, .journals])
-        let tabs = NavigatorTab.tabs(for: .thisDevice, on: .mac)
-        XCTAssertFalse(tabs.contains(.search))
-        XCTAssertFalse(tabs.contains(.outline))
-    }
-
-    func testTheIPadKeepsSearchAndOutlineAndNoFind() {
-        XCTAssertEqual(
-            NavigatorTab.tabs(for: .thisDevice, on: .iPad),
-            [.files, .search, .running, .outline, .recents, .journals])
-        XCTAssertEqual(
-            NavigatorTab.tabs(for: .machine(id), on: .iPad),
-            [.files, .search, .running, .outline, .journals])
-        XCTAssertFalse(NavigatorTab.tabs(for: .thisDevice, on: .iPad).contains(.find))
+    func testBothMacAndIPadHaveFindInPlaceOfSearchAndOutline() {
+        for platform in [NavigatorTab.SidebarPlatform.mac, .iPad] {
+            XCTAssertEqual(
+                NavigatorTab.tabs(for: .thisDevice, on: platform),
+                [.files, .find, .running, .recents, .journals], "\(platform)")
+            XCTAssertEqual(
+                NavigatorTab.tabs(for: .machine(id), on: platform),
+                [.files, .find, .running, .journals], "\(platform)")
+            let tabs = NavigatorTab.tabs(for: .thisDevice, on: platform)
+            XCTAssertFalse(tabs.contains(.search), "\(platform)")
+            XCTAssertFalse(tabs.contains(.outline), "\(platform)")
+        }
     }
 
     func testAMachineHasNoRecents() {
@@ -32,20 +24,17 @@ final class NavigatorTabTests: XCTestCase {
         }
     }
 
-    func testAStoredSearchOrOutlineShowsAsFindOnAMacWindow() {
-        let mac = NavigatorTab.tabs(for: .thisDevice, on: .mac)
-        XCTAssertEqual(NavigatorTab.shown(.search, in: mac), .find)
-        XCTAssertEqual(NavigatorTab.shown(.outline, in: mac), .find)
-        XCTAssertEqual(NavigatorTab.shown(.files, in: mac), .files)
-        // A machine's window has no Recents: the stored tab is Files.
-        XCTAssertEqual(
-            NavigatorTab.shown(.recents, in: NavigatorTab.tabs(for: .machine(id), on: .mac)), .files)
-        // The iPad keeps showing its own Search and Outline.
-        let iPad = NavigatorTab.tabs(for: .thisDevice, on: .iPad)
-        XCTAssertEqual(NavigatorTab.shown(.search, in: iPad), .search)
-        XCTAssertEqual(NavigatorTab.shown(.outline, in: iPad), .outline)
-        // Find isn't an iPad tab.
-        XCTAssertEqual(NavigatorTab.shown(.find, in: iPad), .files)
+    func testAStoredSearchOrOutlineShowsAsFindOnMacAndIPad() {
+        for platform in [NavigatorTab.SidebarPlatform.mac, .iPad] {
+            let tabs = NavigatorTab.tabs(for: .thisDevice, on: platform)
+            XCTAssertEqual(NavigatorTab.shown(.search, in: tabs), .find, "\(platform)")
+            XCTAssertEqual(NavigatorTab.shown(.outline, in: tabs), .find, "\(platform)")
+            XCTAssertEqual(NavigatorTab.shown(.files, in: tabs), .files, "\(platform)")
+            // A machine's window has no Recents: the stored tab falls back to Files.
+            XCTAssertEqual(
+                NavigatorTab.shown(.recents, in: NavigatorTab.tabs(for: .machine(id), on: platform)),
+                .files, "\(platform)")
+        }
     }
 
     /// The Find tab's sections (#879).
@@ -76,6 +65,98 @@ final class NavigatorTabTests: XCTestCase {
         // has to answer a newer query.
         XCTAssertTrue(FindLayout.shouldReask(query: "plume", find: nil))
         XCTAssertTrue(FindLayout.shouldReask(query: "plume", find: find("volcano", cells: [])))
+    }
+
+    func testFileSearchAnswerMatchesNormalizedQueryAndSectionTitles() {
+        let plume = PageState.Search(
+            query: "plume", matches: [], searching: false, truncated: false, error: nil, opensFiles: true)
+        XCTAssertEqual(FindLayout.fileAnswer(for: "  plume ", in: plume), plume)
+        XCTAssertNil(FindLayout.fileAnswer(for: "volcano", in: plume))
+        XCTAssertNil(FindLayout.fileAnswer(for: "plume", in: nil))
+        XCTAssertNil(FindLayout.fileAnswer(for: "  ", in: plume))
+
+        XCTAssertFalse(FindLayout.shouldReaskFiles(query: "", search: nil))
+        XCTAssertFalse(FindLayout.shouldReaskFiles(query: "  plume  ", search: plume))
+        XCTAssertTrue(FindLayout.shouldReaskFiles(query: "plume", search: nil))
+        XCTAssertTrue(FindLayout.shouldReaskFiles(query: "volcano", search: plume))
+
+        XCTAssertEqual(FindLayout.filesSectionTitle(folderName: "Ganymede"), "In Ganymede")
+        XCTAssertEqual(FindLayout.filesSectionTitle(folderName: ""), "In /")
+        XCTAssertEqual(FindLayout.filesSectionTitle(folderName: "Ganymede", multipleRoots: true), "In all folders")
+    }
+
+    func testResultsPresentationCoordinatesNotebookAndFileSections() {
+        let nbMatch = find("plume", cells: [1])
+        let nbEmpty = find("plume", cells: [])
+        let fileMatch = PageState.Search.Match(path: "io.ipynb", name: "io.ipynb", type: "notebook", snippet: nil)
+
+        // Both still searching -> one Searching status row, no empty sections.
+        let bothPending = FindLayout.resultsPresentation(
+            query: "plume", hasNotebook: true, notebookFind: nil, fileSearch: nil)
+        XCTAssertFalse(bothPending.showsNotebookSection)
+        XCTAssertFalse(bothPending.showsFilesSection)
+        XCTAssertEqual(bothPending.status, .searching)
+        XCTAssertFalse(bothPending.showsNoMatchesRow)
+
+        // Notebook matches arrived while file search is still in flight -> show notebook + searching files section.
+        let nbReadyFilesPending = FindLayout.resultsPresentation(
+            query: "plume", hasNotebook: true, notebookFind: nbMatch, fileSearch: nil)
+        XCTAssertTrue(nbReadyFilesPending.showsNotebookSection)
+        XCTAssertTrue(nbReadyFilesPending.showsFilesSection)
+        XCTAssertTrue(nbReadyFilesPending.showsFilesSearchingRow)
+        XCTAssertEqual(nbReadyFilesPending.status, .none)
+
+        // Notebook empty, file search returned error -> show files error section, suppress "No matches".
+        let fileErrored = FindLayout.resultsPresentation(
+            query: "plume",
+            hasNotebook: true,
+            notebookFind: nbEmpty,
+            fileSearch: PageState.Search(
+                query: "plume", matches: [], searching: false, truncated: false, error: "offline", opensFiles: true)
+        )
+        XCTAssertFalse(fileErrored.showsNotebookSection)
+        XCTAssertTrue(fileErrored.showsFilesSection)
+        XCTAssertFalse(fileErrored.showsNoMatchesRow)
+
+        // Both empty and truncated -> single "No matches in the files searched" row, no duplicate truncated note.
+        let emptyTruncated = FindLayout.resultsPresentation(
+            query: "plume",
+            hasNotebook: true,
+            notebookFind: nbEmpty,
+            fileSearch: PageState.Search(
+                query: "plume", matches: [], searching: false, truncated: true, error: nil, opensFiles: true)
+        )
+        XCTAssertFalse(emptyTruncated.showsFilesSection)
+        XCTAssertFalse(emptyTruncated.showsFilesTruncatedNote)
+        XCTAssertEqual(emptyTruncated.status, .nothing(stoppedEarly: true))
+        XCTAssertTrue(emptyTruncated.showsNoMatchesRow)
+
+        // File matches with truncation -> show files section and truncated note.
+        let filesTruncated = FindLayout.resultsPresentation(
+            query: "plume",
+            hasNotebook: true,
+            notebookFind: nbEmpty,
+            fileSearch: PageState.Search(
+                query: "plume", matches: [fileMatch], searching: false, truncated: true, error: nil, opensFiles: true)
+        )
+        XCTAssertFalse(filesTruncated.showsNotebookSection)
+        XCTAssertTrue(filesTruncated.showsFilesSection)
+        XCTAssertTrue(filesTruncated.showsFilesTruncatedNote)
+        XCTAssertEqual(filesTruncated.status, .none)
+        XCTAssertFalse(filesTruncated.showsNoMatchesRow)
+
+        // Notebook matches with empty truncated file scan -> keep files section so truncation is still reported.
+        let nbReadyFilesTruncated = FindLayout.resultsPresentation(
+            query: "plume",
+            hasNotebook: true,
+            notebookFind: nbMatch,
+            fileSearch: PageState.Search(
+                query: "plume", matches: [], searching: false, truncated: true, error: nil, opensFiles: true)
+        )
+        XCTAssertTrue(nbReadyFilesTruncated.showsNotebookSection)
+        XCTAssertTrue(nbReadyFilesTruncated.showsFilesSection)
+        XCTAssertTrue(nbReadyFilesTruncated.showsFilesTruncatedNote)
+        XCTAssertEqual(nbReadyFilesTruncated.status, .none)
     }
 
     /// What the list says over no rows (#879): "No matches" waits for the
@@ -173,9 +254,9 @@ final class NavigatorTabTests: XCTestCase {
         XCTAssertEqual(NavigatorTab.shortcutModifiers(for: .mac), [.command, .option])
 
         XCTAssertEqual(NavigatorTab.files.help(for: .iPad), "Files (⌘1)")
-        XCTAssertEqual(NavigatorTab.search.help(for: .iPad), "Search (⌘2)")
+        XCTAssertEqual(NavigatorTab.find.help(for: .iPad), "Find (⌘2)")
         XCTAssertEqual(NavigatorTab.running.help(for: .iPad), "Running (⌘3)")
-        XCTAssertEqual(NavigatorTab.outline.help(for: .iPad), "Outline (⌘4)")
+        XCTAssertEqual(NavigatorTab.recents.help(for: .iPad), "Recents (⌘5)")
         XCTAssertEqual(NavigatorTab.journals.help(for: .iPad), "Journals (⌘6)")
         XCTAssertEqual(NavigatorTab.shortcutModifiers(for: .iPad), .command)
 
@@ -186,7 +267,7 @@ final class NavigatorTabTests: XCTestCase {
         XCTAssertEqual(NavigatorTab.journals.help, "Journals (⌥⌘6)")
         #else
         XCTAssertEqual(NavigatorTab.files.help, "Files (⌘1)")
-        XCTAssertEqual(NavigatorTab.search.help, "Search (⌘2)")
+        XCTAssertEqual(NavigatorTab.find.help, "Find (⌘2)")
         XCTAssertEqual(NavigatorTab.running.help, "Running (⌘3)")
         XCTAssertEqual(NavigatorTab.journals.help, "Journals (⌘6)")
         #endif

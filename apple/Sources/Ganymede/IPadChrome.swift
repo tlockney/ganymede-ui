@@ -71,9 +71,16 @@ struct IPadSidebar: View {
     /// The search field's text, and whether it reads notebooks too (#240).
     @State private var query = ""
     @State private var searchContents = false
+    /// Focus for the iPad Find tab's text field (`⌘⇧F`).
+    @FocusState private var findFocused: Bool
+    /// Deferred focus request when `⌘⇧F` switches from another tab before
+    /// the Find text field is mounted.
+    @State private var pendingFindFocus = false
     /// The iPad's sidebar: one navigator tab at a time, as the Mac's
     /// (#251). The iPhone's list shows everything at once.
     var tabbed = false
+    /// Brings the iPad's sidebar column back when a keyboard shortcut opens a tab.
+    var showSidebar: () -> Void = {}
     /// The bottom panel, whose terminals the Running tab lists (#251).
     var panel: PanelController
     /// The Running tab's terminal was tapped.
@@ -182,7 +189,7 @@ struct IPadSidebar: View {
         if tabbed {
             navigator
         } else {
-            if query.trimmingCharacters(in: .whitespaces).isEmpty {
+            if FindLayout.normalized(query).isEmpty {
                 // Recents are this device's notebooks, not a machine's.
                 if place.indexesLocally { recentsSection }
                 filesSection
@@ -234,13 +241,19 @@ struct IPadSidebar: View {
                 return .handled
             }
             // The list is shared by every tab: a selection made in Files
-            // mustn't take Return in Search or Running.
-            .onChange(of: shownTab) { selection = nil }
+            // mustn't take Return in Find or Running.
+            .onChange(of: shownTab) { _, next in
+                selection = nil
+                if next != .find { pendingFindFocus = false }
+            }
+            .onChange(of: findFocused) { _, focused in
+                if focused { pendingFindFocus = false }
+            }
             // Another folder: the old one's rows are gone.
             .onChange(of: folder) {
                 selection = nil
                 tree = SidebarTree()
-                if !query.trimmingCharacters(in: .whitespaces).isEmpty { search() }
+                invalidateOrRerunSearch()
             }
             .navigationTitle(tabbed ? "" : "Notebooks")
             .navigationBarTitleDisplayMode(tabbed ? .inline : .automatic)
@@ -252,19 +265,35 @@ struct IPadSidebar: View {
                         tabs: tabs,
                         shownTab: shownTab,
                         runningCount: runningCount,
-                        select: { tab = $0 }
+                        select: {
+                            showSidebar()
+                            tab = $0
+                        }
                     )
                 }
             }
-            // Pinned "IN THIS JOURNAL" / "IN THIS NOTEBOOK" live outline card
-            // at the iPad sidebar's foot (#914).
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if IPadLayout.showsInlineOutline(
-                    tabbed: tabbed,
-                    hasNotebook: page.state.hasNotebook,
-                    headingCount: page.state.headings.count
-                ) {
-                    IPadSidebarOutlineCard(page: page, onPick: opened)
+            .background {
+                if tabbed {
+                    // ⌘4 (former Outline shortcut) and ⌘⇧F both open Find,
+                    // bringing the sidebar back if hidden (#879).
+                    Group {
+                        Button("Find") {
+                            showSidebar()
+                            tab = .find
+                        }
+                        .keyboardShortcut("4", modifiers: .command)
+                        Button("Find in Notebook") {
+                            showSidebar()
+                            pendingFindFocus = true
+                            tab = .find
+                            findFocused = true
+                        }
+                        .keyboardShortcut("f", modifiers: [.command, .shift])
+                    }
+                    .buttonStyle(.plain)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+                    .frame(width: 0, height: 0)
                 }
             }
     }
@@ -293,14 +322,25 @@ struct IPadSidebar: View {
     private var searching: some View {
         list
             // The page searches (`src/lib/search.ts`), after typing pauses.
-            // The iPad's Search tab has a field of its own.
+            // The iPad's Find tab has a field of its own.
             .modifier(SidebarSearch(enabled: !tabbed, query: $query))
-            .onChange(of: query) { search() }
-            .onChange(of: searchContents) { search() }
+            .onChange(of: query) {
+                if !tabbed || shownTab == .find { search() }
+            }
+            .onChange(of: searchContents) {
+                if !tabbed || shownTab == .find { search() }
+            }
             // Ask again, or it says Searching… for good.
             .onChange(of: searchLost) { _, lost in
-                if lost, !query.trimmingCharacters(in: .whitespaces).isEmpty { search() }
+                if lost, (!tabbed || shownTab == .find), !FindLayout.normalized(query).isEmpty { search() }
             }
+            .modifier(IPadFindWatchers(
+                tabbed: tabbed,
+                shownTab: shownTab,
+                query: query,
+                page: page,
+                reaskFiles: { search() }
+            ))
             .toolbar {
                 ToolbarItem(placement: .primaryAction) { newMenu }
             }
@@ -332,19 +372,20 @@ struct IPadSidebar: View {
                 if let selected = selection, !tree.lists(selected, roots: Set(rootFolders)) {
                     selection = nil
                 }
-                if !query.trimmingCharacters(in: .whitespaces).isEmpty { search() }
+                invalidateOrRerunSearch()
             }
     }
 
     // MARK: Navigator tabs (#251)
 
-    /// The tabs of the place, as the Mac's (#251, #758): Journals for every
-    /// place, no Recents for a machine.
+    /// The tabs of the place, as the Mac's (#251, #758, #879): Find replaces
+    /// separate Search and Outline; Journals for every place, no Recents for a
+    /// machine.
     private var tabs: [NavigatorTab] { NavigatorTab.tabs(for: place, on: .iPad) }
 
-    /// The selected tab, or Files when the place has no such tab (Recents,
-    /// kept from this device's, in a machine's scene).
-    private var shownTab: NavigatorTab { tabs.contains(tab) ? tab : .files }
+    /// The selected tab, or the one that stands for it here (#879): a stored
+    /// Search or Outline maps to Find; else Files (e.g. Recents on a machine).
+    private var shownTab: NavigatorTab { NavigatorTab.shown(tab, in: tabs) }
 
     /// Kernels, and the panel's terminals: the panel is this scene's, and
     /// holds a machine's own terminals too (#858).
@@ -482,40 +523,168 @@ struct IPadSidebar: View {
             filesSection
         case .journals:
             journalsTab
-        case .search:
-            Section {
-                TextField("Find files", text: $query)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.search)
-                    .accessibilityIdentifier("find-field")
-            }
-            if !query.trimmingCharacters(in: .whitespaces).isEmpty {
-                searchResults
-            } else {
-                Section {
-                    Toggle("Search notebook contents", isOn: $searchContents)
-                        .accessibilityIdentifier("find-contents-toggle")
-                }
-            }
+        case .find, .search, .outline:
+            iPadFindTab
         case .running:
             runningSection
             IPadPanelTerminalRows(panel: panel, show: showTerminal)
             if runningCount == 0 {
                 Text("No kernels or terminals running").foregroundStyle(SidebarCaption())
             }
-        case .outline:
-            // The open notebook's headings, as on the Mac (#288).
-            IPadOutlineRows(page: page, picked: opened)
-                .accessibilityIdentifier("outline-navigator")
-        case .find:
-            // The Mac's Find (#879); the iPad's tabs keep Search and
-            // Outline, so this is never its shown tab.
-            EmptyView()
         case .recents:
             recentsSection
             if (page.state.recents ?? []).isEmpty {
                 Text("Notebooks you open show here").foregroundStyle(SidebarCaption())
+            }
+        }
+    }
+
+    /// The iPad's unified Find tab (#879): one field over the open notebook's
+    /// outline while it is empty, and over the notebook's matching cells and
+    /// then the folder's files while it isn't.
+    @ViewBuilder
+    private var iPadFindTab: some View {
+        Section {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(SidebarCaption())
+                    .accessibilityHidden(true)
+                TextField("Find", text: $query)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .focused($findFocused)
+                    .accessibilityIdentifier("find-field")
+                    .onAppear {
+                        if pendingFindFocus {
+                            pendingFindFocus = false
+                            DispatchQueue.main.async { findFocused = true }
+                        }
+                    }
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(SidebarCaption())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear Find")
+                    .accessibilityIdentifier("find-clear-button")
+                }
+            }
+            Toggle("Search notebook contents", isOn: $searchContents)
+                .accessibilityIdentifier("find-contents-toggle")
+        }
+        let sections = FindLayout.sections(query: query, hasNotebook: page.state.hasNotebook)
+        if sections == [.outline] {
+            Section("Outline") {
+                IPadOutlineRows(page: page, picked: opened)
+                    .accessibilityIdentifier("outline-navigator")
+            }
+        } else {
+            iPadFindResults(sections: sections)
+        }
+    }
+
+    private var iPadFilesSectionTitle: String {
+        let folderName: String
+        if isMultiRoot {
+            folderName = mountedFolders.first?.name ?? MountedFolders.appFolderName
+        } else {
+            folderName = folder.lastPathComponent
+        }
+        return FindLayout.filesSectionTitle(
+            folderName: folderName,
+            multipleRoots: isMultiRoot && mountedFolders.count > 1
+        )
+    }
+
+    @ViewBuilder
+    private func iPadFindResults(sections: [FindLayout.Section]) -> some View {
+        let foundNotebook = FindLayout.answer(for: query, in: page.state.notebookFind)
+        let fileSearch = FindLayout.fileAnswer(for: query, in: page.state.search)
+        let notebookMatches = foundNotebook?.matches ?? []
+        let fileMatches = fileSearch?.matches ?? []
+        let presentation = FindLayout.resultsPresentation(
+            query: query,
+            hasNotebook: page.state.hasNotebook,
+            notebookFind: page.state.notebookFind,
+            fileSearch: page.state.search
+        )
+        ForEach(sections, id: \.self) { section in
+            switch section {
+            case .notebook:
+                if presentation.showsNotebookSection {
+                    Section("In this notebook") {
+                        ForEach(notebookMatches) { match in
+                            Button {
+                                page.run("go-to-cell", arg: String(match.cell))
+                                opened()
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    if let heading = match.heading {
+                                        Text(heading)
+                                            .font(.caption)
+                                            .foregroundStyle(SidebarCaption())
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                    }
+                                    Text(match.snippet)
+                                        .font(.system(.caption, design: .monospaced))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                        }
+                        if let more = foundNotebook?.more, more > 0 {
+                            Text("and \(more) more")
+                                .font(.caption)
+                                .foregroundStyle(SidebarCaption())
+                        }
+                    }
+                }
+            case .files:
+                if presentation.showsFilesSection {
+                    Section(iPadFilesSectionTitle) {
+                        if let fileSearch {
+                            ForEach(fileMatches) { match in
+                                fileMatchRow(match, in: fileSearch)
+                            }
+                            if presentation.showsFilesSearchingRow {
+                                searchingRow
+                            } else if let error = fileSearch.error {
+                                Text(error).foregroundStyle(SidebarCaption()).font(.caption)
+                            }
+                            if presentation.showsFilesTruncatedNote {
+                                Text("Stopped early: the folder has too many files to search.")
+                                    .font(.caption)
+                                    .foregroundStyle(SidebarCaption())
+                            }
+                        } else if presentation.showsFilesSearchingRow {
+                            searchingRow
+                        }
+                    }
+                }
+            case .outline:
+                EmptyView()
+            }
+        }
+        switch presentation.status {
+        case .none:
+            EmptyView()
+        case .searching:
+            Section {
+                searchingRow
+            }
+        case .nothing(let stoppedEarly):
+            if presentation.showsNoMatchesRow {
+                Section {
+                    Text(stoppedEarly ? "No matches in the files searched" : "No matches")
+                        .foregroundStyle(SidebarCaption())
+                }
             }
         }
     }
@@ -661,7 +830,16 @@ struct IPadSidebar: View {
 
     private func search() {
         let dir = isMultiRoot ? "" : source.serverPath(folder)
-        page.run("search", arg: PageState.searchRequest(query, in: dir, contents: searchContents))
+        page.run("search", arg: PageState.searchRequest(FindLayout.normalized(query), in: dir, contents: searchContents))
+    }
+
+    private func invalidateOrRerunSearch() {
+        guard !FindLayout.normalized(query).isEmpty else { return }
+        if !tabbed || shownTab == .find {
+            search()
+        } else {
+            page.run("search", arg: PageState.searchRequest("", in: "", contents: searchContents))
+        }
     }
 
     /// The notebooks opened last on this backend, as the page keeps them.
@@ -709,20 +887,7 @@ struct IPadSidebar: View {
             Toggle("Search notebook contents", isOn: $searchContents)
             if let search = page.state.search {
                 ForEach(search.matches) { match in
-                    Button { openMatch(match) } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Label(match.title, systemImage: match.isDirectory ? "folder" : match.isNotebook ? "book.pages" : "doc.text")
-                            if !match.folder.isEmpty {
-                                Text(match.folder).font(.caption).foregroundStyle(SidebarCaption()).lineLimit(1)
-                            }
-                            if let snippet = match.snippet {
-                                Text(snippet).font(.caption.monospaced()).foregroundStyle(SidebarCaption()).lineLimit(2)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                    }
-                    .disabled(!search.opens(match) || (!match.opensInPage && !place.allows(.openFile)))
+                    fileMatchRow(match, in: search)
                 }
                 if search.searching {
                     searchingRow
@@ -742,6 +907,23 @@ struct IPadSidebar: View {
         } header: {
             Text("Results")
         }
+    }
+
+    private func fileMatchRow(_ match: PageState.Search.Match, in search: PageState.Search) -> some View {
+        Button { openMatch(match) } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Label(match.title, systemImage: match.isDirectory ? "folder" : match.isNotebook ? "book.pages" : "doc.text")
+                if !match.folder.isEmpty {
+                    Text(match.folder).font(.caption).foregroundStyle(SidebarCaption()).lineLimit(1)
+                }
+                if let snippet = match.snippet {
+                    Text(snippet).font(.caption.monospaced()).foregroundStyle(SidebarCaption()).lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .disabled(!search.opens(match) || (!match.opensInPage && !place.allows(.openFile)))
     }
 
     private var searchingRow: some View {
@@ -1031,8 +1213,60 @@ private struct AddsExamples: ViewModifier {
     }
 }
 
+/// Keeps the iPad Find tab's `find-in-notebook` requests in step with the
+/// field, tab switches, page reloads, and sidebar disappearance (#879).
+private struct IPadFindWatchers: ViewModifier {
+    var tabbed: Bool
+    var shownTab: NavigatorTab
+    var query: String
+    var page: PageModel
+    var reaskFiles: () -> Void
+    @State private var hasActiveFind = false
+
+    private var taskID: String {
+        tabbed ? "\(shownTab == .find)|\(query)" : ""
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: taskID) { await runFind() }
+            .onChange(of: page.ready) { _, ready in
+                guard tabbed, shownTab == .find, ready,
+                      FindLayout.shouldReask(query: query, find: page.state.notebookFind) else { return }
+                hasActiveFind = true
+                page.run("find-in-notebook", arg: FindLayout.normalized(query))
+            }
+            .onChange(of: shownTab) { _, next in
+                guard tabbed, next == .find,
+                      FindLayout.shouldReaskFiles(query: query, search: page.state.search) else { return }
+                reaskFiles()
+            }
+            .onDisappear {
+                guard tabbed, hasActiveFind else { return }
+                hasActiveFind = false
+                page.run("find-in-notebook", arg: "")
+            }
+    }
+
+    private func runFind() async {
+        guard tabbed else { return }
+        let trimmed = FindLayout.normalized(query)
+        guard shownTab == .find, !trimmed.isEmpty else {
+            if hasActiveFind {
+                hasActiveFind = false
+                page.run("find-in-notebook", arg: "")
+            }
+            return
+        }
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        guard !Task.isCancelled else { return }
+        hasActiveFind = true
+        page.run("find-in-notebook", arg: trimmed)
+    }
+}
+
 /// The iPhone's search field, in the navigation bar; the iPad's sidebar
-/// has a Search tab instead.
+/// has a Find tab instead.
 private struct SidebarSearch: ViewModifier {
     let enabled: Bool
     @Binding var query: String

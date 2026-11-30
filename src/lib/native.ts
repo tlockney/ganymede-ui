@@ -456,7 +456,7 @@ export function showAppSettings(tab: SettingsTab): boolean {
 }
 
 /** The tabs of the Apple apps' native inspector (#249, #276). */
-export type InspectorTab = 'outline' | 'variables';
+export type InspectorTab = 'variables';
 
 /**
  * Asks the app to toggle its native inspector on `tab`; false in a browser

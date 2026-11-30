@@ -69,8 +69,8 @@ enum NavigatorTab: String, CaseIterable, Identifiable {
         count > 0 ? "\(count) running" : ""
     }
 
-    /// The platform whose sidebar this is (#879): the Mac's one Find tab
-    /// joins the outline and search; the iPad keeps both until step 7.
+    /// The platform whose sidebar this is (#879, #905): Mac uses `⌥⌘`
+    /// shortcuts while iPad uses `⌘`.
     enum SidebarPlatform {
         case mac, iPad
     }
@@ -84,22 +84,18 @@ enum NavigatorTab: String, CaseIterable, Identifiable {
         #endif
     }
 
-    /// The tabs a window of `place` shows (#758, #879): the Mac's Find
-    /// replaces Search and Outline; every tab, but not Recents for a
-    /// machine, whose notebooks aren't in them (`Place.indexesLocally`).
-    /// Journals is for every place.
+    /// The tabs a window of `place` shows (#758, #879): Find replaces the
+    /// old separate Search and Outline tabs on both Mac and iPad; every tab,
+    /// but not Recents for a machine, whose notebooks aren't in them
+    /// (`Place.indexesLocally`). Journals is for every place.
     static func tabs(for place: Place, on platform: SidebarPlatform = NavigatorTab.platform) -> [NavigatorTab] {
+        _ = platform
         let recents: [NavigatorTab] = place.indexesLocally ? [.recents] : []
-        switch platform {
-        case .mac:
-            return [.files, .find, .running] + recents + [.journals]
-        case .iPad:
-            return [.files, .search, .running, .outline] + recents + [.journals]
-        }
+        return [.files, .find, .running] + recents + [.journals]
     }
 
-    /// The tab a window shows (#879): `stored` while it has it; a Mac
-    /// window's stored Search or Outline is its Find; else Files.
+    /// The tab a window shows (#879): `stored` while it has it; a stored
+    /// Search or Outline maps to Find; else Files.
     static func shown(_ stored: NavigatorTab, in tabs: [NavigatorTab]) -> NavigatorTab {
         if tabs.contains(stored) { return stored }
         if tabs.contains(.find), stored == .search || stored == .outline { return .find }
@@ -176,6 +172,80 @@ enum FindLayout {
     /// another query's.
     static func shouldReask(query: String, find: PageState.NotebookFind?) -> Bool {
         !normalized(query).isEmpty && answer(for: query, in: find) == nil
+    }
+
+    /// The page's file search answer that may show for `query` (iPad Find):
+    /// nil while the field is empty or the answer belongs to another query.
+    static func fileAnswer(for query: String, in search: PageState.Search?) -> PageState.Search? {
+        let trimmed = normalized(query)
+        guard !trimmed.isEmpty, let search, normalized(search.query) == trimmed else { return nil }
+        return search
+    }
+
+    /// Whether the page must be asked for file search results again after a
+    /// reload or returning to Find while a query is present.
+    static func shouldReaskFiles(query: String, search: PageState.Search?) -> Bool {
+        !normalized(query).isEmpty && fileAnswer(for: query, in: search) == nil
+    }
+
+    /// Section title for folder/files matches in the Find tab.
+    static func filesSectionTitle(folderName: String, multipleRoots: Bool = false) -> String {
+        if multipleRoots { return "In all folders" }
+        return "In \(folderName.isEmpty ? "/" : folderName)"
+    }
+
+    /// Pure presentation flags for the iPad Find tab's non-empty query sections
+    /// so every combination of notebook matches, file matches, loading, errors,
+    /// and truncation is covered by unit tests.
+    struct ResultsPresentation: Equatable {
+        var showsNotebookSection: Bool
+        var showsFilesSection: Bool
+        var showsFilesSearchingRow: Bool
+        var showsFilesTruncatedNote: Bool
+        var status: Status
+        var showsNoMatchesRow: Bool
+    }
+
+    static func resultsPresentation(
+        query: String,
+        hasNotebook: Bool,
+        notebookFind: PageState.NotebookFind?,
+        fileSearch: PageState.Search?
+    ) -> ResultsPresentation {
+        let foundNotebook = answer(for: query, in: notebookFind)
+        let matchedFiles = fileAnswer(for: query, in: fileSearch)
+        let notebookCount = hasNotebook ? (foundNotebook?.matches.count ?? 0) : 0
+        let notebookMore = hasNotebook ? (foundNotebook?.more ?? 0) : 0
+        let hasNotebookRows = notebookCount > 0 || notebookMore > 0
+        let fileCount = matchedFiles?.matches.count ?? 0
+        let searchingFiles = matchedFiles?.searching ?? true
+        let truncated = matchedFiles?.truncated ?? false
+        let hasFileError = matchedFiles?.error != nil
+        let status = status(
+            query: query,
+            hasNotebook: hasNotebook,
+            find: notebookFind,
+            searchingFiles: searchingFiles,
+            fileMatches: fileCount,
+            stoppedEarly: truncated
+        )
+        let showsFilesSearchingRow = searchingFiles && hasNotebookRows
+        let showsFilesTruncatedNote = truncated && (fileCount > 0 || hasNotebookRows)
+        let showsFilesSection = fileCount > 0 || showsFilesSearchingRow || hasFileError || showsFilesTruncatedNote
+        let showsNoMatchesRow: Bool
+        if case .nothing = status, !hasFileError {
+            showsNoMatchesRow = true
+        } else {
+            showsNoMatchesRow = false
+        }
+        return ResultsPresentation(
+            showsNotebookSection: hasNotebookRows,
+            showsFilesSection: showsFilesSection,
+            showsFilesSearchingRow: showsFilesSearchingRow,
+            showsFilesTruncatedNote: showsFilesTruncatedNote,
+            status: status,
+            showsNoMatchesRow: showsNoMatchesRow
+        )
     }
 
     /// What the list says while it shows no rows (#879): still searching

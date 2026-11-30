@@ -39,7 +39,7 @@ struct ContentView: View {
     /// how wide, kept with the window across launches.
     @State private var inspector = InspectorController()
     @SceneStorage("inspector.shown") private var inspectorShown = false
-    @SceneStorage("inspector.tab") private var inspectorTab = InspectorTab.outline.rawValue
+    @SceneStorage("inspector.tab") private var inspectorTab = InspectorTab.variables.rawValue
     @SceneStorage("inspector.width") private var inspectorWidth = InspectorController.defaultWidth
     /// The area filling the window, if any (#250). Not kept across
     /// launches: a window comes back with its usual layout.
@@ -150,10 +150,10 @@ struct ContentView: View {
     /// has none; its sidebar lists this one's (empty) terminals.
     @State private var panel = PanelController()
     @SceneStorage("panel.height") private var panelHeight = PanelController.defaultHeight
-    /// The iPad's right inspector (#276): Outline and Variables, kept per scene.
+    /// The iPad's right inspector (#276): Variables, kept per scene.
     @State private var inspector = InspectorController()
     @SceneStorage("inspector.shown") private var inspectorShown = false
-    @SceneStorage("inspector.tab") private var inspectorTab = InspectorTab.outline.rawValue
+    @SceneStorage("inspector.tab") private var inspectorTab = InspectorTab.variables.rawValue
     @SceneStorage("inspector.width") private var inspectorWidth = InspectorController.defaultWidth
     /// Synchronizes `inspect-variables` commands with the iPad's page (#276).
     @State private var variablesSync = VariablesInspectionSync()
@@ -613,7 +613,8 @@ struct ContentView: View {
                 : 0
             let initialWidth = savedWidth > 0 ? savedWidth : inspectorWidth
             inspector.isShown = initialShown
-            inspector.tab = InspectorTab(rawValue: initialTab) ?? .outline
+            inspector.tab = InspectorTab.restored(from: initialTab)
+            inspectorTab = inspector.tab.rawValue
             inspector.resize(to: initialWidth, available: .infinity)
             syncVariablesInspection()
         }
@@ -1771,7 +1772,18 @@ struct ContentView: View {
                     setIOSMachineFolder(root, fallenBackToRoot: true)
                     startFolderNotice = notice
                 },
-                openFile: openEditor, opened: opened, tabbed: tabbed, panel: panel,
+                openFile: openEditor, opened: opened, tabbed: tabbed,
+                showSidebar: {
+                    if workspaceLayout.hidesSidebar {
+                        workspaceLayout.restore()
+                    }
+                    if !NavigatorTab.sidebarColumnShown(
+                        columns, portrait: portrait, compact: sizeClass == .compact
+                    ) {
+                        columns = .shown
+                    }
+                },
+                panel: panel,
                 showTerminal: showTerminal,
                 columnShown: NavigatorTab.sidebarColumnShown(
                     columns, portrait: portrait, compact: sizeClass == .compact),
@@ -2691,7 +2703,8 @@ private struct IPadInspectorSync: ViewModifier {
                     inspectorShown = false
                 }
                 inspector.isShown = inspectorShown
-                inspector.tab = InspectorTab(rawValue: inspectorTab) ?? .outline
+                inspector.tab = InspectorTab.restored(from: inspectorTab)
+                inspectorTab = inspector.tab.rawValue
                 inspector.resize(to: inspectorWidth, available: .infinity)
                 inspector.available = showsNotebook
                 variablesSync.sync(wantsVariables: wantsVariables, page: page)

@@ -23,19 +23,31 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         waitForNotebookOpen(timeout: 35)
         waitForTextInWebView("Intro prose", timeout: 25)
 
-        // Landscape shows sidebar, navigator tabs, touch tab strip, and inline outline card (#914).
+        // Landscape shows sidebar, unified Find tab, and touch tab strip — without the bottom outline card.
         waitFor(element("sidebar-tab-files"), timeout: 10)
         waitFor(element("ipad-tab-strip"), timeout: 10)
-        waitFor(element("ipad-sidebar-outline-card"), timeout: 10)
+        XCTAssertFalse(element("ipad-sidebar-outline-card").exists)
+        XCTAssertFalse(element("sidebar-tab-outline").exists)
+        XCTAssertFalse(element("sidebar-tab-search").exists)
 
-        element("sidebar-tab-outline").tap()
+        // Find tab shows the outline while the field is empty, and searches notebook + files when typed (#879).
+        element("sidebar-tab-find").tap()
+        let findField = element("find-field")
+        waitFor(findField, timeout: 5)
         let sectionTwo = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Section Two'")).firstMatch
         waitFor(sectionTwo, timeout: 10)
         sectionTwo.tap()
 
+        findField.tap()
+        findField.typeText("ipad-nav-ok")
+        let matchButton = app.buttons.containing(NSPredicate(format: "label CONTAINS 'ipad-nav-ok'")).firstMatch
+        waitFor(matchButton, timeout: 10)
+        let clearButton = element("find-clear-button")
+        waitFor(clearButton, timeout: 5)
+        clearButton.tap()
+        waitFor(sectionTwo, timeout: 10)
+
         element("sidebar-tab-running").tap()
-        element("sidebar-tab-search").tap()
-        waitFor(element("find-field"), timeout: 5)
         element("sidebar-tab-files").tap()
 
         // Portrait rotation auto-hides the sidebar column and restoring landscape brings it back (#208).
