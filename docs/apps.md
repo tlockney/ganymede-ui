@@ -999,8 +999,13 @@ keys are kept in the keychain too.
 - The navigation bar matches the page surface and shows the notebook's
   display title (`metadata.title`, first level-1 heading, or file name
   without its date) beside a **kernel chip** (`dot · language · runs on`,
-  such as `TypeScript · Studio Mac`); tapping the chip opens the file
-  path, kernel version, kernel switcher and Where Kernels Run. At full
+  such as `TypeScript · Studio Mac`). At full width, a compact save note
+  appears under the title when there is something to say (`Edited`,
+  `Saving`, `Offline edits`, `Save unconfirmed`, `Save needs attention`,
+  `Read-only`, or `Locked: changed on disk`), highlighting warning states
+  in red; tapping the chip opens the file path, save state, warning
+  details (with **Retry Save** or **Review Recovery Copies…** where
+  applicable), kernel version, kernel switcher and Where Kernels Run. At full
   width the trailing controls stay in a fixed order: Trust and Notebook
   Access while they apply, **Notebook | Journal**, the orange **Run**
   capsule (Run, Run menu and Interrupt), Share, **⋯** (journal toggle,
@@ -1013,6 +1018,14 @@ keys are kept in the keychain too.
   stays visible and Share moves into **⋯**. With a keyboard, hold ⌘ to see
   the commands: New Notebook ⌘N, Save ⌘S, Run All ⇧⌘↩, Interrupt ⌘.,
   Find ⌘F, Show/Hide Inspector ⌥⌘0, Settings ⌘,.
+
+  > [!NOTE]
+  > **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
+  > states, red warning emphasis for non-locked save warnings under the
+  > title, and the save state, warning details, **Retry Save**, and
+  > **Review Recovery Copies…** items in the iPad kernel chip menu are
+  > available only from a build of `main` (HEAD), not in the latest
+  > release.
 
 - A text file opens over the notebook, one at a time; Close (which asks to
   save) or opening a notebook from the sidebar goes back to it, saving
@@ -1072,15 +1085,16 @@ to return to the list.
   Notebook, Notebook Access…, Keyboard Shortcuts and Settings). Under it,
   a subtle navy-to-orange gradient strip holds the compact **kernel
   chip** (`● TS · This iPhone` or `Studio Mac`, opening the file path,
-  save state and any recovery or retry action,
+  save state, warning details and any recovery or retry action,
   kernel version, kernel switcher and Where Kernels Run, with VoiceOver
   reading the full status line) beside the **Notebook | Journal**
   switcher.
 
   > [!NOTE]
   > **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
-  > states (and Retry Save in the kernel chip menu) are available only from
-  > a build of `main` (HEAD), not in the latest release.
+  > states, along with warning details, **Retry Save**, and **Review
+  > Recovery Copies…** in the kernel chip menu, are available only from a
+  > build of `main` (HEAD), not in the latest release.
 
 - **Floating glass bottom bar:** In Notebook mode, one floating glass
   capsule holds the **Outline** button, a **`< 3 / 14 >` cell stepper**

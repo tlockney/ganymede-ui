@@ -1306,11 +1306,13 @@ struct NotebookTitle: View {
     }
 }
 
-/// The status line as a menu (#812): tapping it shows the file, the kernel's
-/// version, the kernels to change to and where kernels run. The iPad shows
-/// the line in full and the iPhone its short form; the accessibility label
-/// is the full text on both. It is red while the kernel is missing or saving
-/// is locked.
+/// The status line as a menu (#812): tapping it shows the file, save status
+/// and any warning detail or recovery/retry action, the kernel's version,
+/// the kernels to change to and where kernels run. The iPad shows the line
+/// in full and the iPhone its short form; the accessibility label is the
+/// full text on both. It is red while the kernel is missing or the save
+/// state needs attention (`locked`, `saveAttention`, `offlineEdits`, or an
+/// unconfirmed save while not retrying).
 struct NotebookStatusMenu: View {
     let header: HeaderStatus
     var page: PageModel
