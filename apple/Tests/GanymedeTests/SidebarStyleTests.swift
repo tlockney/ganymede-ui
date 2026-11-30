@@ -159,6 +159,28 @@ final class SidebarStyleTests: XCTestCase {
 
             let lightSurface = lightTint.composited(over: systemLightGlass)
             let darkSurface = darkTint.composited(over: darkWindow)
+            let lightOutline = IPadPalette.currentOutlineRGB(for: .light, theme: theme)
+            let darkOutline = IPadPalette.currentOutlineRGB(for: .dark, theme: theme)
+            XCTAssertGreaterThanOrEqual(
+                lightOutline.contrastRatio(against: lightInspector),
+                Self.minimumAAContrast,
+                "\(theme.id) light OutlineNavigator current section in Inspector"
+            )
+            XCTAssertGreaterThanOrEqual(
+                darkOutline.contrastRatio(against: darkInspector),
+                Self.minimumAAContrast,
+                "\(theme.id) dark OutlineNavigator current section in Inspector"
+            )
+            XCTAssertGreaterThanOrEqual(
+                lightOutline.contrastRatio(against: lightSurface),
+                Self.minimumAAContrast,
+                "\(theme.id) light OutlineNavigator current section over sidebar glass"
+            )
+            XCTAssertGreaterThanOrEqual(
+                darkOutline.contrastRatio(against: darkSurface),
+                Self.minimumAAContrast,
+                "\(theme.id) dark OutlineNavigator current section over sidebar glass"
+            )
             XCTAssertGreaterThanOrEqual(
                 SidebarPalette.ink(isDark: false, theme: theme).contrastRatio(against: lightSurface),
                 Self.minimumAAAContrast,

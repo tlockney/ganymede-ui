@@ -660,6 +660,7 @@ private struct JournalsNavigator: View {
 struct OutlineNavigator: View {
     var page: PageModel?
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
 
     var body: some View {
         let headings = page?.state.headings ?? []
@@ -676,7 +677,7 @@ struct OutlineNavigator: View {
                         .fontWeight(isCurrent || heading.level == top ? .semibold : .regular)
                         .foregroundStyle(
                             isCurrent
-                                ? AnyShapeStyle(IPadPalette.currentOutlineColor(for: colorScheme))
+                                ? AnyShapeStyle(IPadPalette.currentOutlineColor(for: colorScheme, theme: appTheme))
                                 : AnyShapeStyle(Color.primary)
                         )
                         .lineLimit(1)
