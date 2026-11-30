@@ -134,6 +134,8 @@ final class AppModel {
     let hostKeys = HostKeyStore(defaults: UITestHarness.defaults)
     /// Manages local `127.0.0.1` SSH tunnels for remotes with `Remote.SSHTunnel` (#707).
     let sshTunnels: SSHTunnelManager
+    /// Detected server kind and capabilities per connected machine remote (#706).
+    let remoteCapabilities = RemoteCapabilitiesStore()
     #if os(macOS)
     /// Backing store for `ganymede.toml` (`ganymede_config_read` / `set`, #902).
     @ObservationIgnored private let configStore: any GanymedeConfigStore = SystemGanymedeConfigStore(
@@ -842,6 +844,7 @@ final class AppModel {
     func syncMachines(fromStart: Bool = false, refreshTrust: Bool = true, syncTunnels: Bool = true) {
         guard ServerHost.machinesSupported, let server else {
             mounted = [:]
+            syncRemoteCapabilities(startProbing: false)
             #if os(macOS)
             // No server, no mounts: a server it verified isn't a place of
             // this Mac's without one (#883).
@@ -852,10 +855,14 @@ final class AppModel {
         // Not while a restart is pending: it stops this server, and the new
         // one syncs when it listens. (A start's own sync is one of the
         // queued.)
-        if queued > (fromStart ? 1 : 0) { return }
+        if queued > (fromStart ? 1 : 0) {
+            syncRemoteCapabilities(startProbing: false)
+            return
+        }
         if syncTunnels {
             sshTunnels.sync(remotes: remotes)
         }
+        syncRemoteCapabilities(startProbing: false)
         #if os(macOS)
         let backgroundEntry: (id: String, url: String, token: String)? =
             (backgroundServerStatus == .enabled ? verifiedBackgroundServer : nil).map {
@@ -910,7 +917,12 @@ final class AppModel {
         }
         // The mounts (re)connected: check again whether any of their
         // servers is this Mac's own (#883), and whenever one answers again.
-        PlaceReachability.shared.onReachable = { [weak self] _ in self?.refreshThisMac() }
+        PlaceReachability.shared.onReachable = { [weak self] id in
+            self?.refreshThisMac()
+            if let self, let uuid = UUID(uuidString: id), let target = self.probeTarget(for: uuid) {
+                self.remoteCapabilities.refresh(id: uuid, target: target)
+            }
+        }
         PlaceReachability.shared.onUnreachable = { [weak self] id in
             if let uuid = UUID(uuidString: id) {
                 self?.sshTunnels.reportUnhealthy(remoteID: uuid)
@@ -983,6 +995,32 @@ final class AppModel {
         return ServerEndpoint(string: remote.serverURL, token: token(for: id))
     }
 
+    /// Active capability-probe target for `id` (direct URL or connected SSH
+    /// tunnel, with optional local mount fallback when ATS blocks plain HTTP).
+    func probeTarget(for id: UUID) -> RemoteProbeTarget? {
+        guard let endpoint = server(of: id) else { return nil }
+        let fallback = localServer?.mounted(machine: id.uuidString)
+        return RemoteProbeTarget(endpoint: endpoint, fallbackMounted: fallback)
+    }
+
+    /// Probe targets for every configured machine remote that currently has a
+    /// reachable endpoint (direct URL or connected SSH tunnel).
+    func remoteProbeTargets() -> [UUID: RemoteProbeTarget] {
+        var targets: [UUID: RemoteProbeTarget] = [:]
+        for remote in remotes where remote.hasMachine {
+            if let target = probeTarget(for: remote.id) {
+                targets[remote.id] = target
+            }
+        }
+        return targets
+    }
+
+    /// Syncs cached remote capabilities with current remote endpoints,
+    /// optionally probing unprobed or previously unreachable servers (#706).
+    func syncRemoteCapabilities(startProbing: Bool = false) {
+        remoteCapabilities.sync(targets: remoteProbeTargets(), startProbing: startProbing)
+    }
+
     func token(for id: UUID) -> String {
         unsavedTokens[id] ?? store.token(for: id)
     }
@@ -991,6 +1029,7 @@ final class AppModel {
     /// the app's own kernels answer the shutdown through the main thread,
     /// which a blocking stop would hold up for the server's shutdown grace.
     func stopServer() async {
+        remoteCapabilities.cancelAll()
         sshTunnels.stopAll()
         #if os(macOS)
         removeServerInfo()
