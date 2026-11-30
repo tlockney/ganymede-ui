@@ -3,6 +3,8 @@ import SwiftUI
 import XCTest
 #if os(macOS)
 import AppKit
+#else
+import UIKit
 #endif
 
 /// Shared helpers for loading `public/themes/catalog.json` inside unit tests
@@ -298,6 +300,119 @@ final class AppThemeTests: XCTestCase {
         XCTAssertEqual(actualLight.greenComponent, expectedLight.green, accuracy: 0.002)
         XCTAssertEqual(actualLight.blueComponent, expectedLight.blue, accuracy: 0.002)
         XCTAssertEqual(actualLight.alphaComponent, expectedLight.alpha, accuracy: 0.002)
+    }
+
+    @MainActor
+    func testAppearanceOverrideResetsToSystemWithoutPinningWindowAppearance() throws {
+        XCTAssertNil(AppAppearance.system.nsAppearance)
+        XCTAssertEqual(AppAppearance.light.nsAppearance?.name, .aqua)
+        XCTAssertEqual(AppAppearance.dark.nsAppearance?.name, .darkAqua)
+
+        let themes = try ThemeTestSupport.loadCatalog()
+        let suite = "AppThemeTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let app = NSApplication.shared
+        let previousAppAppearance = app.appearance
+        let previousSnapshot = AppTheme.currentThemeSnapshot
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            app.appearance = previousAppAppearance
+            AppTheme.setThemeSnapshot(previousSnapshot)
+        }
+
+        let store = ThemeStore(defaults: defaults, catalog: themes, updatesGlobalSnapshot: true)
+        app.appearance = nil
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let hosting = NSHostingView(rootView: Text("Settings").appTheme(store: store))
+        hosting.frame = NSRect(x: 0, y: 0, width: 320, height: 240)
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let systemEffectiveName = window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+        XCTAssertNil(app.appearance)
+        XCTAssertNil(window.appearance)
+
+        // System -> Light updates NSApp.appearance without pinning window.appearance.
+        store.setting.appearance = .light
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(app.appearance?.name, .aqua)
+        XCTAssertNil(window.appearance)
+        XCTAssertEqual(window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]), .aqua)
+
+        // Light -> System clears NSApp.appearance so the window returns to the system appearance.
+        store.setting.appearance = .system
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertNil(app.appearance)
+        XCTAssertNil(window.appearance)
+        XCTAssertEqual(window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]), systemEffectiveName)
+
+        // System -> Dark -> System behaves identically.
+        store.setting.appearance = .dark
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(app.appearance?.name, .darkAqua)
+        XCTAssertNil(window.appearance)
+        XCTAssertEqual(window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]), .darkAqua)
+
+        store.setting.appearance = .system
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertNil(app.appearance)
+        XCTAssertNil(window.appearance)
+        XCTAssertEqual(window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]), systemEffectiveName)
+    }
+    #else
+    @MainActor
+    func testAppearanceOverrideResetsToSystemWithoutPinningHostingController() throws {
+        XCTAssertEqual(AppAppearance.system.uiUserInterfaceStyle, .unspecified)
+        XCTAssertEqual(AppAppearance.light.uiUserInterfaceStyle, .light)
+        XCTAssertEqual(AppAppearance.dark.uiUserInterfaceStyle, .dark)
+
+        let themes = try ThemeTestSupport.loadCatalog()
+        let suite = "AppThemeTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = ThemeStore(defaults: defaults, catalog: themes, updatesGlobalSnapshot: false)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        let hosting = UIHostingController(rootView: Text("Settings").appTheme(store: store))
+        window.rootViewController = hosting
+        hosting.loadViewIfNeeded()
+        hosting.view.frame = window.bounds
+        hosting.view.layoutIfNeeded()
+
+        store.setting.appearance = .light
+        store.applyAppearance(to: [window])
+        hosting.view.layoutIfNeeded()
+        XCTAssertEqual(window.overrideUserInterfaceStyle, .light)
+        XCTAssertEqual(hosting.overrideUserInterfaceStyle, .unspecified)
+
+        store.setting.appearance = .system
+        store.applyAppearance(to: [window])
+        hosting.view.layoutIfNeeded()
+        XCTAssertEqual(window.overrideUserInterfaceStyle, .unspecified)
+        XCTAssertEqual(hosting.overrideUserInterfaceStyle, .unspecified)
+
+        store.setting.appearance = .dark
+        store.applyAppearance(to: [window])
+        hosting.view.layoutIfNeeded()
+        XCTAssertEqual(window.overrideUserInterfaceStyle, .dark)
+        XCTAssertEqual(hosting.overrideUserInterfaceStyle, .unspecified)
+
+        store.setting.appearance = .system
+        store.applyAppearance(to: [window])
+        hosting.view.layoutIfNeeded()
+        XCTAssertEqual(window.overrideUserInterfaceStyle, .unspecified)
+        XCTAssertEqual(hosting.overrideUserInterfaceStyle, .unspecified)
     }
     #endif
 }
