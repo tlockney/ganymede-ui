@@ -258,13 +258,26 @@ final class AppModel {
         #else
         let appURL = UITestHarness.active?.root ?? Self.documentsDirectory
         try? FileManager.default.createDirectory(at: appURL, withIntermediateDirectories: true)
-        root = appURL.standardizedFileURL
-        var loadedMounts = [FolderMounts.appFolder(url: root)]
+        let appFolderURL = appURL.standardizedFileURL
+        root = appFolderURL
+        final class WeakModelBox: @unchecked Sendable {
+            weak var model: AppModel?
+        }
+        let modelBox = WeakModelBox()
+        let hostKeysStore = HostKeyStore(defaults: defaults)
+        sshTunnels = SSHTunnelManager(
+            connector: IOSSSHTunnelConnector(
+                keyProvider: { modelBox.model?.sshKey },
+                hostKeys: hostKeysStore
+            )
+        )
+        var loadedMounts = [FolderMounts.appFolder(url: appFolderURL)]
+        var loadedScoped: [UUID: URL] = [:]
         if UITestHarness.active == nil {
             // Migrate any legacy single-folder bookmark into multi-folder mounts
             // and start security-scoped access BEFORE `ServerHost(config:)` runs (#465).
             let migrated = FolderMounts.migrateLegacyBookmarkIfNeeded(
-                defaults: defaults, appFolderURL: root)
+                defaults: defaults, appFolderURL: appFolderURL)
             var updatedSaved: [SavedFolderMount] = []
             var didUpdateBookmarks = false
             var usedNames = [FolderMounts.appFolderName]
@@ -283,7 +296,7 @@ final class AppModel {
                         } else {
                             renewed = entry.bookmark
                         }
-                        scopedFolders[entry.id] = resolved.url
+                        loadedScoped[entry.id] = resolved.url
                         loadedMounts.append(MountedFolder(
                             id: entry.id,
                             name: name,
@@ -316,18 +329,8 @@ final class AppModel {
                 FolderMounts.save(updatedSaved, defaults: defaults)
             }
         }
+        scopedFolders = loadedScoped
         mountedFolders = loadedMounts
-        final class WeakModelBox: @unchecked Sendable {
-            weak var model: AppModel?
-        }
-        let modelBox = WeakModelBox()
-        let hostKeysStore = HostKeyStore(defaults: defaults)
-        sshTunnels = SSHTunnelManager(
-            connector: IOSSSHTunnelConnector(
-                keyProvider: { modelBox.model?.sshKey },
-                hostKeys: hostKeysStore
-            )
-        )
         #endif
         #if os(macOS)
         if mcpMode != .off { mcpToken = mcpKeychainToken() }
