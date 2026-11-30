@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EditorLanguageRegistry } from '@jupyterlab/codemirror';
 import bundledPages from 'virtual:reference-docs';
+import { catalogTheme, THEME_STORAGE_KEY as APP_THEME_STORAGE_KEY } from './app-theme';
 import {
   classifyReferenceHref,
   extractMarkdownHeadings,
@@ -322,6 +323,83 @@ describe('theme resolution and live sync', () => {
     window.dispatchEvent(new CustomEvent('ganymede-theme', { detail: 'light' }));
     expect(document.documentElement.dataset.theme).toBe('light');
     expect(document.body.dataset.jpThemeLight).toBe('true');
+  });
+
+  it('syncs curated themes and appearance overrides via window.ganymedeTheme and window.ganymedeSetTheme', () => {
+    let matches = false;
+    const listeners = new Set<() => void>();
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+      media =>
+        ({
+          media,
+          get matches() {
+            return matches;
+          },
+          addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+          removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+          addListener() {},
+          removeListener() {},
+          dispatchEvent: () => true,
+          onchange: null,
+        }) as unknown as MediaQueryList,
+    );
+
+    window.ganymedeTheme = { theme: 'nord', appearance: 'dark' };
+    cleanups.push(() => {
+      delete window.ganymedeTheme;
+    });
+
+    const handle = installReferenceTheme(document, window, {
+      light: ':root { --jp-test: light; }',
+      dark: ':root { --jp-test: dark; }',
+    });
+    cleanups.push(() => handle.dispose());
+
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(document.documentElement.dataset.scheme).toBe('dark');
+    expect(document.documentElement.dataset.appTheme).toBe('nord');
+    expect(document.body.dataset.jpThemeName).toBe('JupyterLab Dark');
+    expect(document.documentElement.style.getPropertyValue('--window-bg')).toBe(
+      catalogTheme('nord')!.dark.page.windowBg,
+    );
+
+    // Live switch to Solarized Light from the Apple app bridge.
+    window.ganymedeSetTheme?.({ theme: 'solarized', appearance: 'light' });
+    expect(document.documentElement.dataset.theme).toBe('light');
+    expect(document.documentElement.dataset.appTheme).toBe('solarized');
+    expect(document.body.dataset.jpThemeLight).toBe('true');
+    expect(document.documentElement.style.getPropertyValue('--window-bg')).toBe(
+      catalogTheme('solarized')!.light.page.windowBg,
+    );
+
+    // Switch appearance back to System and toggle prefers-color-scheme.
+    window.ganymedeSetTheme?.({ theme: 'tahoe', appearance: 'system' });
+    expect(document.documentElement.dataset.theme).toBe('light');
+    expect(document.documentElement.dataset.appTheme).toBe('tahoe');
+    matches = true;
+    for (const fn of listeners) fn();
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(document.documentElement.dataset.appTheme).toBe('tahoe');
+  });
+
+  it('picks up browser curated theme from localStorage[ganymede-ui:theme]', () => {
+    window.localStorage.setItem(
+      APP_THEME_STORAGE_KEY,
+      JSON.stringify({ theme: 'solarized', appearance: 'dark' }),
+    );
+    cleanups.push(() => window.localStorage.removeItem(APP_THEME_STORAGE_KEY));
+
+    const handle = installReferenceTheme(document, window, {
+      light: ':root { --jp-test: light; }',
+      dark: ':root { --jp-test: dark; }',
+    });
+    cleanups.push(() => handle.dispose());
+
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(document.documentElement.dataset.appTheme).toBe('solarized');
+    expect(document.documentElement.style.getPropertyValue('--window-bg')).toBe(
+      catalogTheme('solarized')!.dark.page.windowBg,
+    );
   });
 });
 

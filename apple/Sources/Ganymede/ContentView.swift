@@ -118,6 +118,11 @@ struct ContentView: View {
     /// This window, in `OpenTextFiles`.
     @State private var windowID = UUID()
     @State private var settings = false
+    /// The offline cell API reference sheet, opened from the iPad Help menu (#423).
+    @State private var apiReference = false
+    /// Queued sheet transitions so UIKit finishes dismissing one sheet before presenting the next.
+    @State private var pendingAPIReference = false
+    @State private var pendingSettings = false
     /// The place this scene shows (#701): this device, or a connected
     /// machine, whose files and notebooks come through the app's mount. Both
     /// have the app's own sidebar and toolbar (#758); `switchPlace` changes it.
@@ -778,6 +783,29 @@ struct ContentView: View {
         }
     }
 
+    private var rootAlertsEnabled: Bool {
+        !settings && !apiReference && !coverShown
+    }
+
+    private func showAPIReferenceSheet() {
+        if settings {
+            pendingAPIReference = true
+            settings = false
+        } else {
+            apiReference = true
+        }
+    }
+
+    private func openSettingsSheet(tab: SettingsTab?) {
+        settingsPath = SettingsTab.iosPath(for: tab)
+        if apiReference {
+            pendingSettings = true
+            apiReference = false
+        } else {
+            settings = true
+        }
+    }
+
     /// The iOS scene root with shared focused values and top-level alerts.
     private var iOSRoot: some View {
         Group {
@@ -795,13 +823,14 @@ struct ContentView: View {
             \.iPadServerFolder,
             place.isMachine ? sidebarScope.map { FolderEntry.serverPath($0.folder) } : MountedFolders.appFolderName
         )
+        .focusedSceneValue(\.showAPIReference, APIReferenceAction(open: showAPIReferenceSheet))
         .modifier(KeychainAlert(model: model))
         // A link's alert shows on the topmost thing presented: the window,
         // the Settings sheet, or a cover. Only one of them takes it.
         .modifier(LinkAlert(
-            links: links, isEnabled: !settings && !coverShown, grant: startGrant, change: changeFolder
+            links: links, isEnabled: rootAlertsEnabled, grant: startGrant, change: changeFolder
         ))
-        .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard, isEnabled: !settings && !coverShown))
+        .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard, isEnabled: rootAlertsEnabled))
         .onAppear {
             UITestHarness.applyAppearance()
             if !didApplyInitialOpen {
@@ -814,13 +843,13 @@ struct ContentView: View {
         }
         .background {
             Color.clear.modifier(
-                SwitchSaveAlert(coordinator: model.kernelSwitchGuard, isEnabled: !settings && !coverShown)
+                SwitchSaveAlert(coordinator: model.kernelSwitchGuard, isEnabled: rootAlertsEnabled)
             )
             Color.clear.modifier(
-                SwitchSaveAlert(coordinator: model.folderRemoveGuard, isEnabled: !settings && !coverShown)
+                SwitchSaveAlert(coordinator: model.folderRemoveGuard, isEnabled: rootAlertsEnabled)
             )
             Color.clear.modifier(
-                FolderErrorAlert(model: model, isEnabled: !settings && !coverShown)
+                FolderErrorAlert(model: model, isEnabled: rootAlertsEnabled)
             )
         }
     }
@@ -877,8 +906,7 @@ struct ContentView: View {
                     mounts: model.mountTable,
                     openFiles: { OpenTextFiles.shared.all },
                     openSettings: { tab in
-                        settingsPath = SettingsTab.iosPath(for: tab)
-                        settings = true
+                        openSettingsSheet(tab: tab)
                     },
                     show: showNotebook
                 )
@@ -956,13 +984,28 @@ struct ContentView: View {
     private var iOSPresentations: some View {
         iOSSpotlightAndLinks
         // Opened again from the root, not where the last visit ended.
-        .sheet(isPresented: $settings, onDismiss: { settingsPath = [] }) {
+        .sheet(isPresented: $settings, onDismiss: {
+            settingsPath = []
+            if pendingAPIReference {
+                pendingAPIReference = false
+                apiReference = true
+            }
+        }) {
             iOSSettingsSheet
+        }
+        .background {
+            Color.clear.sheet(isPresented: $apiReference, onDismiss: {
+                if pendingSettings {
+                    pendingSettings = false
+                    settings = true
+                }
+            }) {
+                APIReferenceSheet { apiReference = false }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .showAppSettings)) { note in
             guard note.object as? PageModel === pageModel else { return }
-            settingsPath = SettingsTab.iosPath(for: note.userInfo?["tab"] as? SettingsTab)
-            settings = true
+            openSettingsSheet(tab: note.userInfo?["tab"] as? SettingsTab)
         }
         .fullScreenCover(item: $terminal) { request in
             iOSTerminalCover(for: request)
