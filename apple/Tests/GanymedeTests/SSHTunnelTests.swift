@@ -1385,15 +1385,19 @@ final class SSHTunnelTests: XCTestCase {
         }
         XCTAssertEqual(suspendCount, 1)
 
-        // Returning to foreground before a save finishes cancels suspension.
+        // Returning to foreground before a save finishes cancels suspension even if
+        // the scene later becomes `.foregroundInactive` (`hasActiveScene() == false`)
+        // before the save drains.
+        active = false
         coordinator.beginBackgroundSave()
         active = true
         coordinator.sceneBecameActive()
+        active = false
         coordinator.endBackgroundSave()
         while !scheduledDrains.isEmpty {
             scheduledDrains.removeFirst()()
         }
-        XCTAssertEqual(suspendCount, 1, "Must NOT suspend when a scene returned to foreground")
+        XCTAssertEqual(suspendCount, 1, "Must NOT suspend after sceneBecameActive() cleared pending suspend")
     }
 
     @MainActor
@@ -1520,13 +1524,24 @@ final class SSHTunnelTests: XCTestCase {
         XCTAssertTrue(secondUp)
         XCTAssertEqual(connector.openAttempts.count, 2)
 
+        // Returning to foreground cancels pending background suspension even if
+        // the scene transitions to `.foregroundInactive` (`hasActiveScene() == false`)
+        // before `endBackgroundSave()` drains — dropping `suspendCoordinator.sceneBecameActive()`
+        // from `IOSTunnelLifecycle.sceneBecameActive()` leaves `suspendRequested == true`
+        // and wrongly pauses tunnels here.
+        active = false
         lifecycle.beginBackgroundSave()
+        active = true
         lifecycle.sceneBecameActive()
+        active = false
         lifecycle.endBackgroundSave()
         while !scheduledDrains.isEmpty {
             scheduledDrains.removeFirst()()
         }
-        XCTAssertFalse(tunnels.isPaused)
+        XCTAssertFalse(
+            tunnels.isPaused,
+            "sceneBecameActive() must clear pending suspend even if hasActiveScene() later becomes false"
+        )
         XCTAssertEqual(tunnels.endpoint(for: remote.id)?.localPort, 58002)
 
         tunnels.stopAll()
@@ -1803,28 +1818,39 @@ final class SSHTunnelTests: XCTestCase {
         let successConn = FakeIOSConnection()
         let successCancelState = Locked<MultiChannelConnectCancellation?>(nil)
         let successClosed = Locked(false)
+        let okConnectCalls = Locked(0)
         let okConnector = IOSSSHTunnelConnector(
             keyProvider: { testKey },
             hostKeys: hostKeys
         ) { request in
+            okConnectCalls.withLock { $0 += 1 }
             successCancelState.withLock { $0 = request.cancelState }
             _ = request.cancelState.register { successClosed.withLock { $0 = true } }
             return successConn
         }
         let session = try await okConnector.openSession(config: config)
+        XCTAssertEqual(okConnectCalls.value, 1)
         XCTAssertEqual(successCancelState.value?.registeredCount, 0)
         successCancelState.value?.cancel()
         XCTAssertFalse(successClosed.value)
         session.close()
         XCTAssertEqual(successConn.closeCount, 1)
 
-        let noUser = SSHTunnelConfig(remoteID: UUID(), host: "gpu.example", user: "")
-        do {
-            _ = try await okConnector.openSession(config: noUser)
-            XCTFail("Expected invalidConfig for empty user")
-        } catch SSHTunnelError.invalidConfig {
-            // Expected.
+        // Invalid configs (empty user, invalid host, invalid port) must fail before dialing.
+        let invalidConfigs = [
+            SSHTunnelConfig(remoteID: UUID(), host: "gpu.example", user: ""),
+            SSHTunnelConfig(remoteID: UUID(), host: "-oProxyCommand=evil", user: "alice"),
+            SSHTunnelConfig(remoteID: UUID(), host: "gpu.example", user: "alice", port: 70_000),
+        ]
+        for invalid in invalidConfigs {
+            do {
+                _ = try await okConnector.openSession(config: invalid)
+                XCTFail("Expected invalidConfig for \(invalid)")
+            } catch SSHTunnelError.invalidConfig {
+                // Expected.
+            }
         }
+        XCTAssertEqual(okConnectCalls.value, 1, "Invalid configs must be rejected before invoking connect")
 
         let failingConnector = IOSSSHTunnelConnector(
             keyProvider: { testKey },
@@ -1910,7 +1936,7 @@ final class SSHTunnelTests: XCTestCase {
             keyProvider: { nil },
             hostKeys: hostKeys
         ) { request in
-            request.problem.set("remote closed with token=leak-xyz")
+            request.problem.set("remote closed at http://127.0.0.1:8888/?token=leak-xyz")
             return fakeConn
         }
 
@@ -1965,13 +1991,19 @@ final class SSHTunnelTests: XCTestCase {
         XCTAssertEqual(seenForwardTarget.value?.0, "127.0.0.1")
         XCTAssertEqual(seenForwardTarget.value?.1, 8888)
 
-        // 4. Parent connection close notifies `onDisconnect` and rejects subsequent execs.
+        // 4. Parent connection close notifies `onDisconnect` with scrubbed reason and rejects subsequent execs.
         let disconnectReason = Locked<String??>(nil)
         session.onDisconnect = { reason in
             disconnectReason.withLock { $0 = reason }
         }
         fakeConn.simulateParentClose()
-        XCTAssertNotNil(disconnectReason.value)
+        let reason = try XCTUnwrap(
+            disconnectReason.value ?? nil,
+            "onDisconnect must receive the scrubbed SSHConnectionProblem reason"
+        )
+        XCTAssertFalse(reason.isEmpty)
+        XCTAssertFalse(reason.contains("leak-xyz"))
+        XCTAssertTrue(reason.contains("<redacted>"))
         do {
             _ = try await session.exec("echo after-close")
             XCTFail("Expected disconnected error")
