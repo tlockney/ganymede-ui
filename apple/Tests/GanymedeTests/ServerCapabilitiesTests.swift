@@ -223,12 +223,70 @@ final class ServerCapabilitiesTests: XCTestCase {
         ])
     }
 
-    func testUnmountedMachine404StaysUnknownNotStockJupyter() async {
+    func testUnmountedMachine404StaysUnknownInRoomsAndMethodProbes() async {
         let mount = ServerEndpoint(base: URL(string: "http://127.0.0.1:8123/machines/m1/")!, token: "app-tok")
-        let caps = await ServerCapabilities.probe(endpoint: mount) { request in
-            self.jsonResponse(for: request, status: 404, json: #"{"message":"No machine m1 is mounted"}"#)
+        let notMountedBody = #"{"message":"No machine m1 is mounted"}"#
+
+        // 1. Rooms probe returns unmounted-machine 404.
+        let roomsCaps = await ServerCapabilities.probe(endpoint: mount) { request in
+            self.jsonResponse(for: request, status: 404, json: notMountedBody)
         }
-        XCTAssertEqual(caps, .unknown)
+        XCTAssertEqual(roomsCaps, .unknown)
+
+        // 2. Rooms returned plain 404, then machine unmounted before session/_probe.
+        let sessionCaps = await ServerCapabilities.probe(endpoint: mount) { request in
+            if request.url?.path == "/machines/m1/api/collaboration/session/_probe" {
+                return self.jsonResponse(for: request, status: 404, json: notMountedBody)
+            }
+            return self.notFound(for: request)
+        }
+        XCTAssertEqual(sessionCaps, ServerCapabilities(
+            serverKind: .unknown,
+            roomsList: false,
+            collaboration: nil,
+            resourceUsage: nil
+        ))
+
+        // 3. Rooms returned plain 404, session/_probe returned 405, then machine unmounted before notebooks/run.
+        let runCaps = await ServerCapabilities.probe(endpoint: mount) { request in
+            switch request.url?.path {
+            case "/machines/m1/api/collaboration/session/_probe":
+                return self.response(for: request, status: 405)
+            case "/machines/m1/api/notebooks/run":
+                return self.jsonResponse(for: request, status: 404, json: notMountedBody)
+            default:
+                return self.notFound(for: request)
+            }
+        }
+        XCTAssertEqual(runCaps, ServerCapabilities(
+            serverKind: .unknown,
+            roomsList: false,
+            collaboration: true,
+            resourceUsage: nil
+        ))
+    }
+
+    func testRoomsListAndMetricsTreat405And501AsUnsupported() async {
+        let endpoint = ServerEndpoint(base: URL(string: "http://127.0.0.1:8888/")!, token: "tok")
+
+        for status in [405, 501] {
+            let caps = await ServerCapabilities.probe(endpoint: endpoint) { request in
+                switch request.url?.path {
+                case "/api/collaboration/rooms", "/api/metrics/v1":
+                    return self.response(for: request, status: status)
+                case "/api/collaboration/session/_probe":
+                    return self.response(for: request, status: status == 501 ? 501 : 404)
+                default:
+                    return self.notFound(for: request)
+                }
+            }
+            XCTAssertEqual(caps, ServerCapabilities(
+                serverKind: .jupyter,
+                roomsList: false,
+                collaboration: false,
+                resourceUsage: false
+            ), "status \(status) on rooms/metrics must classify as unsupported")
+        }
     }
 
     // MARK: - Custom base paths, SSH tunnels, and auth headers
@@ -376,16 +434,17 @@ final class ServerCapabilitiesTests: XCTestCase {
         ))
     }
 
-    func testRejectsNonHTTPSchemesWithoutSendingRequests() async {
-        for raw in ["file:///etc/passwd", "ftp://example.com/", "ws://127.0.0.1:8888/"] {
+    func testRejectsNonHTTPSchemesAndMissingHostWithoutSendingRequests() async {
+        for raw in ["file:///etc/passwd", "ftp://example.com/", "ws://127.0.0.1:8888/", "http:///api", "https:///"] {
             let endpoint = ServerEndpoint(base: URL(string: raw)!, token: "tok")
+            XCTAssertFalse(ServerCapabilities.isAllowedEndpoint(endpoint), "\(raw) must be rejected")
             let seen = RecordedRequests()
             let caps = await ServerCapabilities.probe(endpoint: endpoint) { request in
                 seen.append(request)
                 return self.notFound(for: request)
             }
             XCTAssertEqual(caps, .unknown)
-            XCTAssertTrue(seen.all.isEmpty, "scheme \(raw) must not send any request")
+            XCTAssertTrue(seen.all.isEmpty, "endpoint \(raw) must not send any request")
         }
     }
 
@@ -462,7 +521,20 @@ final class ServerCapabilitiesTests: XCTestCase {
         XCTAssertFalse(seen.isEmpty)
         XCTAssertTrue(seen.allSatisfy { $0.host == "remote.example" }, "must never follow redirect to another host: \(seen)")
 
-        // 2. Oversized response body exceeding `maxBytes` is rejected cleanly.
+        // 2. Declared Content-Length exceeding `maxBytes` fast-fails in `didReceive response`
+        //    even when no oversized body chunks are ever delivered.
+        MockProbeURLProtocol.handler = { _ in
+            (200, ["Content-Type": "application/json", "Content-Length": "4096"], Data())
+        }
+        let headerCapReq = ServerCapabilities.makeRequest(for: endpoint, path: "api/collaboration/rooms")
+        do {
+            _ = try await ServerCapabilities.send(headerCapReq, using: session, maxBytes: 512)
+            XCTFail("expected Content-Length > maxBytes to fast-fail")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .dataLengthExceedsMaximum)
+        }
+
+        // 3. Oversized streaming body without Content-Length exceeding `maxBytes` is rejected in `didReceive chunk`.
         MockProbeURLProtocol.handler = { _ in
             let huge = Data(repeating: 0x41, count: 4096)
             return (200, ["Content-Type": "application/json"], huge)
@@ -474,6 +546,84 @@ final class ServerCapabilitiesTests: XCTestCase {
         } catch let error as URLError {
             XCTAssertEqual(error.code, .dataLengthExceedsMaximum)
         }
+    }
+
+    private final class HangingProbeURLProtocol: URLProtocol {
+        static let lock = NSLock()
+        nonisolated(unsafe) static var startedCount = 0
+        nonisolated(unsafe) static var onStart: (() -> Void)?
+        nonisolated(unsafe) static var onStop: (() -> Void)?
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            let callback = Self.lock.withLock { () -> (() -> Void)? in
+                Self.startedCount += 1
+                return Self.onStart
+            }
+            callback?()
+        }
+
+        override func stopLoading() {
+            let callback = Self.lock.withLock { Self.onStop }
+            callback?()
+        }
+    }
+
+    func testRealURLSessionCancelsUnderlyingTaskOnSwiftTaskCancellationAndPreCancellation() async {
+        let config = ServerCapabilities.makeSessionConfiguration()
+        config.protocolClasses = [HangingProbeURLProtocol.self]
+        let session = URLSession(configuration: config)
+        defer {
+            HangingProbeURLProtocol.lock.withLock {
+                HangingProbeURLProtocol.startedCount = 0
+                HangingProbeURLProtocol.onStart = nil
+                HangingProbeURLProtocol.onStop = nil
+            }
+            session.invalidateAndCancel()
+        }
+
+        let endpoint = ServerEndpoint(base: URL(string: "https://remote.example/")!, token: "tok")
+        let req = ServerCapabilities.makeRequest(for: endpoint, path: "api/collaboration/rooms")
+
+        // 1. Pre-cancelled Swift Task throws CancellationError immediately without starting URLProtocol.
+        HangingProbeURLProtocol.lock.withLock { HangingProbeURLProtocol.startedCount = 0 }
+        let preCancelled = Task<Bool, Never> {
+            withUnsafeCurrentTask { $0?.cancel() }
+            do {
+                _ = try await ServerCapabilities.send(req, using: session)
+                return false
+            } catch is CancellationError {
+                return true
+            } catch {
+                return false
+            }
+        }
+        let threwCancel = await preCancelled.value
+        XCTAssertTrue(threwCancel)
+        XCTAssertEqual(HangingProbeURLProtocol.lock.withLock { HangingProbeURLProtocol.startedCount }, 0)
+
+        // 2. Cancelling an in-flight Swift Task cancels the underlying URLSessionDataTask promptly.
+        let started = expectation(description: "request started loading")
+        let stopped = expectation(description: "URLSessionDataTask cancelled via stopLoading")
+        HangingProbeURLProtocol.lock.withLock {
+            HangingProbeURLProtocol.onStart = { started.fulfill() }
+            HangingProbeURLProtocol.onStop = { stopped.fulfill() }
+        }
+        let inFlight = Task<Error?, Never> {
+            do {
+                _ = try await ServerCapabilities.send(req, using: session)
+                return nil
+            } catch {
+                return error
+            }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        inFlight.cancel()
+        await fulfillment(of: [stopped], timeout: 2)
+        let err = await inFlight.value
+        XCTAssertNotNil(err, "cancelled send must throw")
     }
 
     // MARK: - ATS fallback & task cancellation
@@ -615,11 +765,48 @@ final class ServerCapabilitiesTests: XCTestCase {
         XCTAssertEqual(oldGanymede.rowNote, "Journals aren’t available on this server.")
         XCTAssertEqual(oldGanymede.detailNote, "Journals aren’t available on this server.")
 
-        // 6. Unknown / unreachable server stays quiet in list.
-        XCTAssertNil(ServerCapabilities.unknown.kindBadge)
-        XCTAssertNil(ServerCapabilities.unknown.rowNote)
-        XCTAssertNil(ServerCapabilities.unknown.detailNote)
-        XCTAssertTrue(ServerCapabilities.unknown.detailRows.isEmpty)
+        // 6. Ganymede server lacking resource usage metrics only.
+        let ganymedeNoMetrics = ServerCapabilities(
+            serverKind: .ganymede,
+            roomsList: true,
+            collaboration: true,
+            resourceUsage: false
+        )
+        XCTAssertEqual(ganymedeNoMetrics.kindBadge, "Ganymede")
+        XCTAssertEqual(ganymedeNoMetrics.rowNote, "Kernel memory usage isn’t available on this server.")
+        XCTAssertEqual(
+            ganymedeNoMetrics.detailNote,
+            "Kernel memory usage isn’t reported because jupyter-resource-usage isn’t installed on this server."
+        )
+        XCTAssertEqual(ganymedeNoMetrics.detailRows.map(\.value), ["Available", "Available", "Not available"])
+
+        // 7. Identified Jupyter server with collaboration == false and roomsList indeterminate.
+        let jupyterNoCollabOnly = ServerCapabilities(
+            serverKind: .jupyter,
+            roomsList: nil,
+            collaboration: false,
+            resourceUsage: nil
+        )
+        XCTAssertEqual(jupyterNoCollabOnly.rowNote, "Live editing isn’t available; notebooks save directly.")
+        XCTAssertEqual(
+            jupyterNoCollabOnly.detailNote,
+            "Live editing needs jupyter-collaboration; notebooks open and save directly."
+        )
+
+        // 8. Fully `.unknown` AND partial `.unknown` probe results stay quiet (no misleading
+        //    feature-limitation messages or partial capability rows when serverKind is unknown).
+        let unknownVariants: [ServerCapabilities] = [
+            .unknown,
+            ServerCapabilities(serverKind: .unknown, roomsList: nil, collaboration: nil, resourceUsage: false),
+            ServerCapabilities(serverKind: .unknown, roomsList: false, collaboration: nil, resourceUsage: false),
+            ServerCapabilities(serverKind: .unknown, roomsList: false, collaboration: true, resourceUsage: false),
+        ]
+        for caps in unknownVariants {
+            XCTAssertNil(caps.kindBadge, "\(caps) must have nil badge")
+            XCTAssertNil(caps.rowNote, "\(caps) must have nil rowNote")
+            XCTAssertNil(caps.detailNote, "\(caps) must have nil detailNote")
+            XCTAssertTrue(caps.detailRows.isEmpty, "\(caps) must omit partial detailRows")
+        }
     }
 
     // MARK: - RemoteCapabilitiesStore lifecycle
@@ -739,6 +926,205 @@ final class ServerCapabilitiesTests: XCTestCase {
         }
         XCTAssertEqual(store.capabilities(for: id)?.serverKind, .jupyter)
         XCTAssertEqual(counter.calls, 2)
+    }
+
+    @MainActor
+    func testRemoteCapabilitiesStoreRefreshReplacesCacheAndBlocksSameEndpointStaleOverwrite() async {
+        let id = UUID()
+        let ep = ServerEndpoint(base: URL(string: "http://host1:8888/")!, token: "t1")
+        let target = RemoteProbeTarget(endpoint: ep, fallbackMounted: nil)
+        let ganymede = ServerCapabilities(serverKind: .ganymede, roomsList: true, collaboration: true, resourceUsage: true)
+        let jupyter = ServerCapabilities(serverKind: .jupyter, roomsList: false, collaboration: false, resourceUsage: false)
+
+        final class QueueGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuations: [CheckedContinuation<ServerCapabilities, Never>] = []
+
+            func wait() async -> ServerCapabilities {
+                await withCheckedContinuation { cont in
+                    lock.withLock { continuations.append(cont) }
+                }
+            }
+
+            var pendingCount: Int {
+                lock.withLock { continuations.count }
+            }
+
+            func resolve(at index: Int, with caps: ServerCapabilities) {
+                let cont: CheckedContinuation<ServerCapabilities, Never>? = lock.withLock {
+                    guard index < continuations.count else { return nil }
+                    return continuations[index]
+                }
+                cont?.resume(returning: caps)
+            }
+        }
+
+        let gate = QueueGate()
+        let store = RemoteCapabilitiesStore { _ in
+            await gate.wait()
+        }
+
+        // Seed cache with `.ganymede`.
+        store.record(ganymede, for: id, target: target)
+        XCTAssertEqual(store.capabilities(for: id, matching: ep), ganymede)
+
+        // 1. `refresh` on the same endpoint replaces a cached non-unknown result.
+        store.refresh(id: id, target: target)
+        XCTAssertEqual(store.state(for: id, matching: ep), .probing)
+        for _ in 0..<20 where gate.pendingCount < 1 { await Task.yield() }
+        XCTAssertEqual(gate.pendingCount, 1)
+        gate.resolve(at: 0, with: jupyter)
+        for _ in 0..<20 where store.capabilities(for: id, matching: ep) != jupyter { await Task.yield() }
+        XCTAssertEqual(store.capabilities(for: id, matching: ep), jupyter)
+
+        // 2. Concurrent same-endpoint `refresh` race: generation guard blocks probe #1 from
+        //    overwriting probe #2 even when probe #1 ignores cancellation and finishes last.
+        store.refresh(id: id, target: target) // index 1 (generation A)
+        for _ in 0..<20 where gate.pendingCount < 2 { await Task.yield() }
+        XCTAssertEqual(gate.pendingCount, 2)
+        store.refresh(id: id, target: target) // index 2 (generation B, same endpoint)
+        for _ in 0..<20 where gate.pendingCount < 3 { await Task.yield() }
+        XCTAssertEqual(gate.pendingCount, 3)
+
+        // Resolve newer generation B first with `.ganymede`.
+        gate.resolve(at: 2, with: ganymede)
+        for _ in 0..<20 where store.capabilities(for: id, matching: ep) != ganymede { await Task.yield() }
+        XCTAssertEqual(store.capabilities(for: id, matching: ep), ganymede)
+
+        // Now resolve stale generation A late with `.jupyter` — must NOT overwrite `.ganymede`.
+        gate.resolve(at: 1, with: jupyter)
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertEqual(store.capabilities(for: id, matching: ep), ganymede)
+    }
+
+    @MainActor
+    func testRemoteCapabilitiesStoreCancelAllCancelsAndClearsInFlightProbes() async {
+        let id1 = UUID()
+        let id2 = UUID()
+        let t1 = RemoteProbeTarget(
+            endpoint: ServerEndpoint(base: URL(string: "http://host1:8888/")!, token: "t1"),
+            fallbackMounted: nil
+        )
+        let t2 = RemoteProbeTarget(
+            endpoint: ServerEndpoint(base: URL(string: "http://host2:8888/")!, token: "t2"),
+            fallbackMounted: nil
+        )
+
+        final class CancelTracker: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuations: [CheckedContinuation<ServerCapabilities, Never>] = []
+            var cancelled = 0
+
+            func wait() async -> ServerCapabilities {
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { cont in
+                        lock.withLock { continuations.append(cont) }
+                    }
+                } onCancel: {
+                    lock.withLock { cancelled += 1 }
+                }
+            }
+
+            var pendingCount: Int { lock.withLock { continuations.count } }
+            var cancelledCount: Int { lock.withLock { cancelled } }
+
+            func resolveAll(with caps: ServerCapabilities) {
+                let all = lock.withLock {
+                    let copy = continuations
+                    continuations.removeAll()
+                    return copy
+                }
+                for cont in all { cont.resume(returning: caps) }
+            }
+        }
+
+        let tracker = CancelTracker()
+        let store = RemoteCapabilitiesStore { _ in
+            await tracker.wait()
+        }
+
+        store.sync(targets: [id1: t1, id2: t2], startProbing: true)
+        XCTAssertEqual(store.state(for: id1), .probing)
+        XCTAssertEqual(store.state(for: id2), .probing)
+        for _ in 0..<20 where tracker.pendingCount < 2 { await Task.yield() }
+
+        store.cancelAll()
+        XCTAssertNil(store.state(for: id1))
+        XCTAssertNil(store.state(for: id2))
+        XCTAssertEqual(tracker.cancelledCount, 2)
+
+        // Late resolution after cancelAll must not populate entries.
+        let ganymede = ServerCapabilities(serverKind: .ganymede, roomsList: true, collaboration: true, resourceUsage: true)
+        tracker.resolveAll(with: ganymede)
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertNil(store.state(for: id1))
+        XCTAssertNil(store.state(for: id2))
+    }
+
+    @MainActor
+    func testRemoteCapabilitiesStorePreservesUpdatedFallbackMountedAndRetriesPreMountUnknown() async {
+        let id = UUID()
+        let ep = ServerEndpoint(base: URL(string: "http://100.64.0.5:8888/")!, token: "t1")
+        let mount = ServerEndpoint(base: URL(string: "http://127.0.0.1:8123/machines/m1/")!, token: "app-tok")
+        let ganymede = ServerCapabilities(serverKind: .ganymede, roomsList: true, collaboration: true, resourceUsage: true)
+        let jupyter = ServerCapabilities(serverKind: .jupyter, roomsList: false, collaboration: false, resourceUsage: nil)
+
+        final class MountGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuations: [(RemoteProbeTarget, CheckedContinuation<ServerCapabilities, Never>)] = []
+
+            func wait(for target: RemoteProbeTarget) async -> ServerCapabilities {
+                await withCheckedContinuation { cont in
+                    lock.withLock { continuations.append((target, cont)) }
+                }
+            }
+
+            var count: Int { lock.withLock { continuations.count } }
+            func target(at index: Int) -> RemoteProbeTarget? {
+                lock.withLock { index < continuations.count ? continuations[index].0 : nil }
+            }
+            func resolve(at index: Int, with caps: ServerCapabilities) {
+                let cont: CheckedContinuation<ServerCapabilities, Never>? = lock.withLock {
+                    guard index < continuations.count else { return nil }
+                    return continuations[index].1
+                }
+                cont?.resume(returning: caps)
+            }
+        }
+
+        // Case 1: `fallbackMounted` arrives mid-flight while direct probe succeeds — updated
+        // `fallbackMounted` is preserved (not overwritten back to `nil`).
+        let gate1 = MountGate()
+        let store1 = RemoteCapabilitiesStore { target in await gate1.wait(for: target) }
+        store1.sync(targets: [id: RemoteProbeTarget(endpoint: ep, fallbackMounted: nil)], startProbing: true)
+        for _ in 0..<20 where gate1.count < 1 { await Task.yield() }
+        XCTAssertEqual(gate1.count, 1)
+        store1.sync(targets: [id: RemoteProbeTarget(endpoint: ep, fallbackMounted: mount)], startProbing: false)
+        gate1.resolve(at: 0, with: ganymede)
+        for _ in 0..<20 where store1.capabilities(for: id) != ganymede { await Task.yield() }
+        XCTAssertEqual(store1.target(for: id)?.fallbackMounted, mount)
+
+        // Case 2: `fallbackMounted` arrives mid-flight while ATS-blocked pre-mount probe returns
+        // `.unknown` — store automatically retries with the newly available `fallbackMounted`.
+        let gate2 = MountGate()
+        let store2 = RemoteCapabilitiesStore { target in await gate2.wait(for: target) }
+        store2.sync(targets: [id: RemoteProbeTarget(endpoint: ep, fallbackMounted: nil)], startProbing: true)
+        for _ in 0..<20 where gate2.count < 1 { await Task.yield() }
+        XCTAssertEqual(gate2.count, 1)
+        XCTAssertNil(gate2.target(at: 0)?.fallbackMounted)
+
+        // Local server finishes starting mid-flight.
+        store2.sync(targets: [id: RemoteProbeTarget(endpoint: ep, fallbackMounted: mount)], startProbing: false)
+        gate2.resolve(at: 0, with: .unknown)
+
+        // Store immediately launches retry probe with `fallbackMounted == mount`.
+        for _ in 0..<20 where gate2.count < 2 { await Task.yield() }
+        XCTAssertEqual(gate2.count, 2)
+        XCTAssertEqual(gate2.target(at: 1)?.fallbackMounted, mount)
+        gate2.resolve(at: 1, with: jupyter)
+        for _ in 0..<20 where store2.capabilities(for: id) != jupyter { await Task.yield() }
+        XCTAssertEqual(store2.capabilities(for: id), jupyter)
+        XCTAssertEqual(store2.target(for: id)?.fallbackMounted, mount)
     }
 
     func testStockJupyterSessionWithoutMetricsHidesMemoryCleanly() {

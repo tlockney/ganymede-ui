@@ -68,6 +68,7 @@ struct ServerCapabilities: Equatable, Hashable, Sendable {
     /// Compact limitation note for a remote's row in Settings › Remotes.
     /// Quiet (`nil`) for a full Ganymede server or an unknown server.
     var rowNote: String? {
+        guard serverKind != .unknown else { return nil }
         if collaboration == false && roomsList == false {
             return "Live editing and journals aren’t available; notebooks save directly."
         }
@@ -92,8 +93,10 @@ struct ServerCapabilities: Equatable, Hashable, Sendable {
     }
 
     /// Individual detected capability rows for `RemoteEditor`, omitting any
-    /// indeterminate (`nil`) capabilities.
+    /// indeterminate (`nil`) capabilities and returning empty when the server
+    /// kind itself could not be identified (`.unknown`).
     var detailRows: [CapabilityRow] {
+        guard serverKind != .unknown else { return [] }
         var rows: [CapabilityRow] = []
         if let collaboration {
             rows.append(CapabilityRow(
@@ -123,8 +126,9 @@ struct ServerCapabilities: Equatable, Hashable, Sendable {
     }
 
     /// Explanatory note shown below capability rows in `RemoteEditor` when one
-    /// or more features are unavailable on the server.
+    /// or more features are unavailable on an identified server.
     var detailNote: String? {
+        guard serverKind != .unknown else { return nil }
         if collaboration == false && roomsList == false {
             return "Live editing needs jupyter-collaboration; notebooks open and save directly. "
                 + "Journals aren’t available on this server."
@@ -395,6 +399,9 @@ struct ServerCapabilities: Equatable, Hashable, Sendable {
         using session: URLSession,
         maxBytes: Int = maxResponseBytes
     ) async throws -> (Data, URLResponse) {
+        if Task.isCancelled {
+            throw CancellationError()
+        }
         let delegate = ProbeTaskDelegate(maxBytes: maxBytes)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -403,6 +410,8 @@ struct ServerCapabilities: Equatable, Hashable, Sendable {
                 if delegate.attach(task: task, continuation: continuation) {
                     task.resume()
                 } else {
+                    task.delegate = nil
+                    task.cancel()
                     continuation.resume(throwing: CancellationError())
                 }
             }
@@ -689,6 +698,11 @@ final class RemoteCapabilitiesStore {
         }
     }
 
+    /// Current target recorded for `id`, if any (internal for tests).
+    func target(for id: UUID) -> RemoteProbeTarget? {
+        entries[id]?.target
+    }
+
     private func startProbe(id: UUID, target: RemoteProbeTarget) {
         generations[id, default: 0] += 1
         let generation = generations[id, default: 0]
@@ -698,12 +712,21 @@ final class RemoteCapabilitiesStore {
         tasks[id] = Task { @MainActor [weak self] in
             let caps = await runProbe(target)
             guard let self,
-                  !Task.isCancelled,
                   self.generations[id] == generation,
-                  self.entries[id]?.target.endpoint == target.endpoint
+                  var current = self.entries[id]
             else { return }
-            self.entries[id] = Entry(target: target, state: .detected(caps))
             self.tasks[id] = nil
+            // If `localServer` started while a pre-mount probe was in flight and
+            // that probe ended `.unknown` (e.g. ATS-blocked plain HTTP), retry
+            // immediately with the newly populated `fallbackMounted`.
+            if caps.serverKind == .unknown,
+               target.fallbackMounted == nil,
+               current.target.fallbackMounted != nil {
+                self.startProbe(id: id, target: current.target)
+                return
+            }
+            current.state = .detected(caps)
+            self.entries[id] = current
         }
     }
 }

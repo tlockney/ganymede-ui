@@ -366,6 +366,7 @@ struct IPadSidebar: View {
     /// show, and not again once it says journals aren't available; cancelled
     /// when the tab hides or the server (its address and token) changes.
     private func pollJournals() async {
+        journals = nil
         guard showsJournals, let server = model.serverURL else { return }
         while !Task.isCancelled {
             let answer = await Journals.fetch(place: place, server: server)

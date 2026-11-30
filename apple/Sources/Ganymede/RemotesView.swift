@@ -40,6 +40,7 @@ struct RemotesView<Extra: View>: View {
         }
         .formStyle(.grouped)
         .task(id: remotesProbeKey) {
+            guard editing == nil else { return }
             model.syncRemoteCapabilities(startProbing: true)
         }
         .sheet(item: $editing) { remote in
@@ -74,7 +75,8 @@ struct RemotesView<Extra: View>: View {
             }
             return "\(remote.id.uuidString)|\(remote.serverURL)|\(remote.usesSSHTunnel)|\(tunnelPort)"
         }
-        return items.joined(separator: "\n") + "|\(editing == nil)"
+        let localServer = model.serverURL?.absoluteString ?? ""
+        return items.joined(separator: "\n") + "|\(localServer)|\(editing == nil)"
     }
 
     private func row(_ remote: Remote) -> some View {
@@ -180,6 +182,8 @@ private struct ServerKindBadge: View {
     var body: some View {
         Text(title)
             .font(.caption2.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize()
             .padding(.horizontal, 6)
             .padding(.vertical, 1)
             .background(Capsule().fill(Color.primary.opacity(0.08)))
@@ -495,8 +499,13 @@ struct RemoteEditor: View {
         .onAppear {
             token = isNew ? "" : model.token(for: remote.id)
             if !isNew, let target = currentProbeTarget {
-                let cached = model.remoteCapabilities.capabilities(for: remote.id, matching: target.endpoint)
-                if cached == nil || cached?.serverKind == .unknown {
+                let existingState = model.remoteCapabilities.state(for: remote.id, matching: target.endpoint)
+                switch existingState {
+                case .probing?:
+                    break
+                case .detected(let caps)? where caps.serverKind != .unknown:
+                    break
+                default:
                     runProbe(for: target)
                 }
             }
@@ -786,13 +795,10 @@ private struct RemoteCapabilitiesSection: View {
         if waitingForTunnel {
             return "Connect the SSH tunnel to detect what this server supports."
         }
-        if let note = state?.capabilities?.detailNote {
-            return note
-        }
         if state?.capabilities?.serverKind == .unknown {
             return "Couldn’t detect server capabilities. Check the server address, token, and network connection."
         }
-        return nil
+        return state?.capabilities?.detailNote
     }
 
     private var checkButtonTitle: String {
