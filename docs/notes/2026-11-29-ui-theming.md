@@ -28,7 +28,8 @@ override across the web UI and the native macOS, iPadOS, and iOS apps.
   tokens synchronously from `window.ganymedeTheme` (native app bridge) or
   `localStorage` (`ganymede-ui:theme`), update `<meta name="theme-color">`,
   drive `useColorScheme()` / JupyterLab CSS variables on forced Light/Dark,
-  and trigger SVG output recoloring when either `data-theme` or `data-scheme`
+  and trigger both SVG output recoloring and live theme updates inside existing
+  sandboxed HTML/JS output iframes when either `data-theme` or `data-scheme`
   changes. Added `ThemeSection` in `SettingsSheet` with live preview and
   Cancel/Escape rollback when the browser owns the setting.
 - **Apple native chrome theming (`apple/Sources/Ganymede/AppTheme.swift` and
@@ -54,7 +55,10 @@ Appearance`), `WKWebView` JS bridge scripts (`window.ganymedeTheme` /
   `apple/Tests/GanymedeTests/AppThemeTests.swift`; documented the feature in
   [README.md](../../README.md) and [docs/apps.md](../apps.md).
 
-### Follow-ups (deferred)
+### Follow-ups (deferred, tracked on #856)
+
+The following items remain open on `#856` (PR #1003 uses `Refs #856` rather
+than closing it):
 
 - **iCloud KVS / cross-device sync**: Theme and appearance are persisted
   locally (`localStorage` on web, `UserDefaults` on Apple devices) for now;
