@@ -280,3 +280,118 @@ test.describe('at 720px, a touch screen', () => {
     await expect(count.locator('xpath=..')).toBeVisible();
   });
 });
+
+test('a long code line stays inside the card’s right margin, expanded and collapsed (#1074)', async ({
+  page,
+}) => {
+  await newBrowserNotebook(page);
+  const cell = page.locator('.jp-CodeCell').first();
+  await cell.locator('.cm-content').click();
+  // Unbroken identifier (no spaces or hyphens) well wider than the 1064px column.
+  await page.keyboard.insertText(`const ${'a'.repeat(240)} = 1;\n1;`);
+  await page.keyboard.press('Escape');
+
+  const desktop = await cell.evaluate(el => {
+    const card = el.getBoundingClientRect();
+    const wrapper = el.querySelector<HTMLElement>(':scope > .jp-Cell-inputWrapper')!;
+    const area = el.querySelector<HTMLElement>('.jp-InputArea')!;
+    const scroller = el.querySelector<HTMLElement>('.cm-scroller')!;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const midY = scrollerRect.top + scrollerRect.height / 2;
+    const marginHit = document.elementFromPoint(card.right - 4, midY);
+    const outsideHit = document.elementFromPoint(card.right + 3, midY);
+    const padRight = parseFloat(getComputedStyle(wrapper).paddingRight);
+    return {
+      padRight,
+      areaInset: Math.round((card.right - area.getBoundingClientRect().right) * 10) / 10,
+      scrollerInset: Math.round((card.right - scrollerRect.right) * 10) / 10,
+      scrollable: scroller.scrollWidth > scroller.clientWidth,
+      marginHitsEditor: marginHit?.closest('.jp-InputArea') !== null,
+      outsideHitsCell: outsideHit?.closest('.jp-CodeCell') !== null,
+    };
+  });
+  expect(desktop.padRight).toBe(14);
+  expect(desktop.areaInset).toBeGreaterThanOrEqual(desktop.padRight - 1);
+  expect(desktop.scrollerInset).toBeGreaterThanOrEqual(desktop.padRight - 1);
+  expect(desktop.scrollable).toBe(true);
+  expect(desktop.marginHitsEditor).toBe(false);
+  expect(desktop.outsideHitsCell).toBe(false);
+
+  // Collapse the code cell: its first-line placeholder must stay inside the card too.
+  await cell.hover();
+  await cell.getByRole('button', { name: 'Collapse Code' }).click();
+  await expect(cell.locator('.jp-InputPlaceholder')).toBeVisible();
+  const collapsed = await cell.evaluate(el => {
+    const card = el.getBoundingClientRect();
+    const wrapper = el.querySelector<HTMLElement>(':scope > .jp-Cell-inputWrapper')!;
+    const placeholder = el.querySelector<HTMLElement>('.jp-InputPlaceholder')!;
+    const content = el.querySelector<HTMLElement>('.jp-Placeholder-content')!;
+    const contentRect = content.getBoundingClientRect();
+    const midY = contentRect.top + contentRect.height / 2;
+    const marginHit = document.elementFromPoint(card.right - 4, midY);
+    const outsideHit = document.elementFromPoint(card.right + 3, midY);
+    const padRight = parseFloat(getComputedStyle(wrapper).paddingRight);
+    return {
+      padRight,
+      placeholderInset:
+        Math.round((card.right - placeholder.getBoundingClientRect().right) * 10) / 10,
+      contentInset: Math.round((card.right - contentRect.right) * 10) / 10,
+      marginHitsPlaceholder: marginHit?.closest('.jp-InputPlaceholder') !== null,
+      outsideHitsPlaceholder: outsideHit?.closest('.jp-InputPlaceholder') !== null,
+    };
+  });
+  expect(collapsed.placeholderInset).toBeGreaterThanOrEqual(collapsed.padRight - 1);
+  expect(collapsed.contentInset).toBeGreaterThanOrEqual(collapsed.padRight - 1);
+  expect(collapsed.marginHitsPlaceholder).toBe(false);
+  expect(collapsed.outsideHitsPlaceholder).toBe(false);
+});
+
+test.describe('at 680px, a narrow window', () => {
+  test.use({ viewport: { width: 680, height: 820 } });
+
+  test('a long code line does not overflow past the card border in touch or desktop mode (#1074)', async ({
+    page,
+  }) => {
+    await newBrowserNotebook(page);
+    const cell = page.locator('.jp-CodeCell').first();
+    await cell.locator('.cm-content').click();
+    await page.keyboard.insertText(`const ${'a'.repeat(240)} = 1;\n1;`);
+    await page.keyboard.press('Escape');
+
+    const checkBounds = () =>
+      cell.evaluate(el => {
+        const card = el.getBoundingClientRect();
+        const wrapper = el.querySelector<HTMLElement>(':scope > .jp-Cell-inputWrapper')!;
+        const area = el.querySelector<HTMLElement>('.jp-InputArea')!;
+        const scroller = el.querySelector<HTMLElement>('.cm-scroller')!;
+        const scrollerRect = scroller.getBoundingClientRect();
+        const midY = scrollerRect.top + scrollerRect.height / 2;
+        const outsideHit = document.elementFromPoint(card.right + 3, midY);
+        return {
+          padRight: parseFloat(getComputedStyle(wrapper).paddingRight),
+          areaOverflow: Math.round((area.getBoundingClientRect().right - card.right) * 10) / 10,
+          scrollerOverflow: Math.round((scrollerRect.right - card.right) * 10) / 10,
+          scrollable: scroller.scrollWidth > scroller.clientWidth,
+          outsideHitsEditor: outsideHit?.closest('.jp-InputArea') !== null,
+        };
+      });
+
+    // Narrow browser window (touch-ui active, padding-right: 0): stays flush inside the card.
+    await expect(page.locator('.touch-ui')).toHaveCount(1);
+    const narrowTouch = await checkBounds();
+    expect(narrowTouch.padRight).toBe(0);
+    expect(narrowTouch.areaOverflow).toBeLessThanOrEqual(0);
+    expect(narrowTouch.scrollerOverflow).toBeLessThanOrEqual(0);
+    expect(narrowTouch.scrollable).toBe(true);
+    expect(narrowTouch.outsideHitsEditor).toBe(false);
+
+    // Narrow Mac native web view beside its sidebar (no touch-ui): keeps the 14px right margin.
+    await page.evaluate(() => document.documentElement.classList.remove('touch-ui'));
+    const narrowDesktop = await checkBounds();
+    expect(narrowDesktop.padRight).toBe(14);
+    expect(narrowDesktop.areaOverflow).toBeLessThanOrEqual(-13);
+    expect(narrowDesktop.scrollerOverflow).toBeLessThanOrEqual(-13);
+    expect(narrowDesktop.scrollable).toBe(true);
+    expect(narrowDesktop.outsideHitsEditor).toBe(false);
+  });
+});
