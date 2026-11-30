@@ -165,9 +165,11 @@ struct ContentView: View {
     @State private var windowSize: CGSize = .zero
     /// Measured detail area width (for inspector column room).
     @State private var detailWidth: CGFloat = 0
+    #if os(iOS)
     /// Compact in Split View, Slide Over or a narrow window, where the
     /// split view is one stack (#762).
     @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
     /// The ⋯ menu's Rename… is asking for a name (#209).
     @State private var renaming = false
     @State private var newName = ""

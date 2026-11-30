@@ -315,6 +315,13 @@ they show no inspector, no toolbar button, and a disabled View > Show
 Inspector. Your choice to show it is kept: it comes back when the tab shows
 a notebook.
 
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. Current-section highlighting in Mac Outline,
+> routing Command Palette's **Show or Hide Variables** to the native
+> inspector, and pausing variable updates while the inspector is folded
+> are not in the latest release.
+
 ### Status bar
 
 A slim bar under the page in a Mac notebook window shows the notebook's
@@ -337,6 +344,11 @@ has the keyboard, the inspector when the inspector has the keyboard, and
 the notebook otherwise. The other areas fold into thin strips at the
 window's edges; clicking one, the same button, ⇧⌘↩, or showing the
 sidebar, panel or inspector brings the layout back.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. Having `⇧⌘↩` fill the window with the inspector
+> when the inspector has the keyboard is not in the latest release.
 
 ### Text files
 

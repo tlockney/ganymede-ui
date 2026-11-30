@@ -999,6 +999,28 @@ describe('App', () => {
     expect(screen.queryByRole('complementary', { name: 'Variables' })).not.toBeInTheDocument();
   });
 
+  it('routes Toolbar Show Variables to the native inspector when the handler is present (#249, #276)', async () => {
+    const postInspector = vi.fn();
+    vi.stubGlobal('webkit', {
+      messageHandlers: {
+        inspector: { postMessage: postInspector },
+      },
+    });
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    await userEvent.click(screen.getByTitle('More'));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Show Variables' }));
+
+    expect(postInspector).toHaveBeenCalledTimes(1);
+    expect(postInspector).toHaveBeenCalledWith('variables');
+    expect(screen.queryByRole('complementary', { name: 'Variables' })).not.toBeInTheDocument();
+  });
+
   it('does nothing for go-to-definition and rename-symbol with no notebook open (#676)', async () => {
     render(<App />);
     await waitFor(() => expect(window.ganymede).toBeDefined());
