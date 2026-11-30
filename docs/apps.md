@@ -465,19 +465,20 @@ file, so it needs the cell ids of a nbformat 4.5 notebook.
 
 The actions use the app's own server, and start it if no window has.
 Runs go through the server, as an agent's do: a window showing the
-notebook sees the outputs arrive, and they are saved with it. They use
-the notebook's kernel from its kernelspec — an installed kernel on this
-Mac, a kernel on the remote server kernels run on, or the in-app
-TypeScript kernel, which the app registers with its server (kept alive
-via an offscreen host window on the Mac, or in the foreground on iPad
-and iPhone). Run Notebook with Parameters runs the notebook in a new
-kernel of its own, so a window shows nothing of it and nothing is saved,
-and its cells read the parameters as `jupyter.params`.
+notebook sees the outputs arrive, and they are saved with it. They use the notebook's kernel from its kernelspec — an installed kernel
+on this Mac, a kernel on the remote server kernels run on, or an in-app
+kernel (TypeScript or Python), which the app registers with its server
+(kept alive via an offscreen host window on the Mac, or in the foreground
+on iPad and iPhone). Run Notebook with Parameters runs the notebook in a
+new kernel of its own, so a window shows nothing of it and nothing is
+saved, and its cells read the parameters as `jupyter.params`.
 
 > [!NOTE]
 > **Unreleased.** On `main` (HEAD), the same notebook actions also work
 > on iPad and iPhone (with kept permissions listed under Settings ›
-> Shortcuts Permissions); the latest release ships them on the Mac only.
+> Shortcuts Permissions), and in-app Python (Pyodide) notebooks are
+> supported on Mac, iPad, and iPhone; the latest release ships Shortcuts
+> actions on the Mac with only the in-app TypeScript kernel.
 
 Run Notebook, Run Notebook with Parameters and Run Cell ask the first
 time they run a notebook, as [links](#links) do, with "Always allow"
@@ -667,15 +668,21 @@ so `launchd` restarts it on the updated binary. When a verified background
 server advertises `kernel_providers_socket` in its `jpserver-<pid>.json`
 (`[kernel_providers] enabled = true` in `ganymede.toml`), the Mac app
 connects over that Unix domain socket, authenticates with the server's
-token, and registers its in-app TypeScript kernel (`cdp-browser`) with
+token, and registers its in-app kernels (`cdp-browser` for TypeScript and
+`python` for Pyodide, each on its own provider connection) with
 display-only kernelspec fields so notebooks on the background server can
 run cells in the app's WebView host. Signed builds build a macOS code
 requirement (`csreq`) matching the app's bundle identifier and team ID so
 `[kernel_providers] reserve` blocks other local processes from claiming
-the name; unsigned debug builds omit the reservation. Connections tear
+the names; unsigned debug builds omit the reservation. Connections tear
 down cleanly on quit and reconnect automatically when the background
 server restarts, while the embedded server's in-process registration
 continues unchanged when the background server is off.
+
+> [!NOTE]
+> **Unreleased.** Registering the in-app Python (Pyodide, `python`) kernel
+> with the Mac background server is available only from a build of `main`
+> (HEAD); the latest release registers `cdp-browser` alone.
 
 When the background server is enabled and verified as a This Mac server,
 local folders and notebooks under its root open through the background
@@ -967,12 +974,19 @@ keys are kept in the keychain too.
   or times out). The app's own **Ganymede**
   folder stays in the sidebar and cannot be removed.
 - iOS does not let an app start kernel processes, so the app runs its
-  own kernel: cdp-kernel's TypeScript kernel, inside the app. Its cells
-  get the [device API](device.md). For other kernels, add a remote in
-  Settings with the URL and token of another Jupyter or Ganymede server
-  (for example `ganymede serve --ip 0.0.0.0` on your Mac; see its
+  own kernels inside the app: cdp-kernel's TypeScript kernel (whose cells
+  get the [device API](device.md)) and Pyodide's Python kernel (with
+  `numpy`, `pandas`, `matplotlib`, and `ipywidgets` bundled offline). For
+  other kernels, add a remote in Settings with the URL and token of
+  another Jupyter or Ganymede server (for example
+  `ganymede serve --ip 0.0.0.0` on your Mac; see its
   [Security](https://ganymede-server.com/docs/security) page for reaching
   it safely). Either way, notebooks stay on the device.
+
+  > [!NOTE]
+  > **Unreleased.** The in-app Python (Pyodide) kernel on iPad and iPhone
+  > is available only from a build of `main` (HEAD); the latest release runs
+  > cdp-kernel's TypeScript kernel alone.
 
 ### iPad
 
@@ -1170,12 +1184,17 @@ Notebook`, `Run Notebook`, `Run Notebook with Parameters`, `Run Cell`,
   Because iOS stops an in-app kernel shortly after suspending the app,
   `Run Notebook`, `Run Notebook with Parameters`, `Run Cell` and
   `Control Notebook Kernel` bring Ganymede to the foreground when
-  running on this device (or targeting the in-app TypeScript kernel),
-  and run in the background without switching apps when kernels run on
-  a configured remote server (Settings › Remotes). First-run
+  running on this device (or targeting an in-app kernel, TypeScript or
+  Python), and run in the background without switching apps when kernels
+  run on a configured remote server (Settings › Remotes). First-run
   confirmations use a native Shortcuts choice prompt (**Run Once**,
   **Always Allow**, **Cancel**), and kept permissions can be reviewed or
   revoked under Settings › Shortcuts Permissions.
+
+  > [!NOTE]
+  > **Unreleased.** Running in-app Python (Pyodide) notebooks through iPad
+  > and iPhone Shortcuts is available only from a build of `main` (HEAD),
+  > not in the latest release.
 
 - **Links**: other apps can open a notebook with a `ganymede://open`
   link, in the folder Ganymede has open or one you granted in

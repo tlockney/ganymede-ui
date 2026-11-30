@@ -381,8 +381,9 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
 
     private let ioQueue: DispatchQueue
     private let token: String
-    private let specs: [[String: Any]]
-    private let specNames: [String]
+    private let spec: [String: Any]
+    /// Lowercased kernelspec name registered on this provider socket.
+    let specName: String
     private let handshakeTimeout: Duration
     private let onEvent: EventHandler
     private let onStateChange: StateHandler?
@@ -390,6 +391,7 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
 
     private let stateLock = NSLock()
     private var _state: State = .connecting
+    private var _wasRegisterRefused = false
     private var live: [String: Int] = [:]
     private var lastRun = 0
     private var closed = false
@@ -399,36 +401,13 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
     private var readSource: DispatchSourceRead?
     private var handshakeTimer: DispatchSourceTimer?
     private var lineBuffer: KernelProviderLineBuffer
-    private var nextSpecIndex = 0
-    private var registeredNames: [String] = []
+    private var registeredName: String?
 
-    /// Connects to the Unix domain socket at `socketPath` and registers one spec.
+    /// Connects to the Unix domain socket at `socketPath` and registers `spec`.
     convenience init(
         socketPath: String,
         token: String,
         spec: [String: Any] = AppKernels.providerSpec,
-        maxLineBytes: Int = KernelProviderFraming.maxLineBytes,
-        handshakeTimeout: Duration = .seconds(10),
-        writeTimeoutMs: Int32 = 5_000,
-        onEvent: @escaping EventHandler,
-        onStateChange: StateHandler? = nil
-    ) throws {
-        try self.init(
-            socketPath: socketPath,
-            token: token,
-            specs: [spec],
-            maxLineBytes: maxLineBytes,
-            handshakeTimeout: handshakeTimeout,
-            writeTimeoutMs: writeTimeoutMs,
-            onEvent: onEvent,
-            onStateChange: onStateChange)
-    }
-
-    /// Connects to the Unix domain socket at `socketPath` and registers `specs`.
-    convenience init(
-        socketPath: String,
-        token: String,
-        specs: [[String: Any]],
         maxLineBytes: Int = KernelProviderFraming.maxLineBytes,
         handshakeTimeout: Duration = .seconds(10),
         writeTimeoutMs: Int32 = 5_000,
@@ -439,29 +418,7 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
         self.init(
             fileDescriptor: fd,
             token: token,
-            specs: specs,
-            maxLineBytes: maxLineBytes,
-            handshakeTimeout: handshakeTimeout,
-            writeTimeoutMs: writeTimeoutMs,
-            onEvent: onEvent,
-            onStateChange: onStateChange)
-    }
-
-    /// Wraps an already-connected Unix stream file descriptor registering one spec.
-    convenience init(
-        fileDescriptor: Int32,
-        token: String,
-        spec: [String: Any] = AppKernels.providerSpec,
-        maxLineBytes: Int = KernelProviderFraming.maxLineBytes,
-        handshakeTimeout: Duration = .seconds(10),
-        writeTimeoutMs: Int32 = 5_000,
-        onEvent: @escaping EventHandler,
-        onStateChange: StateHandler? = nil
-    ) {
-        self.init(
-            fileDescriptor: fileDescriptor,
-            token: token,
-            specs: [spec],
+            spec: spec,
             maxLineBytes: maxLineBytes,
             handshakeTimeout: handshakeTimeout,
             writeTimeoutMs: writeTimeoutMs,
@@ -475,7 +432,7 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
     init(
         fileDescriptor: Int32,
         token: String,
-        specs: [[String: Any]],
+        spec: [String: Any] = AppKernels.providerSpec,
         maxLineBytes: Int = KernelProviderFraming.maxLineBytes,
         handshakeTimeout: Duration = .seconds(10),
         writeTimeoutMs: Int32 = 5_000,
@@ -484,12 +441,9 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
     ) {
         self.fd = fileDescriptor
         self.token = token
-        let nonEmpty = specs.isEmpty ? [AppKernels.providerSpec] : specs
-        let sanitized = nonEmpty.map(KernelProviderFraming.displayOnlySpec)
-        self.specs = sanitized
-        self.specNames = sanitized.map {
-            ($0["name"] as? String ?? AppKernels.inAppKernelName).lowercased()
-        }
+        let sanitized = KernelProviderFraming.displayOnlySpec(spec)
+        self.spec = sanitized
+        self.specName = (sanitized["name"] as? String ?? AppKernels.inAppKernelName).lowercased()
         self.handshakeTimeout = handshakeTimeout
         self.writeTimeoutMs = writeTimeoutMs
         self.onEvent = onEvent
@@ -517,6 +471,34 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
 
     var state: State {
         stateLock.withLock { _state }
+    }
+
+    /// True when this connection closed specifically because the server refused
+    /// `register` (for example, a local kernelspec with the same name already
+    /// exists on the Mac). `KernelProviderManager` uses this to stop retrying
+    /// that spec without affecting sibling provider sockets (#292).
+    var wasRegisterRefused: Bool {
+        stateLock.withLock { _wasRegisterRefused }
+    }
+
+    /// Stamps `"kernelspec": name` into a provider `start`'s `launch` JSON when
+    /// omitted. `ganymede-server` `v0.19.1`'s `ProviderKernel::start` sends only
+    /// `{"env": ...}` without `"kernelspec"`, so each per-spec provider socket
+    /// identifies the kernelspec unambiguously (#292).
+    static func launchWithKernelspec(_ launchJSON: String, name: String) -> String {
+        guard var object = (try? JSONSerialization.jsonObject(with: Data(launchJSON.utf8))) as? [String: Any] else {
+            let fallback: [String: Any] = ["kernelspec": name]
+            let data = (try? JSONSerialization.data(withJSONObject: fallback)) ?? Data()
+            return String(decoding: data, as: UTF8.self)
+        }
+        if let existing = object["kernelspec"] as? String, !existing.isEmpty {
+            return launchJSON
+        }
+        object["kernelspec"] = name
+        guard let data = try? JSONSerialization.data(withJSONObject: object) else {
+            return launchJSON
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 
     func isLive(_ id: String) -> Bool {
@@ -660,26 +642,19 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
         let current = state
         switch (current, frame) {
         case (.awaitingWelcome, .welcome):
-            nextSpecIndex = 1
-            transition(to: .awaitingRegistration(name: specNames[0]))
-            writeFrameOnIOQueue(KernelProviderFraming.encodeRegister(spec: specs[0]))
+            transition(to: .awaitingRegistration(name: specName))
+            writeFrameOnIOQueue(KernelProviderFraming.encodeRegister(spec: spec))
 
         case (.awaitingWelcome, .welcomeError(let message)):
             closeOnIOQueue(reason: "server refused hello: \(message)", sendUnregister: false)
 
         case (.awaitingRegistration, .registered(let name)):
-            registeredNames.append(name)
-            if nextSpecIndex < specs.count {
-                let idx = nextSpecIndex
-                nextSpecIndex += 1
-                transition(to: .awaitingRegistration(name: specNames[idx]))
-                writeFrameOnIOQueue(KernelProviderFraming.encodeRegister(spec: specs[idx]))
-            } else {
-                cancelHandshakeTimerOnIOQueue()
-                transition(to: .registered(name: registeredNames.first ?? name))
-            }
+            registeredName = name
+            cancelHandshakeTimerOnIOQueue()
+            transition(to: .registered(name: name))
 
         case (.awaitingRegistration, .registerError(_, let message)):
+            stateLock.withLock { _wasRegisterRefused = true }
             closeOnIOQueue(reason: "server refused register: \(message)", sendUnregister: false)
 
         case (.registered, .start(let kernelID, let launchJSON)):
@@ -688,7 +663,8 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
                 live[kernelID] = lastRun
                 return lastRun
             }
-            onEvent(.start(kernel: kernelID, run: run, launch: launchJSON), self)
+            let stamped = Self.launchWithKernelspec(launchJSON, name: registeredName ?? specName)
+            onEvent(.start(kernel: kernelID, run: run, launch: stamped), self)
             writeFrameOnIOQueue(KernelProviderFraming.encodeStarted(kernelID: kernelID))
 
         case (.registered, .send(let kernelID, let channel, let messageJSON)):
@@ -755,12 +731,10 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
         guard !alreadyClosed else { return }
         cancelHandshakeTimerOnIOQueue()
 
-        if sendUnregister && !registeredNames.isEmpty && fd >= 0 {
-            for name in registeredNames.reversed() {
-                _ = writeAll(KernelProviderFraming.encodeUnregister(name: name), to: fd)
-            }
+        if sendUnregister, let name = registeredName, fd >= 0 {
+            _ = writeAll(KernelProviderFraming.encodeUnregister(name: name), to: fd)
         }
-        registeredNames.removeAll()
+        registeredName = nil
 
         stateLock.withLock {
             live.removeAll()
@@ -798,12 +772,23 @@ final class KernelProviderClient: KernelSink, @unchecked Sendable {
 // MARK: - Connection Manager (Auto-Connect, Teardown, Reconnect)
 
 /// Manages `KernelProviderClient` connections to verified This Mac background
-/// servers that advertise `kernel_providers_socket` (#941).
+/// servers that advertise `kernel_providers_socket` (#941). Opens one socket
+/// connection per in-app kernelspec (`cdp-browser` and `python`, #292) so each
+/// connection stamps its own kernelspec name on incoming `start` frames and a
+/// registration refusal on one spec (e.g. a local `python` kernelspec already
+/// installed on the Mac) never affects the others.
 @MainActor
 final class KernelProviderManager {
     struct ConnectionKey: Hashable, Sendable {
         let pid: Int32
         let socketPath: String
+        let specName: String
+
+        init(pid: Int32, socketPath: String, specName: String = AppKernels.inAppKernelName) {
+            self.pid = pid
+            self.socketPath = socketPath
+            self.specName = specName.lowercased()
+        }
     }
 
     typealias ClientFactory = (
@@ -813,6 +798,19 @@ final class KernelProviderManager {
         _ onStateChange: @escaping KernelProviderClient.StateHandler
     ) throws -> KernelProviderClient
 
+    typealias SpecClientFactory = (
+        _ server: ThisMacServer,
+        _ socketPath: String,
+        _ spec: [String: Any],
+        _ onEvent: @escaping KernelProviderClient.EventHandler,
+        _ onStateChange: @escaping KernelProviderClient.StateHandler
+    ) throws -> KernelProviderClient
+
+    private struct DesiredTarget {
+        let server: ThisMacServer
+        let spec: [String: Any]
+    }
+
     private struct Connection {
         let id: UUID
         let token: String
@@ -820,24 +818,32 @@ final class KernelProviderManager {
         let client: KernelProviderClient
     }
 
-    private let makeClient: ClientFactory
+    private let providerSpecs: [[String: Any]]
+    private let makeClient: SpecClientFactory
     private let onKernelEvent: @MainActor (KernelEvent, any KernelSink, URL?) -> Void
     private let onDetach: @MainActor (any KernelSink) -> Void
     private let retryDelays: [Duration]
 
-    private var desired: [ConnectionKey: ThisMacServer] = [:]
+    private var desired: [ConnectionKey: DesiredTarget] = [:]
     private var connections: [ConnectionKey: Connection] = [:]
     private var retries: [ConnectionKey: Task<Void, Never>] = [:]
     private var retryAttempts: [ConnectionKey: Int] = [:]
+    /// Server tokens for which the server explicitly refused `register` for a
+    /// given key, preventing infinite retry loops while keeping sibling specs
+    /// connected (#292). Cleared if the server disappears or rotates its token.
+    private var refusedTokens: [ConnectionKey: String] = [:]
 
-    /// Default initializer wired to `AppKernels.shared` over real Unix sockets.
+    /// Default initializer wired to `AppKernels.shared` over real Unix sockets,
+    /// opening one provider connection per spec in `providerSpecs`.
     /// `AppKernels.shared` is looked up lazily so `AppModel.init()` does not
     /// eagerly create the WebView pool when no background server is present.
     init(
         kernels: AppKernels? = nil,
+        providerSpecs: [[String: Any]] = AppKernels.providerSpecs,
         retryDelays: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(8)],
-        makeClient: ClientFactory? = nil
+        makeClient: SpecClientFactory? = nil
     ) {
+        self.providerSpecs = providerSpecs
         self.retryDelays = retryDelays
         self.onKernelEvent = { event, sink, root in
             (kernels ?? AppKernels.shared).handle(event, from: sink, notebookRoot: root)
@@ -845,23 +851,41 @@ final class KernelProviderManager {
         self.onDetach = { sink in
             (kernels ?? AppKernels.shared).detach(sink)
         }
-        self.makeClient = makeClient ?? { server, socketPath, onEvent, onStateChange in
+        self.makeClient = makeClient ?? { server, socketPath, spec, onEvent, onStateChange in
             try KernelProviderClient(
                 socketPath: socketPath,
                 token: server.token,
-                specs: AppKernels.providerSpecs,
+                spec: spec,
                 onEvent: onEvent,
                 onStateChange: onStateChange)
         }
     }
 
-    /// Test initializer with custom event/detach hooks and client factory.
+    /// Test initializer with custom event/detach hooks and single-spec client factory.
     init(
         retryDelays: [Duration] = [.milliseconds(50), .milliseconds(100)],
         onKernelEvent: @escaping @MainActor (KernelEvent, any KernelSink, URL?) -> Void,
         onDetach: @escaping @MainActor (any KernelSink) -> Void,
         makeClient: @escaping ClientFactory
     ) {
+        self.providerSpecs = [AppKernels.providerSpec]
+        self.retryDelays = retryDelays
+        self.onKernelEvent = onKernelEvent
+        self.onDetach = onDetach
+        self.makeClient = { server, socketPath, _, onEvent, onStateChange in
+            try makeClient(server, socketPath, onEvent, onStateChange)
+        }
+    }
+
+    /// Test initializer with custom event/detach hooks and per-spec client factory.
+    init(
+        providerSpecs: [[String: Any]],
+        retryDelays: [Duration] = [.milliseconds(50), .milliseconds(100)],
+        onKernelEvent: @escaping @MainActor (KernelEvent, any KernelSink, URL?) -> Void,
+        onDetach: @escaping @MainActor (any KernelSink) -> Void,
+        makeClient: @escaping SpecClientFactory
+    ) {
+        self.providerSpecs = providerSpecs
         self.retryDelays = retryDelays
         self.onKernelEvent = onKernelEvent
         self.onDetach = onDetach
@@ -880,35 +904,48 @@ final class KernelProviderManager {
     /// verified This Mac servers: disconnects removed or changed servers, and
     /// connects any newly discovered server advertising `kernel_providers_socket`.
     func sync(servers: [ThisMacServer]) {
-        var nextDesired: [ConnectionKey: ThisMacServer] = [:]
+        var nextDesired: [ConnectionKey: DesiredTarget] = [:]
         for server in servers {
             guard let socket = server.kernelProvidersSocket, !socket.isEmpty, !server.token.isEmpty else {
                 continue
             }
-            nextDesired[ConnectionKey(pid: server.pid, socketPath: socket)] = server
+            for spec in providerSpecs {
+                let specName = (spec["name"] as? String ?? AppKernels.inAppKernelName).lowercased()
+                let key = ConnectionKey(pid: server.pid, socketPath: socket, specName: specName)
+                nextDesired[key] = DesiredTarget(server: server, spec: spec)
+            }
         }
         desired = nextDesired
 
         // Tear down connections whose server disappeared or changed token.
         for (key, conn) in connections {
-            if let server = desired[key], server.token == conn.token { continue }
+            if let target = desired[key], target.server.token == conn.token { continue }
             teardown(key: key, sendUnregister: true)
         }
         for key in Array(retries.keys) where desired[key] == nil {
             retries.removeValue(forKey: key)?.cancel()
             retryAttempts[key] = nil
         }
+        for (key, refusedToken) in refusedTokens {
+            if desired[key]?.server.token != refusedToken {
+                refusedTokens.removeValue(forKey: key)
+            }
+        }
 
-        // Connect any verified server not yet active or scheduled to retry.
-        for (key, server) in desired {
-            guard connections[key] == nil, retries[key] == nil else { continue }
-            connect(key: key, server: server)
+        // Connect any verified server+spec not yet active, scheduled, or permanently refused.
+        for (key, target) in desired {
+            guard connections[key] == nil,
+                  retries[key] == nil,
+                  refusedTokens[key] != target.server.token
+            else { continue }
+            connect(key: key, target: target)
         }
     }
 
     /// Cleanly disconnects every active provider socket and cancels retries.
     func disconnectAll(synchronous: Bool = false) {
         desired.removeAll()
+        refusedTokens.removeAll()
         for task in retries.values { task.cancel() }
         retries.removeAll()
         retryAttempts.removeAll()
@@ -924,7 +961,8 @@ final class KernelProviderManager {
         }
     }
 
-    private func connect(key: ConnectionKey, server: ThisMacServer) {
+    private func connect(key: ConnectionKey, target: DesiredTarget) {
+        let server = target.server
         let root = server.root
         let connectionID = UUID()
         let eventHandler: KernelProviderClient.EventHandler = { [weak self] event, client in
@@ -943,11 +981,11 @@ final class KernelProviderManager {
             }
         }
         do {
-            let client = try makeClient(server, key.socketPath, eventHandler, stateHandler)
+            let client = try makeClient(server, key.socketPath, target.spec, eventHandler, stateHandler)
             connections[key] = Connection(id: connectionID, token: server.token, root: root, client: client)
             client.start()
         } catch {
-            NSLog("Ganymede: could not connect kernel provider socket %@: %@", key.socketPath, error.localizedDescription)
+            NSLog("Ganymede: could not connect kernel provider socket %@ (%@): %@", key.socketPath, key.specName, error.localizedDescription)
             scheduleRetry(for: key)
         }
     }
@@ -959,10 +997,16 @@ final class KernelProviderManager {
         switch state {
         case .registered:
             retryAttempts[key] = 0
+            refusedTokens.removeValue(forKey: key)
         case .failed(let message):
-            NSLog("Ganymede: kernel provider socket %@ closed: %@", key.socketPath, message)
+            NSLog("Ganymede: kernel provider socket %@ (%@) closed: %@", key.socketPath, key.specName, message)
             connections.removeValue(forKey: key)
             onDetach(conn.client)
+            if conn.client.wasRegisterRefused {
+                refusedTokens[key] = conn.token
+                retryAttempts[key] = nil
+                return
+            }
             if desired[key] != nil {
                 scheduleRetry(for: key)
             }
@@ -980,6 +1024,7 @@ final class KernelProviderManager {
     private func teardown(key: ConnectionKey, sendUnregister: Bool) {
         retries.removeValue(forKey: key)?.cancel()
         retryAttempts[key] = nil
+        refusedTokens.removeValue(forKey: key)
         if let conn = connections.removeValue(forKey: key) {
             onDetach(conn.client)
             conn.client.disconnect(sendUnregister: sendUnregister)
@@ -995,8 +1040,8 @@ final class KernelProviderManager {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
             self.retries.removeValue(forKey: key)
-            guard self.connections[key] == nil, let server = self.desired[key] else { return }
-            self.connect(key: key, server: server)
+            guard self.connections[key] == nil, let target = self.desired[key] else { return }
+            self.connect(key: key, target: target)
         }
     }
 }

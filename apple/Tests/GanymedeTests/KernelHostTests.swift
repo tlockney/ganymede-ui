@@ -1871,6 +1871,48 @@ final class KernelHostTests: XCTestCase {
             ),
             "Users/alice/work/sub"
         )
+        // Background server `ProviderKernel::start` omits `cwd` and sends only `JPY_SESSION_NAME`.
+        let bgTopLevelSession = #"{"kernelspec":"python","env":{"JPY_SESSION_NAME":"Demo.ipynb"}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(
+                in: bgTopLevelSession,
+                mountTable: nil,
+                contentsRoot: macRoot,
+                launchRoot: URL(fileURLWithPath: "/Users/alice", isDirectory: true)
+            ),
+            "Users/alice"
+        )
+        let bgNestedSession = #"{"kernelspec":"python","env":{"JPY_SESSION_NAME":"trips/Demo.ipynb"}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(
+                in: bgNestedSession,
+                mountTable: nil,
+                contentsRoot: macRoot,
+                launchRoot: URL(fileURLWithPath: "/Users/alice", isDirectory: true)
+            ),
+            "Users/alice/trips"
+        )
+        // Notebook directly at filesystem root `/` (no launchRoot) yields "" so DriveFS refuses to mount `/`.
+        let fsRootSession = #"{"kernelspec":"python","env":{"JPY_SESSION_NAME":"/Demo.ipynb"}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(
+                in: fsRootSession,
+                mountTable: nil,
+                contentsRoot: macRoot
+            ),
+            ""
+        )
+        // Traversal in a relative JPY_SESSION_NAME cannot escape `launchRoot`.
+        let bgEscapeSession = #"{"kernelspec":"python","env":{"JPY_SESSION_NAME":"../../etc/Demo.ipynb"}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(
+                in: bgEscapeSession,
+                mountTable: nil,
+                contentsRoot: macRoot,
+                launchRoot: URL(fileURLWithPath: "/Users/alice", isDirectory: true)
+            ),
+            ""
+        )
 
         // 2. Single-root temp dir handles canonical `/private/var` vs `/var`.
         let sub = dir.appendingPathComponent("alpha/beta", isDirectory: true)
@@ -1924,6 +1966,28 @@ final class KernelHostTests: XCTestCase {
         let outside = #"{"kernelspec":"python","cwd":"/etc","env":{}}"#
         XCTAssertEqual(
             AppKernels.contentsLocation(in: outside, mountTable: table, contentsRoot: nil),
+            ""
+        )
+        // iOS `JPY_SESSION_NAME`-only fallback keeps virtual `<mount>` and `<mount>/<sub>` paths intact.
+        let iosTopSession = #"{"kernelspec":"python","env":{"JPY_SESSION_NAME":"Ganymede/Demo.ipynb"}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(in: iosTopSession, mountTable: table, contentsRoot: nil),
+            "Ganymede"
+        )
+        let iosNestedSession = #"{"kernelspec":"python","env":{"JPY_SESSION_NAME":"Work/sub/Demo.ipynb"}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(in: iosNestedSession, mountTable: table, contentsRoot: nil),
+            "Work/sub"
+        )
+        // Unknown mounts and traversal in relative iOS session names return "" so no token is sent.
+        let iosUnknownSession = #"{"kernelspec":"python","env":{"JPY_SESSION_NAME":"Unknown/Demo.ipynb"}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(in: iosUnknownSession, mountTable: table, contentsRoot: nil),
+            ""
+        )
+        let iosEscapeSession = #"{"kernelspec":"python","env":{"JPY_SESSION_NAME":"../escape/Demo.ipynb"}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(in: iosEscapeSession, mountTable: table, contentsRoot: nil),
             ""
         )
     }

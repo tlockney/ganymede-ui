@@ -1,9 +1,11 @@
+import { URLExt } from '@jupyterlab/coreutils';
 import { Contents, ContentsManager, KernelMessage, ServerConnection } from '@jupyterlab/services';
 import type { KernelContentsConfig } from './kernel-relay';
 import {
   canInterruptInPlace,
   createPyodideKernel,
   type GanymedePyodideKernel,
+  normalizeConfinedRoot,
   PYODIDE_KERNEL_NAME,
   wrapDriveContents,
 } from './pyodide-kernel';
@@ -42,29 +44,81 @@ export interface PyodideHostOptions {
 }
 
 /**
- * Builds a stock `ContentsManager` talking to the app's in-process server with
- * header token authentication and `credentials: 'omit'`.
+ * Builds a confined `ContentsManager` talking to the app's in-process server
+ * with header token authentication and `credentials: 'omit'`.
  *
- * `ganymede-server` sets a login cookie on token-authenticated API responses
- * that arrive without one; `credentials: 'omit'` prevents WebKit from storing
- * that cookie in `kernel.html`'s separate `WKWebsiteDataStore` (#557), so
- * cdp-kernel cells running in the same web view still have no server cookies.
+ * Security boundaries (#292, #557):
+ * 1. `ganymede-server` sets a login cookie on token-authenticated API responses
+ *    that arrive without one; `credentials: 'omit'` prevents WebKit from storing
+ *    that cookie in `kernel.html`'s separate `WKWebsiteDataStore`, so cdp-kernel
+ *    cells running in the same web view still have no server cookies.
+ * 2. Every path is validated and chrooted beneath `root` (the notebook's folder)
+ *    via `wrapDriveContents`, so macOS's `/` server root is never exposed and
+ *    `..` / encoded traversal can never escape `/api/contents/<root>`.
+ * 3. A confined `fetch` wrapper checks the final resolved `URL` origin and
+ *    pathname before sending any request, guaranteeing token-authenticated calls
+ *    can never reach `/api/kernels`, `/api/terminals`, `/api/host/grants`, or
+ *    sibling folders.
  */
-export function makeHostContentsManager(contents?: KernelContentsConfig): Contents.IManager {
+export function makeHostContentsManager(
+  contents?: KernelContentsConfig,
+  root?: string,
+  fetchImpl?: typeof globalThis.fetch,
+): Contents.IManager {
   if (!contents) {
-    return new ContentsManager({
-      serverSettings: ServerConnection.makeSettings({
-        init: { cache: 'no-store', credentials: 'omit' },
+    return wrapDriveContents(
+      new ContentsManager({
+        serverSettings: ServerConnection.makeSettings({
+          init: { cache: 'no-store', credentials: 'omit' },
+        }),
       }),
-    });
+    );
   }
+  const confinedRoot = normalizeConfinedRoot(root);
+  if (!confinedRoot) {
+    throw new Error('Cannot mount host DriveFS without a valid non-empty notebook folder root');
+  }
+  const baseUrlObj = new URL(contents.baseUrl);
+  const allowedPathname = new URL(
+    URLExt.join(contents.baseUrl, 'api/contents', URLExt.encodeParts(confinedRoot)),
+  ).pathname.replace(/\/+$/, '');
+  const underlyingFetch = fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const confinedFetch: typeof globalThis.fetch = (input, init) => {
+    const rawUrl =
+      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const resolved = new URL(rawUrl, baseUrlObj);
+    const pathname = resolved.pathname.replace(/\/+$/, '');
+    const inRoot = pathname === allowedPathname || pathname.startsWith(`${allowedPathname}/`);
+    const suffix = pathname === allowedPathname ? '' : pathname.slice(allowedPathname.length + 1);
+    const unsafeSuffix =
+      suffix !== '' &&
+      suffix.split('/').some(seg => {
+        if (seg === '' || seg === '.' || seg === '..') return true;
+        if (/%(?:2e|2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i.test(seg)) return true;
+        try {
+          const decoded = decodeURIComponent(seg);
+          return (
+            decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')
+          );
+        } catch {
+          return true;
+        }
+      });
+    if (resolved.origin !== baseUrlObj.origin || !inRoot || unsafeSuffix) {
+      return Promise.reject(
+        new Error(`Blocked DriveFS request outside confined folder: ${resolved.pathname}`),
+      );
+    }
+    return underlyingFetch(input, init);
+  };
   const serverSettings = ServerConnection.makeSettings({
     baseUrl: contents.baseUrl,
     token: contents.token ?? '',
     appendToken: false,
+    fetch: confinedFetch,
     init: { cache: 'no-store', credentials: 'omit' },
   });
-  return wrapDriveContents(new ContentsManager({ serverSettings }));
+  return wrapDriveContents(new ContentsManager({ serverSettings }), { root: confinedRoot });
 }
 
 function statusMessage(
@@ -127,11 +181,18 @@ function replyMessage(
 export function startPyodideHostKernel(options: PyodideHostOptions): HostKernel {
   const isolated = options.canInterruptInPlace ?? canInterruptInPlace;
   const factory = options.createKernel ?? createPyodideKernel;
-  const contentsManager = options.contentsManager ?? makeHostContentsManager(options.contents);
+  const confinedRoot = normalizeConfinedRoot(options.location);
   // `kernel.html` intentionally runs with no service worker (#557), so DriveFS
-  // only mounts when `coincident` (`crossOriginIsolated`) is available to serve
-  // synchronous filesystem calls over `Atomics.wait` directly to this page.
-  const mountDrive = Boolean((options.contentsManager || options.contents) && isolated());
+  // only mounts when `coincident` (`crossOriginIsolated`) is available AND we
+  // have a validated non-empty notebook folder to confine `/drive` to (never
+  // exposing macOS's `/` server root or iOS's unmounted root, #292).
+  const canMountHostContents = Boolean(options.contents && confinedRoot && isolated());
+  const mountDrive = Boolean((options.contentsManager && isolated()) || canMountHostContents);
+  const contentsManager = options.contentsManager
+    ? wrapDriveContents(options.contentsManager, confinedRoot ? { root: confinedRoot } : {})
+    : canMountHostContents
+      ? makeHostContentsManager(options.contents, confinedRoot!)
+      : makeHostContentsManager();
 
   const listeners = new Set<(channel: HostChannel, msg: unknown) => void>();
   let resolveClosed!: () => void;
@@ -139,11 +200,19 @@ export function startPyodideHostKernel(options: PyodideHostOptions): HostKernel 
     resolveClosed = resolve;
   });
 
+  interface QueuedRequest {
+    generation: number;
+    executeMsg?: KernelMessage.IExecuteRequestMsg;
+    run: (kernel: GanymedePyodideKernel) => Promise<void>;
+  }
+
   let stopped = false;
   let shutDown = false;
   let restarting = false;
-  let activeExecute: KernelMessage.IExecuteRequestMsg | undefined;
-  let queue: Promise<void> = Promise.resolve();
+  let generation = 0;
+  let runningGen: number | null = null;
+  let activeItem: QueuedRequest | undefined;
+  let pending: QueuedRequest[] = [];
 
   const emit = (channel: HostChannel, msg: unknown) => {
     if (stopped) return;
@@ -156,6 +225,17 @@ export function startPyodideHostKernel(options: PyodideHostOptions): HostKernel 
     resolveClosed();
   };
 
+  const abortExecute = (msg: KernelMessage.IExecuteRequestMsg, executionCount: number) => {
+    emit(
+      'shell',
+      replyMessage('shell', 'execute_reply', msg.header, {
+        status: 'abort',
+        execution_count: executionCount,
+      }),
+    );
+    emit('iopub', statusMessage('idle', msg.header));
+  };
+
   let currentKernel!: GanymedePyodideKernel;
 
   const spawn = (): GanymedePyodideKernel => {
@@ -163,7 +243,9 @@ export function startPyodideHostKernel(options: PyodideHostOptions): HostKernel 
       id: options.id,
       name: PYODIDE_KERNEL_NAME,
       location: '',
-      initialDirectory: options.location ?? '',
+      // When confined, `/drive` is already chrooted to the notebook's folder,
+      // so Python stays in `/drive` without traversing parent paths (#292, #557).
+      initialDirectory: '',
       params: options.params,
       contentsManager,
       mountDrive,
@@ -179,6 +261,9 @@ export function startPyodideHostKernel(options: PyodideHostOptions): HostKernel 
       if (stopped || shutDown || restarting || kernel !== currentKernel || kernel.isDisposed) {
         return;
       }
+      generation += 1;
+      pending = [];
+      activeItem = undefined;
       kernel.terminateWorker();
       kernel.dispose();
       finish();
@@ -188,20 +273,55 @@ export function startPyodideHostKernel(options: PyodideHostOptions): HostKernel 
 
   currentKernel = spawn();
 
-  const enqueue = (task: (kernel: GanymedePyodideKernel) => Promise<void>) => {
-    const run = async () => {
-      if (stopped || shutDown) return;
-      const kernel = currentKernel;
-      if (kernel.isDisposed) return;
+  const pump = (gen: number) => {
+    if (runningGen === gen || stopped || shutDown || restarting) return;
+    runningGen = gen;
+    void (async () => {
       try {
-        await kernel.ready;
-      } catch {
-        return;
+        while (!stopped && !shutDown && !restarting && gen === generation && pending.length > 0) {
+          const item = pending.shift()!;
+          if (item.generation !== gen) continue;
+          const kernel = currentKernel;
+          if (kernel.isDisposed) continue;
+          activeItem = item;
+          try {
+            await kernel.ready;
+            if (
+              stopped ||
+              shutDown ||
+              restarting ||
+              gen !== generation ||
+              kernel !== currentKernel ||
+              kernel.isDisposed
+            ) {
+              continue;
+            }
+            await item.run(kernel);
+          } catch {
+            // Never surface an unhandled rejection if a worker is torn down or a request rejects.
+          } finally {
+            if (activeItem === item) activeItem = undefined;
+          }
+        }
+      } finally {
+        if (runningGen === gen) {
+          runningGen = null;
+          if (!stopped && !shutDown && !restarting && pending.length > 0) {
+            pump(generation);
+          }
+        }
       }
-      if (stopped || shutDown || kernel !== currentKernel || kernel.isDisposed) return;
-      await task(kernel);
-    };
-    queue = queue.then(run, run);
+    })();
+  };
+
+  const enqueue = (
+    run: (kernel: GanymedePyodideKernel) => Promise<void>,
+    executeMsg?: KernelMessage.IExecuteRequestMsg,
+  ) => {
+    pending.push({ generation, executeMsg, run });
+    if (!restarting) {
+      pump(generation);
+    }
   };
 
   const handleInterrupt = (channel: 'shell' | 'control', msg: KernelMessage.IMessage) => {
@@ -213,8 +333,9 @@ export function startPyodideHostKernel(options: PyodideHostOptions): HostKernel 
       emit('iopub', statusMessage('idle', msg.header));
       return;
     }
-    // Non-isolated fallback (#295): terminate the runaway Worker, notify clients
-    // why state was reset, answer interrupt_reply, and restart a fresh kernel in place.
+    // Non-isolated fallback (#295): terminate the runaway Worker, abort any
+    // in-flight and queued execute requests cleanly, notify clients why state
+    // was reset, answer interrupt_reply, and restart a fresh kernel in place.
     if (restarting) {
       emit('iopub', statusMessage('busy', msg.header));
       emit(channel, replyMessage(channel, 'interrupt_reply', msg.header, { status: 'ok' }));
@@ -222,19 +343,25 @@ export function startPyodideHostKernel(options: PyodideHostOptions): HostKernel 
       return;
     }
     restarting = true;
-    const interrupted = activeExecute;
-    activeExecute = undefined;
+    generation += 1;
+    const nextGen = generation;
+    runningGen = null;
+    const abortedItems: QueuedRequest[] = [];
+    if (activeItem) {
+      abortedItems.push(activeItem);
+      activeItem = undefined;
+    }
+    if (pending.length > 0) {
+      abortedItems.push(...pending);
+      pending = [];
+    }
+    const execCount = kernel.executionCount;
     kernel.terminateWorker();
     kernel.dispose();
-    if (interrupted) {
-      emit(
-        'shell',
-        replyMessage('shell', 'execute_reply', interrupted.header, {
-          status: 'abort',
-          execution_count: kernel.executionCount,
-        }),
-      );
-      emit('iopub', statusMessage('idle', interrupted.header));
+    for (const item of abortedItems) {
+      if (item.executeMsg) {
+        abortExecute(item.executeMsg, execCount);
+      }
     }
     emit('iopub', statusMessage('restarting', {}, { reason: UNISOLATED_INTERRUPT_REASON }));
     emit('iopub', statusMessage('busy', msg.header));
@@ -243,15 +370,27 @@ export function startPyodideHostKernel(options: PyodideHostOptions): HostKernel 
 
     const replacement = spawn();
     currentKernel = replacement;
-    queue = replacement.ready
+    void replacement.ready
       .then(() => {
-        if (stopped || shutDown || currentKernel !== replacement || replacement.isDisposed) return;
+        if (
+          stopped ||
+          shutDown ||
+          nextGen !== generation ||
+          currentKernel !== replacement ||
+          replacement.isDisposed
+        ) {
+          return;
+        }
         restarting = false;
         emit('iopub', statusMessage('idle'));
+        pump(nextGen);
       })
       .catch(() => {
-        if (stopped || shutDown || currentKernel !== replacement) return;
+        if (stopped || shutDown || nextGen !== generation || currentKernel !== replacement) return;
         restarting = false;
+        generation += 1;
+        pending = [];
+        activeItem = undefined;
         replacement.terminateWorker();
         replacement.dispose();
         finish();
@@ -261,6 +400,10 @@ export function startPyodideHostKernel(options: PyodideHostOptions): HostKernel 
   const handleShutdown = (channel: 'shell' | 'control', msg: KernelMessage.IMessage) => {
     if (stopped || shutDown) return;
     shutDown = true;
+    generation += 1;
+    runningGen = null;
+    activeItem = undefined;
+    pending = [];
     const restart = Boolean((msg.content as { restart?: unknown } | undefined)?.restart);
     emit('iopub', statusMessage('busy', msg.header));
     emit(channel, replyMessage(channel, 'shutdown_reply', msg.header, { status: 'ok', restart }));
@@ -296,36 +439,45 @@ export function startPyodideHostKernel(options: PyodideHostOptions): HostKernel 
         const replyChannel: 'shell' | 'control' = channel === 'control' ? 'control' : 'shell';
         enqueue(async kernel => {
           emit('iopub', statusMessage('busy', msg.header));
-          const content = await kernel.kernelInfoRequest();
-          if (stopped || shutDown || kernel !== currentKernel || kernel.isDisposed) return;
-          emit(replyChannel, replyMessage(replyChannel, 'kernel_info_reply', msg.header, content));
-          emit('iopub', statusMessage('idle', msg.header));
+          try {
+            const content = await kernel.kernelInfoRequest();
+            if (stopped || shutDown || kernel !== currentKernel || kernel.isDisposed) return;
+            emit(
+              replyChannel,
+              replyMessage(replyChannel, 'kernel_info_reply', msg.header, content),
+            );
+          } finally {
+            if (!stopped && !shutDown && kernel === currentKernel && !kernel.isDisposed) {
+              emit('iopub', statusMessage('idle', msg.header));
+            }
+          }
         });
         return;
       }
       if (msgType === 'comm_info_request') {
         enqueue(async kernel => {
           emit('iopub', statusMessage('busy', msg.header));
-          const content = await kernel.commInfoRequest(
-            msg.content as KernelMessage.ICommInfoRequestMsg['content'],
-          );
-          if (stopped || shutDown || kernel !== currentKernel || kernel.isDisposed) return;
-          emit('shell', replyMessage('shell', 'comm_info_reply', msg.header, content));
-          emit('iopub', statusMessage('idle', msg.header));
+          try {
+            const content = await kernel.commInfoRequest(
+              msg.content as KernelMessage.ICommInfoRequestMsg['content'],
+            );
+            if (stopped || shutDown || kernel !== currentKernel || kernel.isDisposed) return;
+            emit('shell', replyMessage('shell', 'comm_info_reply', msg.header, content));
+          } finally {
+            if (!stopped && !shutDown && kernel === currentKernel && !kernel.isDisposed) {
+              emit('iopub', statusMessage('idle', msg.header));
+            }
+          }
         });
         return;
       }
 
-      enqueue(async kernel => {
-        if (msgType === 'execute_request') {
-          activeExecute = msg as KernelMessage.IExecuteRequestMsg;
-        }
-        try {
+      enqueue(
+        async kernel => {
           await kernel.handleMessage(msg);
-        } finally {
-          if (activeExecute === msg) activeExecute = undefined;
-        }
-      });
+        },
+        msgType === 'execute_request' ? (msg as KernelMessage.IExecuteRequestMsg) : undefined,
+      );
     },
 
     onMessage(listener) {
@@ -341,7 +493,10 @@ export function startPyodideHostKernel(options: PyodideHostOptions): HostKernel 
     stop() {
       if (stopped) return;
       stopped = true;
-      activeExecute = undefined;
+      generation += 1;
+      runningGen = null;
+      activeItem = undefined;
+      pending = [];
       currentKernel.terminateWorker();
       currentKernel.dispose();
       finish();

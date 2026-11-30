@@ -754,49 +754,199 @@ final class KernelProviderClientTests: XCTestCase {
         XCTAssertEqual(reserve[AppKernels.pyodideKernelName], req)
     }
 
-    func testMultiSpecProviderRegistersAndUnregistersAllInAppSpecs() throws {
-        let pair = try makeSocketPair()
-        defer { Darwin.close(pair.server) }
+    @MainActor
+    func testManagerRegistersSeparateProviderConnectionsPerSpecAndStampsKernelspecOnStart() async throws {
+        let listener = try TempUnixListener()
+        defer { listener.close() }
 
-        let registered = expectation(description: "all specs registered")
-        let client = KernelProviderClient(
-            fileDescriptor: pair.client,
-            token: "tok",
-            specs: AppKernels.providerSpecs,
-            onEvent: { _, _ in },
-            onStateChange: { state in
-                if case .registered(let name) = state, name == AppKernels.inAppKernelName {
-                    registered.fulfill()
+        var starts: [(kernel: String, launch: String, root: URL?)] = []
+        let manager = KernelProviderManager(
+            providerSpecs: AppKernels.providerSpecs,
+            retryDelays: [.milliseconds(40), .milliseconds(80)],
+            onKernelEvent: { event, _, root in
+                if case .start(let kernel, _, let launch) = event {
+                    starts.append((kernel, launch, root))
                 }
-            }
-        )
-        client.start()
+            },
+            onDetach: { _ in },
+            makeClient: { server, socketPath, spec, onEvent, onStateChange in
+                try KernelProviderClient(
+                    socketPath: socketPath, token: server.token,
+                    spec: spec, onEvent: onEvent, onStateChange: onStateChange)
+            })
 
-        let hello = try readJSONLine(from: pair.server)
-        XCTAssertEqual(hello["op"] as? String, "hello")
-        try writeJSONLine(["op": "welcome"], to: pair.server)
+        let bgRoot = URL(fileURLWithPath: "/Users/me", isDirectory: true)
+        let server = ThisMacServer(
+            pid: 4004, url: URL(string: "http://127.0.0.1:8888/")!, token: "tok-multi",
+            root: bgRoot, version: "0.19.1",
+            kernelProvidersSocket: listener.path)
+        let tsKey = KernelProviderManager.ConnectionKey(
+            pid: 4004, socketPath: listener.path, specName: AppKernels.inAppKernelName)
+        let pyKey = KernelProviderManager.ConnectionKey(
+            pid: 4004, socketPath: listener.path, specName: AppKernels.pyodideKernelName)
 
-        let reg1 = try readJSONLine(from: pair.server)
-        XCTAssertEqual(reg1["op"] as? String, "register")
-        XCTAssertEqual((reg1["spec"] as? [String: Any])?["name"] as? String, "cdp-browser")
-        try writeJSONLine(["op": "registered", "name": "cdp-browser"], to: pair.server)
+        manager.sync(servers: [server])
 
-        let reg2 = try readJSONLine(from: pair.server)
-        XCTAssertEqual(reg2["op"] as? String, "register")
-        XCTAssertEqual((reg2["spec"] as? [String: Any])?["name"] as? String, "python")
-        try writeJSONLine(["op": "registered", "name": "python"], to: pair.server)
+        // Accept two separate provider sockets (one for cdp-browser, one for python).
+        var peersByName: [String: Int32] = [:]
+        defer { for fd in peersByName.values { Darwin.close(fd) } }
+        for _ in 0..<2 {
+            let accepted = await listener.acceptAsync()
+            let peer = try XCTUnwrap(accepted)
+            let hello = try readJSONLine(from: peer)
+            XCTAssertEqual(hello["op"] as? String, "hello")
+            try writeJSONLine(["op": "welcome"], to: peer)
+            let reg = try readJSONLine(from: peer)
+            XCTAssertEqual(reg["op"] as? String, "register")
+            let name = try XCTUnwrap((reg["spec"] as? [String: Any])?["name"] as? String)
+            peersByName[name] = peer
+            try writeJSONLine(["op": "registered", "name": name], to: peer)
+        }
+        XCTAssertEqual(Set(peersByName.keys), Set(["cdp-browser", "python"]))
 
-        wait(for: [registered], timeout: 3.0)
+        await eventually("both provider connections registered") {
+            manager.state(for: tsKey) == .registered(name: "cdp-browser")
+                && manager.state(for: pyKey) == .registered(name: "python")
+        }
 
-        client.disconnectSync(sendUnregister: true)
-        let unreg1 = try readJSONLine(from: pair.server)
-        let unreg2 = try readJSONLine(from: pair.server)
-        XCTAssertEqual(unreg1["op"] as? String, "unregister")
-        XCTAssertEqual(unreg2["op"] as? String, "unregister")
+        // Simulate ganymede v0.19.1 ProviderKernel::start which omits "kernelspec" and "cwd".
+        let pyPeer = try XCTUnwrap(peersByName["python"])
+        try writeJSONLine([
+            "op": "start",
+            "kernel_id": "py-bg-1",
+            "launch": ["env": ["JPY_SESSION_NAME": "Demo.ipynb"]],
+        ], to: pyPeer)
+        let started = try readJSONLine(from: pyPeer)
+        XCTAssertEqual(started["op"] as? String, "started")
+        XCTAssertEqual(started["kernel_id"] as? String, "py-bg-1")
+
+        await eventually("stamped python start event") {
+            starts.count == 1
+        }
+        XCTAssertEqual(starts[0].kernel, "py-bg-1")
+        XCTAssertEqual(AppKernels.kernelspecName(in: starts[0].launch), AppKernels.pyodideKernelName)
         XCTAssertEqual(
-            Set([unreg1["name"] as? String, unreg2["name"] as? String]),
-            Set(["cdp-browser", "python"])
-        )
+            AppKernels.contentsLocation(
+                in: starts[0].launch,
+                mountTable: nil,
+                contentsRoot: URL(fileURLWithPath: "/", isDirectory: true),
+                launchRoot: starts[0].root),
+            "Users/me")
+
+        // Clean disconnect unregisters each spec on its own socket.
+        manager.disconnectAll(synchronous: true)
+        for (name, peer) in peersByName {
+            let unreg = try readJSONLine(from: peer)
+            XCTAssertEqual(unreg["op"] as? String, "unregister")
+            XCTAssertEqual(unreg["name"] as? String, name)
+        }
+    }
+
+    @MainActor
+    func testManagerIsolatesPythonRegisterErrorLeavingCdpBrowserRegistered() async throws {
+        let listener = try TempUnixListener()
+        defer { listener.close() }
+
+        var connectNames: [String] = []
+        var starts: [(kernel: String, launch: String)] = []
+        let manager = KernelProviderManager(
+            providerSpecs: AppKernels.providerSpecs,
+            retryDelays: [.milliseconds(40), .milliseconds(80)],
+            onKernelEvent: { event, _, _ in
+                if case .start(let kernel, _, let launch) = event {
+                    starts.append((kernel, launch))
+                }
+            },
+            onDetach: { _ in },
+            makeClient: { server, socketPath, spec, onEvent, onStateChange in
+                connectNames.append((spec["name"] as? String ?? "").lowercased())
+                return try KernelProviderClient(
+                    socketPath: socketPath, token: server.token,
+                    spec: spec, onEvent: onEvent, onStateChange: onStateChange)
+            })
+
+        let server = ThisMacServer(
+            pid: 5005, url: URL(string: "http://127.0.0.1:8888/")!, token: "tok-refuse",
+            root: URL(fileURLWithPath: "/Users/me", isDirectory: true), version: "0.19.1",
+            kernelProvidersSocket: listener.path)
+        let tsKey = KernelProviderManager.ConnectionKey(
+            pid: 5005, socketPath: listener.path, specName: AppKernels.inAppKernelName)
+        let pyKey = KernelProviderManager.ConnectionKey(
+            pid: 5005, socketPath: listener.path, specName: AppKernels.pyodideKernelName)
+
+        manager.sync(servers: [server])
+
+        var tsPeer: Int32 = -1
+        var pyPeer: Int32 = -1
+        defer {
+            if tsPeer >= 0 { Darwin.close(tsPeer) }
+            if pyPeer >= 0 { Darwin.close(pyPeer) }
+        }
+        for _ in 0..<2 {
+            let accepted = await listener.acceptAsync()
+            let peer = try XCTUnwrap(accepted)
+            _ = try readJSONLine(from: peer) // hello
+            try writeJSONLine(["op": "welcome"], to: peer)
+            let reg = try readJSONLine(from: peer)
+            let name = try XCTUnwrap((reg["spec"] as? [String: Any])?["name"] as? String)
+            if name == "python" {
+                pyPeer = peer
+                try writeJSONLine(
+                    ["op": "registered", "name": "python", "error": "already exists"],
+                    to: peer)
+            } else {
+                tsPeer = peer
+                try writeJSONLine(["op": "registered", "name": name], to: peer)
+            }
+        }
+
+        await eventually("cdp-browser registered and python dropped") {
+            manager.state(for: tsKey) == .registered(name: "cdp-browser")
+                && manager.state(for: pyKey) == nil
+        }
+
+        // Wait past retry delays and re-sync: python must NOT loop retries, and cdp-browser stays active.
+        try await Task.sleep(for: .milliseconds(160))
+        manager.sync(servers: [server])
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(connectNames.filter { $0 == "python" }.count, 1)
+        XCTAssertEqual(manager.activeKeys, [tsKey])
+        XCTAssertEqual(manager.state(for: tsKey), .registered(name: "cdp-browser"))
+
+        // cdp-browser still accepts starts cleanly.
+        try writeJSONLine([
+            "op": "start",
+            "kernel_id": "ts-1",
+            "launch": ["env": ["JPY_SESSION_NAME": "Notes.ipynb"]],
+        ], to: tsPeer)
+        _ = try readJSONLine(from: tsPeer) // started
+        await eventually("ts start delivered") { starts.count == 1 }
+        XCTAssertEqual(AppKernels.kernelspecName(in: starts[0].launch), AppKernels.inAppKernelName)
+
+        // Rotating the server's token clears the refusal so python retries on the new server.
+        let rotated = ThisMacServer(
+            pid: 5005, url: URL(string: "http://127.0.0.1:8888/")!, token: "tok-rotated",
+            root: URL(fileURLWithPath: "/Users/me", isDirectory: true), version: "0.19.1",
+            kernelProvidersSocket: listener.path)
+        manager.sync(servers: [rotated])
+        var rotatedPeers: [Int32] = []
+        defer { for fd in rotatedPeers { Darwin.close(fd) } }
+        for _ in 0..<2 {
+            let accepted = await listener.acceptAsync()
+            let peer = try XCTUnwrap(accepted)
+            rotatedPeers.append(peer)
+            _ = try readJSONLine(from: peer) // hello
+            try writeJSONLine(["op": "welcome"], to: peer)
+            let reg = try readJSONLine(from: peer)
+            let name = try XCTUnwrap((reg["spec"] as? [String: Any])?["name"] as? String)
+            try writeJSONLine(["op": "registered", "name": name], to: peer)
+        }
+        await eventually("both specs registered after token rotation") {
+            manager.state(for: tsKey) == .registered(name: "cdp-browser")
+                && manager.state(for: pyKey) == .registered(name: "python")
+        }
+
+        manager.disconnectAll(synchronous: true)
     }
 
     func testReservationRejectsMissingOrUnsafeIdentifiersAndOmitsReserveWhenUnsigned() throws {

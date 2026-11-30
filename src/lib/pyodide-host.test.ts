@@ -199,15 +199,181 @@ describe('wrapDriveContents and makeHostContentsManager', () => {
     });
   });
 
-  it('builds ContentsManager with credentials: omit and token header (never query token, #557)', () => {
-    const mgr = makeHostContentsManager({
-      baseUrl: 'http://127.0.0.1:8888/',
-      token: 'secret-token',
+  it('builds confined ContentsManager with credentials: omit, token header, and root chroot (#292, #557)', async () => {
+    const baseModel = {
+      created: '2026-11-30T00:00:00Z',
+      last_modified: '2026-11-30T00:00:00Z',
+      mimetype: null,
+      writable: true,
+    };
+    const requestUrl = (input: RequestInfo | URL): string =>
+      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestUrl(input);
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+      if (method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            ...baseModel,
+            name: 'Untitled Folder',
+            path: 'Users/alice/trips/Untitled Folder',
+            type: 'directory',
+            format: 'json',
+            content: [],
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (new URL(url).pathname === '/api/contents/Users/alice/trips') {
+        return new Response(
+          JSON.stringify({
+            ...baseModel,
+            name: 'trips',
+            path: 'Users/alice/trips',
+            type: 'directory',
+            format: 'json',
+            content: [
+              {
+                ...baseModel,
+                name: 'hello.txt',
+                path: 'Users/alice/trips/hello.txt',
+                type: 'file',
+                format: null,
+                content: null,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          ...baseModel,
+          name: 'secret.txt',
+          path: 'Users/alice/trips/Users/alice/trips-other/secret.txt',
+          type: 'file',
+          format: 'text',
+          content: '',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
     });
+
+    const mgr = makeHostContentsManager(
+      { baseUrl: 'http://127.0.0.1:8888/', token: 'secret-token' },
+      'Users/alice/trips',
+      fetchSpy as unknown as typeof globalThis.fetch,
+    );
     expect(mgr.serverSettings.baseUrl).toBe('http://127.0.0.1:8888/');
     expect(mgr.serverSettings.token).toBe('secret-token');
     expect(mgr.serverSettings.appendToken).toBe(false);
     expect(mgr.serverSettings.init.credentials).toBe('omit');
+
+    // Empty / invalid roots are refused so macOS `/` or iOS unmounted roots are never exposed.
+    for (const badRoot of [undefined, '', '/', '/Users/alice', '../etc', 'Users/../etc']) {
+      expect(() =>
+        makeHostContentsManager({ baseUrl: 'http://127.0.0.1:8888/', token: 'tok' }, badRoot),
+      ).toThrow();
+    }
+
+    // DriveFS root `''` maps to `Users/alice/trips` and strips root prefix from returned model paths.
+    const dirModel = await mgr.get('');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(new URL(requestUrl(fetchSpy.mock.calls[0]![0])).pathname).toBe(
+      '/api/contents/Users/alice/trips',
+    );
+    expect(dirModel.path).toBe('');
+    expect((dirModel.content as Contents.IModel[])[0]!.path).toBe('hello.txt');
+
+    // newUntitled returns relative path so DriveContentsProcessor.mknod can rename inside the chroot.
+    const created = await mgr.newUntitled({ path: '', type: 'directory' });
+    expect(created.path).toBe('Untitled Folder');
+
+    // Accessing a sibling-like path under `/drive` stays strictly inside `Users/alice/trips/`.
+    fetchSpy.mockClear();
+    await mgr.get('/Users/alice/trips-other/secret.txt');
+    expect(new URL(requestUrl(fetchSpy.mock.calls[0]![0])).pathname).toBe(
+      '/api/contents/Users/alice/trips/Users/alice/trips-other/secret.txt',
+    );
+  });
+
+  it('rejects traversal, encoded traversal, control bytes, drive prefixes, and root deletion with zero HTTP requests', async () => {
+    const fetchSpy = vi.fn(async () => new Response('{}', { status: 200 }));
+    const mgr = makeHostContentsManager(
+      { baseUrl: 'http://127.0.0.1:8888/', token: 'secret-token' },
+      'Users/alice/trips',
+      fetchSpy as unknown as typeof globalThis.fetch,
+    );
+
+    const badPaths = [
+      '../kernels',
+      '/../kernels',
+      'a/../../kernels',
+      './secret.txt',
+      'sub/.',
+      '%2e%2e/kernels',
+      '%2E%2E/kernels',
+      'a/%2e/b',
+      'a%2fb',
+      'a%5cb',
+      'a\\b',
+      'a\0b',
+      'a\nb',
+      '//api/kernels',
+      'a//b',
+      'drive:../kernels',
+      'C:foo.txt',
+      'http://evil.example/x',
+    ];
+
+    for (const bad of badPaths) {
+      await expect(mgr.get(bad)).rejects.toThrow();
+      await expect(mgr.save(bad, { type: 'file', content: 'x', format: 'text' })).rejects.toThrow();
+      await expect(mgr.delete(bad)).rejects.toThrow();
+      await expect(mgr.newUntitled({ path: bad, type: 'file' })).rejects.toThrow();
+      await expect(mgr.rename('ok.txt', bad)).rejects.toThrow();
+      await expect(mgr.rename(bad, 'ok.txt')).rejects.toThrow();
+      await expect(mgr.copy(bad, '')).rejects.toThrow();
+      await expect(mgr.copy('ok.txt', bad)).rejects.toThrow();
+      await expect(mgr.createCheckpoint(bad)).rejects.toThrow();
+      await expect(mgr.listCheckpoints(bad)).rejects.toThrow();
+      await expect(mgr.restoreCheckpoint(bad, 'cp1')).rejects.toThrow();
+      await expect(mgr.deleteCheckpoint(bad, 'cp1')).rejects.toThrow();
+    }
+
+    // Cannot delete, overwrite, or rename the chroot folder itself, or pass traversal checkpoint IDs.
+    await expect(mgr.delete('')).rejects.toThrow();
+    await expect(mgr.delete('/')).rejects.toThrow();
+    await expect(mgr.rename('', 'x')).rejects.toThrow();
+    await expect(mgr.rename('x', '')).rejects.toThrow();
+    await expect(mgr.save('', { type: 'file', content: '' })).rejects.toThrow();
+    await expect(mgr.restoreCheckpoint('ok.txt', '../kernels')).rejects.toThrow();
+    await expect(mgr.deleteCheckpoint('ok.txt', 'a/b')).rejects.toThrow();
+
+    // Belt-and-suspenders Layer 2: confinedFetch blocks direct escapes even bypassing ContentsManager.
+    await expect(mgr.serverSettings.fetch('http://127.0.0.1:8888/api/kernels')).rejects.toThrow();
+    await expect(mgr.serverSettings.fetch('http://127.0.0.1:8888/api/terminals')).rejects.toThrow();
+    await expect(
+      mgr.serverSettings.fetch('http://127.0.0.1:8888/api/host/grants/foo'),
+    ).rejects.toThrow();
+    await expect(
+      mgr.serverSettings.fetch('http://127.0.0.1:8888/api/contents/Users/alice/trips-other/a.txt'),
+    ).rejects.toThrow();
+    await expect(
+      mgr.serverSettings.fetch(
+        'http://127.0.0.1:8888/api/contents/Users/alice/trips/../../kernels',
+      ),
+    ).rejects.toThrow();
+    await expect(
+      mgr.serverSettings.fetch(
+        'http://127.0.0.1:8888/api/contents/Users/alice/trips/%2e%2e/secret',
+      ),
+    ).rejects.toThrow();
+    await expect(
+      mgr.serverSettings.fetch('http://evil.example/api/contents/Users/alice/trips/a.txt'),
+    ).rejects.toThrow();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
 
@@ -232,7 +398,7 @@ describe('startPyodideHostKernel', () => {
       id: 'k-py-1',
       name: 'python',
       location: '',
-      initialDirectory: 'Ganymede/trips',
+      initialDirectory: '',
       params: '{"n":2}',
       mountDrive: true,
       allowPackageInstalls: false,
@@ -459,5 +625,136 @@ describe('startPyodideHostKernel', () => {
     fail.created[0]!.rejectReady(new Error('wasm failed'));
     await failHost.closed;
     expect(fail.created[0]!.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('refuses to mount DriveFS or attach token when location is empty or unsafe (never exposes /)', () => {
+    for (const badLocation of [undefined, '', '/', '../etc']) {
+      const { createKernel, created } = makeFakeFactory();
+      const host = startPyodideHostKernel({
+        id: `k-unconfined-${String(badLocation)}`,
+        location: badLocation,
+        contents: { baseUrl: 'http://127.0.0.1:8888/', token: 'secret-tok' },
+        createKernel:
+          createKernel as unknown as typeof import('./pyodide-kernel').createPyodideKernel,
+        canInterruptInPlace: () => true,
+      });
+      expect(created[0]!.options.mountDrive).toBe(false);
+      const cm = created[0]!.options.contentsManager as Contents.IManager;
+      expect(cm.serverSettings.token).toBe('');
+      host.stop();
+    }
+  });
+
+  it('aborts in-flight AND queued executes on non-isolated interrupt (mid-execute and mid-boot) without stranding or mis-routing', async () => {
+    // Case A: Mid-execute with #1 unsettled (terminated comlink worker) and #2 queued behind it.
+    const midExec = makeFakeFactory({ canInterrupt: false });
+    const midExecEvents: SentEvent[] = [];
+    const midExecHost = startPyodideHostKernel({
+      id: 'k-q-exec',
+      createKernel:
+        midExec.createKernel as unknown as typeof import('./pyodide-kernel').createPyodideKernel,
+      canInterruptInPlace: () => false,
+    });
+    midExecHost.onMessage((c, m) =>
+      midExecEvents.push({ channel: c, msg: m as KernelMessage.IMessage }),
+    );
+    midExec.created[0]!.resolveReady();
+    // Simulate terminated comlink worker whose execute promise never settles.
+    midExec.created[0]!.handleMessage.mockImplementationOnce(() => new Promise<void>(() => {}));
+
+    midExecHost.send('shell', req('shell', 'execute_request', { code: 'while True: pass' }, 'e1'));
+    midExecHost.send('shell', req('shell', 'execute_request', { code: 'x = 2' }, 'e2'));
+    await vi.waitFor(() => expect(midExec.created[0]!.handleMessage).toHaveBeenCalledOnce());
+
+    midExecHost.send('control', req('control', 'interrupt_request', {}, 'int-a'));
+    const abortedA = midExecEvents.filter(
+      e =>
+        e.channel === 'shell' &&
+        e.msg.header.msg_type === 'execute_reply' &&
+        (e.msg.content as { status?: string }).status === 'abort',
+    );
+    expect(abortedA.map(e => (e.msg.parent_header as { msg_id?: string }).msg_id)).toEqual([
+      'e1',
+      'e2',
+    ]);
+
+    // Replacement kernel becomes ready; neither e1 nor e2 runs on replacement, and e3 runs cleanly.
+    midExec.created[1]!.resolveReady();
+    midExecHost.send('shell', req('shell', 'execute_request', { code: '1 + 1' }, 'e3'));
+    await vi.waitFor(() => expect(midExec.created[1]!.handleMessage).toHaveBeenCalledOnce());
+    expect(
+      (midExec.created[1]!.handleMessage.mock.calls[0]![0] as KernelMessage.IMessage).header.msg_id,
+    ).toBe('e3');
+    midExecHost.stop();
+
+    // Case B: Mid-boot (!isReady) with #1 awaiting ready and #2 queued behind it.
+    const midBoot = makeFakeFactory({ canInterrupt: false });
+    const midBootEvents: SentEvent[] = [];
+    const midBootHost = startPyodideHostKernel({
+      id: 'k-q-boot',
+      createKernel:
+        midBoot.createKernel as unknown as typeof import('./pyodide-kernel').createPyodideKernel,
+      canInterruptInPlace: () => false,
+    });
+    midBootHost.onMessage((c, m) =>
+      midBootEvents.push({ channel: c, msg: m as KernelMessage.IMessage }),
+    );
+
+    midBootHost.send('shell', req('shell', 'execute_request', { code: 'a = 1' }, 'b1'));
+    midBootHost.send('shell', req('shell', 'execute_request', { code: 'b = 2' }, 'b2'));
+    await Promise.resolve();
+
+    midBootHost.send('control', req('control', 'interrupt_request', {}, 'int-b'));
+    // Simulate old kernel.ready rejecting after dispose (must not re-run b2 on replacement!).
+    midBoot.created[0]!.rejectReady(new Error('disposed'));
+
+    const abortedB = midBootEvents.filter(
+      e =>
+        e.channel === 'shell' &&
+        e.msg.header.msg_type === 'execute_reply' &&
+        (e.msg.content as { status?: string }).status === 'abort',
+    );
+    expect(abortedB.map(e => (e.msg.parent_header as { msg_id?: string }).msg_id)).toEqual([
+      'b1',
+      'b2',
+    ]);
+
+    midBoot.created[1]!.resolveReady();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(midBoot.created[1]!.handleMessage).not.toHaveBeenCalled();
+
+    midBootHost.send('shell', req('shell', 'execute_request', { code: 'c = 3' }, 'b3'));
+    await vi.waitFor(() => expect(midBoot.created[1]!.handleMessage).toHaveBeenCalledOnce());
+    expect(
+      (midBoot.created[1]!.handleMessage.mock.calls[0]![0] as KernelMessage.IMessage).header.msg_id,
+    ).toBe('b3');
+    midBootHost.stop();
+
+    // Case C: Tail kernel_info_request rejection is swallowed safely and still returns to idle.
+    const errFactory = makeFakeFactory();
+    const errEvents: SentEvent[] = [];
+    const errHost = startPyodideHostKernel({
+      id: 'k-tail-err',
+      createKernel:
+        errFactory.createKernel as unknown as typeof import('./pyodide-kernel').createPyodideKernel,
+      canInterruptInPlace: () => true,
+    });
+    errHost.onMessage((c, m) => errEvents.push({ channel: c, msg: m as KernelMessage.IMessage }));
+    errFactory.created[0]!.kernelInfoRequest.mockRejectedValueOnce(new Error('boom'));
+    errFactory.created[0]!.resolveReady();
+    errHost.send('shell', req('shell', 'kernel_info_request', {}, 'ki-boom'));
+    await vi.waitFor(() =>
+      expect(
+        errEvents.some(
+          e =>
+            e.channel === 'iopub' &&
+            e.msg.header.msg_type === 'status' &&
+            (e.msg.parent_header as { msg_id?: string }).msg_id === 'ki-boom' &&
+            (e.msg.content as { execution_state?: string }).execution_state === 'idle',
+        ),
+      ).toBe(true),
+    );
+    errHost.stop();
   });
 });

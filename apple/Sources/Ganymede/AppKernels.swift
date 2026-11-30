@@ -110,6 +110,10 @@ final class AppKernels: NSObject {
 
     /// Merges `AppKernels.staticHeaders` into a server config dictionary while
     /// preserving any user-configured `static_headers` entries in `ganymede.toml`.
+    /// Removes case-insensitive matches for each required header name before
+    /// inserting so a user's lowercase key (e.g. `cross-origin-embedder-policy`)
+    /// cannot sort after uppercase keys in `ganymede-server`'s `BTreeMap` and
+    /// overwrite COOP/COEP (#292).
     nonisolated static func mergeStaticHeaders(
         into config: inout [String: any Sendable]
     ) {
@@ -119,6 +123,10 @@ final class AppKernels: NSObject {
                 ?? (headers[path] as? [String: String])
                 ?? [:]
             for (name, value) in required {
+                let lowered = name.lowercased()
+                for key in Array(existing.keys) where key.lowercased() == lowered && key != name {
+                    existing.removeValue(forKey: key)
+                }
                 existing[name] = value
             }
             headers[path] = existing
@@ -215,11 +223,12 @@ final class AppKernels: NSObject {
         // Its own store, so not the notebook pages' login cookie (#557):
         // cells run on the server's origin, and with the cookie their
         // `fetch` and `WebSocket` could read any file and drive any kernel,
-        // whatever the notebook's grant. The page makes no API calls
-        // (`kernelPageURL`), and the server serves static files without it.
-        // Persistent, so modules cells import stay in its disk cache across
-        // launches and offline; the server sets no cookie in it, since the
-        // page loads without the token.
+        // whatever the notebook's grant. `kernel.html` loads without the token
+        // (`kernelPageURL`), and Pyodide's DriveFS authenticates its confined
+        // `/api/contents/<folder>` requests with `Authorization: token …` and
+        // `credentials: 'omit'` so WebKit never stores a login cookie in this
+        // store. Persistent, so modules cells import stay in its disk cache
+        // across launches and offline.
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: Self.kernelStore)
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
         let folders = folders ?? FolderGrants()
@@ -637,13 +646,17 @@ final class AppKernels: NSObject {
             start["params"] = Self.params(in: launch)
             if name == Self.pyodideKernelName {
                 start["allowPackageInstalls"] = allowPackageInstalls()
-                start["location"] = Self.contentsLocation(
+                let location = Self.contentsLocation(
                     in: launch,
                     mountTable: mountTable,
                     contentsRoot: notebookRoot,
                     launchRoot: root
                 )
-                if let serverURL, let contents = Self.contentsSettings(for: serverURL) {
+                start["location"] = location
+                // Only pass the embedded server's contents settings (and token)
+                // when the notebook resolves to a non-empty folder so DriveFS
+                // never mounts macOS's `/` root or iOS's unmounted root (#292, #557).
+                if !location.isEmpty, let serverURL, let contents = Self.contentsSettings(for: serverURL) {
                     start["contents"] = contents
                 }
             }
@@ -714,17 +727,28 @@ final class AppKernels: NSObject {
             let parent = (nb as NSString).deletingLastPathComponent
             if parent != "." && !parent.isEmpty {
                 folder = parent
+            } else if let base = launchRoot ?? (mountTable == nil ? contentsRoot : nil) {
+                folder = base.standardizedFileURL.path
             }
+        } else if let base = launchRoot {
+            folder = base.standardizedFileURL.path
         }
         guard var target = folder, !target.isEmpty else { return "" }
         if !target.hasPrefix("/"), let base = launchRoot ?? (mountTable == nil ? contentsRoot : nil) {
-            target = base.appendingPathComponent(target, isDirectory: true).standardizedFileURL.path
+            let resolvedBase = AppURL.resolvedURL(base).path
+            let candidate = base.appendingPathComponent(target, isDirectory: true).standardizedFileURL
+            guard AppURL.contains(base: resolvedBase, AppURL.resolvedURL(candidate).path) else {
+                return ""
+            }
+            target = candidate.path
         }
         if let mountTable {
-            guard target.hasPrefix("/") else {
-                return target.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if target.hasPrefix("/") {
+                return mountTable.virtualPath(for: URL(fileURLWithPath: target, isDirectory: true)) ?? ""
             }
-            return mountTable.virtualPath(for: URL(fileURLWithPath: target, isDirectory: true)) ?? ""
+            let trimmed = target.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard let resolved = mountTable.fileURL(for: trimmed) else { return "" }
+            return mountTable.virtualPath(for: resolved) ?? ""
         }
         guard let contentsRoot else {
             return target.hasPrefix("/") ? "" : target.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -811,11 +835,11 @@ final class AppKernels: NSObject {
             "window.ganymedeKernelHost?.deliver(m)", arguments: ["m": message], in: nil, in: .page)
     }
 
-    /// kernel.html on the server, with no query. The page makes no API
-    /// calls (its messages go through here), and the server serves static
-    /// files without the token. Loading it without the token is also what
-    /// keeps the server from setting the login cookie in the kernel web
-    /// view's data store (#557).
+    /// kernel.html on the server, with no query. Loading without the token is
+    /// what keeps the server from setting the login cookie in the kernel web
+    /// view's data store (#557); Pyodide's DriveFS later sends its confined
+    /// `/api/contents/<folder>` requests with `Authorization: token …` and
+    /// `credentials: 'omit'` so no cookie is ever stored.
     nonisolated static func kernelPageURL(_ server: URL) -> URL {
         guard var parts = URLComponents(url: server, resolvingAgainstBaseURL: false) else { return server }
         parts.path = "/kernel.html"

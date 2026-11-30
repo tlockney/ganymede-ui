@@ -546,5 +546,42 @@ final class SharedConfigTests: XCTestCase {
         XCTAssertNil(cleared.config["gateway_token"])
         XCTAssertNil(cleared.config["gateway_name"])
     }
+
+    func testMergeStaticHeadersPreservesUserEntriesAndOverridesCaseInsensitively() throws {
+        var config: [String: any Sendable] = [
+            "static_headers": [
+                "/kernel.html": [
+                    "cross-origin-embedder-policy": "credentialless",
+                    "cross-origin-opener-policy": "unsafe-none",
+                    "X-Custom": "keep-me",
+                ] as [String: any Sendable],
+                "/assets/*": [
+                    "Cross-Origin-Embedder-Policy": "unsafe-none",
+                    "cross-origin-embedder-policy": "credentialless",
+                    "Cache-Control": "public, max-age=31536000",
+                ] as [String: any Sendable],
+                "/other/*": [
+                    "X-Other": "1",
+                ] as [String: any Sendable],
+            ] as [String: any Sendable],
+        ]
+        AppKernels.mergeStaticHeaders(into: &config)
+
+        let headers = try XCTUnwrap(config["static_headers"] as? [String: any Sendable])
+        let kernel = try XCTUnwrap(headers["/kernel.html"] as? [String: any Sendable])
+        XCTAssertEqual(kernel["Cross-Origin-Opener-Policy"] as? String, "same-origin")
+        XCTAssertEqual(kernel["Cross-Origin-Embedder-Policy"] as? String, "require-corp")
+        XCTAssertNil(kernel["cross-origin-embedder-policy"])
+        XCTAssertNil(kernel["cross-origin-opener-policy"])
+        XCTAssertEqual(kernel["X-Custom"] as? String, "keep-me")
+
+        let assets = try XCTUnwrap(headers["/assets/*"] as? [String: any Sendable])
+        XCTAssertEqual(assets["Cross-Origin-Embedder-Policy"] as? String, "require-corp")
+        XCTAssertNil(assets["cross-origin-embedder-policy"])
+        XCTAssertEqual(assets["Cache-Control"] as? String, "public, max-age=31536000")
+
+        let other = try XCTUnwrap(headers["/other/*"] as? [String: any Sendable])
+        XCTAssertEqual(other["X-Other"] as? String, "1")
+    }
     #endif
 }

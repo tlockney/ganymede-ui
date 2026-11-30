@@ -167,9 +167,11 @@ test('runs Pyodide through the Apple kernel web view relay: picker, loading stat
   test.setTimeout(240_000);
 
   const subDir = join(ROOT_DIR, 'relay-sub');
+  const outsideFile = join(ROOT_DIR, 'relay-outside-secret.txt');
   const nbPath = 'relay-sub/relay-py.ipynb';
   mkdirSync(subDir, { recursive: true });
   writeFileSync(join(subDir, 'hello.txt'), 'hello from ganymede disk\n', 'utf8');
+  writeFileSync(outsideFile, 'DO_NOT_LEAK_OUTSIDE_FOLDER\n', 'utf8');
   writeFileSync(
     join(ROOT_DIR, nbPath),
     JSON.stringify(
@@ -595,11 +597,19 @@ test('runs Pyodide through the Apple kernel web view relay: picker, loading stat
     });
     await waitForIdle(uiPage, 30_000);
 
-    // 4. Widget with binary buffers (`ipywidgets.Image` carrying real PNG bytes).
+    // 4. Widget with binary buffers (`ipywidgets.Image` carrying real PNG bytes)
+    // AND incoming UI -> Python binary `comm_open` / `comm_msg` across `coincident`.
     const cell1 = await runCell(
       uiPage,
       [
         'import base64, ipywidgets as widgets',
+        'received_bin = []',
+        'def _on_bin_open(comm, msg):',
+        '    received_bin.append("open:" + bytes(msg["buffers"][0]).hex())',
+        '    @comm.on_msg',
+        '    def _on_msg(m):',
+        '        received_bin.append("msg:" + bytes(m["buffers"][0]).hex())',
+        'get_ipython().kernel.comm_manager.register_target("ganymede.test_bin", _on_bin_open)',
         'png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=")',
         'widgets.Image(value=png, format="png")',
       ].join('\n'),
@@ -615,22 +625,76 @@ test('runs Pyodide through the Apple kernel web view relay: picker, loading stat
     expect(binaryCommMessages.length).toBeGreaterThan(0);
     await waitForIdle(uiPage, 30_000);
 
-    // 5. File I/O via stock `ContentsManager` in the notebook's folder (`relay-sub/`).
+    // Send incoming UI -> Python binary comm_open and comm_msg over the relay.
+    const activeKernelId = [...relayKernels.keys()][0]!;
+    const makeCommWire = (
+      msgType: 'comm_open' | 'comm_msg',
+      content: Record<string, unknown>,
+      bytes: number[],
+    ) =>
+      JSON.stringify({
+        header: {
+          msg_id: crypto.randomUUID(),
+          msg_type: msgType,
+          session: 'relay-e2e',
+          username: '',
+          date: new Date().toISOString(),
+          version: '5.3',
+        },
+        parent_header: {},
+        metadata: {},
+        content,
+        buffers: [Buffer.from(bytes).toString('base64')],
+      });
+    await deliverToKernelPage({
+      kernel: activeKernelId,
+      op: 'send',
+      channel: 'shell',
+      json: makeCommWire(
+        'comm_open',
+        { comm_id: 'bin-comm-1', target_name: 'ganymede.test_bin', data: {} },
+        [0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0x2a],
+      ),
+    });
+    await deliverToKernelPage({
+      kernel: activeKernelId,
+      op: 'send',
+      channel: 'shell',
+      json: makeCommWire(
+        'comm_msg',
+        { comm_id: 'bin-comm-1', data: { kind: 'update' } },
+        [0xde, 0xad, 0xbe, 0xef, 0x01],
+      ),
+    });
+
+    // 5. Confined File I/O via stock `ContentsManager` chrooted to `relay-sub/`:
+    // verifies incoming binary comms arrived intact, reads/writes in `/drive`,
+    // and confirms parent/API traversal escapes are blocked.
     const cell2 = await runCell(
       uiPage,
       [
-        'import os',
+        'import os, pyodide_js',
         'content = open("hello.txt").read().strip()',
         'with open("from-pyodide.txt", "w") as f:',
         '    f.write("written via relay:" + content)',
-        'f"{os.path.basename(os.getcwd())}|{content}"',
+        'api = pyodide_js.FS.lookupPath("/drive").node.mount.type.API',
+        'def _blocked(p):',
+        '    try:',
+        '        return api.request({"method": "get", "path": p}) is None',
+        '    except Exception:',
+        '        return True',
+        'escaped_parent = not _blocked("../relay-outside-secret.txt")',
+        'escaped_api = not _blocked("../kernels")',
+        'joined_bin = ",".join(received_bin)',
+        'f"{os.getcwd()}|{content}|{joined_bin}|parent={escaped_parent}|api={escaped_api}"',
       ].join('\n'),
       2,
     );
     await expect(
-      cell2
-        .locator('.jp-OutputArea-output')
-        .filter({ hasText: 'relay-sub|hello from ganymede disk' }),
+      cell2.locator('.jp-OutputArea-output').filter({
+        hasText:
+          '/drive|hello from ganymede disk|open:89504e4700ff2a,msg:deadbeef01|parent=False|api=False',
+      }),
     ).toBeVisible({ timeout: 60_000 });
     await waitForIdle(uiPage, 30_000);
     expect(readFileSync(join(subDir, 'from-pyodide.txt'), 'utf8')).toBe(
@@ -678,5 +742,6 @@ test('runs Pyodide through the Apple kernel web view relay: picker, loading stat
   } finally {
     await kernelPage.close();
     rmSync(subDir, { recursive: true, force: true });
+    rmSync(outsideFile, { force: true });
   }
 });

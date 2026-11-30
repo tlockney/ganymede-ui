@@ -28,10 +28,15 @@ enum PyodideSettings {
         defaults: UserDefaults = UITestHarness.defaults
     ) {
         defaults.set(allowed, forKey: installPackagesKey)
+        NotificationCenter.default.post(name: .pyodideSettingsChanged, object: nil)
     }
 
     static func pageScriptSource(allowPackageInstalls: Bool) -> String {
         "window.ganymedePyodideInstallPackages = \(allowPackageInstalls ? "true" : "false");"
+    }
+
+    static func updateScript(defaults: UserDefaults = UITestHarness.defaults) -> String {
+        pageScriptSource(allowPackageInstalls: allowPackageInstalls(defaults: defaults))
     }
 
     @MainActor
@@ -44,6 +49,36 @@ enum PyodideSettings {
     }
 }
 
+extension Notification.Name {
+    /// The in-app Pyodide package-install setting changed (`PyodideSettings`).
+    static let pyodideSettingsChanged = Notification.Name("GanymedePyodideSettingsChanged")
+}
+
+/// Calls `changed` on the main actor when `PyodideSettings` changes, until released.
+@MainActor
+func observePyodideSettings(_ changed: @escaping @MainActor () -> Void) -> PyodideSettingsObserver {
+    PyodideSettingsObserver(
+        NotificationCenter.default.addObserver(
+            forName: .pyodideSettingsChanged, object: nil, queue: .main
+        ) { _ in
+            Task { @MainActor in changed() }
+        }
+    )
+}
+
+/// Self-unregistering `.pyodideSettingsChanged` observer token.
+final class PyodideSettingsObserver {
+    private let token: NSObjectProtocol
+
+    init(_ token: NSObjectProtocol) {
+        self.token = token
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(token)
+    }
+}
+
 /// Settings section for the in-app Pyodide Python kernel, shown in
 /// Settings › Kernels on macOS and Settings on iPad/iPhone (#292, #294).
 struct PyodideSettingsSection: View {
@@ -53,6 +88,9 @@ struct PyodideSettingsSection: View {
     var body: some View {
         Section {
             Toggle(PyodideSettings.installPackagesLabel, isOn: $installPackages)
+                .onChange(of: installPackages) { _, _ in
+                    NotificationCenter.default.post(name: .pyodideSettingsChanged, object: nil)
+                }
         } header: {
             Text("Python (Pyodide)")
         } footer: {

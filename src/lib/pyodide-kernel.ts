@@ -49,42 +49,263 @@ export interface GanymedePyodideKernelOptions extends PyodideKernel.IOptions {
   onWaitingForReady?: () => void;
 }
 
+export interface WrapDriveContentsOptions {
+  /**
+   * Server contents folder to chroot `/drive` into (e.g. `"Users/alice/trips"`
+   * on macOS or `"Ganymede/trips"` on iOS). Every DriveFS request is resolved
+   * strictly beneath `root`, and returned `Contents.IModel.path` values have
+   * `root` stripped so Python sees `/drive` as the notebook's folder and can
+   * never access parent or sibling directories (#292, #557).
+   */
+  root?: string;
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+const ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i;
+
+/**
+ * Validates and normalizes a path arriving from JupyterLite's `DriveFS` before
+ * it ever reaches `@jupyterlab/services`'s `ContentsManager` (whose `URLExt.join`
+ * collapses `..` segments out of `/api/contents/` into arbitrary `/api/*`
+ * routes, #292, #557).
+ *
+ * Allows at most one leading `/` because `DriveFS.normalizePath('/drive/foo')`
+ * strips `/drive` and produces `'/foo'` (and `''` for `'/drive'`), and always
+ * returns a clean relative path with no leading or trailing slash.
+ */
+export function validateSafeDrivePath(
+  rawPath: string,
+  options: { allowEmpty?: boolean; allowLeadingSlash?: boolean } = {},
+): string {
+  const { allowEmpty = true, allowLeadingSlash = true } = options;
+  if (typeof rawPath !== 'string') {
+    throw new Error('Invalid DriveFS path: expected a string');
+  }
+  if (hasControlChar(rawPath)) {
+    throw new Error('Invalid DriveFS path: control character not allowed');
+  }
+  if (rawPath.includes('\\')) {
+    throw new Error('Invalid DriveFS path: backslash not allowed');
+  }
+  if (rawPath.startsWith('//')) {
+    throw new Error('Invalid DriveFS path: empty leading segment not allowed');
+  }
+  if (rawPath.startsWith('/') && !allowLeadingSlash) {
+    throw new Error('Invalid DriveFS path: leading slash not allowed');
+  }
+  const stripped = rawPath.startsWith('/') ? rawPath.slice(1) : rawPath;
+  if (stripped === '') {
+    if (!allowEmpty) {
+      throw new Error('Invalid DriveFS path: path must not be empty');
+    }
+    return '';
+  }
+  const segments = stripped.split('/');
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i]!;
+    if (seg === '' || seg === '.' || seg === '..') {
+      throw new Error(`Invalid DriveFS path segment: ${JSON.stringify(seg)}`);
+    }
+    if (i === 0 && seg.includes(':')) {
+      throw new Error(`Invalid DriveFS drive prefix in path: ${JSON.stringify(rawPath)}`);
+    }
+    if (ENCODED_TRAVERSAL_RE.test(seg)) {
+      throw new Error(`Invalid DriveFS path: encoded traversal in ${JSON.stringify(rawPath)}`);
+    }
+    try {
+      const decoded = decodeURIComponent(seg);
+      if (
+        decoded === '.' ||
+        decoded === '..' ||
+        decoded.includes('/') ||
+        decoded.includes('\\') ||
+        hasControlChar(decoded) ||
+        (i === 0 && decoded.includes(':'))
+      ) {
+        throw new Error(`Invalid DriveFS path: decoded traversal in ${JSON.stringify(rawPath)}`);
+      }
+    } catch (err) {
+      if (!(err instanceof URIError)) throw err;
+    }
+  }
+  return segments.join('/');
+}
+
+/**
+ * Validates a non-empty confined root folder (e.g. `"Users/alice/trips"` or
+ * `"Ganymede/trips"`). Returns `null` when empty, leading-slash, or unsafe so
+ * DriveFS is never mounted on `/` or an invalid location (#292, #557).
+ */
+export function normalizeConfinedRoot(rawRoot: string | undefined): string | null {
+  if (!rawRoot || typeof rawRoot !== 'string') return null;
+  if (rawRoot.startsWith('/') || rawRoot.endsWith('/')) return null;
+  try {
+    const normalized = validateSafeDrivePath(rawRoot, {
+      allowEmpty: false,
+      allowLeadingSlash: false,
+    });
+    return normalized || null;
+  } catch {
+    return null;
+  }
+}
+
+function validateCheckpointId(checkpointID: string): string {
+  if (
+    typeof checkpointID !== 'string' ||
+    checkpointID.length === 0 ||
+    checkpointID.includes('/') ||
+    checkpointID.includes('\\') ||
+    checkpointID === '.' ||
+    checkpointID === '..' ||
+    hasControlChar(checkpointID) ||
+    ENCODED_TRAVERSAL_RE.test(checkpointID)
+  ) {
+    throw new Error('Invalid checkpoint id');
+  }
+  return checkpointID;
+}
+
+function stripConfinedRoot(model: Contents.IModel, root: string): Contents.IModel {
+  if (!model || typeof model !== 'object') return model;
+  const prefix = `${root}/`;
+  const relativize = (p: string): string => {
+    if (p === root) return '';
+    if (p.startsWith(prefix)) return p.slice(prefix.length);
+    return p;
+  };
+  const nextPath = typeof model.path === 'string' ? relativize(model.path) : model.path;
+  if (model.type === 'directory' && Array.isArray(model.content)) {
+    return {
+      ...model,
+      path: nextPath,
+      content: model.content.map(entry =>
+        entry && typeof entry === 'object' && typeof entry.path === 'string'
+          ? { ...entry, path: relativize(entry.path) }
+          : entry,
+      ),
+    };
+  }
+  return { ...model, path: nextPath };
+}
+
 /**
  * Wraps a stock `Contents.IManager` for JupyterLite's `DriveContentsProcessor`:
- * - `DriveContentsProcessor.mknod` creates a new file with `save(path, { type: 'file' })`
- *   and no `content`/`format`, which Ganymede's contents API rejects with HTTP 400.
- * - `DriveContentsProcessor.put` may send `type: 'file', format: 'json'`, which
- *   Ganymede expects as `format: 'text'` with a string body.
+ * - Validates every path-taking method (`get`, `getDownloadUrl`, `newUntitled`,
+ *   `delete`, `rename`, `overwrite`, `save`, `copy`, checkpoints) against `.` /
+ *   `..` segments, encoded traversal, backslashes, control bytes, empty
+ *   segments, and `:` drive prefixes so DriveFS can never escape `/api/contents/`.
+ * - When `options.root` is set, chroots `/drive` strictly beneath `root` and
+ *   strips `root` from returned `Contents.IModel` paths (#292, #557).
+ * - Normalizes `DriveContentsProcessor.mknod` empty file writes and `format: 'json'`
+ *   file saves for Ganymede's contents API.
  */
-export function wrapDriveContents(contents: Contents.IManager): Contents.IManager {
+export function wrapDriveContents(
+  contents: Contents.IManager,
+  options: WrapDriveContentsOptions = {},
+): Contents.IManager {
+  let root: string | undefined;
+  if (options.root !== undefined) {
+    const normalized = normalizeConfinedRoot(options.root);
+    if (!normalized) {
+      throw new Error(`Invalid confined DriveFS root: ${JSON.stringify(options.root)}`);
+    }
+    root = normalized;
+  }
+
+  const resolve = (rawPath: string, allowRoot = true): string => {
+    const rel = validateSafeDrivePath(rawPath, { allowEmpty: allowRoot });
+    if (root === undefined) return rel;
+    const joined = rel ? `${root}/${rel}` : root;
+    if (joined !== root && !joined.startsWith(`${root}/`)) {
+      throw new Error(`Path escapes confined root: ${JSON.stringify(rawPath)}`);
+    }
+    return joined;
+  };
+
+  const mapModel = (model: Contents.IModel): Contents.IModel =>
+    root !== undefined ? stripConfinedRoot(model, root) : model;
+
   return new Proxy(contents, {
     get(target, prop) {
-      if (prop === 'save') {
-        return (localPath: string, options?: Partial<Contents.IModel>) => {
-          if (options?.type === 'file') {
-            if (options.content === undefined) {
-              return target.save(localPath, {
-                ...options,
-                content: '',
-                format: options.format ?? 'text',
-              });
+      switch (prop) {
+        case 'get':
+          return async (localPath: string, fetchOptions?: Contents.IFetchOptions) =>
+            mapModel(await target.get(resolve(localPath, true), fetchOptions));
+        case 'getDownloadUrl':
+          return async (localPath: string) => target.getDownloadUrl(resolve(localPath, false));
+        case 'newUntitled':
+          return async (createOptions?: Contents.ICreateOptions) => {
+            const dir = resolve(createOptions?.path ?? '', true);
+            return mapModel(await target.newUntitled({ ...createOptions, path: dir }));
+          };
+        case 'delete':
+          return async (localPath: string) => target.delete(resolve(localPath, false));
+        case 'rename':
+          return async (oldPath: string, newPath: string) =>
+            mapModel(await target.rename(resolve(oldPath, false), resolve(newPath, false)));
+        case 'overwrite':
+          return target.overwrite
+            ? async (oldPath: string, newPath: string) =>
+                mapModel(await target.overwrite!(resolve(oldPath, false), resolve(newPath, false)))
+            : undefined;
+        case 'save':
+          return async (
+            localPath: string,
+            saveOptions?: Partial<Contents.IModel> & Partial<Contents.IContentProvisionOptions>,
+          ) => {
+            const resolved = resolve(localPath, false);
+            let nextOptions = saveOptions;
+            if (nextOptions) {
+              // Strip caller-supplied `path` so the PUT payload cannot diverge from `resolved`.
+              const { path: _ignoredPath, ...rest } = nextOptions;
+              nextOptions = rest;
+              if (nextOptions.type === 'file') {
+                if (nextOptions.content === undefined) {
+                  nextOptions = {
+                    ...nextOptions,
+                    content: '',
+                    format: nextOptions.format ?? 'text',
+                  };
+                } else if (nextOptions.format === 'json') {
+                  nextOptions = {
+                    ...nextOptions,
+                    content:
+                      typeof nextOptions.content === 'string'
+                        ? nextOptions.content
+                        : JSON.stringify(nextOptions.content),
+                    format: 'text',
+                  };
+                }
+              }
             }
-            if (options.format === 'json') {
-              return target.save(localPath, {
-                ...options,
-                content:
-                  typeof options.content === 'string'
-                    ? options.content
-                    : JSON.stringify(options.content),
-                format: 'text',
-              });
-            }
-          }
-          return target.save(localPath, options);
-        };
+            return mapModel(await target.save(resolved, nextOptions));
+          };
+        case 'copy':
+          return async (localPath: string, toDir: string) =>
+            mapModel(await target.copy(resolve(localPath, false), resolve(toDir, true)));
+        case 'createCheckpoint':
+          return async (localPath: string) => target.createCheckpoint(resolve(localPath, false));
+        case 'listCheckpoints':
+          return async (localPath: string) => target.listCheckpoints(resolve(localPath, false));
+        case 'restoreCheckpoint':
+          return async (localPath: string, checkpointID: string) =>
+            target.restoreCheckpoint(resolve(localPath, false), validateCheckpointId(checkpointID));
+        case 'deleteCheckpoint':
+          return async (localPath: string, checkpointID: string) =>
+            target.deleteCheckpoint(resolve(localPath, false), validateCheckpointId(checkpointID));
+        default: {
+          const value = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        }
       }
-      const value = Reflect.get(target, prop, target);
-      return typeof value === 'function' ? value.bind(target) : value;
     },
   });
 }
