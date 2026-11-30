@@ -11,7 +11,6 @@ struct EditorWindow: View {
     #endif
     #if os(iOS)
     @Environment(AppModel.self) private var model
-    @Environment(\.scenePhase) private var phase
     /// Shown on iPhone, where the editor covers the notebook: closes it.
     var onClose: (() -> Void)?
     @State private var confirmingClose = false
@@ -123,13 +122,7 @@ struct EditorWindow: View {
         // iOS may end a scene in the background without asking, so dirty
         // edits are saved on the way there while holding off shared SSH tunnel
         // teardown until the save completes or times out (#1066).
-        .onChange(of: phase) { oldPhase, phase in
-            if phase == .background, oldPhase != .background, document.dirty {
-                model.runBackgroundSave(name: "SaveEditorDocument") {
-                    _ = await document.save()
-                }
-            }
-        }
+        .editorBackgroundSave(document: document, model: model)
         .confirmationDialog(
             "Save the changes to “\(document.name)”?", isPresented: $confirmingClose, titleVisibility: .visible
         ) {

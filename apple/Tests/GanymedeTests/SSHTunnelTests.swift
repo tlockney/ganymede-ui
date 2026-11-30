@@ -1,8 +1,6 @@
 #if os(macOS)
 import AppKit
 import Darwin
-#else
-import UIKit
 #endif
 import CryptoKit
 import Foundation
@@ -1816,39 +1814,67 @@ final class SSHTunnelTests: XCTestCase {
         XCTAssertTrue(firstUp)
 
         // 1. Dirty EditorWindow save completes over the still-open SSH tunnel
-        // even when EditorScene called sceneEnteredBackground() earlier in the same turn.
+        // even when EditorScene called sceneEnteredBackground() earlier in the same turn,
+        // and cancels the pending timeout task immediately on completion.
         active = false
         lifecycle.sceneEnteredBackground()
 
         var saveContinuation: CheckedContinuation<Void, Never>?
         var endTaskCount = 0
+        let sleepCancelled = Locked(false)
+        let sleepStarted = Locked(false)
+        let sleepContBox = Locked<CheckedContinuation<Void, Error>?>(nil)
         lifecycle.runBackgroundSave(
             timeout: .seconds(5),
             beginTask: { _ in { endTaskCount += 1 } },
+            sleep: { _ in
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                        let alreadyCancelled = sleepCancelled.value
+                        if alreadyCancelled {
+                            cont.resume(throwing: CancellationError())
+                            return
+                        }
+                        sleepContBox.withLock { $0 = cont }
+                        sleepStarted.withLock { $0 = true }
+                    }
+                } onCancel: {
+                    sleepCancelled.withLock { $0 = true }
+                    let cont = sleepContBox.withLock { c -> CheckedContinuation<Void, Error>? in
+                        let existing = c
+                        c = nil
+                        return existing
+                    }
+                    cont?.resume(throwing: CancellationError())
+                }
+            },
             save: {
                 await withCheckedContinuation { cont in
                     saveContinuation = cont
                 }
             }
         )
-        let saveStarted = await waitUntil { saveContinuation != nil }
+        let saveStarted = await waitUntil { saveContinuation != nil && sleepStarted.value }
         XCTAssertTrue(saveStarted)
         drainAll()
         XCTAssertFalse(tunnels.isPaused, "Tunnel must stay open while dirty EditorWindow save is in flight")
         XCTAssertEqual(tunnels.endpoint(for: remote.id)?.localPort, 58201)
         XCTAssertEqual(endTaskCount, 0)
+        XCTAssertFalse(sleepCancelled.value)
 
         saveContinuation?.resume()
         saveContinuation = nil
-        let saveEnded = await waitUntil { endTaskCount == 1 }
-        XCTAssertTrue(saveEnded)
+        let saveEnded = await waitUntil { endTaskCount == 1 && sleepCancelled.value }
+        XCTAssertTrue(saveEnded, "Finishing save must end background task and cancel timeoutTask")
         drainAll()
         XCTAssertTrue(tunnels.isPaused, "Tunnel must pause after dirty EditorWindow save finishes")
         XCTAssertNil(tunnels.endpoint(for: remote.id))
         XCTAssertEqual(endTaskCount, 1)
 
         // 2. Stalled save releases via timeout so tunnels never wedge open, and
-        // late save completion does not double-decrement or double-end the task.
+        // late save completion MUST NOT double-decrement `pendingSaves` while a
+        // concurrent sibling scene save is still in flight (`pendingSaves == 2 -> 1`,
+        // late completion must NOT decrement `1 -> 0`).
         active = true
         lifecycle.sceneBecameActive()
         let secondUp = await waitUntil { tunnels.endpoint(for: remote.id)?.localPort == 58202 }
@@ -1856,7 +1882,9 @@ final class SSHTunnelTests: XCTestCase {
 
         active = false
         var stalledContinuation: CheckedContinuation<Void, Never>?
+        var stalledSaveReturned = false
         var timeoutEndTaskCount = 0
+        lifecycle.beginBackgroundSave() // Concurrent sibling scene save (`pendingSaves == 1`)
         lifecycle.sceneEnteredBackground()
         lifecycle.runBackgroundSave(
             timeout: .milliseconds(30),
@@ -1865,6 +1893,7 @@ final class SSHTunnelTests: XCTestCase {
                 await withCheckedContinuation { cont in
                     stalledContinuation = cont
                 }
+                stalledSaveReturned = true
             }
         )
         let stalledStarted = await waitUntil { stalledContinuation != nil }
@@ -1872,15 +1901,32 @@ final class SSHTunnelTests: XCTestCase {
         let timedOut = await waitUntil { timeoutEndTaskCount == 1 }
         XCTAssertTrue(timedOut, "Stalled background save must finish when timeout fires")
         drainAll()
-        XCTAssertTrue(tunnels.isPaused)
+        XCTAssertFalse(tunnels.isPaused, "Sibling scene save is still in flight after editor timeout")
         XCTAssertEqual(timeoutEndTaskCount, 1)
 
+        // Late completion of the timed-out save must be ignored by `guard !didComplete else { return }`.
         stalledContinuation?.resume()
         stalledContinuation = nil
-        try? await Task.sleep(for: .milliseconds(30))
+        let stalledReturned = await waitUntil { stalledSaveReturned }
+        XCTAssertTrue(stalledReturned)
+        try? await Task.sleep(for: .milliseconds(20))
+        drainAll()
+        XCTAssertFalse(
+            tunnels.isPaused,
+            "Late save completion after timeout must NOT double-decrement pendingSaves while sibling save is in flight"
+        )
+        XCTAssertEqual(tunnels.endpoint(for: remote.id)?.localPort, 58202)
         XCTAssertEqual(timeoutEndTaskCount, 1, "Late save completion must not double-end background task")
 
-        // 3. Background task expiration handler releases pendingSaves once immediately.
+        // Now the sibling save finishes -> tunnels pause cleanly.
+        lifecycle.endBackgroundSave()
+        drainAll()
+        XCTAssertTrue(tunnels.isPaused)
+        XCTAssertNil(tunnels.endpoint(for: remote.id))
+
+        // 3. Background task expiration handler releases this save once immediately,
+        // and late save completion MUST NOT double-decrement `pendingSaves` while
+        // an overlapping sibling save is still in flight.
         active = true
         lifecycle.sceneBecameActive()
         let thirdUp = await waitUntil { tunnels.endpoint(for: remote.id)?.localPort == 58203 }
@@ -1888,8 +1934,10 @@ final class SSHTunnelTests: XCTestCase {
 
         active = false
         var expiringContinuation: CheckedContinuation<Void, Never>?
+        var expiringSaveReturned = false
         var expireHandler: (@MainActor () -> Void)?
         var expiryEndTaskCount = 0
+        lifecycle.beginBackgroundSave() // Concurrent sibling scene save (`pendingSaves == 1`)
         lifecycle.sceneEnteredBackground()
         lifecycle.runBackgroundSave(
             timeout: .seconds(5),
@@ -1901,6 +1949,7 @@ final class SSHTunnelTests: XCTestCase {
                 await withCheckedContinuation { cont in
                     expiringContinuation = cont
                 }
+                expiringSaveReturned = true
             }
         )
         let expiryStarted = await waitUntil { expiringContinuation != nil }
@@ -1911,21 +1960,164 @@ final class SSHTunnelTests: XCTestCase {
         expireHandler?()
         XCTAssertEqual(expiryEndTaskCount, 1)
         drainAll()
-        XCTAssertTrue(tunnels.isPaused, "Background task expiration must release pending save and pause tunnels")
+        XCTAssertFalse(tunnels.isPaused, "Sibling save must still hold tunnels open after editor task expiry")
 
         expiringContinuation?.resume()
         expiringContinuation = nil
-        try? await Task.sleep(for: .milliseconds(30))
+        let expiringReturned = await waitUntil { expiringSaveReturned }
+        XCTAssertTrue(expiringReturned)
+        try? await Task.sleep(for: .milliseconds(20))
+        drainAll()
+        XCTAssertFalse(
+            tunnels.isPaused,
+            "Late save completion after expiration must NOT double-decrement pendingSaves while sibling save is in flight"
+        )
+        XCTAssertEqual(tunnels.endpoint(for: remote.id)?.localPort, 58203)
         XCTAssertEqual(expiryEndTaskCount, 1, "Late save completion after expiration must not double-end task")
+
+        lifecycle.endBackgroundSave()
+        drainAll()
+        XCTAssertTrue(tunnels.isPaused, "Tunnels must pause once sibling save completes")
+        XCTAssertNil(tunnels.endpoint(for: remote.id))
+
+        // 4. Synchronous expiration inside `beginTask` before it returns cleanup
+        // invokes `cleanup()` immediately and returns without launching `save` or
+        // double-decrementing a concurrent sibling save.
+        active = true
+        lifecycle.sceneBecameActive()
+        let fourthUp = await waitUntil { tunnels.endpoint(for: remote.id)?.localPort == 58204 }
+        XCTAssertTrue(fourthUp)
+
+        active = false
+        var syncCleanupCount = 0
+        var syncSaveRan = 0
+        lifecycle.beginBackgroundSave() // Sibling save (`pendingSaves == 1`)
+        lifecycle.runBackgroundSave(
+            timeout: .milliseconds(20),
+            beginTask: { onExpire in
+                onExpire()
+                return { syncCleanupCount += 1 }
+            },
+            save: {
+                syncSaveRan += 1
+            }
+        )
+        XCTAssertEqual(
+            syncCleanupCount,
+            1,
+            "Synchronous expiry inside beginTask must invoke returned cleanup immediately"
+        )
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(syncSaveRan, 0, "Synchronous expiry must return early without running save")
+        drainAll()
+        XCTAssertFalse(
+            tunnels.isPaused,
+            "Synchronous expiry must decrement only its own pendingSave, leaving sibling save protected"
+        )
+        XCTAssertEqual(tunnels.endpoint(for: remote.id)?.localPort, 58204)
+
+        lifecycle.endBackgroundSave()
+        drainAll()
+        XCTAssertTrue(tunnels.isPaused)
+        XCTAssertNil(tunnels.endpoint(for: remote.id))
 
         tunnels.stopAll()
     }
 
     @MainActor
+    func testEditorBackgroundSaveModifierGuardsAndSavesDirtyDocument() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gny-editor-bg-save-\(UUID().uuidString)", isDirectory: true)
+        let web = dir.appendingPathComponent("web", isDirectory: true)
+        let files = dir.appendingPathComponent("files", isDirectory: true)
+        try FileManager.default.createDirectory(at: web, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try "<!doctype html>".write(to: web.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+        let file = files.appendingPathComponent("notes.txt")
+        try "initial\n".write(to: file, atomically: true, encoding: .utf8)
+
+        let host = try ServerHost(config: [
+            "root_dir": files.path,
+            "static_dir": web.path,
+            "cookie_secret_file": dir.appendingPathComponent("cookie_secret").path,
+            "port": 0,
+        ])
+        defer { host.stop() }
+        let endpoint = try XCTUnwrap(ServerEndpoint(serverURL: host.url))
+
+        let document = EditorDocument(EditorRequest(path: "notes.txt"), local: { endpoint })
+        await document.load()
+        XCTAssertTrue(document.loaded)
+        XCTAssertFalse(document.dirty)
+
+        var runCount = 0
+        var pendingSave: (@MainActor () async -> Void)?
+
+        // 1. Clean document entering `.background` must NOT start a background save.
+        EditorBackgroundSaveModifier.handlePhaseChange(
+            from: .active,
+            to: .background,
+            document: document,
+            runBackgroundSave: { save in
+                runCount += 1
+                pendingSave = save
+            }
+        )
+        XCTAssertEqual(runCount, 0, "Clean EditorDocument must not invoke runBackgroundSave on background")
+
+        // 2. Dirty document already in `.background` (`.background -> .background`)
+        // or moving to `.inactive` must NOT trigger a background save.
+        document.edited("updated over background save\n")
+        XCTAssertTrue(document.dirty)
+
+        EditorBackgroundSaveModifier.handlePhaseChange(
+            from: .background,
+            to: .background,
+            document: document,
+            runBackgroundSave: { _ in runCount += 1 }
+        )
+        XCTAssertEqual(runCount, 0, "Repeated .background phase must not re-trigger runBackgroundSave")
+
+        EditorBackgroundSaveModifier.handlePhaseChange(
+            from: .active,
+            to: .inactive,
+            document: document,
+            runBackgroundSave: { _ in runCount += 1 }
+        )
+        XCTAssertEqual(runCount, 0, ".inactive must not trigger runBackgroundSave")
+
+        // 3. Dirty document transitioning `.inactive -> .background` invokes
+        // `runBackgroundSave` and writes the updated content via `document.save()`.
+        EditorBackgroundSaveModifier.handlePhaseChange(
+            from: .inactive,
+            to: .background,
+            document: document,
+            runBackgroundSave: { save in
+                runCount += 1
+                pendingSave = save
+            }
+        )
+        XCTAssertEqual(runCount, 1, "Dirty EditorDocument entering .background must invoke runBackgroundSave")
+        let saveWork = try XCTUnwrap(pendingSave)
+        await saveWork()
+        XCTAssertFalse(document.dirty, "runBackgroundSave closure must invoke document.save() and clear dirty")
+        XCTAssertEqual(
+            try String(contentsOf: file, encoding: .utf8),
+            "updated over background save\n",
+            "document.save() must persist dirty edits to the server"
+        )
+    }
+
+    #if os(macOS)
+    // Live hosted SwiftUI view tests run inside an NSWindow on macOS;
+    // GanymedeTests-iOS executes hostless without a UIApplication or
+    // UIWindowScene, while the platform-neutral transition logic itself is
+    // covered cross-platform above.
+    @MainActor
     func testAuxiliarySceneTunnelLifecycleModifierDrivesLiveSwiftUIScenePhaseTransitions() async {
         @MainActor
         func mount<V: View>(_ view: V) -> () -> Void {
-            #if os(macOS)
             let window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 80, height: 80),
                 styleMask: [.borderless],
@@ -1941,12 +2133,6 @@ final class SSHTunnelTests: XCTestCase {
                 window.contentView = nil
                 window.orderOut(nil)
             }
-            #else
-            let host = UIHostingController(rootView: view)
-            host.view.frame = CGRect(x: 0, y: 0, width: 80, height: 80)
-            host.view.layoutIfNeeded()
-            return { _ = host }
-            #endif
         }
 
         // 1. Live SwiftUI view starting `.active`: `initial: true` fires onBecomeActive,
@@ -1993,11 +2179,35 @@ final class SSHTunnelTests: XCTestCase {
         backgroundDriver.phase = .active
         let bgBecameActive = await waitUntil { bgEvents == ["active"] }
         XCTAssertTrue(bgBecameActive, "Transition from initial .background to .active must fire onBecomeActive; got \(bgEvents)")
+
+        // 3. Live SwiftUI `EditorBackgroundSaveModifier`: dirty document triggers
+        // `runBackgroundSave` on `.active -> .background` transition, clean does not.
+        let editorDriver = AuxiliaryPhaseDriver(.active)
+        let editorDoc = EditorDocument(EditorRequest(path: "live.txt"), local: { nil })
+        var editorSaveTriggers = 0
+        let teardownEditor = mount(HostedEditorSaveProbe(
+            driver: editorDriver,
+            document: editorDoc,
+            runBackgroundSave: { _ in editorSaveTriggers += 1 }
+        ))
+        defer { teardownEditor() }
+
+        editorDriver.phase = .background
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(editorSaveTriggers, 0, "Clean editor must not trigger runBackgroundSave on background")
+
+        editorDriver.phase = .active
+        try? await Task.sleep(for: .milliseconds(40))
+        editorDoc.edited("dirty text")
+        editorDriver.phase = .background
+        let gotEditorSave = await waitUntil { editorSaveTriggers == 1 }
+        XCTAssertTrue(gotEditorSave, "Dirty editor transitioning to .background must trigger runBackgroundSave")
     }
+    #endif
 
     /// Verifies that production iPad auxiliary scenes (`TerminalScene`, `EditorScene`),
-    /// `EditorWindow`, `GanymedeApp`, and `AppModel` actually wire the shared
-    /// `auxiliarySceneTunnelLifecycle` modifier and `.environment(model)` (#1066).
+    /// `EditorWindow`, `ContentView.iOSEditorCover`, `GanymedeApp`, and `AppModel`
+    /// actually wire the shared lifecycle modifiers and `.environment(model)` (#1066).
     func testTerminalSceneEditorSceneAndGanymedeAppWireAuxiliarySceneLifecycle() throws {
         let sourcesDir = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // GanymedeTests
@@ -2066,8 +2276,21 @@ final class SSHTunnelTests: XCTestCase {
             "EditorWindow must read AppModel from environment on iOS"
         )
         XCTAssertTrue(
-            editorWindow.contains("model.runBackgroundSave("),
-            "EditorWindow must coordinate dirty background saves with AppModel.runBackgroundSave"
+            editorWindow.contains(".editorBackgroundSave(document: document, model: model)"),
+            "EditorWindow must wire editorBackgroundSave(document: document, model: model)"
+        )
+
+        let contentViewSource = try String(
+            contentsOf: sourcesDir.appendingPathComponent("ContentView.swift"),
+            encoding: .utf8
+        )
+        let editorCover = try extractBraceBlock(
+            startingAt: "private func iOSEditorCover(for request: EditorRequest) -> some View",
+            in: contentViewSource
+        )
+        XCTAssertTrue(
+            editorCover.contains(".environment(model)"),
+            "ContentView.iOSEditorCover must inject .environment(model) for EditorWindow"
         )
 
         let appSource = try String(
@@ -2103,6 +2326,28 @@ final class SSHTunnelTests: XCTestCase {
         let auxBackgroundFunc = try extractBraceBlock(startingAt: "func sceneEnteredBackground()", in: appModelSource)
         XCTAssertTrue(auxBackgroundFunc.contains("tunnelLifecycle.sceneEnteredBackground()"))
 
+        let runBackgroundSaveFunc = try extractBraceBlock(startingAt: "func runBackgroundSave(", in: appModelSource)
+        XCTAssertTrue(
+            runBackgroundSaveFunc.contains("tunnelLifecycle.runBackgroundSave("),
+            "AppModel.runBackgroundSave must delegate to tunnelLifecycle.runBackgroundSave"
+        )
+        XCTAssertTrue(
+            runBackgroundSaveFunc.contains("UIApplication.shared.beginBackgroundTask(withName: name)"),
+            "AppModel.runBackgroundSave must acquire a UIBackgroundTask"
+        )
+        XCTAssertTrue(
+            runBackgroundSaveFunc.contains("onExpire()"),
+            "AppModel.runBackgroundSave must invoke onExpire() when iOS expires the background task"
+        )
+        XCTAssertTrue(
+            runBackgroundSaveFunc.contains("UIApplication.shared.endBackgroundTask(taskID)"),
+            "AppModel.runBackgroundSave must release its UIBackgroundTask"
+        )
+        XCTAssertTrue(
+            runBackgroundSaveFunc.contains("save: save"),
+            "AppModel.runBackgroundSave must forward the save closure"
+        )
+
         let tunnelSource = try String(
             contentsOf: sourcesDir.appendingPathComponent("SSHTunnel.swift"),
             encoding: .utf8
@@ -2113,6 +2358,15 @@ final class SSHTunnelTests: XCTestCase {
         )
         XCTAssertTrue(viewModifierHelper.contains("model.auxiliarySceneBecameActive()"))
         XCTAssertTrue(viewModifierHelper.contains("model.sceneEnteredBackground()"))
+
+        let editorSaveHelper = try extractBraceBlock(
+            startingAt: "func editorBackgroundSave(document: EditorDocument, model: AppModel) -> some View",
+            in: tunnelSource
+        )
+        XCTAssertTrue(
+            editorSaveHelper.contains("model.runBackgroundSave(name: \"SaveEditorDocument\", save: save)"),
+            "View.editorBackgroundSave(document:model:) must delegate to model.runBackgroundSave"
+        )
     }
 
     func testMultiChannelConnectCancellationClosesAllHappyEyeballsAttempts() async {
@@ -3269,6 +3523,7 @@ final class SSHTunnelTests: XCTestCase {
     #endif
 }
 
+#if os(macOS)
 @MainActor
 @Observable
 private final class AuxiliaryPhaseDriver {
@@ -3291,3 +3546,20 @@ private struct HostedAuxiliaryProbe: View {
             .environment(\.scenePhase, driver.phase)
     }
 }
+
+private struct HostedEditorSaveProbe: View {
+    let driver: AuxiliaryPhaseDriver
+    let document: EditorDocument
+    let runBackgroundSave: (@escaping @MainActor () async -> Void) -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 20, height: 20)
+            .editorBackgroundSave(
+                document: document,
+                runBackgroundSave: runBackgroundSave
+            )
+            .environment(\.scenePhase, driver.phase)
+    }
+}
+#endif

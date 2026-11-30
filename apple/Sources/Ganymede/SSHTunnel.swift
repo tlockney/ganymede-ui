@@ -1454,7 +1454,6 @@ final class IOSTunnelLifecycle {
         gate.endTask = cleanup
         gate.timeoutTask = Task { @MainActor in
             try? await sleep(timeout)
-            guard !Task.isCancelled else { return }
             gate.finish()
         }
         Task { @MainActor in
@@ -1548,6 +1547,68 @@ extension View {
                 model.sceneEnteredBackground()
             }
         )
+    }
+    #endif
+}
+
+/// Observes `scenePhase` on `EditorWindow` to save a dirty `EditorDocument`
+/// when entering `.background` (`oldPhase != .background`) through
+/// `runBackgroundSave`, keeping shared SSH tunnels open until the write
+/// completes or times out (#1066).
+///
+/// Kept platform-neutral so `GanymedeTests` exercises the exact `ViewModifier`
+/// and guards against a real `EditorDocument` on both macOS and iOS.
+struct EditorBackgroundSaveModifier: ViewModifier {
+    @Environment(\.scenePhase) private var phase
+    let document: EditorDocument
+    let runBackgroundSave: (@escaping @MainActor () async -> Void) -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: phase) { oldPhase, newPhase in
+            Self.handlePhaseChange(
+                from: oldPhase,
+                to: newPhase,
+                document: document,
+                runBackgroundSave: runBackgroundSave
+            )
+        }
+    }
+
+    @MainActor
+    static func handlePhaseChange(
+        from oldPhase: ScenePhase,
+        to newPhase: ScenePhase,
+        document: EditorDocument,
+        runBackgroundSave: (@escaping @MainActor () async -> Void) -> Void
+    ) {
+        guard newPhase == .background, oldPhase != .background, document.dirty else { return }
+        runBackgroundSave {
+            _ = await document.save()
+        }
+    }
+}
+
+extension View {
+    /// Saves a dirty `EditorDocument` when its scene enters `.background` using
+    /// an explicit background-save runner (shared by `EditorWindow` and tests, #1066).
+    func editorBackgroundSave(
+        document: EditorDocument,
+        runBackgroundSave: @escaping (@escaping @MainActor () async -> Void) -> Void
+    ) -> some View {
+        modifier(EditorBackgroundSaveModifier(
+            document: document,
+            runBackgroundSave: runBackgroundSave
+        ))
+    }
+
+    #if os(iOS) && !GANYMEDE_TESTS
+    /// Saves a dirty `EditorDocument` on iOS background transitions while
+    /// holding off shared SSH tunnel teardown until the write completes or
+    /// times out (#1066).
+    func editorBackgroundSave(document: EditorDocument, model: AppModel) -> some View {
+        editorBackgroundSave(document: document) { save in
+            model.runBackgroundSave(name: "SaveEditorDocument", save: save)
+        }
     }
     #endif
 }
