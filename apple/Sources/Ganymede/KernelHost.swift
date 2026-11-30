@@ -110,6 +110,7 @@ final class KernelHost: NSObject {
         bridge.addFolders(folders)
         bridge.addHostEvents()
         bridge.addShortcuts(shortcuts)
+        bridge.addVision()
         bridge.addSecrets(secrets ?? AppGroup.sharedSecrets())
         // Notebook widgets (#436), off until Settings › Device turns them
         // on: what a run publishes goes to the App Group, where the
