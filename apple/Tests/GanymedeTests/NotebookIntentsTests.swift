@@ -3,9 +3,11 @@ import DeviceBridge
 import Foundation
 import UniformTypeIdentifiers
 import XCTest
-#if os(iOS)
-import UIKit
 import WebKit
+#if os(macOS)
+import AppKit
+#else
+import UIKit
 #endif
 
 /// Direct `.perform()` and helper tests for `NotebookIntents` (#301, #302, #303, #472, #1002)
@@ -1028,6 +1030,50 @@ final class NotebookIntentsTests: XCTestCase {
         XCTAssertTrue(RecentNotebookStore(defaults: defaults).urls.isEmpty)
     }
 
+    func testRecentNotebookStoreMigratesLegacyKeyWithoutResurrectionAndCleansDuplicateKey() throws {
+        let nb1 = try writeNotebookFile("legacy-one.ipynb")
+        let nb2 = try writeNotebookFile("legacy-two.ipynb")
+        let nb3 = try writeNotebookFile("canonical-newest.ipynb")
+        let txt = root.appendingPathComponent("ignored.txt")
+        try "hi".write(to: txt, atomically: true, encoding: .utf8)
+        let alias = root.appendingPathComponent("alias-one.ipynb")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: nb1)
+
+        // 1) Pre-consolidation legacy key (`ganymede.runner.recentNotebooks`) migrates once into
+        //    `iosRecentNotebookPaths`, symlink-deduplicates, filters non-ipynb, and deletes the legacy key.
+        defaults.set(
+            [nb1.path, txt.path, alias.path, nb2.path],
+            forKey: RecentNotebookStore.legacyDefaultsKey
+        )
+        XCTAssertNil(defaults.object(forKey: RecentNotebookStore.defaultsKey))
+
+        let migrated = RecentNotebookStore(defaults: defaults)
+        XCTAssertEqual(migrated.urls.map(\.lastPathComponent), ["legacy-one.ipynb", "legacy-two.ipynb"])
+        XCTAssertEqual(
+            defaults.stringArray(forKey: RecentNotebookStore.defaultsKey),
+            [nb1.standardizedFileURL.path, nb2.standardizedFileURL.path]
+        )
+        XCTAssertNil(
+            defaults.object(forKey: RecentNotebookStore.legacyDefaultsKey),
+            "Legacy ScriptNotebooks key must be removed once migrated"
+        )
+
+        // 2) Clearing writes an empty canonical array so a stray legacy key cannot resurrect old entries.
+        migrated.clear()
+        XCTAssertEqual(defaults.stringArray(forKey: RecentNotebookStore.defaultsKey), [])
+        defaults.set([nb1.path], forKey: RecentNotebookStore.legacyDefaultsKey)
+        let afterClear = RecentNotebookStore(defaults: defaults)
+        XCTAssertTrue(afterClear.urls.isEmpty, "Cleared store must not resurrect legacy entries")
+        XCTAssertNil(defaults.object(forKey: RecentNotebookStore.legacyDefaultsKey))
+
+        // 3) When both keys exist (upgrading from a build that wrote both), canonical wins and legacy is removed.
+        defaults.set([nb3.path], forKey: RecentNotebookStore.defaultsKey)
+        defaults.set([nb1.path, nb2.path], forKey: RecentNotebookStore.legacyDefaultsKey)
+        let both = RecentNotebookStore(defaults: defaults)
+        XCTAssertEqual(both.urls.map(\.lastPathComponent), ["canonical-newest.ipynb"])
+        XCTAssertNil(defaults.object(forKey: RecentNotebookStore.legacyDefaultsKey))
+    }
+
     // MARK: iOS path containment & LinkOpener intent routing
 
     func testIOSPathContainmentRejectsTraversalPrefixCollisionAndSymlinkEscape() throws {
@@ -1355,6 +1401,26 @@ final class NotebookIntentsTests: XCTestCase {
             uiHasWindow: true, webViewHasWindow: false, webViewInFallbackWindow: false
         ))
 
+        // showing(_:in:) must require `ui` to be in `hosts` before attaching webView (#1033).
+        XCTAssertFalse(AppKernels.iosShowingShouldAttach(
+            isLent: false, uiHasWindow: true, webViewHasWindow: false, webViewInFallbackWindow: false
+        ))
+        XCTAssertFalse(AppKernels.iosShowingShouldAttach(
+            isLent: false, uiHasWindow: true, webViewHasWindow: true, webViewInFallbackWindow: true
+        ))
+        XCTAssertTrue(AppKernels.iosShowingShouldAttach(
+            isLent: true, uiHasWindow: true, webViewHasWindow: false, webViewInFallbackWindow: false
+        ))
+        XCTAssertTrue(AppKernels.iosShowingShouldAttach(
+            isLent: true, uiHasWindow: true, webViewHasWindow: true, webViewInFallbackWindow: true
+        ))
+        XCTAssertFalse(AppKernels.iosShowingShouldAttach(
+            isLent: true, uiHasWindow: true, webViewHasWindow: true, webViewInFallbackWindow: false
+        ))
+        XCTAssertFalse(AppKernels.iosShowingShouldAttach(
+            isLent: true, uiHasWindow: false, webViewHasWindow: false, webViewInFallbackWindow: false
+        ))
+
         // keepInWindow() prefers a windowed host, then a foreground UIWindow, and only then a windowless host.
         XCTAssertEqual(
             AppKernels.iosKeepInWindowChoice(hasWindowedHost: true, hasForegroundWindow: true, hasWindowlessHost: true),
@@ -1401,9 +1467,30 @@ final class NotebookIntentsTests: XCTestCase {
         // Unlending mountedUI falls back to the foreground UIWindow; once windowlessUI mounts into a window, showing(_:in:) migrates into it.
         kernels.unlend(mountedUI)
         XCTAssertTrue(kernels.webView.superview === fallbackWindow)
+        // Direct showing(_:in:) calls on an unlent WKWebView (never lent or already unlent) must NOT attach webView (#1033).
+        let unlentUI = WKWebView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        mountedWindow.addSubview(unlentUI)
+        kernels.showing("unlent.ipynb", in: unlentUI)
+        XCTAssertTrue(kernels.webView.superview === fallbackWindow, "showing(_:in:) must not attach webView to a never-lent WKWebView")
+        kernels.showing("unlent.ipynb", in: mountedUI)
+        XCTAssertTrue(kernels.webView.superview === fallbackWindow, "showing(_:in:) must not reattach webView to an unlent WKWebView")
+
         mountedWindow.addSubview(windowlessUI)
         kernels.showing("a.ipynb", in: windowlessUI)
         XCTAssertTrue(kernels.webView.superview === windowlessUI)
+        #else
+        // On macOS too, showing(_:in:) on an unlent windowed WKWebView must not attach webView (#1033).
+        let kernels = AppKernels()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let unlentUI = WKWebView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        window.contentView?.addSubview(unlentUI)
+        kernels.showing("unlent.ipynb", in: unlentUI)
+        XCTAssertNil(kernels.webView.superview, "showing(_:in:) must not attach webView to an unlent WKWebView")
         #endif
     }
 
