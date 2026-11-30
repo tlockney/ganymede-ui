@@ -1,0 +1,10 @@
+## 2026-11-30, iPad auxiliary scene SSH tunnel lifecycle (#1066)
+
+Observed `scenePhase` in iPad auxiliary `TerminalScene` and `EditorScene` windows so SSH tunnel pause/resume and local-server recovery stay consistent when only an auxiliary window is foregrounded or last to move to the background (follow-up from `#1063`, refs `#1035`, `#1025`, `#707`):
+
+- **Shared auxiliary-scene lifecycle coordinator and SwiftUI modifier (`SSHTunnel.swift`, `AppModel.swift`)**:
+  Added `BackgroundTunnelSuspendCoordinator.sceneEnteredBackground()`, `IOSTunnelLifecycle.sceneEnteredBackground()`, `IOSTunnelLifecycle.auxiliarySceneBecameActive(startServerIfNeeded:resumeServerIfNeeded:)`, `IOSTunnelLifecycle.runBackgroundSave(...)`, and a shared `AuxiliarySceneTunnelLifecycleModifier` (`View.auxiliarySceneTunnelLifecycle(model:)`) that activates tunnels and starts/probes the local server on `.active` (with `initial: true`) and requests deferred tunnel suspension on `.background` transitions (`oldPhase != .background`) without hanging on notebook saves.
+- **Wired iPad `TerminalScene`, `EditorScene`, `EditorWindow`, and `GanymedeApp` (`TerminalWindow.swift`, `EditorWindow.swift`, `GanymedeApp.swift`, `ContentView.swift`)**:
+  Injected `.environment(model)` into `EditorScene` (matching `ContentView` and `TerminalScene`) and `iOSEditorCover`, attached `.auxiliarySceneTunnelLifecycle(model: model)` to both `TerminalScene` and `EditorScene`, and routed dirty `EditorWindow` background saves through `AppModel.runBackgroundSave(name: "SaveEditorDocument")` so remote file saves complete before shared SSH tunnels pause.
+- **Unit and live SwiftUI modifier tests (`SSHTunnelTests.swift`)**:
+  Added tests covering cold/background auxiliary activation, main-scene backgrounding while an auxiliary scene remains active, auxiliary scene as the last scene to background, multi-scene save/background races in every ordering, dirty editor background save deferral/timeout/expiry, live SwiftUI `.onChange(of: phase, initial: true)` modifier transitions, and call-site wiring across `TerminalScene`, `EditorScene`, `EditorWindow`, `GanymedeApp`, and `AppModel`.
