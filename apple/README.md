@@ -16,8 +16,16 @@ it. The iPad and iPhone app is built from the same sources as the Mac's
 - The app starts the server on `127.0.0.1` with a random token and this
   repo's build as the static site. On the Mac it serves the whole disk
   (`/`), and each window opens one notebook or folder by its path; on the
-  iPad it serves the notebook folder. The web view loads the URL; the
-  token becomes a login cookie.
+  iPad and iPhone it serves the app's own `Ganymede` folder alongside any
+  user-picked folders as named mounts (added and removed live without
+  restarting the server). The web view loads the URL; the token becomes a
+  login cookie.
+
+  > [!NOTE]
+  > **Unreleased.** Multi-folder named mounts on iPad and iPhone are available
+  > only from a build of `main` (HEAD), not in the latest release; the release
+  > serves one notebook folder at a time.
+
 - It reuses the last port, so the page keeps its origin and ganymede-ui
   its saved state.
 - Opened from the Finder, the app takes `PATH` from your login shell, so
@@ -71,6 +79,36 @@ engine decision (2026-11-20) kept it there. The apps link no V8. From
 Ganymede v0.16.0 ganymede-ffi has none, and #765 removed the engine
 benchmark that used it from Settings > Developer, with the extended
 virtual addressing entitlement it needed on iOS.
+
+## Pyodide package installs and App Review 2.5.2
+
+> [!NOTE]
+> **Unreleased.** The in-app Python (Pyodide) kernel and its package-install
+> setting are available only from a build of `main` (HEAD), not in the latest
+> release.
+
+App Store Review Guideline 2.5.2 restricts apps from downloading executable
+code that changes the app's features or functionality. Ganymede's Pyodide
+package installs stay within 2.5.2 for the App Store submission:
+
+- **User-started only:** Pyodide's core runtime and the bundled scientific
+  stack (`numpy`, `pandas`, `matplotlib`, `ipywidgets`) ship inside the app
+  bundle. Starting a Python kernel or importing bundled packages fetches
+  nothing from the internet. Additional packages are fetched from PyPI or the
+  matching Pyodide package index only when user-authored notebook cell code
+  explicitly runs `%pip install` or `micropip.install`.
+- **Standard WebKit interpreter:** Python bytecode and WebAssembly wheels run
+  inside Apple's built-in WebKit engine (`WKWebView` / Web Worker), with no
+  downloaded native binaries and no change to the app's native capabilities or
+  interface.
+- **Explicit user control:** Package installs from the internet are controlled
+  by the **Install Python packages from the internet** setting (on by default,
+  with a one-line explanation); turning it off disables PyPI fallback and the
+  CDN index so unbundled installs fail locally with no network traffic.
+- **App Store precedent:** Interactive Python and Pyodide notebook apps that
+  let users install pure-Python and WebAssembly packages inside WebKit ship on
+  the App Store under this model, notably Pyodios (Pyodide in WebKit),
+  Pythonista, and Juno.
 
 ## TestFlight
 

@@ -444,34 +444,45 @@ file, so it needs the cell ids of a nbformat 4.5 notebook.
 The actions use the app's own server, and start it if no window has.
 Runs go through the server, as an agent's do: a window showing the
 notebook sees the outputs arrive, and they are saved with it. They use
-the notebook's kernel from its kernelspec, on this Mac or the remote
-kernels run on, never the in-app TypeScript kernel, which only a window
-reaches. Run Notebook with Parameters is the exception: it runs the
-notebook in a new kernel of its own, so a window shows nothing of it and
-nothing is saved. That kernel can be the in-app TypeScript kernel, whose
-cells read the parameters as `jupyter.params`, even when no Ganymede
-notebook window is open (via the offscreen host window). The actions are
-on the Mac only for now.
+the notebook's kernel from its kernelspec — an installed kernel on this
+Mac, a kernel on the remote server kernels run on, or the in-app
+TypeScript kernel, which the app registers with its server (kept alive
+via an offscreen host window on the Mac, or in the foreground on iPad
+and iPhone). Run Notebook with Parameters runs the notebook in a new
+kernel of its own, so a window shows nothing of it and nothing is saved,
+and its cells read the parameters as `jupyter.params`.
+
+> [!NOTE]
+> **Unreleased.** On `main` (HEAD), the same notebook actions also work
+> on iPad and iPhone (with kept permissions listed under Settings ›
+> Shortcuts Permissions); the latest release ships them on the Mac only.
 
 Run Notebook, Run Notebook with Parameters and Run Cell ask the first
 time they run a notebook, as [links](#links) do, with "Always allow"
-kept per notebook and listed under Settings › General › Links. A run
-with parameters asks on its own. The question is a dialog on the Mac, so a
-Shortcut run by an automation waits for an answer the first time: run it
-once by hand and choose "Always allow" before automating it. If the
-notebook is changed outside the app after that (git, iCloud from another
-Mac), the next automated run asks again.
+kept per notebook and listed under Settings › General › Links on the
+Mac (and Settings › Shortcuts Permissions on iPad and iPhone). A run
+with parameters asks on its own. The question is a dialog on the Mac (and
+a Shortcuts choice prompt on iPad and iPhone), so a Shortcut run by an
+automation waits for an answer the first time: run it once by hand and
+choose "Always allow" before automating it. If the notebook is changed
+outside the app after that (git, iCloud from another device), the next
+automated run asks again.
 
 ### Links
 
 The Mac app opens `ganymede://` links, so launchers, Markdown links,
 `open` in a terminal and other apps can open, create and run notebooks:
 
-| Link                                                     | What it does                                                                                                |
-| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `ganymede://open?path=…`                                 | Opens a notebook or folder in a window.                                                                     |
-| `ganymede://new?dir=…[&name=…][&template=…]`             | Creates a notebook in a folder, empty or a copy of `template`, and opens it.                                |
-| `ganymede://run?path=…[&cell=…][&restart=0][&timeout=…]` | Runs every code cell, after restarting the kernel unless `restart=0`, or the cell with an id or tag `cell`. |
+| Link                                                     | What it does                                                                                                                                                     |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ganymede://open?path=…`                                 | Opens a notebook or folder in a window.                                                                                                                          |
+| `ganymede://new?dir=…[&name=…][&template=…]`             | Creates a notebook in a folder, empty or a copy of `template`, and opens it.                                                                                     |
+| `ganymede://run?path=…[&cell=…][&restart=0][&timeout=…]` | Runs every code cell, after restarting the kernel unless `restart=0`, or the cell with an id or tag `cell`.                                                      |
+| `ganymede://settings[?tab=<tab>]`                        | Opens Settings, optionally at an allowlisted tab (`general`, `appearance`, `kernels`, `remotes`, `agent`, `shortcuts`, `device`). Also works on iPad and iPhone. |
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release: `ganymede://settings[?tab=<tab>]` links.
 
 Paths are absolute, start with `~/`, or are relative to the folder the
 app serves; encode them as URL query values (a space is `%20`).
@@ -552,11 +563,17 @@ same name, a `folder` link asks you to use `path`, open another folder,
 or revoke one. A file in iCloud Drive that isn't on the device yet starts
 downloading, and the link says so: open it again in a moment.
 
-A notebook in a granted folder other than the open one asks first:
-Ganymede switches to that folder, which restarts its server and stops the
-kernels running in the folder it leaves. It doesn't switch while a text
-file is open for editing in any window, since the editor would save into the new
-folder: close the file first. `run` and `new` links work only on the Mac.
+> [!NOTE]
+> **Unreleased.** Multi-folder link handling (opening directly across mounted
+> folders and adding a granted folder to the sidebar without restarting) is
+> available only from a build of `main` (HEAD), not in the latest release; the
+> release switches between one folder at a time.
+
+A notebook in any folder already in your sidebar opens directly without
+restarting the server or stopping running kernels. A notebook in a granted
+folder that isn't in your sidebar yet asks before adding that folder to your
+sidebar and opening the notebook (without restarting or switching away from
+your other folders). `run` and `new` links work only on the Mac.
 The apps never open an `x-success`, `x-error` or `x-cancel` address, so a
 link to `x-callback-url/open` still opens the notebook and nothing is
 sent back; a link whose callback isn't a valid URL (a `file:` address,
@@ -809,17 +826,24 @@ running in the background ([Background server](#background-server)), lists the n
 ([Links](#links)), turns on MCP for agents
 ([Agents over MCP](#agents-over-mcp)), and shares Ganymede on your
 tailnet ([Sharing on your tailnet](#sharing-on-your-tailnet)). Appearance
-sets the code font (below). Kernels
+sets the theme, appearance, and code font (below). Kernels
 picks where kernels run, this Mac or, as on iPadOS, one remote's server,
 and lists the kernels installed there. Remotes keeps a list of remotes:
 Jupyter or Ganymede servers, SSH hosts, or both; tokens are kept in the
 keychain. Agent turns the optional agent on and picks its provider, model
 and API key, with a test. Shortcuts lists the notebook's keyboard
-shortcuts and rebinds them. Device lists and revokes per-notebook
+shortcuts and rebinds them. Device manages shared named secrets
+(`device.secrets`), lists and revokes per-notebook
 [device API](device.md) permissions, granted folders and Shortcuts, and
 controls the experimental Share Sheet, Shortcuts script runner and
 Notebook Widgets toggles. Developer settings stay hidden until General's
 **Show Developer Settings** is on ([Developer settings](#developer-settings)).
+
+> [!NOTE]
+> **Unreleased.** Settings › Device › Secrets (adding, changing, revealing
+> behind device authentication, deleting, and cleaning up unused secrets)
+> is available only from a build of `main` (HEAD), not in the latest
+> release.
 
 #### Shared `ganymede.toml` settings
 
@@ -869,6 +893,18 @@ the feed from GitHub (its release asset host serves the file) and sends nothing 
 notebooks; the download carries your IP address and the app's version,
 as any download does.
 
+#### Themes and appearance
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+Settings > Appearance picks the theme (**Ganymede**, **Tahoe**,
+**Solarized**, or **Nord**) and **Appearance** (**System**, **Light**, or
+**Dark**). Both apply immediately across notebook pages and native Mac
+chrome (sidebar glass tint, window background, toolbar, tab strip, and
+status bar) and are saved on this Mac.
+
 #### Code font
 
 Settings > Appearance sets the code font: notebook cells and text
@@ -890,11 +926,24 @@ keys are kept in the keychain too.
 
 ## iPad and iPhone
 
+> [!NOTE]
+> **Unreleased.** Listing multiple folders in the sidebar alongside the app's
+> own `Ganymede` folder (**Add Folder…** and **Remove Folder**) is available
+> only from a build of `main` (HEAD), not in the latest release; the release
+> opens one folder at a time.
+
 ### Notebooks and kernels
 
-- Notebooks live in the app's Documents folder, shown in the Files app
-  under On My iPad, or in a folder picked with the folder button (an
-  iCloud Drive or SMB folder works); the app keeps a bookmark to it.
+- The sidebar always shows the app's own **Ganymede** folder (shown in the
+  Files app under On My iPad or On My iPhone, where the bundled examples live)
+  alongside any folders you add with **Add Folder…** (iCloud Drive, local, or
+  SMB folders all work). Added folders are saved as bookmarks and stay in the
+  sidebar across launches; remove any added folder from its section menu
+  without touching its files on disk (removing a folder stops kernels running
+  in it, saves unsaved edits in open notebooks from that folder first, and
+  asks Keep Editing, Download a Copy, or Remove Without Saving if saving fails
+  or times out). The app's own **Ganymede**
+  folder stays in the sidebar and cannot be removed.
 - iOS does not let an app start kernel processes, so the app runs its
   own kernel: cdp-kernel's TypeScript kernel, inside the app. Its cells
   get the [device API](device.md). For other kernels, add a remote in
@@ -921,13 +970,16 @@ keys are kept in the keychain too.
   the current section in orange; tap any heading to jump straight to its
   cell.
 
-- Files lists the notebook folder as a tree; tap a folder to expand or
-  collapse it, and long-press an item to
-  rename, duplicate or delete it, or make a notebook or folder in it. A
-  dot marks notebooks whose kernel is running, and the open row carries a
-  quiet neutral highlight. Search finds files by name
-  in the folder and below it (and, switched on, in what notebooks say).
-  In Running, swipe or long-press a kernel to shut it down.
+- Files lists **Ganymede** and each folder you added as its own section tree;
+  tap a folder to expand or collapse it, use a section's `⋯` menu (or
+  long-press) to make a notebook or folder there or remove an added folder,
+  and tap **Add Folder…** at the bottom of the list (or in the `+` and `⋯`
+  menus) to add another folder. Long-press any item to rename, duplicate or
+  delete it, or make a notebook or folder in it. A dot marks notebooks whose
+  kernel is running, and the open row carries a quiet neutral highlight.
+  Search finds files by name across all mounted folders (and, switched on,
+  in what notebooks say). In Running, swipe or long-press a kernel to shut it
+  down.
 
   With a hardware keyboard, the Files tab takes the Mac's keys: ↑ and ↓
   move the selection, → and ← expand and collapse the selected folder,
@@ -951,7 +1003,7 @@ keys are kept in the keychain too.
   Access while they apply, **Notebook | Journal**, the orange **Run**
   capsule (Run, Run menu and Interrupt), Share, **⋯** (journal toggle,
   cell insertion and type, Save, Rename…, Shut Down Other Kernels,
-  Terminals, Terminal Panel, Fill the Screen, Open Folder, Keyboard
+  Terminals, Terminal Panel, Fill the Screen, Add Folder…, Keyboard
   Shortcuts and Settings), and the inspector button while a notebook is
   open. In narrow Split View under 600 points wide,
   the kernel chip shrinks to its status dot (VoiceOver still reads the
@@ -1005,11 +1057,12 @@ built-in agent tab joins later
 
 ### iPhone
 
-The first screen lists the notebook folder, with the same long-press
-actions and Running section as the iPad's sidebar, and the terminal,
-Settings and folder buttons. Tapping a notebook opens it, and tapping a
-folder expands or collapses it; swipe from the left edge or tap Back to
-return to the list.
+The first screen lists **Ganymede** and each folder you added as its own
+section, with the same long-press actions, **Add Folder…**, per-folder
+**Remove Folder**, and Running section as the iPad's sidebar, plus the
+terminal, Settings and folder buttons. Tapping a notebook opens it, and
+tapping a folder expands or collapses it; swipe from the left edge or tap Back
+to return to the list.
 
 - **Header:** The navigation bar shows the notebook's display title
   (`metadata.title`, else the first level-1 heading, else the file name
@@ -1046,15 +1099,56 @@ Terminals and text files cover the screen.
 
 - **Settings** (the gear button, ⌘, with a keyboard, or Settings in the ⋯
   menu) is one screen: where kernels run, the remotes, the SSH key,
-  Appearance (code and Markdown fonts), the optional agent (on or off,
+  Appearance (theme, appearance, and code and Markdown fonts), the optional
+  agent (on or off,
   provider, model, API key and a test), Device permissions and switches,
   Spotlight indexing, Link Folders, crash reports, Help, and, with a
   keyboard attached, the notebook's keyboard shortcuts, listed and rebound
   in place. The API key goes to the Keychain. The page's own Settings,
   Keyboard Shortcuts and Connect open this screen.
+- **Shortcuts**:
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
+
+  The Shortcuts app, Spotlight and Siri expose Ganymede's full set of
+  notebook actions (`Open Notebook`, `New Notebook`, `Run Notebook`,
+  `Run Notebook with Parameters`, `Run Cell`, `Get Notebook Outputs`,
+  `Control Notebook Kernel` and `List Notebooks`), matching the
+  [Mac's Shortcuts actions](#shortcuts). The Notebook picker lists
+  recently opened notebooks (persisted across launches) plus notebooks
+  across **Ganymede**, every folder in your sidebar, and any
+  folder granted in Settings › Link Folders. `Open Notebook` opens
+  Ganymede in the foreground (opening directly when the notebook is in
+  any mounted folder, asking to add a Link Folder to your sidebar
+  without restarting if it isn't mounted yet, and triggering downloads
+  for evicted iCloud Drive files). All server-backed actions — `New
+Notebook`, `Run Notebook`, `Run Notebook with Parameters`, `Run Cell`,
+  `Get Notebook Outputs`, `Control Notebook Kernel` and `List Notebooks`
+  — operate on files inside any folder mounted in your sidebar.
+  Because iOS stops an in-app kernel shortly after suspending the app,
+  `Run Notebook`, `Run Notebook with Parameters`, `Run Cell` and
+  `Control Notebook Kernel` bring Ganymede to the foreground when
+  running on this device (or targeting the in-app TypeScript kernel),
+  and run in the background without switching apps when kernels run on
+  a configured remote server (Settings › Remotes). First-run
+  confirmations use a native Shortcuts choice prompt (**Run Once**,
+  **Always Allow**, **Cancel**), and kept permissions can be reviewed or
+  revoked under Settings › Shortcuts Permissions.
+
 - **Links**: other apps can open a notebook with a `ganymede://open`
   link, in the folder Ganymede has open or one you granted in
   Settings › Link Folders; see [Links](#links).
+
+- **Themes and appearance**: Settings > Appearance, with the same curated
+  themes (**Ganymede**, **Tahoe**, **Solarized**, **Nord**) and
+  **System** / **Light** / **Dark** override as on the Mac, applied to both
+  notebook pages and iPad/iPhone chrome.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
 
 - **Code font**: Settings > Appearance, with the same fonts and choices
   as on the Mac. With a keyboard, ⌘+, ⌘− and ⌘0 change the size. On a touch
@@ -1112,29 +1206,61 @@ Terminals and text files cover the screen.
 - **Run a Notebook** (the share sheet, Mac too; experimental, off until
   Settings › Device › Run Notebooks from the Share Sheet): runs one of the
   notebooks added under that switch on what you share, with no window:
-  the first text and link, and files up to 16 MiB together, as
+  the first text and link, and files and images up to 16 MiB together, as
   `device.input`. It shows what the notebook hands to `device.output()`
   (or its `return` value) and hands that back to the app you shared from.
-  It runs a copy taken when the notebook was added; add it again to
+  It runs a copy that Ganymede refreshes when you save the notebook in the
+  app, and whose path follows renames and folder moves in the app so kept
+  answers carry over; if you edit the file outside the app, add it again to
   update it. As with Run Script on Device, it can't show a prompt, so a
   permissioned call works only if the notebook was allowed with Always;
-  location, motion, contacts, reminders and calendar are the namespaces it has. The
-  time limit is 20 seconds.
+  location, maps, motion, contacts, reminders, calendar, vision and secrets
+  are the namespaces it has. The time limit is 20 seconds, and on iPhone
+  and iPad a run stops waiting early if the extension runs low on memory
+  (as with the time limit, JavaScriptCore has no public API to interrupt a
+  tight loop on its worker thread).
 
   > [!NOTE]
-  > **Unreleased.** `device.calendar` in the share sheet is available only
-  > from a build of `main` (HEAD), not in the latest release.
+  > **Unreleased.** `device.calendar`, `device.maps`, `device.vision` and
+  > `device.secrets` in the share sheet, automatic copy refresh on save,
+  > path tracking across renames and moves, `UIImage`/`NSImage` encoding,
+  > size-checked temporary file loading, and the iOS low-memory guard are
+  > available only from a build of `main` (HEAD), not in the latest release
+  > (in the latest release, add a notebook again to update its copy).
 
-- **Notebook widgets** (home screen and desktop, Mac too;
-  experimental, off until Settings › Device › Notebook Widgets): a cell
+- **Notebook widgets** (home screen, iPhone/iPad lock screen, and desktop on
+  Mac; experimental, off until Settings › Device › Notebook Widgets): a cell
   publishes what a widget shows with
   `device.widget.update(kind, { title, rows, tint, sparkline })`, and
   the Ganymede widget, edited to pick that notebook and kind, shows the
-  last content published. A widget can't run the notebook itself, so it
-  changes only when a run publishes again. Tapping the widget opens
-  that notebook. The switch applies at once, including to notebooks
-  already open: while it is off, `device.widget.update` fails
-  `unavailable`.
+  last content published. On iOS, lock screen accessory widgets
+  (`.accessoryRectangular` for a compact title and top two rows, and
+  `.accessoryInline` for a single-line summary) are also supported. Tapping a
+  widget opens that notebook; tapping a widget while Notebook Widgets are off
+  opens Settings › Device (`ganymede://settings?tab=device`). Deleting or
+  trashing a notebook (or a folder holding it) removes its published widget
+  entries and background-refresh copy, renaming moves them to the new path
+  in the Edit Widget picker (already-placed widgets show the missing state
+  until re-picked at the new path), and missing notebooks are pruned when
+  Ganymede returns to the foreground or Settings › Device opens.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release: lock screen accessory widget families, tapping a
+  > disabled widget to open Settings › Device, automatic deleted-notebook
+  > cleanup, and opt-in background refresh.
+
+  By default a widget shows only what a run last published and never runs
+  code on its own. To opt a widget into headless background refresh, add a
+  copy of the notebook under Settings › Device › Notebook Widgets and turn on
+  **Refresh in Background** (with your chosen interval) in Edit Widget. The
+  widget extension runs that App Group copy in the headless `ScriptRunner`
+  with a 10-second time limit and the same "Always only" permission ledger
+  rule as the share sheet (location, motion, contacts, reminders, secrets and
+  `device.widget.update`); add the notebook again in Settings to update its
+  copy. The switch applies at once, including to notebooks already open:
+  while it is off, `device.widget.update` fails `unavailable` and background
+  refresh does not run.
 
 - **Notebook Access…** (Kernel menu on the Mac, the ⋯ menu on the iPad
   and iPhone, and the Command Palette) sets what a notebook's cells may
@@ -1185,8 +1311,47 @@ asking again for its check period.
 A connected machine is another computer running `ganymede serve`: a Mac
 mini, a laptop, a cloud box where an agent keeps a journal. Its files, its
 live notebooks and its kernels open in the app next to this device's. Each
-remote in Settings > Remotes that has a server URL is a machine; a remote
-with only SSH stays in Settings for shells.
+remote in Settings > Remotes that has a server URL or an SSH tunnel is a
+machine; a remote with only SSH (and the tunnel off) stays in Settings for
+shells.
+
+### Connecting over an SSH tunnel
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+In Settings > Remotes, any remote with **Connect with SSH** on can turn on
+**Connect machine over SSH tunnel** to reach a machine's loopback
+`ganymede serve` without exposing it on the network or typing a URL or
+token:
+
+- **Automatic port and token discovery.** Over the same SSH session,
+  Ganymede runs `ganymede info --json` and inspects live `jpserver-*.json`
+  entries in the remote's Jupyter runtime directory, verifies that the
+  discovered server listens on loopback (`127.0.0.1`, `localhost`, or
+  `::1`), opens a local port forward bound strictly to `127.0.0.1` on an
+  ephemeral port, and mounts `http://127.0.0.1:<port>` under
+  `/machines/{id}/` with the discovered token kept in memory only (never
+  written to defaults, the keychain, logs, or the web page).
+- **Optional auto-start.** Turn on **Start ganymede serve if not running**
+  to launch `ganymede serve --ip 127.0.0.1 --port 0` detached over SSH
+  (scoping `--root-dir` to the remote's configured Start folder when that
+  directory exists) and poll until the server is ready.
+- **Reconnect with backoff.** When the SSH connection drops (or the remote
+  `ganymede serve` restarts on a new port), Ganymede unmounts the machine
+  before closing the local listener so open notebooks go read-only with the
+  `Reconnecting…` banner, then reconnects with capped exponential backoff
+  (1s up to 30s), re-reading the remote port and token on each reconnect.
+- **Mac, iPad and iPhone.** The Mac app uses `/usr/bin/ssh` in ControlMaster
+  mode (so `~/.ssh/config`, the SSH agent, `ProxyJump`, and `known_hosts`
+  apply). The iPad and iPhone app reuses its in-process `swift-nio-ssh`
+  client with the app's keychain ed25519 key (or Tailscale SSH) and TOFU
+  host-key store, tearing down active forwards when the app goes to the
+  background (after saving open notebook edits) and reconnecting when it
+  returns to the foreground.
+
+### Places and windows
 
 - **Places.** On the Mac and iPad the top of the sidebar names the place
   you are in, with a dot for reachable or offline, and lists the others.
@@ -1355,7 +1520,7 @@ the Places section (the iPhone) switches to this device or another
 machine, and loads that place's page. A machine's scene has terminals, in
 its panel, on the machine: the terminal button adds one there and the
 Running tab lists the panel's, as on this device. It has no Recents, Open
-Example Notebooks, New DuckDB Console, Open Folder
+Example Notebooks, New DuckDB Console, Add Folder…
 or kernel location choice. A machine's text file opens in the editor over
 the notebook, as this device's do, read and saved through the machine's
 mount; switching place closes it, saving on the way, so it is never left

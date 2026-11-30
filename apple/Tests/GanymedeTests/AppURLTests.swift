@@ -74,6 +74,54 @@ final class AppURLTests: XCTestCase {
 
     func testRouteIsCaseInsensitive() throws {
         XCTAssertEqual(try parse("ganymede://OPEN?path=/a.ipynb").command, .open(path: "/a.ipynb"))
+        XCTAssertEqual(try parse("ganymede://SETTINGS?tab=DEVICE").command, .settings(tab: .device))
+    }
+
+    func testSettingsRoute() throws {
+        let root = try parse("ganymede://settings")
+        XCTAssertEqual(root.command, .settings(tab: nil))
+        XCTAssertNil(root.callback)
+        XCTAssertFalse(root.runsCode)
+
+        for tab in SettingsTab.allCases where tab != .developer {
+            let url = try parse("ganymede://settings?tab=\(tab.rawValue)")
+            XCTAssertEqual(url.command, .settings(tab: tab))
+            XCTAssertFalse(url.runsCode)
+        }
+
+        let callback = try parse(
+            "ganymede://x-callback-url/settings?tab=device&x-success=shortcuts%3A%2F%2Fdone"
+        )
+        XCTAssertEqual(callback.command, .settings(tab: .device))
+        XCTAssertEqual(callback.callback?.success, URL(string: "shortcuts://done"))
+    }
+
+    func testSettingsRouteRejectsUnknownTabsAndExtraParams() {
+        XCTAssertEqual(error("ganymede://settings?tab=developer"), .badValue("tab", "developer"))
+        XCTAssertEqual(error("ganymede://settings?tab=unknown"), .badValue("tab", "unknown"))
+        XCTAssertEqual(error("ganymede://settings?tab="), .badValue("tab", ""))
+        XCTAssertEqual(error("ganymede://settings?tab=device&extra=1"), .unexpectedParameter("extra"))
+        XCTAssertEqual(error("ganymede://settings?extra=1"), .unexpectedParameter("extra"))
+        XCTAssertEqual(error("ganymede://settings?tab=general&tab=device"), .unexpectedParameter("tab"))
+        XCTAssertEqual(error("ganymede://settings?Tab=device"), .unexpectedParameter("Tab"))
+        XCTAssertEqual(
+            error("ganymede://settings?tab=device&x-success=shortcuts%3A%2F%2Fdone"),
+            .unexpectedParameter("x-success")
+        )
+        XCTAssertEqual(error("ganymede://settings/extra"), .unknownRoute("settings/extra"))
+        XCTAssertEqual(AppURLError.unexpectedParameter("extra").code, 2)
+        XCTAssertEqual(
+            AppURLError.unexpectedParameter("extra").errorDescription,
+            "“extra” isn’t a parameter of this URL."
+        )
+    }
+
+    func testDispatchSettings() throws {
+        var opened: [SettingsTab?] = []
+        XCTAssertTrue(try parse("ganymede://settings?tab=device").dispatchSettings { opened.append($0) })
+        XCTAssertTrue(try parse("ganymede://settings").dispatchSettings { opened.append($0) })
+        XCTAssertFalse(try parse("ganymede://open?path=/a.ipynb").dispatchSettings { opened.append($0) })
+        XCTAssertEqual(opened, [.device, nil])
     }
 
     func testXCallback() throws {
@@ -741,6 +789,42 @@ final class AppURLTests: XCTestCase {
             path: "/tmp/other.ipynb", before: "2:2:2", after: "3:3:3", links: links, ledger: ledger, folders: folders)
         XCTAssertEqual(ledgerStore.load().map(\.stamp), ["2:2:2"])
         XCTAssertEqual(folderStore.load().map(\.stamp), ["2:2:2"])
+    }
+
+    /// `KeptAnswers.serverWrote` refreshes an offered share-sheet copy when
+    /// the server writes the original, and leaves non-offered notebooks alone (#476).
+    @MainActor
+    func testTheServersWriteRefreshesOfferedShareNotebookCopy() throws {
+        let suite = "AppURLTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("AppURLTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let offered = dir.appendingPathComponent("Offered.ipynb")
+        let unoffered = dir.appendingPathComponent("Unoffered.ipynb")
+        try Data("v1".utf8).write(to: offered)
+        try Data("other".utf8).write(to: unoffered)
+
+        let shareStore = ShareNotebooks(folder: dir.appendingPathComponent("Share"))
+        let entry = try shareStore.add(offered)
+
+        let links = URLRunPermissions(defaults: defaults, log: nil)
+        let ledger = PermissionLedger(store: UserDefaultsLedgerStore(key: "ledger", defaults: defaults), log: nil)
+        let folders = FolderGrants(store: UserDefaultsFolderStore(key: "folders", defaults: defaults), log: nil)
+
+        try Data("v2".utf8).write(to: offered)
+        KeptAnswers.serverWrote(
+            path: FileStamp.canonical(offered), before: "1:1:1", after: "2:2:2",
+            links: links, ledger: ledger, folders: folders, shareNotebooks: shareStore)
+        XCTAssertEqual(try shareStore.data(for: entry), Data("v2".utf8))
+
+        // Writing a non-offered notebook does not add it to the share list.
+        KeptAnswers.serverWrote(
+            path: FileStamp.canonical(unoffered), before: "1:1:1", after: "2:2:2",
+            links: links, ledger: ledger, folders: folders, shareNotebooks: shareStore)
+        XCTAssertEqual(shareStore.list(), [entry])
     }
 
     /// The app's stores are made with the default log, which is the one the

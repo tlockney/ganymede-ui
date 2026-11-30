@@ -12,6 +12,7 @@ import Observation
 ///     ganymede://new?dir=…[&name=…][&template=…]
 ///     ganymede://run?path=…[&cell=id|tag][&restart=0][&timeout=600]
 ///     ganymede://run?path=…&p.NAME=VALUE…|&params=<JSON object>[&timeout=600]
+///     ganymede://settings[?tab=<tab>]
 ///     ganymede://x-callback-url/<route>?…&x-success=…&x-error=…&x-cancel=…
 ///
 /// Paths are file paths: absolute, `~/…`, or relative to the folder the
@@ -29,6 +30,8 @@ struct AppURL: Equatable {
         /// `params`: the run contract's parameters (ganymede#650), as a
         /// JSON object's text; a run with them goes to a fresh kernel.
         case run(path: String, cell: String?, restart: Bool, timeout: Int, params: String? = nil)
+        /// Opens Settings, optionally at an allowlisted tab (#494).
+        case settings(tab: SettingsTab?)
     }
 
     /// x-callback-url's answers (x-callback-url.com): URLs to open with
@@ -189,6 +192,30 @@ struct AppURL: Equatable {
             command = .run(
                 path: try required("path"), cell: value("cell"), restart: restart, timeout: timeout, params: params
             )
+        case "settings":
+            if host != "x-callback-url" {
+                let extra = parts.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if !extra.isEmpty { throw AppURLError.unknownRoute("\(route)/\(extra)") }
+            }
+            let callbackKeys: Set<String> = host == "x-callback-url" ? ["x-success", "x-error", "x-cancel"] : []
+            var selectedTab: SettingsTab?
+            var seenTab = false
+            for item in parts.queryItems ?? [] {
+                if item.name == "tab" {
+                    guard !seenTab else { throw AppURLError.unexpectedParameter("tab") }
+                    seenTab = true
+                    let raw = item.value ?? ""
+                    guard !raw.isEmpty, let parsed = SettingsTab(urlTab: raw) else {
+                        throw AppURLError.badValue("tab", raw)
+                    }
+                    selectedTab = parsed
+                } else if callbackKeys.contains(item.name) {
+                    continue
+                } else {
+                    throw AppURLError.unexpectedParameter(item.name)
+                }
+            }
+            command = .settings(tab: selectedTab)
         case "":
             throw AppURLError.missing("route")
         default:
@@ -200,6 +227,15 @@ struct AppURL: Equatable {
     var runsCode: Bool {
         if case .run = command { return true }
         return false
+    }
+
+    /// Dispatches a `.settings` command to `open` and returns true; returns
+    /// false for every other command.
+    @discardableResult
+    func dispatchSettings(_ open: (SettingsTab?) -> Void) -> Bool {
+        guard case .settings(let tab) = command else { return false }
+        open(tab)
+        return true
     }
 
     /// The run contract's parameters in a query: `params=` (a JSON object),
@@ -300,6 +336,7 @@ enum AppURLError: LocalizedError, Equatable {
     case unknownRoute(String)
     case missing(String)
     case badValue(String, String)
+    case unexpectedParameter(String)
     case cellWithParameters
     case cancelled
     /// A `folder=` link reached the Mac, which opens files by `path=` (#640).
@@ -310,9 +347,10 @@ enum AppURLError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .notOurs: "This isn’t a ganymede:// URL."
-        case .unknownRoute(let route): "Ganymede has no “\(route)” URL; it has open, new and run."
+        case .unknownRoute(let route): "Ganymede has no “\(route)” URL; it has open, new, run and settings."
         case .missing(let name): "The URL needs “\(name)”."
         case .badValue(let name, let value): "“\(value)” isn’t a valid \(name)."
+        case .unexpectedParameter(let name): "“\(name)” isn’t a parameter of this URL."
         case .cellWithParameters: "A run with parameters runs the whole notebook; leave out “cell”."
         case .cancelled: "The run was cancelled."
         case .folderLinkNotOnMac: "Links with a folder open on iPad and iPhone. On the Mac, a link names the notebook with path=."
@@ -471,6 +509,21 @@ final class URLRunPermissions {
         for key in paths { _ = holds(key) }
     }
 
+    /// Prunes stale entries while holding security-scoped access to granted
+    /// `LinkFolderStore` folders so externally modified notebooks in non-open
+    /// granted folders can be stat'd and pruned (#1002).
+    func pruneStale(accessing store: LinkFolderStore) {
+        pruneStale(withScope: { store.acquireAccess().scope })
+    }
+
+    /// Prunes stale entries while holding the scope returned by `acquire` and
+    /// releases it on return.
+    func pruneStale(withScope acquire: () -> ScopedAccess) {
+        let scope = acquire()
+        defer { scope.end() }
+        pruneStale()
+    }
+
     /// Whether `key` is kept and its file is the one it was kept for:
     /// - a stamp that differs from the file's now: the key is revoked,
     ///   unless the server's reported writes lead from it to the file's
@@ -562,23 +615,27 @@ enum KeptAnswers {
     }
 
     /// The server wrote the file at `path` (canonical): each kept answer
-    /// for it moves to the file's new stamp. Local files only: the server
-    /// reports files under its own root, never a machine's.
+    /// for it moves to the file's new stamp, and any share-sheet copy of it
+    /// is refreshed (#476). Local files only: the server reports files under
+    /// its own root, never a machine's.
     @MainActor
     static func serverWrote(path: String, before: String?, after: String?) {
         serverWrote(
             path: path, before: before, after: after,
-            links: .shared, ledger: PermissionLedger(store: AppGroup.ledgerStore()), folders: FolderGrants())
+            links: .shared, ledger: PermissionLedger(store: AppGroup.ledgerStore()), folders: FolderGrants(),
+            shareNotebooks: ShareNotebooks.shared())
     }
 
     /// As above, on the stores given: tests pass their own.
     @MainActor
     static func serverWrote(
         path: String, before: String?, after: String?,
-        links: URLRunPermissions, ledger: PermissionLedger, folders: FolderGrants
+        links: URLRunPermissions, ledger: PermissionLedger, folders: FolderGrants,
+        shareNotebooks: ShareNotebooks? = nil
     ) {
         links.serverWrote(path: path, before: before, after: after)
         ledger.serverWrote(path: path, before: before, after: after)
         folders.serverWrote(path: path, before: before, after: after)
+        _ = try? shareNotebooks?.refresh(at: URL(fileURLWithPath: path))
     }
 }

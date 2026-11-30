@@ -23,18 +23,35 @@ final class KernelHost: NSObject {
     /// The folders notebooks picked, in the store the bridge and Settings
     /// share: a rename moves them even for a notebook with no kept answer.
     private let folders: FolderGrants
+    /// Shared named secrets, in the store the bridge and Settings share:
+    /// a rename moves read-time keys and last-changer metadata with the ledger.
+    private let secrets: SharedSecrets
     /// The kernels the page's notebooks run on: told of renames.
     private let kernels: AppKernels
+    /// Optional App Group widget refresh copies store override for tests; nil
+    /// uses `WidgetNotebooks.shared()`.
+    private let widgetCopies: WidgetNotebooks?
     private weak var ui: WKWebView?
     private var pageURL: URL?
     /// The permission ledger's prompt (#383); the bridge holds it weakly.
     let prompter: AppLedgerPrompter
     /// What notebook paths from the UI page are under: the app server's
-    /// root folder, so the ledger keeps each notebook by its absolute path,
-    /// which stays the same across launches. Paths are used as given
-    /// without one.
+    /// root folder (single-root mode), so the ledger keeps each notebook by its
+    /// absolute path, which stays the same across launches. Paths are used as
+    /// given without one.
     var notebookRoot: URL? {
         didSet { syncShownNotebook() }
+    }
+    /// Active named mounts when the server runs in multi-root mode (iOS, #465).
+    /// Takes precedence over `notebookRoot` when non-nil.
+    var mountTable: MountTable? {
+        didSet { syncShownNotebook() }
+    }
+
+    /// Updates both `notebookRoot` and `mountTable` from a `PageRoot`.
+    func setPageRoot(_ pageRoot: PageRoot) {
+        notebookRoot = pageRoot.url
+        mountTable = pageRoot.mounts
     }
     private var attachedToDevice = false
     private var shownNotebook: String?
@@ -52,15 +69,18 @@ final class KernelHost: NSObject {
     /// bridge was given, and `kernels`, the app's kernels.
     init(
         device: DeviceBridge? = nil, prompts: DialogPresenter? = nil, folders: FolderGrants? = nil,
-        kernels: AppKernels? = nil
+        secrets: SharedSecrets? = nil, kernels: AppKernels? = nil, widgetCopies: WidgetNotebooks? = nil
     ) {
         // Every window's bridge keeps its answers in one store, which
         // Settings reads too (ganymede-device#86).
         let folders = folders ?? FolderGrants()
+        let secrets = secrets ?? AppGroup.sharedSecrets()
         self.folders = folders
-        self.device = device ?? Self.systemBridge(folders: folders)
+        self.secrets = secrets
+        self.device = device ?? Self.systemBridge(folders: folders, secrets: secrets)
         self.kernels = kernels ?? AppKernels.shared
-        prompter = AppLedgerPrompter(presenter: prompts, host: { nil })
+        self.widgetCopies = widgetCopies
+        prompter = AppLedgerPrompter(presenter: prompts, ledger: self.device.ledger, secrets: secrets, host: { nil })
         super.init()
         prompter.host = { [weak self] in self?.ui }
         if self.device.ledgerPrompter == nil {
@@ -85,7 +105,7 @@ final class KernelHost: NSObject {
     /// (`device.folders`). Each permissioned one asks the
     /// app's ledger, then the system, on first use; one the device lacks
     /// (motion and the camera on a Mac) stays out of `hello`.
-    static func systemBridge(folders: FolderGrants) -> DeviceBridge {
+    static func systemBridge(folders: FolderGrants, secrets: SharedSecrets? = nil) -> DeviceBridge {
         // The ledger is shared with the share extension (#449).
         let bridge = DeviceBridge(ledger: PermissionLedger(store: AppGroup.ledgerStore()))
         // The notification center throws outside an app bundle, such as
@@ -94,6 +114,7 @@ final class KernelHost: NSObject {
             bridge.addNotifications(notifications)
         }
         bridge.addLocation()
+        bridge.addMaps()
         bridge.addMotion()
         bridge.addPhotoSaving()
         bridge.addCameraCapture()
@@ -104,6 +125,8 @@ final class KernelHost: NSObject {
         bridge.addFolders(folders)
         bridge.addHostEvents()
         bridge.addShortcuts(shortcuts)
+        bridge.addVision()
+        bridge.addSecrets(secrets ?? AppGroup.sharedSecrets())
         // Notebook widgets (#436), off until Settings › Device turns them
         // on: what a run publishes goes to the App Group, where the
         // widget reads it. The switch is read on each call (#494), so it
@@ -243,43 +266,103 @@ final class KernelHost: NSObject {
         guard fromPage(message), message.name == Self.relayHandler, message.webView === ui,
               let m = message.body as? [String: Any]
         else { return }
-        // The page's messages for the permission ledger (#383): a rename,
-        // a notebook's declared capabilities.
+        // The page's messages for the permission ledger (#383) and widgets
+        // (#494): renames, deletes, and a notebook's declared capabilities.
         switch m["op"] as? String {
         case "moved":
             if let from = m["from"] as? String, let to = m["to"] as? String {
-                moved(from: resolve(from), to: resolve(to))
+                moved(from: from, to: to)
+            }
+        case "deleted":
+            if let path = m["path"] as? String {
+                deleted(path)
             }
         case "declared":
-            if let path = m["path"] as? String, let declared = m["capabilities"] as? [String] {
-                askAtOpen(declared, notebook: resolve(path))
+            if let path = m["path"] as? String, let declared = m["capabilities"] as? [String],
+               let resolved = resolve(path) {
+                askAtOpen(declared, notebook: resolved)
             }
         default:
             break
         }
     }
 
-    /// A server path from the UI page as the ledger keeps it.
-    private func resolve(_ path: String) -> String {
+    /// A server path from the UI page as the ledger keeps it, or `nil` in
+    /// multi-root mode when the path does not stay inside any active mount.
+    private func resolve(_ path: String) -> String? {
+        if let mountTable {
+            return mountTable.resolveNotebookPath(path)
+        }
         guard let notebookRoot else { return path }
         let relative = path.hasPrefix("/") ? String(path.dropFirst()) : path
         return notebookRoot.appendingPathComponent(relative).standardizedFileURL.path
     }
 
     /// A file or folder moved: every notebook at or under `old` follows,
-    /// with its kept answers, its folders and its kernels.
-    private func moved(from old: String, to new: String) {
-        guard old != new else { return }
+    /// with its kept answers, its folders, its published widgets, its
+    /// background-refresh copy, and its kernels. Refuses empty paths, `"/"`,
+    /// `notebookRoot` / mount roots themselves, and paths climbing outside
+    /// `notebookRoot` / active mounts so a malformed message can never rewrite
+    /// every grant or widget.
+    private func moved(from rawOld: String, to rawNew: String) {
+        guard !rawOld.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !rawNew.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let old = resolve(rawOld),
+              let new = resolve(rawNew),
+              old != new,
+              Self.isMutablePath(old, notebookRoot: notebookRoot, mountTable: mountTable),
+              Self.isMutablePath(new, notebookRoot: notebookRoot, mountTable: mountTable)
+        else { return }
         let rename: (String) -> String? = { path in
             if path == old { return new }
             if path.hasPrefix(old + "/") { return new + path.dropFirst(old.count) }
             return nil
         }
-        let paths = Set(device.ledger.grants.map(\.notebook)).union(folders.grants.map(\.notebook))
+        let paths = Set(device.ledger.grants.map(\.notebook))
+            .union(folders.grants.map(\.notebook))
+            .union(secrets.trackedNotebooks())
+            .union(device.publishedWidgetNotebooks)
         for path in paths.sorted() {
             if let to = rename(path) { device.notebookMoved(from: path, to: to) }
         }
+        WidgetCleanup.copiesMoved(from: old, to: new, copies: widgetCopies)
         kernels.moved(from: old, to: new)
+    }
+
+    /// A file or folder was deleted: drop its published widgets and any
+    /// background-refresh copy (#494). Refuses empty paths, `"/"`, and
+    /// `notebookRoot` / mount roots themselves (or paths climbing outside
+    /// `notebookRoot` / active mounts) so a malformed message can never wipe
+    /// every widget.
+    private func deleted(_ rawPath: String) {
+        guard !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let resolved = resolve(rawPath),
+              Self.isMutablePath(resolved, notebookRoot: notebookRoot, mountTable: mountTable)
+        else { return }
+        device.notebookDeleted(resolved)
+        WidgetCleanup.copiesDeleted(path: resolved, copies: widgetCopies)
+        kernels.deleted(resolved)
+    }
+
+    static func isMutablePath(_ resolved: String, notebookRoot: URL?, mountTable: MountTable? = nil) -> Bool {
+        guard !resolved.isEmpty else { return false }
+        let normalized = WidgetNotebooks.normalizedDarwinPath(resolved)
+        if normalized == "/" { return false }
+        if let mountTable {
+            return mountTable.entries.contains { entry in
+                let mountNorm = WidgetNotebooks.normalizedDarwinPath(entry.url.standardizedFileURL.path)
+                return normalized != mountNorm
+                    && PublishedWidgets.path(normalized, isAtOrUnder: mountNorm)
+            }
+        }
+        if let root = notebookRoot {
+            let rootNorm = WidgetNotebooks.normalizedDarwinPath(root.standardizedFileURL.path)
+            if normalized == rootNorm { return false }
+            if rootNorm != "/", !PublishedWidgets.path(normalized, isAtOrUnder: rootNorm) {
+                return false
+            }
+        }
+        return true
     }
 
     /// Asks, one at a time, about each declared capability this app has

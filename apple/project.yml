@@ -93,9 +93,10 @@ targets:
     platform: macOS
     sources:
       - path: Sources/Ganymede
-      # The App Group and the share sheet's notebooks (#449).
+      # The App Group, share sheet notebooks (#449), and widget refresh copies (#494).
       - path: Sources/Share/AppGroup.swift
       - path: Sources/Share/ShareNotebooks.swift
+      - path: Sources/Widgets/WidgetNotebooks.swift
       # ganymede-ui's build, served by the in-process server.
       - path: build/web
         type: folder
@@ -215,7 +216,9 @@ targets:
         # the App Sandbox does not allow; distribution is Developer ID.
         com.apple.security.app-sandbox: false
         # Shared with the share extension (#449): team-prefixed, which a
-        # Developer ID build can use without a provisioning profile.
+        # Developer ID build can use without a provisioning profile. Also acts
+        # as the shared keychain access group on macOS (`keychain-access-groups`
+        # requires a provisioning profile on macOS Developer ID builds).
         com.apple.security.application-groups:
           - $(TeamIdentifierPrefix)com.ganymede-server.Ganymede
         # The hardened runtime's resource access, for the device API's
@@ -394,6 +397,7 @@ targets:
       path: build/Info-Share-iOS.plist
       properties:
         GanymedeAppGroup: group.com.ganymede-server.Ganymede
+        GanymedeKeychainGroup: $(AppIdentifierPrefix)ganymede.device
         CFBundleDisplayName: Run a Notebook
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -416,6 +420,8 @@ targets:
       properties:
         com.apple.security.application-groups:
           - group.com.ganymede-server.Ganymede
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)ganymede.device
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ganymede-server.Ganymede.Share
@@ -423,15 +429,20 @@ targets:
         TARGETED_DEVICE_FAMILY: '1,2'
         # release-ios.sh names its App Store profile here (#449).
         PROVISIONING_PROFILE_SPECIFIER: $(GANYMEDE_IOS_SHARE_PROFILE)
-  # The notebook widget (#436, a spike, off until Settings › Device turns
-  # it on): shows what a notebook published with `device.widget.update`,
-  # read from the App Group. Embedded in the apps.
+  # The notebook widget (#436, #494, a spike, off until Settings › Device turns
+  # it on): shows what a notebook published with `device.widget.update`, and
+  # optionally reruns an App Group copy headless in `ScriptRunner`. Embedded in
+  # the apps.
   GanymedeWidgets:
     type: app-extension
     platform: macOS
     sources: &widgetSources
       - path: Sources/Widgets
       - path: Sources/Share/AppGroup.swift
+      - path: Sources/Ganymede/Runner/ScriptRunner.swift
+      - path: build/runner
+        type: folder
+        buildPhase: resources
     dependencies: &widgetDependencies
       - package: GanymedeDevice
         product: DeviceBridge
@@ -445,12 +456,20 @@ targets:
         NSHumanReadableCopyright: MIT License
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        NSLocationWhenInUseUsageDescription: A notebook asked for your location.
+        NSContactsUsageDescription: A notebook asked to use your contacts.
+        NSRemindersFullAccessUsageDescription: A notebook asked to use your reminders.
     entitlements:
       path: build/GanymedeWidgets.entitlements
       properties:
         com.apple.security.app-sandbox: true
         com.apple.security.application-groups:
           - $(TeamIdentifierPrefix)com.ganymede-server.Ganymede
+        # fetch, and the namespaces the widget's headless bridge has (#494).
+        com.apple.security.network.client: true
+        com.apple.security.personal-information.location: true
+        com.apple.security.personal-information.addressbook: true
+        com.apple.security.personal-information.calendars: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ganymede-server.Ganymede.Widgets
@@ -464,17 +483,23 @@ targets:
       path: build/Info-Widgets-iOS.plist
       properties:
         GanymedeAppGroup: group.com.ganymede-server.Ganymede
+        GanymedeKeychainGroup: $(AppIdentifierPrefix)ganymede.device
         CFBundleDisplayName: Ganymede
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSHumanReadableCopyright: MIT License
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        NSLocationWhenInUseUsageDescription: A notebook asked for your location.
+        NSContactsUsageDescription: A notebook asked to use your contacts.
+        NSRemindersFullAccessUsageDescription: A notebook asked to use your reminders.
     entitlements:
       path: build/GanymedeWidgets-iOS.entitlements
       properties:
         com.apple.security.application-groups:
           - group.com.ganymede-server.Ganymede
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)ganymede.device
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ganymede-server.Ganymede.Widgets
@@ -492,6 +517,7 @@ targets:
       - path: Sources/Ganymede
       - path: Sources/Share/AppGroup.swift
       - path: Sources/Share/ShareNotebooks.swift
+      - path: Sources/Widgets/WidgetNotebooks.swift
       - path: build/web
         type: folder
         buildPhase: resources
@@ -540,6 +566,7 @@ targets:
             CFBundleURLSchemes:
               - ganymede
         GanymedeAppGroup: group.com.ganymede-server.Ganymede
+        GanymedeKeychainGroup: $(AppIdentifierPrefix)ganymede.device
         CFBundleDisplayName: Ganymede
         # XcodeGen writes 1.0 and 1 otherwise; release-app.sh sets these.
         CFBundleShortVersionString: $(MARKETING_VERSION)
@@ -575,6 +602,7 @@ targets:
         NSCalendarsFullAccessUsageDescription: A notebook asked to use your calendars.
         NSBluetoothAlwaysUsageDescription: A notebook asked to use Bluetooth.
         NSCameraUsageDescription: A notebook asked to take a photo.
+        NSFaceIDUsageDescription: Authenticate to view a saved secret in Settings.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
     entitlements:
@@ -583,6 +611,8 @@ targets:
         # Shared with the share extension (#449), registered for the team.
         com.apple.security.application-groups:
           - group.com.ganymede-server.Ganymede
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)ganymede.device
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ganymede-server.Ganymede
@@ -644,10 +674,12 @@ targets:
       - path: Sources/Ganymede/KernelSpecs.swift
       - path: Sources/Ganymede/SettingsTab.swift
       - path: Sources/Ganymede/CodeFont.swift
+      - path: Sources/Ganymede/AppTheme.swift
       - path: Sources/Ganymede/PersonName.swift
       - path: Sources/Ganymede/ShortcutsPane.swift
       - path: Sources/Ganymede/KernelLog.swift
       - path: Sources/Ganymede/FolderEntry.swift
+      - path: Sources/Ganymede/MountedFolders.swift
       - path: Sources/Ganymede/SidebarKey.swift
       - path: Sources/Ganymede/FileSource.swift
       - path: Sources/Ganymede/NavigatorTab.swift
@@ -673,6 +705,8 @@ targets:
       - path: Sources/Ganymede/FileSearch.swift
       - path: Sources/Ganymede/Terminal/SSHKey.swift
       - path: Sources/Ganymede/Terminal/SSHSignIn.swift
+      - path: Sources/Ganymede/SSHTunnel.swift
+      - path: Sources/Ganymede/MacSSHTunnelConnector.swift
       - path: Sources/Ganymede/Editor/TextFile.swift
       # The request that names the file's place (#855).
       - path: Sources/Ganymede/Editor/EditorRequest.swift
@@ -702,11 +736,16 @@ targets:
       - path: Sources/QuickLook/Thumbnail/ThumbnailProvider.swift
       - path: Sources/Ganymede/Runner/ScriptRunner.swift
       - path: Sources/Ganymede/Runner/ScriptIntents.swift
+      - path: Sources/Ganymede/WidgetCleanup.swift
       - path: Sources/Share/ShareNotebooks.swift
       - path: Sources/Share/ShareInput.swift
+      - path: Sources/Share/ShareMemoryGuard.swift
+      - path: Sources/Share/ShareViewController.swift
       - path: Sources/Share/ShareBridge.swift
       - path: Sources/Share/AppGroup.swift
       - path: Sources/Widgets/WidgetState.swift
+      - path: Sources/Widgets/WidgetNotebooks.swift
+      - path: Sources/Widgets/WidgetRefresh.swift
       - path: build/runner
         type: folder
         buildPhase: resources
@@ -766,10 +805,12 @@ targets:
       - path: Sources/Ganymede/KernelSpecs.swift
       - path: Sources/Ganymede/SettingsTab.swift
       - path: Sources/Ganymede/CodeFont.swift
+      - path: Sources/Ganymede/AppTheme.swift
       - path: Sources/Ganymede/PersonName.swift
       - path: Sources/Ganymede/ShortcutsPane.swift
       - path: Sources/Ganymede/KernelLog.swift
       - path: Sources/Ganymede/FolderEntry.swift
+      - path: Sources/Ganymede/MountedFolders.swift
       - path: Sources/Ganymede/SidebarKey.swift
       - path: Sources/Ganymede/FileSource.swift
       - path: Sources/Ganymede/NavigatorTab.swift
@@ -794,6 +835,7 @@ targets:
       - path: Sources/Ganymede/FileSearch.swift
       - path: Sources/Ganymede/Terminal/SSHKey.swift
       - path: Sources/Ganymede/Terminal/SSHSignIn.swift
+      - path: Sources/Ganymede/SSHTunnel.swift
       - path: Sources/Ganymede/Editor/TextFile.swift
       # The request that names the file's place (#855).
       - path: Sources/Ganymede/Editor/EditorRequest.swift
@@ -811,15 +853,21 @@ targets:
       - path: Sources/Ganymede/LinkFolders.swift
       - path: Sources/Ganymede/LinkOpener.swift
       - path: Sources/Ganymede/AppMCP.swift
+      - path: Sources/Ganymede/NotebookIntents.swift
       - path: Sources/Ganymede/AppTailnet.swift
       - path: Sources/Ganymede/HelpLinks.swift
       - path: Sources/Ganymede/Runner/ScriptRunner.swift
       - path: Sources/Ganymede/Runner/ScriptIntents.swift
+      - path: Sources/Ganymede/WidgetCleanup.swift
       - path: Sources/Share/ShareNotebooks.swift
       - path: Sources/Share/ShareInput.swift
+      - path: Sources/Share/ShareMemoryGuard.swift
+      - path: Sources/Share/ShareViewController.swift
       - path: Sources/Share/ShareBridge.swift
       - path: Sources/Share/AppGroup.swift
       - path: Sources/Widgets/WidgetState.swift
+      - path: Sources/Widgets/WidgetNotebooks.swift
+      - path: Sources/Widgets/WidgetRefresh.swift
       - path: build/runner
         type: folder
         buildPhase: resources
@@ -831,6 +879,7 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) GANYMEDE_TESTS
   GanymedeUITests:
     type: bundle.ui-testing
     platform: macOS

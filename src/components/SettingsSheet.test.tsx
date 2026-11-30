@@ -9,6 +9,12 @@ import {
   DEFAULT_SETTINGS,
 } from '@ganymede-ui/agent/settings';
 import { SettingsSheet, type AgentModels } from './SettingsSheet';
+import { resetThemeForTests } from '../lib/app-theme';
+import {
+  PYODIDE_INSTALL_PACKAGES_LABEL,
+  loadPyodideSettings,
+  savePyodideSettings,
+} from '../lib/pyodide-settings';
 
 function fakeModels() {
   return {
@@ -23,8 +29,10 @@ function renderSheet() {
   const models = fakeModels();
   const loadModels = vi.fn(async () => models);
   const onClose = vi.fn();
-  render(<SettingsSheet onClose={onClose} store={store} loadModels={loadModels} />);
-  return { store, models, loadModels, onClose };
+  const { unmount } = render(
+    <SettingsSheet onClose={onClose} store={store} loadModels={loadModels} />,
+  );
+  return { store, models, loadModels, onClose, unmount };
 }
 
 const toggle = () => screen.getByRole('checkbox', { name: 'Turn on the agent' });
@@ -33,6 +41,7 @@ const save = () => screen.getByRole('button', { name: 'Save' });
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
+  resetThemeForTests();
 });
 
 describe('SettingsSheet', () => {
@@ -318,5 +327,128 @@ describe('SettingsSheet code font', () => {
       />,
     );
     expect(screen.queryByRole('combobox', { name: 'Font' })).not.toBeInTheDocument();
+  });
+});
+
+describe('SettingsSheet theme (#856)', () => {
+  it('previews live, persists on Save, and rolls back on Cancel', async () => {
+    const onClose = vi.fn();
+    const { unmount } = render(
+      <SettingsSheet
+        onClose={onClose}
+        store={new BrowserCredentialStore(sessionStorage, localStorage)}
+        loadModels={vi.fn()}
+        theme={{ setting: { theme: 'ganymede', appearance: 'system' }, owner: 'page' }}
+      />,
+    );
+    await userEvent.click(screen.getByRole('radio', { name: /Solarized/ }));
+    await userEvent.click(screen.getByRole('radio', { name: 'Dark' }));
+    expect(document.documentElement.dataset.theme).toBe('solarized');
+    expect(document.documentElement.dataset.scheme).toBe('dark');
+
+    // Cancel without saving reverts the live preview immediately before unmount.
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(document.documentElement.dataset.theme).toBe('ganymede');
+    unmount();
+    expect(document.documentElement.dataset.theme).toBe('ganymede');
+    expect(localStorage.getItem('ganymede-ui:theme')).toBeNull();
+
+    // Unmounting directly without Cancel/Save still reverts an unsaved preview.
+    const { unmount: unmountDirect } = render(
+      <SettingsSheet
+        onClose={vi.fn()}
+        store={new BrowserCredentialStore(sessionStorage, localStorage)}
+        loadModels={vi.fn()}
+        theme={{ setting: { theme: 'ganymede', appearance: 'system' }, owner: 'page' }}
+      />,
+    );
+    await userEvent.click(screen.getByRole('radio', { name: /Tahoe/ }));
+    expect(document.documentElement.dataset.theme).toBe('tahoe');
+    unmountDirect();
+    expect(document.documentElement.dataset.theme).toBe('ganymede');
+
+    // Saving persists the chosen theme and appearance.
+    const onClose2 = vi.fn();
+    render(
+      <SettingsSheet
+        onClose={onClose2}
+        store={new BrowserCredentialStore(sessionStorage, localStorage)}
+        loadModels={vi.fn()}
+        theme={{ setting: { theme: 'ganymede', appearance: 'system' }, owner: 'page' }}
+      />,
+    );
+    await userEvent.click(screen.getByRole('radio', { name: /Nord/ }));
+    await userEvent.click(screen.getByRole('radio', { name: 'Dark' }));
+    await userEvent.click(save());
+    expect(onClose2).toHaveBeenCalledOnce();
+    expect(JSON.parse(localStorage.getItem('ganymede-ui:theme')!)).toEqual({
+      theme: 'nord',
+      appearance: 'dark',
+    });
+    expect(document.documentElement.dataset.theme).toBe('nord');
+    expect(document.documentElement.dataset.scheme).toBe('dark');
+  });
+
+  it('leaves theme selection to the app when owned natively', () => {
+    render(
+      <SettingsSheet
+        onClose={vi.fn()}
+        store={new BrowserCredentialStore(sessionStorage, localStorage)}
+        loadModels={vi.fn()}
+        theme={{ setting: { theme: 'tahoe', appearance: 'dark' }, owner: 'app' }}
+      />,
+    );
+    expect(screen.queryByRole('radiogroup', { name: 'Theme' })).not.toBeInTheDocument();
+  });
+});
+
+describe('SettingsSheet Python (Pyodide)', () => {
+  const pkgToggle = () => screen.getByRole('checkbox', { name: PYODIDE_INSTALL_PACKAGES_LABEL });
+
+  it('defaults to enabled, explains what it does, and persists OFF then ON', async () => {
+    const { onClose, unmount } = renderSheet();
+    expect(pkgToggle()).toBeChecked();
+    expect(
+      screen.getByText(/fetch packages from PyPI and the Pyodide package index/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/always work offline/i)).toBeInTheDocument();
+
+    await userEvent.click(pkgToggle());
+    expect(pkgToggle()).not.toBeChecked();
+    await userEvent.click(save());
+    expect(onClose).toHaveBeenCalled();
+    expect(loadPyodideSettings()).toEqual({ allowPackageInstalls: false });
+    unmount();
+
+    // Reopening shows the saved OFF state, and toggling back ON persists ON.
+    renderSheet();
+    expect(pkgToggle()).not.toBeChecked();
+    await userEvent.click(pkgToggle());
+    await userEvent.click(save());
+    expect(loadPyodideSettings()).toEqual({ allowPackageInstalls: true });
+  });
+
+  it('discards an unsaved toggle on Cancel', async () => {
+    savePyodideSettings({ allowPackageInstalls: true });
+    renderSheet();
+    await userEvent.click(pkgToggle());
+    expect(pkgToggle()).not.toBeChecked();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(loadPyodideSettings()).toEqual({ allowPackageInstalls: true });
+  });
+
+  it('leaves the Pyodide package setting to the native app when owned by the app', () => {
+    render(
+      <SettingsSheet
+        onClose={vi.fn()}
+        store={new BrowserCredentialStore(sessionStorage, localStorage)}
+        loadModels={vi.fn()}
+        pyodide={{ settings: { allowPackageInstalls: false }, owner: 'app' }}
+      />,
+    );
+    expect(
+      screen.queryByRole('checkbox', { name: PYODIDE_INSTALL_PACKAGES_LABEL }),
+    ).not.toBeInTheDocument();
   });
 });

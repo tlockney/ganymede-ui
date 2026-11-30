@@ -1571,6 +1571,60 @@ describe('NotebookPane', () => {
         all.mockRestore();
       });
 
+      it('shows and preserves a notice when an unisolated Pyodide interrupt restarts the kernel (#295)', async () => {
+        const s = await running();
+        const k = withMessages();
+        const order: string[] = [];
+        Object.assign(k, { restart: vi.fn(async () => void order.push('restart')) });
+        const all = vi
+          .spyOn(NotebookActions, 'runAll')
+          .mockImplementation(async () => (order.push('run all'), true));
+        await show(k, s);
+
+        act(() =>
+          k.anyMessage.emit({
+            msg: {
+              header: { msg_type: 'status' },
+              content: { execution_state: 'restarting', reason: 'interrupt_unisolated' },
+            },
+            direction: 'recv',
+          }),
+        );
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+          'Interrupting Python restarted the kernel.',
+        );
+        expect(notice()).toHaveTextContent(/cross-origin isolated/i);
+        expect(notice()).toHaveClass('problem-state-reset');
+
+        // Survives the restart/reconnect status cycle and stays visible once idle.
+        act(() => {
+          k.status = 'restarting';
+          s.session.statusChanged.emit('restarting');
+          k.status = 'autorestarting';
+          s.session.statusChanged.emit('autorestarting');
+          k.connectionStatus = 'connecting';
+          s.session.connectionStatusChanged.emit('connecting');
+          k.connectionStatus = 'connected';
+          s.session.connectionStatusChanged.emit('connected');
+          k.status = 'idle';
+          s.session.statusChanged.emit('idle');
+        });
+        expect(notice()).toHaveTextContent('Interrupting Python restarted the kernel.');
+
+        // Switching to the journal view keeps the unisolated wording and hides the button.
+        act(() => s.latest()!.toggleJournal());
+        expect(notice()).toHaveTextContent('Interrupting Python restarted the kernel.');
+        expect(notice()).toHaveTextContent('Choose Open as Notebook');
+        expect(screen.queryByRole('button', { name: 'Restart & Run All' })).not.toBeInTheDocument();
+
+        // Back in the notebook, Restart & Run All reruns all cells and clears the notice.
+        act(() => s.latest()!.toggleJournal());
+        await userEvent.click(await screen.findByRole('button', { name: 'Restart & Run All' }));
+        await waitFor(() => expect(order).toEqual(['restart', 'run all']));
+        expect(notice()).not.toBeInTheDocument();
+        all.mockRestore();
+      });
+
       it('hides Restart & Run All on a lost-kernel notice in the journal view (#469)', async () => {
         const s = await running(vi.fn(async () => ({ path: 'moons/Io.ipynb', content: kept() })));
         expect(s.latest()?.journal).toBe(true);
@@ -4963,5 +5017,212 @@ describe('document save states (#808)', () => {
       remote.destroy();
     });
     await waitFor(() => expect(latest()?.saveUnconfirmed).toBe(false));
+  });
+});
+
+describe('standard Jupyter server without jupyter-collaboration (#706)', () => {
+  it('opens via contents API on 404 from /api/collaboration/session, shows dismissible note without console.warn, saves edits, and toggles Journal cleanly', async () => {
+    const requested: string[] = [];
+    serverSettings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:1/',
+      wsUrl: 'ws://127.0.0.1:1/',
+      token: 't',
+      fetch: (async (r: Request) => {
+        requested.push(`${r.method} ${new URL(r.url).pathname}`);
+        return new Response(JSON.stringify({ message: 'Not Found', reason: null }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as unknown as typeof fetch,
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const user = userEvent.setup();
+    try {
+      const { fake, latest } = setup();
+      await waitFor(() => expect(latest()?.path).toBe('moons/Io.ipynb'));
+
+      expect(fake.contents.get).toHaveBeenCalledWith('moons/Io.ipynb', {
+        type: 'notebook',
+        content: true,
+      });
+      expect(warn.mock.calls.filter(c => String(c[0]).includes('join the room'))).toHaveLength(0);
+
+      const note = screen.getByRole('note', { name: 'Live editing unavailable' });
+      expect(note).toHaveTextContent(
+        'Live editing isn’t available on this server (jupyter-collaboration is not installed); edits save directly to the server.',
+      );
+
+      // Editing and saving goes through NotebookSaver -> contents.save.
+      act(() => {
+        modelOf().cells.get(0).sharedModel.setSource('print(42)');
+      });
+      await waitFor(() => expect(latest()?.dirty).toBe(true));
+      expect(await act(() => latest()!.save())).toBe(true);
+      expect(fake.contents.save).toHaveBeenCalledWith(
+        'moons/Io.ipynb',
+        expect.objectContaining({
+          type: 'notebook',
+          format: 'json',
+        }),
+      );
+      const savedContent = fake.contents.save.mock.calls[0]![1]
+        .content as nbformat.INotebookContent;
+      expect(savedContent.cells[0]!.source).toBe('print(42)');
+
+      // Toggling Journal view works cleanly without polling /api/collaboration/rooms.
+      act(() => latest()!.toggleJournal());
+      await waitFor(() => expect(latest()?.journal).toBe(true));
+      expect(screen.queryByRole('note', { name: 'Live editing unavailable' })).toBeNull();
+      expect(requested.some(r => r.includes('/api/collaboration/rooms'))).toBe(false);
+
+      act(() => latest()!.toggleJournal());
+      await waitFor(() => expect(latest()?.journal).toBe(false));
+      expect(screen.getByRole('note', { name: 'Live editing unavailable' })).toBeVisible();
+
+      // Dismissing hides the quiet note.
+      await user.click(
+        within(screen.getByRole('note', { name: 'Live editing unavailable' })).getByRole('button', {
+          name: 'Dismiss',
+        }),
+      );
+      expect(screen.queryByRole('note', { name: 'Live editing unavailable' })).toBeNull();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not show the non-live note on a normal room open, on the browser backend, or on a 500 error', async () => {
+    // 1. Normal room open
+    const { YNotebook } = await import('@jupyter/ydoc');
+    const shared = new YNotebook();
+    shared.fromJSON(structuredClone(NOTEBOOK) as never);
+    const room = {
+      notebook: shared,
+      connected: true,
+      live: true,
+      onConnection: () => () => {},
+      watchLive: () => () => {},
+      save: vi.fn(async () => 'success' as const),
+      dispose: vi.fn(),
+    };
+    const join = vi.spyOn(NotebookRoom, 'join').mockResolvedValue(room as unknown as NotebookRoom);
+    serverSettings = ServerConnection.makeSettings({ baseUrl: 'http://127.0.0.1:1/' });
+    const withRoom = setup();
+    await waitFor(() => expect(withRoom.latest()?.path).toBe('moons/Io.ipynb'));
+    expect(screen.queryByRole('note', { name: 'Live editing unavailable' })).toBeNull();
+    withRoom.unmount();
+    join.mockRestore();
+
+    // 2. Browser backend
+    serverSettings = undefined;
+    const browser = setup(undefined, 'moons/Io.ipynb', { kind: 'browser' });
+    await waitFor(() => expect(browser.latest()?.path).toBe('moons/Io.ipynb'));
+    expect(screen.queryByRole('note', { name: 'Live editing unavailable' })).toBeNull();
+    browser.unmount();
+
+    // 3. 500 error from collaboration session falls back without showing the non-live note
+    serverSettings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:1/',
+      wsUrl: 'ws://127.0.0.1:1/',
+      token: 't',
+      fetch: (async () => new Response('Server Error', { status: 500 })) as unknown as typeof fetch,
+    });
+    const err500 = setup();
+    await waitFor(() => expect(err500.latest()?.path).toBe('moons/Io.ipynb'));
+    expect(screen.queryByRole('note', { name: 'Live editing unavailable' })).toBeNull();
+    err500.unmount();
+
+    // 4. Unexpected join error still warns and does not show the non-live note
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const joinErr = vi
+      .spyOn(NotebookRoom, 'join')
+      .mockRejectedValue(new Error('room sync timed out'));
+    try {
+      const wsFail = setup();
+      await waitFor(() => expect(wsFail.latest()?.path).toBe('moons/Io.ipynb'));
+      expect(warn.mock.calls.filter(c => String(c[0]).includes('join the room'))).toHaveLength(1);
+      expect(screen.queryByRole('note', { name: 'Live editing unavailable' })).toBeNull();
+      wsFail.unmount();
+    } finally {
+      joinErr.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it('uses services.contents.serverSettings when it differs from services.serverSettings (kernels: page, #706)', async () => {
+    const { YNotebook } = await import('@jupyter/ydoc');
+    const shared = new YNotebook();
+    shared.fromJSON(structuredClone(NOTEBOOK) as never);
+    const room = {
+      notebook: shared,
+      connected: true,
+      live: true,
+      onConnection: () => () => {},
+      watchLive: () => () => {},
+      save: vi.fn(async () => 'success' as const),
+      dispose: vi.fn(),
+    };
+    const realUrls: string[] = [];
+    const liteUrls: string[] = [];
+    const realServerSettings = ServerConnection.makeSettings({
+      baseUrl: 'http://real-ganymede:8888/',
+      wsUrl: 'ws://real-ganymede:8888/',
+      token: 'real-tok',
+      fetch: (async (r: Request) => {
+        realUrls.push(new URL(r.url).href);
+        return new Response(JSON.stringify({ rooms: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as unknown as typeof fetch,
+    });
+    const liteServerSettings = ServerConnection.makeSettings({
+      baseUrl: 'http://lite-origin:1/',
+      wsUrl: 'ws://lite-origin:1/',
+      token: '',
+      fetch: (async (r: Request) => {
+        liteUrls.push(new URL(r.url).href);
+        return new Response('Not Found', { status: 404 });
+      }) as unknown as typeof fetch,
+    });
+
+    const join = vi.spyOn(NotebookRoom, 'join').mockResolvedValue(room as unknown as NotebookRoom);
+    const fake = fakeServices();
+    Object.assign(fake.services, { serverSettings: liteServerSettings });
+    Object.assign(fake.contents, { serverSettings: realServerSettings });
+    fake.contents.get = vi.fn(async () => ({
+      path: 'moons/Io.ipynb',
+      content: structuredClone(NOTEBOOK),
+      writable: true,
+    })) as never;
+    const backend = fakeBackend(fake.services, {
+      kind: 'ganymede',
+      url: 'http://real-ganymede:8888',
+      token: 'real-tok',
+      kernels: 'page',
+    });
+    const controllers: (NotebookController | undefined)[] = [];
+    const view = render(
+      <NotebookPane
+        backend={backend}
+        path="moons/Io.ipynb"
+        onController={c => controllers.push(c)}
+      />,
+    );
+    try {
+      await waitFor(() => expect(controllers.at(-1)?.path).toBe('moons/Io.ipynb'));
+      expect(join).toHaveBeenCalledWith(expect.objectContaining({ settings: realServerSettings }));
+      expect(screen.queryByRole('note', { name: 'Live editing unavailable' })).toBeNull();
+
+      // JournalView also queries rooms on the real server, not the lite server.
+      act(() => controllers.at(-1)!.toggleJournal());
+      await waitFor(() =>
+        expect(realUrls.some(u => u.includes('/api/collaboration/rooms'))).toBe(true),
+      );
+      expect(liteUrls).toEqual([]);
+    } finally {
+      view.unmount();
+      join.mockRestore();
+    }
   });
 });

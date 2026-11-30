@@ -46,16 +46,16 @@ Jupyter server that speaks the same REST and websocket API.
 
 ![The shell and notebook use one ServiceManager, built by one of three backends](images/backends.svg)
 
-| Part                             | Where                                                                                                                                                                       |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Backends                         | [`src/lib/backends.ts`](../src/lib/backends.ts)                                                                                                                             |
-| In-page server and kernels       | [`src/lib/lite.ts`](../src/lib/lite.ts), [`src/lib/cdp-kernel.ts`](../src/lib/cdp-kernel.ts)                                                                                |
-| Service-worker relay             | [`src/lib/lite-sw.ts`](../src/lib/lite-sw.ts), [`public/lite-service-worker.js`](../public/lite-service-worker.js)                                                          |
-| Notebook                         | [`src/components/NotebookPane.tsx`](../src/components/NotebookPane.tsx), [`src/lib/jupyterlab.ts`](../src/lib/jupyterlab.ts), [`src/lib/widgets.ts`](../src/lib/widgets.ts) |
-| Shell                            | [`src/App.tsx`](../src/App.tsx), [`src/components/`](../src/components/), [`src/styles/`](../src/styles/)                                                                   |
-| Build and PWA                    | [`vite.config.ts`](../vite.config.ts)                                                                                                                                       |
-| Agent (optional, off by default) | [`packages/agent/`](../packages/agent/), [`src/components/SettingsSheet.tsx`](../src/components/SettingsSheet.tsx)                                                          |
-| Mac and iPad app                 | [`apple/`](../apple/README.md)                                                                                                                                              |
+| Part                             | Where                                                                                                                                                                                                                  |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Backends                         | [`src/lib/backends.ts`](../src/lib/backends.ts)                                                                                                                                                                        |
+| In-page server and kernels       | [`src/lib/lite.ts`](../src/lib/lite.ts), [`src/lib/cdp-kernel.ts`](../src/lib/cdp-kernel.ts), [`src/lib/pyodide-kernel.ts`](../src/lib/pyodide-kernel.ts), [`scripts/pyodide-assets.ts`](../scripts/pyodide-assets.ts) |
+| Service-worker relay             | [`src/lib/lite-sw.ts`](../src/lib/lite-sw.ts), [`public/lite-service-worker.js`](../public/lite-service-worker.js)                                                                                                     |
+| Notebook                         | [`src/components/NotebookPane.tsx`](../src/components/NotebookPane.tsx), [`src/lib/jupyterlab.ts`](../src/lib/jupyterlab.ts), [`src/lib/widgets.ts`](../src/lib/widgets.ts)                                            |
+| Shell                            | [`src/App.tsx`](../src/App.tsx), [`src/components/`](../src/components/), [`src/styles/`](../src/styles/)                                                                                                              |
+| Build and PWA                    | [`vite.config.ts`](../vite.config.ts)                                                                                                                                                                                  |
+| Agent (optional, off by default) | [`packages/agent/`](../packages/agent/), [`src/components/SettingsSheet.tsx`](../src/components/SettingsSheet.tsx)                                                                                                     |
+| Mac and iPad app                 | [`apple/`](../apple/README.md)                                                                                                                                                                                         |
 
 ## Backends
 
@@ -178,7 +178,7 @@ system, so `createLiteServices` in `lite.ts` wires the same
 - Events and the user identity stay in the page (`LocalEvents`,
   `LocalUser`), since nothing answers `/api/events` or `/api/me` here.
 
-Two kernels are registered:
+Three kernels are registered:
 
 - **TypeScript (cdp-kernel)**, `cdp-browser`, the default.
   `CdpBrowserKernel` wraps `startBrowserKernel` from
@@ -221,6 +221,44 @@ Two kernels are registered:
 
 - **JavaScript (Web Worker)**, `javascript`, from
   `@jupyterlite/javascript-kernel`.
+
+- **Python (Pyodide)**, `python`, from `@jupyterlite/pyodide-kernel`
+  ([`src/lib/pyodide-kernel.ts`](../src/lib/pyodide-kernel.ts)).
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
+
+  [`scripts/pyodide-assets.ts`](../scripts/pyodide-assets.ts) copies the
+  Pyodide core runtime (`pyodide.mjs`, `pyodide.asm.mjs`, `pyodide.asm.wasm`,
+  `python_stdlib.zip`), `@jupyterlite/pyodide-kernel`'s local wheel index
+  (`piplite`, `pyodide_kernel`, `ipykernel` shim, `widgetsnbextension` stubs),
+  and SHA-256-verified wheels for kernel startup (`micropip`, `jedi`,
+  `ipython`, `comm`) plus `numpy`, `pandas`, `matplotlib`, and `ipywidgets`
+  into `pyodide/` alongside a trimmed `pyodide-lock.json` listing only the
+  bundled packages and a matching Pyodide CDN package index (`cdn/all.json`)
+  listing unbundled Pyodide wheels with pinned SHA-256 digests. When the page
+  is cross-origin isolated (`Cross-Origin-Opener-Policy: same-origin` and
+  `Cross-Origin-Embedder-Policy: require-corp`, set in `vite.config.ts` for
+  `dev`/`preview` and configurable on `ganymede serve` via `[static_headers]`
+  in `ganymede.toml`), `GanymedePyodideKernel` spawns
+  [`src/lib/pyodide-coincident.worker.ts`](../src/lib/pyodide-coincident.worker.ts)
+  with a `SharedArrayBuffer` wired to `pyodide.setInterruptBuffer(...)` so
+  interrupt sends `SIGINT` (`2`) in place without losing kernel state (and
+  `input()` / DriveFS run directly over `coincident`). Without cross-origin
+  isolation, `lite.ts` waits briefly for the service worker before starting the
+  Comlink Worker for `input()` and DriveFS `open()`, and interrupting Python
+  falls back to restarting the kernel with a `state-reset` notice explaining
+  why. On each start and restart, `lite.ts` reads
+  [`src/lib/pyodide-settings.ts`](../src/lib/pyodide-settings.ts)
+  (`ganymede-ui:pyodide`, toggled in `SettingsSheet`): no request goes to
+  jsDelivr or PyPI during startup or when importing bundled packages; when
+  **Install Python packages from the internet** is on (default), `%pip install`
+  and `micropip.install` resolve bundled packages locally and other packages
+  from the matching Pyodide CDN index and PyPI; when off,
+  `disablePyPIFallback` is set, the CDN index is omitted, and
+  `GanymedePyodideKernel` hooks `piplite` and `micropip` so unbundled installs
+  fail with an error naming the setting without making external requests.
 
 ## Service-worker relay
 
@@ -446,9 +484,9 @@ web view the Apple apps run in (macOS 26, iOS 26) is newer.
 
 `vite-plugin-pwa` adds the manifest and a Workbox service worker that
 precaches the app, so it works offline and installs as an app. `/api/` is
-never cached. `kernel-typescript/` isn't precached either: it is cached
-on first use. The release is this `dist/` as a static site
-(`ganymede-ui-X.Y.Z.tar.gz` and `.zip`), which `ganymede ui install`
+never cached. `kernel-typescript/` and `pyodide/` aren't precached either:
+each is cached on first use (`CacheFirst`). The release is this `dist/` as a
+static site (`ganymede-ui-X.Y.Z.tar.gz` and `.zip`), which `ganymede ui install`
 downloads; see [releasing](releasing.md).
 
 ## Agent
@@ -508,8 +546,16 @@ own process and shows this web app in a `WKWebView`:
   `localStorage`. On the Mac it serves `/`, and each window
   (`WindowTarget.swift`) loads the page with `?open=` a notebook's absolute
   path or `?dir=` a folder's, so any file opens without a restart. On iOS
-  it serves the chosen notebook folder. The server trades the token in the
-  URL for a login cookie.
+  it starts in multi-root mode (`"mounts"` in the server config, updated live
+  with `ganymede_server_add_mount` and `ganymede_server_remove_mount`), always
+  mounting the app's own `Ganymede` folder beside each user-picked folder. The
+  server trades the token in the URL for a login cookie.
+
+  > [!NOTE]
+  > **Unreleased.** Multi-root named mounts on iPad and iPhone are available
+  > only from a build of `main` (HEAD), not in the latest release; the release
+  > serves one chosen notebook folder at a time.
+
 - The Mac app imports the `org.jupyter.ipynb` type (`.ipynb`, conforming
   to `public.json`) and declares it as a document type it edits, so the
   Finder offers it under Open With and it can be the default app for
@@ -562,8 +608,8 @@ own process and shows this web app in a `WKWebView`:
   through a connected machine's mount), and its toolbar, `StatusBar.swift`
   (#882), `Inspector.swift` and Cell/Kernel menus drive the active tab's
   page. The iPad (#208, #914) and iPhone (#209, #915) load it this way
-  too, with sidebar paths relative to the notebook folder, where their
-  server is rooted. The iPhone's root screen is that folder list and the
+  too, with sidebar paths prefixed by their mount name (`<mount>/<relative>`)
+  across `Ganymede` and each picked folder. The iPhone's root screen is that folder list and the
   notebook is pushed onto it; its page lives in a `WebViewStore`, which
   keeps the `WKWebView` and its coordinator while the list shows, so going
   back doesn't reload the page and the list can run the page's commands.

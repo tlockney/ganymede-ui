@@ -240,8 +240,9 @@ struct WorkspaceTabHost: View {
 
 private struct TerminalTabSurface: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
     var body: some View {
-        TabStripPalette(colorScheme: colorScheme).activeSurface(for: .terminal)
+        TabStripPalette(colorScheme: colorScheme, theme: appTheme).activeSurface(for: .terminal)
     }
 }
 
@@ -257,6 +258,7 @@ private struct PageTabContentView: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
 
     private var currentPlace: Place {
         tab.currentPlace(using: { model.place(for: $0) })
@@ -341,7 +343,7 @@ private struct PageTabContentView: View {
             }
         }
         .background(
-            TabStripPalette(colorScheme: colorScheme)
+            TabStripPalette(colorScheme: colorScheme, theme: appTheme)
                 .activeSurface(for: place.isMachine ? .machine : .notebook)
         )
         .onChange(of: tab.page.state, initial: true) { _, _ in
@@ -379,6 +381,7 @@ private struct EditorTabContentView: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
 
     private var machineName: String? {
         tab.request.machine.flatMap(model.machineName(_:))
@@ -386,7 +389,7 @@ private struct EditorTabContentView: View {
 
     var body: some View {
         EditorWindow(document: tab.document, ownWindow: false)
-            .background(TabStripPalette(colorScheme: colorScheme).activeSurface(for: .editor))
+            .background(TabStripPalette(colorScheme: colorScheme, theme: appTheme).activeSurface(for: .editor))
             .onChange(of: machineName, initial: true) { _, newName in
                 onSyncDescriptor(newName)
             }

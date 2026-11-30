@@ -2,6 +2,7 @@ import { defineConfig, type ProxyOptions, type UserConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { kernelModules } from './scripts/kernel-modules.ts';
 import { kernelTypescript } from './scripts/kernel-typescript.ts';
+import { coincidentPatch, pyodideAssets } from './scripts/pyodide-assets.ts';
 import { referenceDocs } from './scripts/reference-docs.ts';
 import { sqlPreload } from './scripts/sql-preload.ts';
 import { VitePWA } from 'vite-plugin-pwa';
@@ -88,11 +89,20 @@ const proxy: Record<string, ProxyOptions> = {
   '/files': { ...toServer, ws: false },
 };
 
+// Cross-origin isolation enables SharedArrayBuffer so in-browser Pyodide
+// kernels can interrupt running cells in place (#295).
+const crossOriginIsolationHeaders = {
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Embedder-Policy': 'require-corp',
+};
+
 const config: UserConfig = {
   plugins: [
     react(),
     kernelModules(),
     kernelTypescript(),
+    coincidentPatch(),
+    pyodideAssets(),
     referenceDocs(),
     sqlPreload(),
     {
@@ -156,7 +166,15 @@ const config: UserConfig = {
         // The code fonts (public/fonts, #354): each page uses one, if any.
         // TypeScript for the kernel's typed help (#668, 9 MB): only a
         // notebook that asks for it fetches it, and keeps it from then on.
-        globIgnores: ['**/fa-*.woff2', '**/agent-*.js', 'fonts/**', 'kernel-typescript/**'],
+        // Pyodide core and bundled Python wheels (#291, ~34 MB): only a
+        // notebook using Python fetches them, cached on first use.
+        globIgnores: [
+          '**/fa-*.woff2',
+          '**/agent-*.js',
+          'fonts/**',
+          'kernel-typescript/**',
+          'pyodide/**',
+        ],
         runtimeCaching: [
           {
             urlPattern: /\/assets\/fa-[\w-]+\.woff2$/,
@@ -175,6 +193,13 @@ const config: UserConfig = {
             urlPattern: /\/kernel-typescript\//,
             handler: 'CacheFirst',
             options: { cacheName: 'kernel-typescript', expiration: { maxEntries: 200 } },
+          },
+          {
+            // Named by version (scripts/pyodide-assets.ts), with `?v=<hash>` on
+            // lockfile and wheel index URLs so updates never hit a stale entry.
+            urlPattern: /\/pyodide\//,
+            handler: 'CacheFirst',
+            options: { cacheName: 'pyodide', expiration: { maxEntries: 200 } },
           },
           {
             urlPattern: /\/assets\/agent-[\w.-]+\.js$/,
@@ -218,7 +243,7 @@ const config: UserConfig = {
     // __dirname before it looks at the page.
     __dirname: '""',
   },
-  worker: { format: 'es' },
+  worker: { format: 'es', plugins: () => [coincidentPatch()] },
   build: {
     // Source maps for Sentry (scripts/sentry-sourcemaps.sh), which uploads
     // and then deletes them: `hidden` leaves no reference in the bundles.
@@ -240,11 +265,12 @@ const config: UserConfig = {
     },
   },
   optimizeDeps: {
-    // The JavaScript kernel starts its Worker with
-    // `new URL('./worker-runtime.js', import.meta.url)`; pre-bundling moves
-    // the module away from that file, so serve it as is in `npm run dev`.
-    exclude: ['@jupyterlite/javascript-kernel'],
-    // Its dependencies still need pre-bundling (CommonJS among them).
+    // Both JupyterLite kernels start their Workers with `new URL('./...worker...', import.meta.url)`;
+    // pre-bundling moves the modules away from those files, so serve them as is in `npm run dev`.
+    // `coincident` is pure ESM and excluded so `coincidentPatch()` patches its `Atomics.waitAsync`
+    // race in `npm run dev` as well as production builds (#295).
+    exclude: ['@jupyterlite/javascript-kernel', '@jupyterlite/pyodide-kernel', 'coincident'],
+    // Their dependencies still need pre-bundling (CommonJS among them).
     include: [
       '@jupyterlite/javascript-kernel > @jupyterlab/coreutils',
       '@jupyterlite/javascript-kernel > @lumino/coreutils',
@@ -252,6 +278,10 @@ const config: UserConfig = {
       '@jupyterlite/javascript-kernel > comlink',
       '@jupyterlite/javascript-kernel > meriyah',
       '@jupyterlite/javascript-kernel > astring',
+      '@jupyterlite/pyodide-kernel > @jupyterlab/coreutils',
+      '@jupyterlite/pyodide-kernel > @lumino/coreutils',
+      '@jupyterlite/pyodide-kernel > @jupyterlite/services',
+      '@jupyterlite/pyodide-kernel > comlink',
       // MathJax's CommonJS modules, which mathjax-extension loads with
       // dynamic imports: pre-bundled on their own they keep their named
       // exports (inside the extension's bundle `{ mathjax }` came back empty).
@@ -269,8 +299,8 @@ const config: UserConfig = {
       ].map(m => `@jupyterlab/mathjax-extension > mathjax-full/js/${m}`),
     ],
   },
-  server: { proxy },
-  preview: { proxy },
+  server: { proxy, headers: crossOriginIsolationHeaders },
+  preview: { proxy, headers: crossOriginIsolationHeaders },
 };
 
 /**

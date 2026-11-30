@@ -72,6 +72,10 @@ final class ScriptRunner {
     private let engineSource: String
     private let sessionConfiguration: URLSessionConfiguration
     private let onRuntimeStart: (@Sendable () -> Void)?
+    private var lastState: RunState?
+
+    /// Timers from the current or most recent run that have not been cancelled.
+    var activeTimerCount: Int { lastState?.activeTimerCount ?? 0 }
 
     /// `notebook` is the path that keys the ledger, folders and secrets,
     /// as `setNotebook` does for a kernel; `engine` is the bundle's text.
@@ -109,6 +113,7 @@ final class ScriptRunner {
         // `invalidateAndCancel()` are synchronized under one lock.
         let session = URLSession(configuration: sessionConfiguration)
         let state = RunState(session: session)
+        lastState = state
         // Dedicated serial queue for this run's JSVirtualMachine / JSContext:
         // every JSC call stays serialized off the main thread so a tight loop
         // cannot freeze the app (#446).
@@ -179,6 +184,14 @@ final class ScriptRunner {
         }
     }
 
+    /// Test-only observation callbacks for `BoundedFetchDelegate`, allowing
+    /// streaming tests to pace `URLProtocol` chunk emission deterministically
+    /// without fixed timers (#1037).
+    struct FetchObserver: Sendable {
+        var onResponseAllowed: (@Sendable () -> Void)?
+        var onBytesAccepted: (@Sendable (_ totalBytes: Int) -> Void)?
+    }
+
     /// One `fetch`: the request as JSON text in, the response as JSON text
     /// out, body as base64. Only http and https. Streams the response and
     /// cancels as soon as `Content-Length` (for responses with a body) or
@@ -186,9 +199,10 @@ final class ScriptRunner {
     nonisolated static func fetch(
         _ request: String,
         session: URLSession,
-        maxBytes: Int = DeviceBridge.maxBinaryBytes
+        maxBytes: Int = DeviceBridge.maxBinaryBytes,
+        observer: FetchObserver? = nil
     ) async -> String {
-        await performFetch(request, maxBytes: maxBytes) { call, delegate, continuation in
+        await performFetch(request, maxBytes: maxBytes, observer: observer) { call, delegate, continuation in
             let task = session.dataTask(with: call)
             task.delegate = delegate
             if delegate.attach(task: task, continuation: continuation) {
@@ -213,6 +227,7 @@ final class ScriptRunner {
     private nonisolated static func performFetch(
         _ request: String,
         maxBytes: Int,
+        observer: FetchObserver? = nil,
         startTask: @escaping @Sendable (URLRequest, BoundedFetchDelegate, CheckedContinuation<(Data, URLResponse), Error>) -> Void
     ) async -> String {
         func reply(_ object: [String: Any]) -> String {
@@ -229,7 +244,7 @@ final class ScriptRunner {
         }
         if let body = fields["body"] as? String { call.httpBody = Data(base64Encoded: body) }
         do {
-            let delegate = BoundedFetchDelegate(maxBytes: maxBytes)
+            let delegate = BoundedFetchDelegate(maxBytes: maxBytes, observer: observer)
             let (data, response) = try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
                     startTask(call, delegate, continuation)
@@ -285,6 +300,12 @@ private final class RunState: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return stopped
+    }
+
+    var activeTimerCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return timers.values.filter { !$0.isCancelled }.count
     }
 
     func appendLog(_ line: String) {
@@ -586,6 +607,7 @@ private final class BoundedFetchDelegate: NSObject, URLSessionDataDelegate, @unc
     }
 
     private let maxBytes: Int
+    private let observer: ScriptRunner.FetchObserver?
     private let lock = NSLock()
     private var task: URLSessionDataTask?
     private var response: URLResponse?
@@ -596,8 +618,9 @@ private final class BoundedFetchDelegate: NSObject, URLSessionDataDelegate, @unc
     private var completed = false
     private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
 
-    init(maxBytes: Int) {
+    init(maxBytes: Int, observer: ScriptRunner.FetchObserver? = nil) {
         self.maxBytes = maxBytes
+        self.observer = observer
     }
 
     /// Binds `task` and `continuation`. Returns `true` if the caller should
@@ -675,10 +698,12 @@ private final class BoundedFetchDelegate: NSObject, URLSessionDataDelegate, @unc
         self.response = response
         lock.unlock()
         completionHandler(.allow)
+        observer?.onResponseAllowed?()
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
         var exceeded = false
+        var acceptedTotal: Int?
         lock.lock()
         if !tooLarge, !completed {
             if chunk.count > maxBytes || data.count > maxBytes - chunk.count {
@@ -687,11 +712,14 @@ private final class BoundedFetchDelegate: NSObject, URLSessionDataDelegate, @unc
                 exceeded = true
             } else {
                 data.append(chunk)
+                acceptedTotal = data.count
             }
         }
         lock.unlock()
         if exceeded {
             dataTask.cancel()
+        } else if let acceptedTotal {
+            observer?.onBytesAccepted?(acceptedTotal)
         }
     }
 

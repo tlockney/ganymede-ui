@@ -54,8 +54,11 @@ final class AppKernels: NSObject {
 
     let webView: WKWebView
     /// ganymede-device's `device` handler, for cells.
-    private let device: DeviceBridge
+    let device: DeviceBridge
     private let folders: FolderGrants
+    private let secrets: SharedSecrets
+    /// Offered share-sheet notebooks, updated alongside the ledger on rename (#476).
+    private let shareNotebooks: ShareNotebooks?
     /// The permission ledger's prompt (#383); the bridge holds it weakly.
     let prompter: AppLedgerPrompter
     /// The notebook pages that can hold the kernel web view: WebKit
@@ -98,8 +101,12 @@ final class AppKernels: NSObject {
     #endif
 
     /// What notebook paths in `launch` are under when relative: the app
-    /// server's root folder. The ledger keeps each notebook by absolute path.
+    /// server's root folder (single-root mode). The ledger keeps each notebook
+    /// by absolute path.
     var notebookRoot: URL?
+    /// Active named mounts when the embedded server runs in multi-root mode
+    /// (iOS, #465). Takes precedence over `notebookRoot` when non-nil.
+    var mountTable: MountTable?
     /// Each kernel's notebook, as an absolute path, and its `device` owner
     /// in the kernel page. The bridge needs both to know whose call is whose.
     private var notebooks: [String: String] = [:]
@@ -116,6 +123,8 @@ final class AppKernels: NSObject {
         device: DeviceBridge? = nil,
         prompts: DialogPresenter? = nil,
         folders: FolderGrants? = nil,
+        secrets: SharedSecrets? = nil,
+        shareNotebooks: ShareNotebooks? = nil,
         maxLostRestarts: Int = 3,
         lostRestartWindow: TimeInterval = 300,
         now: @escaping @MainActor () -> Date = Date.init
@@ -137,9 +146,12 @@ final class AppKernels: NSObject {
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: Self.kernelStore)
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
         let folders = folders ?? FolderGrants()
+        let secrets = secrets ?? AppGroup.sharedSecrets()
         self.folders = folders
-        self.device = device ?? KernelHost.systemBridge(folders: folders)
-        prompter = AppLedgerPrompter(presenter: prompts, host: { nil })
+        self.secrets = secrets
+        self.shareNotebooks = shareNotebooks ?? ShareNotebooks.shared()
+        self.device = device ?? KernelHost.systemBridge(folders: folders, secrets: secrets)
+        prompter = AppLedgerPrompter(presenter: prompts, ledger: self.device.ledger, secrets: secrets, host: { nil })
         super.init()
         if self.device.dialogHost == nil {
             self.device.dialogHost = { [weak self] owner in
@@ -218,7 +230,13 @@ final class AppKernels: NSObject {
             ui.addSubview(webView)
         }
         #else
-        if webView.window == nil { ui.addSubview(webView) }
+        if Self.iosLendShouldAttach(
+            uiHasWindow: ui.window != nil,
+            webViewHasWindow: webView.window != nil,
+            webViewInFallbackWindow: webView.superview is UIWindow
+        ) {
+            ui.addSubview(webView)
+        }
         #endif
     }
 
@@ -241,6 +259,10 @@ final class AppKernels: NSObject {
         #if os(macOS)
         if ui.window != nil, webView.window == nil || webView.window === hostWindow {
             keepInWindow()
+        }
+        #else
+        if ui.window != nil, webView.window == nil || webView.superview is UIWindow {
+            ui.addSubview(webView)
         }
         #endif
     }
@@ -343,13 +365,86 @@ final class AppKernels: NSObject {
         }
     }
     #else
-    private func keepInWindow() {
-        guard webView.window == nil, let host = frontHost() ?? liveHost(), host !== webView.superview else { return }
-        host.addSubview(webView)
+    /// Returns the active foreground `UIWindow` when hosting an in-app kernel
+    /// without a windowed lent `WKWebView`; overridable in unit tests (#1002).
+    var foregroundWindowProvider: @MainActor () -> UIWindow? = AppKernels.defaultForegroundWindow
+
+    func keepInWindow() {
+        guard webView.window == nil else { return }
+        hosts.removeAll { $0.view == nil }
+        let windowedHosts = Array(hosts.compactMap(\.view).reversed().filter { $0.window != nil })
+        let windowedHost = frontmost(in: windowedHosts, matchTabSelection: true, windowOf: { $0.window })
+        let window = foregroundWindowProvider()
+        let windowlessHost = hosts.last?.view
+        switch Self.iosKeepInWindowChoice(
+            hasWindowedHost: windowedHost != nil,
+            hasForegroundWindow: window != nil,
+            hasWindowlessHost: windowlessHost != nil
+        ) {
+        case .windowedHost:
+            if let windowedHost, windowedHost !== webView.superview {
+                windowedHost.addSubview(webView)
+            }
+        case .foregroundWindow:
+            if let window, window !== webView.superview {
+                window.addSubview(webView)
+            }
+        case .windowlessHost:
+            if let windowlessHost, windowlessHost !== webView.superview {
+                windowlessHost.addSubview(webView)
+            }
+        case .none:
+            break
+        }
+    }
+
+    private static func defaultForegroundWindow() -> UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
+        return scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first(where: { !$0.isHidden })
+            ?? scenes.flatMap(\.windows).first
     }
 
     private func updateActivity() {}
     #endif
+
+    /// Decision helper for iOS `lend(_:)` so unit tests on both platforms can
+    /// verify `webView` is never reparented out of a live `UIWindow` into a
+    /// windowless `WKWebView` (#1002).
+    nonisolated static func iosLendShouldAttach(
+        uiHasWindow: Bool,
+        webViewHasWindow: Bool,
+        webViewInFallbackWindow: Bool
+    ) -> Bool {
+        if uiHasWindow {
+            return !webViewHasWindow || webViewInFallbackWindow
+        }
+        return !webViewHasWindow
+    }
+
+    /// Which container iOS `keepInWindow()` attaches `webView` to (#1002):
+    /// prefer a lent `WKWebView` that is already in a `UIWindow`, then a live
+    /// foreground `UIWindow`, and only fall back to a windowless host if no
+    /// foreground window exists.
+    enum IOSKeepInWindowChoice: Equatable {
+        case windowedHost
+        case foregroundWindow
+        case windowlessHost
+        case none
+    }
+
+    nonisolated static func iosKeepInWindowChoice(
+        hasWindowedHost: Bool,
+        hasForegroundWindow: Bool,
+        hasWindowlessHost: Bool
+    ) -> IOSKeepInWindowChoice {
+        if hasWindowedHost { return .windowedHost }
+        if hasForegroundWindow { return .foregroundWindow }
+        if hasWindowlessHost { return .windowlessHost }
+        return .none
+    }
 
     /// Resolves the UI web view whose window runs the kernel for `owner`, or
     /// `nil` when no matching notebook page is open (so dialogs fall back to
@@ -371,9 +466,8 @@ final class AppKernels: NSObject {
             let byKernel = open.filter { $0.state.kernelID == kernel }
             if let match = preferredPage(in: byKernel)?.webView { return match }
         }
-        if let notebook {
-            let resolved = resolve(notebook)
-            let byPath = open.filter { $0.state.path.map(resolve) == resolved }
+        if let notebook, let resolved = resolve(notebook) {
+            let byPath = open.filter { $0.state.path.flatMap(resolve) == resolved }
             if let match = preferredPage(in: byPath)?.webView { return match }
             let byLent = hosts.compactMap { entry -> WKWebView? in
                 guard let view = entry.view, entry.notebook == resolved, isLiveHostView(view) else { return nil }
@@ -447,7 +541,12 @@ final class AppKernels: NSObject {
             lastRun += 1
             runs[kernel] = Run(number: lastRun, server: server, serverRun: serverRun)
             updateActivity()
-            notebooks[kernel] = Self.notebook(in: launch).map { Self.resolve($0, under: root ?? notebookRoot) }
+            notebooks[kernel] = Self.notebook(in: launch).flatMap { path in
+                if let root {
+                    return Self.resolve(path, under: root)
+                }
+                return self.resolve(path)
+            }
             tellBridge(kernel)
             var start: [String: Any] = ["kernel": kernel, "op": "start", "run": lastRun]
             start["params"] = Self.params(in: launch)
@@ -632,6 +731,8 @@ final class AppKernels: NSObject {
         }
         let paths = Set(device.ledger.grants.map(\.notebook))
             .union(folders.grants.map(\.notebook))
+            .union(secrets.trackedNotebooks())
+            .union(device.publishedWidgetNotebooks)
             .union(notebooks.values)
         for path in paths.sorted() {
             if let to = rename(path) { device.notebookMoved(from: path, to: to) }
@@ -642,11 +743,22 @@ final class AppKernels: NSObject {
                 hosts[i].notebook = to
             }
         }
+        _ = try? shareNotebooks?.move(from: old, to: new)
     }
 
-    /// A notebook path from the server as the ledger keeps it.
-    private func resolve(_ path: String) -> String {
-        Self.resolve(path, under: notebookRoot)
+    /// A file or folder was deleted: drop any published widget entries held
+    /// by the kernel bridge (#494).
+    func deleted(_ path: String) {
+        device.notebookDeleted(path)
+    }
+
+    /// A notebook path from the server as the ledger keeps it, or `nil` in
+    /// multi-root mode when the path does not lie inside any active mount.
+    private func resolve(_ path: String) -> String? {
+        if let mountTable {
+            return mountTable.resolveNotebookPath(path)
+        }
+        return Self.resolve(path, under: notebookRoot)
     }
 
     /// `path` under `root` as the ledger keeps it: joined to `root` when

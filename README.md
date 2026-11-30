@@ -6,8 +6,8 @@ installable as a PWA. Kernels run either on a Ganymede server or in the
 browser.
 
 **Status:** working prototype. Runs notebooks against `ganymede serve` and
-against in-browser kernels in a Web Worker: cdp-kernel's TypeScript kernel and
-JupyterLite's JavaScript kernel. Started in
+against in-browser kernels in Web Workers: cdp-kernel's TypeScript kernel,
+JupyterLite's JavaScript kernel, and Python via Pyodide. Started in
 [tlockney/research](https://github.com/tlockney/research) and moved here with
 its history.
 
@@ -33,11 +33,29 @@ _No server required: notebooks in the browser's storage, and the TypeScript kern
 | Mode                      | Notebooks                         | Kernels                                                                                               |
 | ------------------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | Ganymede server           | Files in the folder it serves     | Any kernelspec installed on the server: TypeScript via cdp-kernel, Python via ipykernel, R, and so on |
-| Ganymede, kernels in page | Files in the folder it serves     | The two in-browser kernels below                                                                      |
-| This browser (no server)  | The browser's storage (IndexedDB) | cdp-kernel's TypeScript (the default) and JupyterLite's JavaScript, in a Web Worker                   |
+| Ganymede, kernels in page | Files in the folder it serves     | The three in-browser kernels below                                                                    |
+| This browser (no server)  | The browser's storage (IndexedDB) | cdp-kernel's TypeScript (the default), JupyterLite's JavaScript, and Python (Pyodide), in Web Workers |
 
-There is no Python in the browser: no Pyodide, unlike JupyterLite. Python
-runs only on a server, through an installed ipykernel. Compared with
+> [!NOTE]
+> **Unreleased.** The in-browser Python (Pyodide) kernel is available only from
+> a build of `main` (HEAD), not in the latest release (which runs Python only
+> on a server through an installed ipykernel).
+
+Python in the browser runs on Pyodide (`@jupyterlite/pyodide-kernel`), served
+from the app's own build with `numpy`, `pandas`, `matplotlib`, and `ipywidgets`
+bundled and cached on first use, so starting a Python notebook or importing
+those packages makes no requests to jsDelivr or PyPI. Cell code can install
+additional packages with `%pip install` or `micropip.install` from the matching
+Pyodide package index and PyPI (`pyemscripten_2026_0` and pure-Python wheels)
+when **Settings > Install Python packages from the internet** is on (the
+default); turning it off keeps Python strictly offline (`ganymede-ui:pyodide`
+in local storage). Interrupting running Python cells in place
+(`KeyboardInterrupt`) uses `SharedArrayBuffer`, which requires cross-origin
+isolation (`Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp`, set by `npm run dev` and
+`npm run preview` and configurable on `ganymede serve` via `[static_headers]`
+in `ganymede.toml`); without cross-origin isolation, interrupting Python
+restarts the kernel and shows a notice explaining why. Compared with
 JupyterLab, the web app is the notebook alone (a file list, the running
 kernels, no terminals, consoles or extensions; the Mac, iPad and iPhone apps
 add terminals and a text editor); compared with JupyterLite, it also runs
@@ -286,6 +304,21 @@ When you have no unsaved edits and no cell is running, nothing here can be
 lost, so the notebook takes the new version in place instead of locking:
 the kernel keeps running and the scroll position stays.
 
+### Themes and appearance
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+Settings > Theme chooses between four curated themes — **Ganymede** (the
+default), **Tahoe**, **Solarized**, and **Nord** — each with verified Light
+and Dark variants, alongside an **Appearance** override (**System**,
+**Light**, or **Dark**). Picking a theme or appearance previews live in the
+page before you click **Save** (Cancel or Escape restores the previous
+setting) and is stored in the browser (`localStorage`). In the Mac, iPad,
+and iPhone apps, the theme and appearance live in Settings > Appearance and
+drive both notebook pages and native app chrome.
+
 ### Code font
 
 Settings > Code font picks the font of code cells, text outputs and code
@@ -512,10 +545,12 @@ picture, and the Ganymede site shows it at
 - **Backends** (`src/lib/backends.ts`). The UI only uses a
   `ServiceManager.IManager`. `ganymede` builds one over REST and websocket;
   `browser` builds JupyterLite's in-page server (`src/lib/lite.ts`,
-  `@jupyterlite/services`) with two Web Worker kernels, storing notebooks in
+  `@jupyterlite/services`) with three Web Worker kernels, storing notebooks in
   IndexedDB: cdp-kernel's TypeScript kernel (`src/lib/cdp-kernel.ts`, from
-  `@tlockney/cdp-kernel/browser`), the default, and JupyterLite's JavaScript
-  kernel (`@jupyterlite/javascript-kernel`). A `ganymede` connection with
+  `@tlockney/cdp-kernel/browser`), the default, JupyterLite's JavaScript
+  kernel (`@jupyterlite/javascript-kernel`), and JupyterLite's Pyodide Python
+  kernel (`src/lib/pyodide-kernel.ts`, from `@jupyterlite/pyodide-kernel`,
+  served from `pyodide/`). A `ganymede` connection with
   `kernels: 'page'` (the sheet's "Run kernels in this page", or
   `?kernels=page` in the URL) keeps notebooks on
   the server and runs these kernels in the page.

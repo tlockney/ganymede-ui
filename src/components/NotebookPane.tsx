@@ -66,7 +66,14 @@ import {
   watchWritable,
   type WritableWatcher,
 } from '../lib/room-readonly';
-import { NotebookRoom, RoomSaver, trustFromFile, watchRemoteOutputs } from '../lib/room';
+import {
+  isRoomUnsupported,
+  NotebookRoom,
+  RoomSaver,
+  trustFromFile,
+  watchRemoteOutputs,
+} from '../lib/room';
+import type { ServerCapabilities } from '../lib/server-capabilities';
 import {
   type Problem,
   changedOnDisk,
@@ -84,7 +91,11 @@ import {
   stateReset,
   unreachable,
 } from '../lib/problems';
-import { interruptResetState, lostKernelState } from '../lib/state-reset';
+import {
+  interruptResetState,
+  lostKernelState,
+  unisolatedInterruptRestart,
+} from '../lib/state-reset';
 import { type RunStatus, attachRunStatus } from '../lib/run-status';
 import { ProblemNotice } from './ProblemNotice';
 import { RecoveryBanner } from './RecoveryBanner';
@@ -322,6 +333,8 @@ export type NotebookController = {
 type Props = {
   backend: Backend;
   path: string;
+  /** Detected server capabilities (#706). */
+  capabilities?: ServerCapabilities;
   /** Where the server runs kernels, when that is a remote (#832). */
   places?: KernelPlaces;
   /**
@@ -377,6 +390,8 @@ type Open = {
   saver: Saver;
   /** The notebook's document room, when it lives in one (#183). */
   room?: NotebookRoom;
+  /** Opened via the contents API because the server has no document rooms (#706). */
+  nonLive: boolean;
   /**
    * Before a run of the selected cells (or `all`): starts the kernel when
    * none is running and they include a code cell. False when there is none
@@ -516,6 +531,7 @@ class FileLocked extends Error {}
 export function NotebookPane({
   backend,
   path,
+  capabilities,
   places,
   native,
   findQuery,
@@ -534,6 +550,10 @@ export function NotebookPane({
   const { services } = backend;
   /** Whether notebooks may live in the server's rooms (#183). */
   const rooms = backend.config.kind === 'ganymede';
+  // In `kernels: 'page'` mode, `services.serverSettings` points to the in-page
+  // JupyterLite server while `services.contents.serverSettings` points to the
+  // real HTTP server (matching `trustNotebook` and `fetchExport`).
+  const roomServerSettings = services.contents?.serverSettings ?? services.serverSettings;
   // The problem notice's kernel list follows installs and removals (#350).
   useSignals(services.kernelspecs.specsChanged);
   const host = useRef<HTMLDivElement>(null);
@@ -553,9 +573,12 @@ export function NotebookPane({
   /** The running kernel's implementation and version (#693), once it has replied. */
   const [kernelVersion, setKernelVersion] = useState<string>();
   // The kernel's memory while the notebook is shown, so a death can say
-  // it ran out (#241): not from a backend whose kernels run in the page.
+  // it ran out (#241): not from a backend whose kernels run in the page, or
+  // a server confirmed to lack jupyter-resource-usage (#706).
   const memory = useLastKernelReading(
-    backend.config.kind === 'ganymede' && backend.config.kernels !== 'page'
+    backend.config.kind === 'ganymede' &&
+      backend.config.kernels !== 'page' &&
+      capabilities?.resourceUsage !== false
       ? services.serverSettings
       : undefined,
     kernelId,
@@ -724,12 +747,19 @@ export function NotebookPane({
   const openExpandedSourceRef = useRef<(cell: Cell, opener?: HTMLElement) => void>(() => {});
   const openExpandedTableRef = useRef<(target: OutputExpandTarget) => void>(() => {});
 
+  /** Dismissed the quiet non-live editing note for this open notebook (#706). */
+  const [nonLiveDismissed, setNonLiveDismissed] = useState(false);
+  useEffect(() => {
+    setNonLiveDismissed(false);
+  }, [services, path]);
+
   // Load the file, build the notebook, and join its session.
   useEffect(() => {
     let cancelled = false;
     let current: Open | undefined;
     /** The room joined for this open, until `current` holds it. */
     let joinedRoom: NotebookRoom | undefined;
+    let roomUnsupported = false;
     setJoined(false);
     setError(undefined);
     // A fresh copy of the file: nothing to lock against yet.
@@ -756,7 +786,9 @@ export function NotebookPane({
       // (#183): edits from a Claude session or another window show up live,
       // and the server saves the file. Elsewhere, or if the server has no
       // rooms, it loads and saves through the contents API.
-      const roomSettings = rooms ? services.serverSettings : undefined;
+      const roomSettings = rooms
+        ? (services.contents?.serverSettings ?? services.serverSettings)
+        : undefined;
       const [room, widgets] = await Promise.all([
         roomSettings
           ? NotebookRoom.join({
@@ -789,6 +821,10 @@ export function NotebookPane({
                 setNotice(roomClosed(basename(path), why));
               },
             }).catch((e: unknown) => {
+              if (isRoomUnsupported(e)) {
+                roomUnsupported = true;
+                return undefined;
+              }
               console.warn(`Couldn’t join the room for ${path}; using the contents API:`, e);
               return undefined;
             })
@@ -1075,6 +1111,7 @@ export function NotebookPane({
         widgets: notebookWidgets,
         saver,
         room,
+        nonLive: roomUnsupported,
         ensureKernel,
         runActive,
         commands,
@@ -1291,20 +1328,28 @@ export function NotebookPane({
      */
     let waiting = false;
     let sawDown = false;
-    let lostRestart = false;
+    let restartNoticeKind: 'kernel-lost' | 'state-reset' | undefined;
     const watchVersion = (kernel: Kernel.IKernelConnection) => {
       const onMessage = (_: unknown, { msg, direction }: Kernel.IAnyMessageArgs) => {
         if (direction !== 'recv' || kernel.isDisposed) return;
         const lostState = lostKernelState(msg);
         if (lostState === 'restarting') {
           if (!waiting && kernel.status !== 'restarting' && kernel.status !== 'autorestarting') {
-            lostRestart = true;
+            restartNoticeKind = 'kernel-lost';
           }
           setNotice(kernelLost(), () => void restartRunAll.current?.());
           return;
         }
         if (lostState === 'dead') {
           endedLost.add(kernel);
+          return;
+        }
+        if (unisolatedInterruptRestart(msg)) {
+          if (!waiting && kernel.status !== 'restarting' && kernel.status !== 'autorestarting') {
+            restartNoticeKind = 'state-reset';
+          }
+          runStatus.clear();
+          setNotice(stateReset(false, 'unisolated'), () => void restartRunAll.current?.());
           return;
         }
         if (waiting) return;
@@ -1364,14 +1409,14 @@ export function NotebookPane({
       if (!kernel || kernel.isDisposed || kernel.status === 'dead') {
         unwatch();
         // Shut down or gone: there is no reset state to restore.
-        lostRestart = false;
+        restartNoticeKind = undefined;
         clearNotice('state-reset', 'kernel-lost');
         versionOf = null;
         setKernelVersion(undefined);
       } else if (versionOf !== kernel) {
         unwatch();
         // Another kernel: an earlier one's reset isn't this one's.
-        lostRestart = false;
+        restartNoticeKind = undefined;
         clearNotice('state-reset', 'kernel-lost');
         versionOf = kernel;
         replied = false;
@@ -1388,14 +1433,17 @@ export function NotebookPane({
           () => {},
         );
       } else if (restartingNow && !waiting) {
-        // A restart clears the state anyway, unless the server just
-        // restarted it after the system ended it (`lost`).
-        if (lostRestart) {
-          lostRestart = false;
+        // A restart clears the state anyway, unless it just happened because
+        // the system ended the kernel (`lost`) or an unisolated interrupt
+        // fell back to restarting it (#469, #295).
+        if (restartNoticeKind === 'kernel-lost') {
           clearNotice('state-reset');
+        } else if (restartNoticeKind === 'state-reset') {
+          clearNotice('kernel-lost');
         } else {
           clearNotice('state-reset', 'kernel-lost');
         }
+        restartNoticeKind = undefined;
         waiting = true;
         sawDown = false;
         setKernelVersion(undefined);
@@ -1745,7 +1793,7 @@ export function NotebookPane({
 
   useEffect(() => {
     const room = open?.room;
-    const settings = services.serverSettings;
+    const settings = roomServerSettings;
     if (!open || !room || !settings || !recoverySupportedRef.current) {
       if (open && (!room || !settings || !recoverySupportedRef.current)) {
         setServerRecoveryChecked(true);
@@ -1801,7 +1849,7 @@ export function NotebookPane({
     return () => {
       cancelled = true;
     };
-  }, [open, services.serverSettings, saveState.recovery?.id]);
+  }, [open, roomServerSettings, saveState.recovery?.id]);
 
   // Check IndexedDB for a local unsaved recovery snapshot on notebook open (#808).
   useEffect(() => {
@@ -1833,7 +1881,7 @@ export function NotebookPane({
   const serverCopyIdsKey = (recoveryCopies ?? []).map(c => c.id).join(',');
   const localDedupKey =
     open?.room &&
-    services.serverSettings &&
+    roomServerSettings &&
     recoverySupported &&
     localCopy &&
     (recoveryCopies?.length ?? 0) > 0
@@ -1841,11 +1889,11 @@ export function NotebookPane({
       : undefined;
 
   useEffect(() => {
-    if (!localDedupKey || !open || !services.serverSettings || !localCopy || !recoveryCopies) {
+    if (!localDedupKey || !open || !roomServerSettings || !localCopy || !recoveryCopies) {
       return;
     }
     let cancelled = false;
-    const settings = services.serverSettings;
+    const settings = roomServerSettings;
     const targetPath = open.saver.path;
     const candidates = recoveryCopies.slice(0, 3);
     void (async () => {
@@ -1868,7 +1916,7 @@ export function NotebookPane({
     return () => {
       cancelled = true;
     };
-  }, [localDedupKey, open, services.serverSettings, localCopy, recoveryCopies, recoveryScope]);
+  }, [localDedupKey, open, roomServerSettings, localCopy, recoveryCopies, recoveryScope]);
 
   // Snapshot dirty edits into IndexedDB (debounced while editing, immediate on
   // failed save, offline edits, visibilitychange to hidden, and pagehide) and
@@ -2050,7 +2098,7 @@ export function NotebookPane({
   const offlineEdits = Boolean(open && isOffline && (dirty || visibleLocalCopy));
   const hasServerRecoveryCopies = Boolean(
     open?.room &&
-    services.serverSettings &&
+    roomServerSettings &&
     recoverySupported &&
     ((recoveryCopies?.length ?? 0) > 0 || Boolean(visibleSaveState.recovery)),
   );
@@ -2880,12 +2928,29 @@ export function NotebookPane({
           readOnly={readOnly}
           name={basename(path)}
           path={path}
-          roomSettings={rooms ? services.serverSettings : undefined}
+          roomSettings={open.room ? roomServerSettings : undefined}
           positionKey={{ server: recentsKey(backend.config), path }}
           startAt={startAtRef.current}
           onActiveCellChange={setJournalCell}
           onOpenAsNotebook={() => controllerRef.current?.toggleJournal()}
         />
+      )}
+      {open.nonLive && !nonLiveDismissed && !journal && (
+        <div className="nonlive-notice" role="note" aria-label="Live editing unavailable">
+          <span className="nonlive-notice-text">
+            Live editing isn’t available on this server (<code>jupyter-collaboration</code> is not
+            installed); edits save directly to the server.
+          </span>
+          <button
+            type="button"
+            className="nonlive-notice-dismiss"
+            aria-label="Dismiss"
+            title="Dismiss"
+            onClick={() => setNonLiveDismissed(true)}
+          >
+            ×
+          </button>
+        </div>
       )}
       {!journal && !cantEdit && <KeyboardBar notebook={open.notebook} commands={open.commands} />}
       {menu && (
@@ -2907,7 +2972,7 @@ export function NotebookPane({
           problem={
             // The journal runs no cells: the notice says where Restart & Run All is.
             journal && notice.problem.kind === 'state-reset'
-              ? stateReset(true)
+              ? stateReset(true, notice.problem.reason)
               : journal && notice.problem.kind === 'kernel-lost'
                 ? kernelLost(true)
                 : notice.problem
@@ -2934,7 +2999,7 @@ export function NotebookPane({
         <RecoverySheet
           path={open.saver.path}
           name={basename(open.saver.path)}
-          settings={services.serverSettings}
+          settings={roomServerSettings}
           hasServerRecovery={hasServerRecoveryCopies}
           contents={services.contents}
           initialSummary={visibleSaveState.recovery}

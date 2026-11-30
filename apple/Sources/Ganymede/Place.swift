@@ -38,14 +38,14 @@ enum Place: Hashable, Codable {
     }
 
     /// The place of a remote, before any this-Mac check: an SSH-only remote
-    /// is no place, and one with a server is its machine. What a window
-    /// opened now would be, and what the syncing paths name;
-    /// `init?(remote:verified:)` is what a check's answer makes of it
-    /// (#883). Trust is never given on the address alone: `ThisMacServers`
-    /// matches a verified server to a remote, and a place is read from its
-    /// answer.
+    /// without a tunnel is no place, and one with a direct server URL or SSH
+    /// tunnel (#707) is its machine. What a window opened now would be, and
+    /// what the syncing paths name; `init?(remote:verified:)` is what a
+    /// check's answer makes of it (#883). Trust is never given on the address
+    /// alone: `ThisMacServers` matches a verified server to a remote, and a
+    /// place is read from its answer.
     init?(remote: Remote) {
-        guard remote.hasServer, let place = Place(machine: remote.id.uuidString) else { return nil }
+        guard remote.hasMachine, let place = Place(machine: remote.id.uuidString) else { return nil }
         self = place
     }
 
@@ -54,7 +54,7 @@ enum Place: Hashable, Codable {
     /// switcher and a window read once `AppModel` has checked, without
     /// reading the keychain's token again.
     init?(remote: Remote, verified: Set<String>) {
-        guard remote.hasServer, let place = Place(machine: remote.id.uuidString),
+        guard remote.hasMachine, let place = Place(machine: remote.id.uuidString),
               let id = place.machineID
         else { return nil }
         self = verified.contains(id) ? .thisMac(id) : place
@@ -223,8 +223,8 @@ enum Place: Hashable, Codable {
             // This Mac's own server's terminals run there too, in its
             // folders, as a machine's do (#883).
             // The remote the window was made from, as it is saved now: one
-            // that is gone, or was saved again with SSH only, is no server.
-            guard let remote = remotes.first(where: { $0.id.uuidString == id && $0.hasServer }) else {
+            // that is gone, or was saved again with SSH only (no tunnel), has no server.
+            guard let remote = remotes.first(where: { $0.id.uuidString == id && $0.hasMachine }) else {
                 return nil
             }
             return .server(remote.id, folder: folder.isEmpty ? nil : folder)
@@ -453,23 +453,68 @@ enum Place: Hashable, Codable {
     func pageRoot(thisMac root: URL?, server: URL) -> PageRoot {
         PageRoot(url: isThisMac ? root ?? server : server)
     }
+
+    /// Resolves a sidebar item's URL and server-relative path to its local
+    /// filesystem path for move/rename notifications (#476), or `nil` for
+    /// remote machines. Handles both `.thisDevice` file URLs and `.thisMac`
+    /// background server `ganymede-machine://` URLs via `thisMacRoot`.
+    func localMovePath(url: URL, serverPath: String, thisMacRoot: URL?) -> String? {
+        guard indexesLocally else { return nil }
+        if url.isFileURL {
+            return url.standardizedFileURL.path
+        }
+        guard isThisMac, let root = thisMacRoot else { return nil }
+        let relative = serverPath.hasPrefix("/") ? String(serverPath.dropFirst()) : serverPath
+        guard !relative.isEmpty else { return nil }
+        return root.appendingPathComponent(relative).standardizedFileURL.path
+    }
+
+    /// Notifies `onMove` (defaulting to `AppKernels.shared.moved`) when a
+    /// sidebar rename moved a local file or folder in `place` (including
+    /// `.thisMac` background servers).
+    @MainActor
+    static func notifyLocalMove(
+        in place: Place,
+        from oldURL: URL, oldServerPath: String,
+        to newURL: URL, newServerPath: String,
+        thisMacRoot: URL? = nil,
+        onMove: @MainActor (String, String) -> Void = { AppKernels.shared.moved(from: $0, to: $1) }
+    ) {
+        guard let oldPath = place.localMovePath(url: oldURL, serverPath: oldServerPath, thisMacRoot: thisMacRoot),
+              let newPath = place.localMovePath(url: newURL, serverPath: newServerPath, thisMacRoot: thisMacRoot)
+        else { return }
+        onMove(oldPath, newPath)
+    }
 }
 
-/// The folder a window's page paths are under (#883). A this-Mac window's
-/// server is rooted at its `root_dir`, so a path the page names is a file
-/// under that; this device's page is rooted at the app server's root, and
-/// a machine's paths never reach this Mac's disk at all.
-struct PageRoot: Equatable {
+/// The folder (or named multi-root mount table on iOS, #465) a window's page
+/// paths are under (#883). A this-Mac window's server is rooted at its
+/// `root_dir`, so a path the page names is a file under that; this device's
+/// page is rooted at the app server's root (or its named mounts on iOS); and
+/// a machine's paths never reach this device's disk at all.
+struct PageRoot: Equatable, Sendable {
     var url: URL
+    /// Non-nil on multi-root servers (iOS), where page paths carry `<mount>/…`.
+    var mounts: MountTable? = nil
+
+    /// The file at `path`, as the page names it, or `nil` when `mounts` is set
+    /// and `path` does not stay inside any active mount.
+    func resolveFile(_ path: String) -> URL? {
+        if let mounts {
+            return mounts.fileURL(for: path)
+        }
+        return url.appendingPathComponent(path, isDirectory: false)
+    }
 
     /// The file at `path`, as the page names it.
     func file(_ path: String) -> URL {
-        url.appendingPathComponent(path, isDirectory: false)
+        resolveFile(path) ?? url.appendingPathComponent(path, isDirectory: false)
     }
 
-    /// The files at `paths`, as the page names them.
+    /// The files at `paths`, as the page names them. In multi-root mode, paths
+    /// belonging to unmounted folders or invalid mounts are omitted.
     func files(_ paths: [String]) -> [URL] {
-        paths.map(file)
+        paths.compactMap(resolveFile)
     }
 }
 
@@ -855,6 +900,7 @@ struct ThisMacServers: Equatable {
         let verified = scan.verified
         for remote in remotes {
             guard remote.hasServer,
+                  !remote.usesSSHTunnel,
                   let remoteURL = URL(string: remote.serverURL),
                   let remoteHost = remoteURL.host,
                   ThisMacServer.isLoopbackHost(remoteHost)

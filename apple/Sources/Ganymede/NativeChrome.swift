@@ -18,6 +18,8 @@ struct FolderSidebar: View {
     /// Finder, which lists this Mac's disk, but the text editor opens them
     /// through the app's mount (#740, #855).
     var place: Place = .thisDevice
+    /// Root folder of this Mac's verified background server when `place.isThisMac` (#476).
+    var thisMacRoot: URL? = nil
     /// The machine's name for words about it, when the window is a machine's.
     var machineName: String?
     /// Configured start folder relative to the server's root (#827).
@@ -265,6 +267,12 @@ struct FolderSidebar: View {
         exclusively {
             do {
                 let target = try await source.rename(entry.url, to: name)
+                Place.notifyLocalMove(
+                    in: place,
+                    from: entry.url, oldServerPath: entry.serverPath,
+                    to: target, newServerPath: source.serverPath(target),
+                    thisMacRoot: thisMacRoot
+                )
                 generation += 1
                 // Its row, and any inside it, is gone under the old name.
                 dropSelection(at: entry)
@@ -385,7 +393,7 @@ private struct FolderContents: View {
                         if entry.isNotebook, actions.isRunning(entry.serverPath) {
                             // Its kernel is running.
                             Circle()
-                                .fill(Color("Ready"))
+                                .fill(ThemeColor(.ready))
                                 .frame(width: 6, height: 6)
                                 .accessibilityLabel("Kernel running")
                         }
@@ -528,9 +536,9 @@ struct RunningList: View {
                 }
             }
         }
-        .accessibilityIdentifier("running-list")
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
+        .accessibilityIdentifier("running-list")
         // The page asks the server for each kernel's memory only while
         // the list shows (#241).
         .onAppear { watcher.update(page: page, visible: true) }
@@ -623,14 +631,14 @@ struct ProjectLine: View {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
                 Divider()
             }
-            let remotes = model.remotes.filter { $0.hasServer || $0.ssh != nil }
+            let remotes = model.remotes.filter { $0.hasMachine || $0.ssh != nil }
             if let panel, !remotes.isEmpty {
                 Section("New Terminal On") {
                     ForEach(remotes) { remote in
                         if remote.ssh != nil {
                             Button("\(remote.title) (SSH)") { panel.add(.ssh(remote.id)) }
                         }
-                        if remote.hasServer {
+                        if remote.hasMachine {
                             Button("\(remote.title) (Server)") { panel.add(.server(remote.id)) }
                         }
                     }
@@ -748,9 +756,9 @@ struct NotebookToolbar: ToolbarContent {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
                         .font(.headline)
-                        // The page's own heading colour (#892): moon cream
-                        // on the navy surface, near-black on the light one.
-                        .foregroundStyle(Color("TitleText"))
+                        // The page's own heading colour (#892, #856): driven
+                        // by the active theme in light and dark appearance.
+                        .foregroundStyle(ThemeColor(.titleText))
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if let note = header?.saveNote {
@@ -1100,7 +1108,7 @@ struct KernelPicker: View {
                     Image(systemName: "exclamationmark.triangle")
                 case .idle, .stopped:
                     Circle()
-                        .fill(markKind == .idle ? Color("Ready") : Color.secondary)
+                        .fill(markKind == .idle ? AnyShapeStyle(ThemeColor(.ready)) : AnyShapeStyle(Color.secondary))
                         .frame(width: 7, height: 7)
                 }
             }
@@ -1152,6 +1160,7 @@ private final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
         let root = KernelPopoverHost(model: model) { [weak self] in
             self?.close()
         }
+        .appTheme()
         .uitestEnvironment()
 
         let hostingController = NSHostingController(rootView: root)

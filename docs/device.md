@@ -15,9 +15,10 @@ the TypeScript package, the app's Swift side, the
 [design and phases](https://github.com/tlockney/ganymede-ui/blob/main/packages/device/docs/plan.md).
 Today it covers device details, the clipboard (text and images), haptics,
 opening URLs, dialogs, share, Quick Look, file and photo pickers, saving
-files and photos, sounds, notifications, location, motion, contacts,
-camera, reminders, calendar, Bluetooth LE, persistent folders, widgets, Shortcuts,
-and host events (`device.on`).
+files and photos, sounds, notifications, location, maps, motion, contacts,
+camera, reminders, calendar, Bluetooth LE, Vision (OCR and barcodes),
+persistent folders, widgets, Shortcuts, shared named secrets, and host
+events (`device.on`).
 
 > [!IMPORTANT]
 > **macOS and iOS only, for now.** Only Ganymede's Mac, iPad and iPhone
@@ -152,84 +153,82 @@ and interrupting the cell closes it with `cancelled`.
 
 > [!NOTE]
 > The table's "In the app" column says what the device package supports.
-> The apps don't register `device.secrets` yet, so there it answers
-> `unavailable` despite its "yes"; `device.widget` works once Settings ›
-> Device › Notebook Widgets is on, and answers `unavailable` until then
-> (see below); `device.output` works only in a run with no window,
-> such as Shortcuts' Run Script on Device.
->
-> The `device.secrets` rows describe the shared named secrets model (one
-> keychain item per name, granted per notebook and per name), whose
-> Swift bridge and Settings UI are still to come; the
-> [design note](https://github.com/tlockney/ganymede-ui/blob/main/packages/device/docs/secrets.md)
-> has the details.
+> `device.widget` works once Settings › Device › Notebook Widgets is on,
+> and answers `unavailable` until then (see below); `device.output` hands
+> a result back only in a run with no window, such as Shortcuts' Run
+> Script on Device or the share sheet.
 
 <!-- device-table:start (generated: node scripts/device-table.mjs --write) -->
 
-| Method                                                                                                                                                                         | Returns                                                    | In the app   | Permission    | Remote kernel | Browser       |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- | ------------ | ------------- | ------------- | ------------- |
-| [`device.info()`](https://ganymede-server.com/docs/cell-api/device#device-info-options)                                                                                        | platform, version, methods, and the device's current state | yes          | none          | yes           | yes           |
-| [`device.clipboard.readText()`](https://ganymede-server.com/docs/cell-api/device#device-clipboard-readtext-options)                                                            | `string`, or `null`                                        | yes          | none          | yes           | after a click |
-| [`device.clipboard.writeText(text)`](https://ganymede-server.com/docs/cell-api/device#device-clipboard-writetext-text-options)                                                 | nothing                                                    | yes          | none          | yes           | after a click |
-| [`device.clipboard.readImage()`](https://ganymede-server.com/docs/cell-api/device#device-clipboard-readimage-options)                                                          | PNG bytes, or `null`                                       | yes          | none          | yes           | after a click |
-| [`device.clipboard.writeImage(image)`](https://ganymede-server.com/docs/cell-api/device#device-clipboard-writeimage-image-options)                                             | nothing                                                    | yes          | none          | yes           | after a click |
-| [`device.haptics.impact(style)`](https://ganymede-server.com/docs/cell-api/device#device-haptics-impact-style-options)                                                         | nothing                                                    | iPhone       | none          | yes           | no            |
-| [`device.haptics.notification(type)`](https://ganymede-server.com/docs/cell-api/device#device-haptics-notification-type-options)                                               | nothing                                                    | iPhone       | none          | yes           | no            |
-| [`device.haptics.selection()`](https://ganymede-server.com/docs/cell-api/device#device-haptics-selection-options)                                                              | nothing                                                    | iPhone       | none          | yes           | no            |
-| [`device.openURL(url, { inApp })`](https://ganymede-server.com/docs/cell-api/device#device-openurl-url-options)                                                                | nothing                                                    | yes          | none          | yes           | after a click |
-| [`device.ui.alert(message, { title })`](https://ganymede-server.com/docs/cell-api/device#device-ui-alert-message-options)                                                      | nothing, once closed                                       | yes          | none          | yes           | yes           |
-| [`device.ui.confirm(message, { title, destructive, okLabel })`](https://ganymede-server.com/docs/cell-api/device#device-ui-confirm-message-options)                            | `boolean`                                                  | yes          | none          | yes           | yes           |
-| [`device.ui.prompt(message, { title, placeholder, defaultValue, secure })`](https://ganymede-server.com/docs/cell-api/device#device-ui-prompt-message-options)                 | `string`, or `null`                                        | yes          | none          | yes           | yes           |
-| [`device.ui.actionSheet(title, options, { message, cancel, destructive })`](https://ganymede-server.com/docs/cell-api/device#device-ui-actionsheet-title-options-sheetoptions) | the option's index, or `null`                              | yes          | none          | yes           | yes           |
-| [`device.ui.pickDate({ mode, title, value, min, max })`](https://ganymede-server.com/docs/cell-api/device#device-ui-pickdate-options)                                          | `Date`, or `null`                                          | yes          | none          | yes           | yes           |
-| [`device.share({ text, url, files })`](https://ganymede-server.com/docs/cell-api/device#device-share-options)                                                                  | `true` when sent, `false` when dismissed                   | yes          | none          | yes           | after a click |
-| [`device.preview(files)`](https://ganymede-server.com/docs/cell-api/device#device-preview-files-options)                                                                       | nothing, once closed                                       | yes          | none          | yes           | no            |
-| [`device.files.pick({ types, multiple })`](https://ganymede-server.com/docs/cell-api/device#device-files-pick-options)                                                         | `File[]`, `[]` when cancelled                              | yes          | none          | yes           | after a click |
-| [`device.files.export(data, { name })`](https://ganymede-server.com/docs/cell-api/device#device-files-export-data-options)                                                     | `true` when saved, `false` when cancelled                  | yes          | none          | yes           | after a click |
-| [`device.sound.play(data, { volume })`](https://ganymede-server.com/docs/cell-api/device#device-sound-play-data-options)                                                       | nothing, once it starts                                    | yes          | none          | yes           | after a click |
-| [`device.sound.player(data)`](https://ganymede-server.com/docs/cell-api/device#device-sound-player-data-options)                                                               | a `SoundPlayer`                                            | yes          | none          | no            | no            |
-| [`device.photos.pick({ limit })`](https://ganymede-server.com/docs/cell-api/device#device-photos-pick-options)                                                                 | `File[]`, `[]` when cancelled                              | yes          | none          | yes           | after a click |
-| [`device.photos.save(image)`](https://ganymede-server.com/docs/cell-api/device#device-photos-save-image-options)                                                               | nothing                                                    | yes          | photos        | no            | no            |
-| [`device.notifications.schedule(body, { delay, title })`](https://ganymede-server.com/docs/cell-api/device#device-notifications-schedule-body-options)                         | the notification's id                                      | yes          | notifications | no            | no            |
-| [`device.notifications.pending()`](https://ganymede-server.com/docs/cell-api/device#device-notifications-pending-options)                                                      | this notebook's `PendingNotification[]`                    | yes          | none          | no            | no            |
-| [`device.notifications.cancel(id)`](https://ganymede-server.com/docs/cell-api/device#device-notifications-cancel-id-options)                                                   | nothing                                                    | yes          | none          | no            | no            |
-| [`device.notifications.cancelAll()`](https://ganymede-server.com/docs/cell-api/device#device-notifications-cancelall-options)                                                  | nothing                                                    | yes          | none          | no            | no            |
-| [`device.location.current({ accuracy })`](https://ganymede-server.com/docs/cell-api/device#device-location-current-options)                                                    | a `LocationFix`                                            | yes          | location      | no            | no            |
-| [`device.location.watch({ accuracy })`](https://ganymede-server.com/docs/cell-api/device#device-location-watch-options)                                                        | a stream of `LocationFix`                                  | yes          | location      | no            | no            |
-| [`device.location.geocode(address)`](https://ganymede-server.com/docs/cell-api/device#device-location-geocode-address-options)                                                 | `Place[]`                                                  | yes          | none          | no            | no            |
-| [`device.location.reverseGeocode({ latitude, longitude })`](https://ganymede-server.com/docs/cell-api/device#device-location-reversegeocode-position-options)                  | `Place[]`                                                  | yes          | none          | no            | no            |
-| [`device.motion.watch({ interval })`](https://ganymede-server.com/docs/cell-api/device#device-motion-watch-options)                                                            | a stream of `MotionSample`                                 | iPad, iPhone | motion        | no            | no            |
-| [`device.motion.latest()`](https://ganymede-server.com/docs/cell-api/device#device-motion-latest-options)                                                                      | the newest `MotionSample`                                  | iPad, iPhone | motion        | no            | no            |
-| [`device.contacts.search(query)`](https://ganymede-server.com/docs/cell-api/device#device-contacts-search-query-options)                                                       | `Contact[]`                                                | yes          | contacts      | no            | no            |
-| [`device.contacts.get(id)`](https://ganymede-server.com/docs/cell-api/device#device-contacts-get-id-options)                                                                   | a `Contact`, or `null`                                     | yes          | contacts      | no            | no            |
-| [`device.contacts.all()`](https://ganymede-server.com/docs/cell-api/device#device-contacts-all-options)                                                                        | `Contact[]`                                                | yes          | contacts      | no            | no            |
-| [`device.contacts.add(contact)`](https://ganymede-server.com/docs/cell-api/device#device-contacts-add-contact-options)                                                         | the new contact's id                                       | yes          | contacts      | no            | no            |
-| [`device.contacts.delete(id)`](https://ganymede-server.com/docs/cell-api/device#device-contacts-delete-id-options)                                                             | `true`, or `false` when there was none                     | yes          | contacts      | no            | no            |
-| [`device.camera.capture()`](https://ganymede-server.com/docs/cell-api/device#device-camera-capture-options)                                                                    | JPEG bytes, or `null` when cancelled                       | iPad, iPhone | camera        | no            | no            |
-| [`device.reminders.calendars()`](https://ganymede-server.com/docs/cell-api/device#device-reminders-calendars-options)                                                          | `ReminderCalendar[]`                                       | yes          | reminders     | no            | no            |
-| [`device.reminders.list({ calendar, completed })`](https://ganymede-server.com/docs/cell-api/device#device-reminders-list-options)                                             | `Reminder[]`                                               | yes          | reminders     | no            | no            |
-| [`device.reminders.add(reminder)`](https://ganymede-server.com/docs/cell-api/device#device-reminders-add-reminder-options)                                                     | the new reminder's id                                      | yes          | reminders     | no            | no            |
-| [`device.reminders.complete(id)`](https://ganymede-server.com/docs/cell-api/device#device-reminders-complete-id-options)                                                       | `true`, or `false` when there was none                     | yes          | reminders     | no            | no            |
-| [`device.reminders.uncomplete(id)`](https://ganymede-server.com/docs/cell-api/device#device-reminders-uncomplete-id-options)                                                   | `true`, or `false` when there was none                     | yes          | reminders     | no            | no            |
-| [`device.reminders.delete(id)`](https://ganymede-server.com/docs/cell-api/device#device-reminders-delete-id-options)                                                           | `true`, or `false` when there was none                     | yes          | reminders     | no            | no            |
-| [`device.calendar.calendars()`](https://ganymede-server.com/docs/cell-api/device#device-calendar-calendars-options)                                                            | `EventCalendar[]`                                          | yes          | calendar      | no            | no            |
-| [`device.calendar.events({ start, end, calendar, limit })`](https://ganymede-server.com/docs/cell-api/device#device-calendar-events-options)                                   | `CalendarEvent[]`                                          | yes          | calendar      | no            | no            |
-| [`device.calendar.add(event)`](https://ganymede-server.com/docs/cell-api/device#device-calendar-add-event-options)                                                             | the new `CalendarEvent`                                    | yes          | calendar      | no            | no            |
-| [`device.calendar.update(id, patch)`](https://ganymede-server.com/docs/cell-api/device#device-calendar-update-id-patch-options)                                                | the updated `CalendarEvent`                                | yes          | calendar      | no            | no            |
-| [`device.calendar.delete(id)`](https://ganymede-server.com/docs/cell-api/device#device-calendar-delete-id-options)                                                             | `true`, or `false` when there was none                     | yes          | calendar      | no            | no            |
-| [`device.bluetooth.scan({ services, allowDuplicates })`](https://ganymede-server.com/docs/cell-api/device#device-bluetooth-scan-options)                                       | a stream of `Advertisement`s                               | yes          | bluetooth     | no            | no            |
-| [`device.bluetooth.known(ids)`](https://ganymede-server.com/docs/cell-api/device#device-bluetooth-known-ids-options)                                                           | `KnownPeripheral[]`                                        | yes          | bluetooth     | no            | no            |
-| [`device.bluetooth.connect(id, { timeout })`](https://ganymede-server.com/docs/cell-api/device#device-bluetooth-connect-id-options)                                            | a `Peripheral`                                             | yes          | bluetooth     | no            | no            |
-| [`device.folders.pick({ write })`](https://ganymede-server.com/docs/cell-api/device#device-folders-pick-options)                                                               | a `Folder`, or `null` when cancelled                       | yes          | none          | no            | no            |
-| [`device.folders.list()`](https://ganymede-server.com/docs/cell-api/device#device-folders-list-options)                                                                        | `Folder[]`                                                 | yes          | none          | no            | no            |
-| [`device.output({ text, url, files })`](https://ganymede-server.com/docs/cell-api/device#device-output-result-options)                                                         | nothing                                                    | no           | none          | no            | no            |
-| [`device.widget.update(kind, content)`](https://ganymede-server.com/docs/cell-api/device#device-widget-update-kind-content-options)                                            | nothing                                                    | yes          | none          | no            | no            |
-| [`device.shortcuts.run(name, { input })`](https://ganymede-server.com/docs/cell-api/device#device-shortcuts-run-name-options)                                                  | the Shortcut's text output, or `null`                      | yes          | shortcuts     | no            | no            |
-| [`device.secrets.get(name)`](https://ganymede-server.com/docs/cell-api/device#device-secrets-get-name-options)                                                                 | the value, or `null`                                       | yes          | secrets       | no            | no            |
-| [`device.secrets.set(name, value)`](https://ganymede-server.com/docs/cell-api/device#device-secrets-set-name-value-options)                                                    | nothing                                                    | yes          | secrets       | no            | no            |
-| [`device.secrets.delete(name)`](https://ganymede-server.com/docs/cell-api/device#device-secrets-delete-name-options)                                                           | `true`, or `false` when there was none                     | yes          | secrets       | no            | no            |
-| [`device.secrets.list()`](https://ganymede-server.com/docs/cell-api/device#device-secrets-list-options)                                                                        | `string[]`, names only                                     | yes          | secrets       | no            | no            |
-| [`device.on(event, handler)`](https://ganymede-server.com/docs/cell-api/device#device-on-event-handler-options)                                                                | a function that removes the handler                        | yes          | none          | no            | no            |
+| Method                                                                                                                                                                          | Returns                                                    | In the app   | Permission    | Remote kernel | Browser       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- | ------------ | ------------- | ------------- | ------------- |
+| [`device.info()`](https://ganymede-server.com/docs/cell-api/device#device-info-options)                                                                                         | platform, version, methods, and the device's current state | yes          | none          | yes           | yes           |
+| [`device.clipboard.readText()`](https://ganymede-server.com/docs/cell-api/device#device-clipboard-readtext-options)                                                             | `string`, or `null`                                        | yes          | none          | yes           | after a click |
+| [`device.clipboard.writeText(text)`](https://ganymede-server.com/docs/cell-api/device#device-clipboard-writetext-text-options)                                                  | nothing                                                    | yes          | none          | yes           | after a click |
+| [`device.clipboard.readImage()`](https://ganymede-server.com/docs/cell-api/device#device-clipboard-readimage-options)                                                           | PNG bytes, or `null`                                       | yes          | none          | yes           | after a click |
+| [`device.clipboard.writeImage(image)`](https://ganymede-server.com/docs/cell-api/device#device-clipboard-writeimage-image-options)                                              | nothing                                                    | yes          | none          | yes           | after a click |
+| [`device.haptics.impact(style)`](https://ganymede-server.com/docs/cell-api/device#device-haptics-impact-style-options)                                                          | nothing                                                    | iPhone       | none          | yes           | no            |
+| [`device.haptics.notification(type)`](https://ganymede-server.com/docs/cell-api/device#device-haptics-notification-type-options)                                                | nothing                                                    | iPhone       | none          | yes           | no            |
+| [`device.haptics.selection()`](https://ganymede-server.com/docs/cell-api/device#device-haptics-selection-options)                                                               | nothing                                                    | iPhone       | none          | yes           | no            |
+| [`device.openURL(url, { inApp })`](https://ganymede-server.com/docs/cell-api/device#device-openurl-url-options)                                                                 | nothing                                                    | yes          | none          | yes           | after a click |
+| [`device.ui.alert(message, { title })`](https://ganymede-server.com/docs/cell-api/device#device-ui-alert-message-options)                                                       | nothing, once closed                                       | yes          | none          | yes           | yes           |
+| [`device.ui.confirm(message, { title, destructive, okLabel })`](https://ganymede-server.com/docs/cell-api/device#device-ui-confirm-message-options)                             | `boolean`                                                  | yes          | none          | yes           | yes           |
+| [`device.ui.prompt(message, { title, placeholder, defaultValue, secure })`](https://ganymede-server.com/docs/cell-api/device#device-ui-prompt-message-options)                  | `string`, or `null`                                        | yes          | none          | yes           | yes           |
+| [`device.ui.actionSheet(title, options, { message, cancel, destructive })`](https://ganymede-server.com/docs/cell-api/device#device-ui-actionsheet-title-options-sheetoptions)  | the option's index, or `null`                              | yes          | none          | yes           | yes           |
+| [`device.ui.pickDate({ mode, title, value, min, max })`](https://ganymede-server.com/docs/cell-api/device#device-ui-pickdate-options)                                           | `Date`, or `null`                                          | yes          | none          | yes           | yes           |
+| [`device.share({ text, url, files })`](https://ganymede-server.com/docs/cell-api/device#device-share-options)                                                                   | `true` when sent, `false` when dismissed                   | yes          | none          | yes           | after a click |
+| [`device.preview(files)`](https://ganymede-server.com/docs/cell-api/device#device-preview-files-options)                                                                        | nothing, once closed                                       | yes          | none          | yes           | no            |
+| [`device.files.pick({ types, multiple })`](https://ganymede-server.com/docs/cell-api/device#device-files-pick-options)                                                          | `File[]`, `[]` when cancelled                              | yes          | none          | yes           | after a click |
+| [`device.files.export(data, { name })`](https://ganymede-server.com/docs/cell-api/device#device-files-export-data-options)                                                      | `true` when saved, `false` when cancelled                  | yes          | none          | yes           | after a click |
+| [`device.sound.play(data, { volume })`](https://ganymede-server.com/docs/cell-api/device#device-sound-play-data-options)                                                        | nothing, once it starts                                    | yes          | none          | yes           | after a click |
+| [`device.sound.player(data)`](https://ganymede-server.com/docs/cell-api/device#device-sound-player-data-options)                                                                | a `SoundPlayer`                                            | yes          | none          | no            | no            |
+| [`device.photos.pick({ limit })`](https://ganymede-server.com/docs/cell-api/device#device-photos-pick-options)                                                                  | `File[]`, `[]` when cancelled                              | yes          | none          | yes           | after a click |
+| [`device.photos.save(image)`](https://ganymede-server.com/docs/cell-api/device#device-photos-save-image-options)                                                                | nothing                                                    | yes          | photos        | no            | no            |
+| [`device.notifications.schedule(body, { delay, title })`](https://ganymede-server.com/docs/cell-api/device#device-notifications-schedule-body-options)                          | the notification's id                                      | yes          | notifications | no            | no            |
+| [`device.notifications.pending()`](https://ganymede-server.com/docs/cell-api/device#device-notifications-pending-options)                                                       | this notebook's `PendingNotification[]`                    | yes          | none          | no            | no            |
+| [`device.notifications.cancel(id)`](https://ganymede-server.com/docs/cell-api/device#device-notifications-cancel-id-options)                                                    | nothing                                                    | yes          | none          | no            | no            |
+| [`device.notifications.cancelAll()`](https://ganymede-server.com/docs/cell-api/device#device-notifications-cancelall-options)                                                   | nothing                                                    | yes          | none          | no            | no            |
+| [`device.location.current({ accuracy })`](https://ganymede-server.com/docs/cell-api/device#device-location-current-options)                                                     | a `LocationFix`                                            | yes          | location      | no            | no            |
+| [`device.location.watch({ accuracy })`](https://ganymede-server.com/docs/cell-api/device#device-location-watch-options)                                                         | a stream of `LocationFix`                                  | yes          | location      | no            | no            |
+| [`device.location.geocode(address)`](https://ganymede-server.com/docs/cell-api/device#device-location-geocode-address-options)                                                  | `Place[]`                                                  | yes          | none          | no            | no            |
+| [`device.location.reverseGeocode({ latitude, longitude })`](https://ganymede-server.com/docs/cell-api/device#device-location-reversegeocode-position-options)                   | `Place[]`                                                  | yes          | none          | no            | no            |
+| [`device.maps.search(query, { near, limit })`](https://ganymede-server.com/docs/cell-api/device#device-maps-search-query-options)                                               | `MapPlace[]`                                               | yes          | none          | no            | no            |
+| [`device.maps.directions(from, to, { transport, alternatives })`](https://ganymede-server.com/docs/cell-api/device#device-maps-directions-from-to-options)                      | `MapRoute[]`                                               | yes          | none          | no            | no            |
+| [`device.maps.travelTime(from, to, { transport })`](https://ganymede-server.com/docs/cell-api/device#device-maps-traveltime-from-to-options)                                    | a `MapTravelTime`                                          | yes          | none          | no            | no            |
+| [`device.motion.watch({ interval })`](https://ganymede-server.com/docs/cell-api/device#device-motion-watch-options)                                                             | a stream of `MotionSample`                                 | iPad, iPhone | motion        | no            | no            |
+| [`device.motion.latest()`](https://ganymede-server.com/docs/cell-api/device#device-motion-latest-options)                                                                       | the newest `MotionSample`                                  | iPad, iPhone | motion        | no            | no            |
+| [`device.contacts.search(query)`](https://ganymede-server.com/docs/cell-api/device#device-contacts-search-query-options)                                                        | `Contact[]`                                                | yes          | contacts      | no            | no            |
+| [`device.contacts.get(id)`](https://ganymede-server.com/docs/cell-api/device#device-contacts-get-id-options)                                                                    | a `Contact`, or `null`                                     | yes          | contacts      | no            | no            |
+| [`device.contacts.all()`](https://ganymede-server.com/docs/cell-api/device#device-contacts-all-options)                                                                         | `Contact[]`                                                | yes          | contacts      | no            | no            |
+| [`device.contacts.add(contact)`](https://ganymede-server.com/docs/cell-api/device#device-contacts-add-contact-options)                                                          | the new contact's id                                       | yes          | contacts      | no            | no            |
+| [`device.contacts.delete(id)`](https://ganymede-server.com/docs/cell-api/device#device-contacts-delete-id-options)                                                              | `true`, or `false` when there was none                     | yes          | contacts      | no            | no            |
+| [`device.camera.capture()`](https://ganymede-server.com/docs/cell-api/device#device-camera-capture-options)                                                                     | JPEG bytes, or `null` when cancelled                       | iPad, iPhone | camera        | no            | no            |
+| [`device.reminders.calendars()`](https://ganymede-server.com/docs/cell-api/device#device-reminders-calendars-options)                                                           | `ReminderCalendar[]`                                       | yes          | reminders     | no            | no            |
+| [`device.reminders.list({ calendar, completed })`](https://ganymede-server.com/docs/cell-api/device#device-reminders-list-options)                                              | `Reminder[]`                                               | yes          | reminders     | no            | no            |
+| [`device.reminders.add(reminder)`](https://ganymede-server.com/docs/cell-api/device#device-reminders-add-reminder-options)                                                      | the new reminder's id                                      | yes          | reminders     | no            | no            |
+| [`device.reminders.complete(id)`](https://ganymede-server.com/docs/cell-api/device#device-reminders-complete-id-options)                                                        | `true`, or `false` when there was none                     | yes          | reminders     | no            | no            |
+| [`device.reminders.uncomplete(id)`](https://ganymede-server.com/docs/cell-api/device#device-reminders-uncomplete-id-options)                                                    | `true`, or `false` when there was none                     | yes          | reminders     | no            | no            |
+| [`device.reminders.delete(id)`](https://ganymede-server.com/docs/cell-api/device#device-reminders-delete-id-options)                                                            | `true`, or `false` when there was none                     | yes          | reminders     | no            | no            |
+| [`device.calendar.calendars()`](https://ganymede-server.com/docs/cell-api/device#device-calendar-calendars-options)                                                             | `EventCalendar[]`                                          | yes          | calendar      | no            | no            |
+| [`device.calendar.events({ start, end, calendar, limit })`](https://ganymede-server.com/docs/cell-api/device#device-calendar-events-options)                                    | `CalendarEvent[]`                                          | yes          | calendar      | no            | no            |
+| [`device.calendar.add(event)`](https://ganymede-server.com/docs/cell-api/device#device-calendar-add-event-options)                                                              | the new `CalendarEvent`                                    | yes          | calendar      | no            | no            |
+| [`device.calendar.update(id, patch)`](https://ganymede-server.com/docs/cell-api/device#device-calendar-update-id-patch-options)                                                 | the updated `CalendarEvent`                                | yes          | calendar      | no            | no            |
+| [`device.calendar.delete(id)`](https://ganymede-server.com/docs/cell-api/device#device-calendar-delete-id-options)                                                              | `true`, or `false` when there was none                     | yes          | calendar      | no            | no            |
+| [`device.bluetooth.scan({ services, allowDuplicates })`](https://ganymede-server.com/docs/cell-api/device#device-bluetooth-scan-options)                                        | a stream of `Advertisement`s                               | yes          | bluetooth     | no            | no            |
+| [`device.bluetooth.known(ids)`](https://ganymede-server.com/docs/cell-api/device#device-bluetooth-known-ids-options)                                                            | `KnownPeripheral[]`                                        | yes          | bluetooth     | no            | no            |
+| [`device.bluetooth.connect(id, { timeout })`](https://ganymede-server.com/docs/cell-api/device#device-bluetooth-connect-id-options)                                             | a `Peripheral`                                             | yes          | bluetooth     | no            | no            |
+| [`device.folders.pick({ write })`](https://ganymede-server.com/docs/cell-api/device#device-folders-pick-options)                                                                | a `Folder`, or `null` when cancelled                       | yes          | none          | no            | no            |
+| [`device.folders.list()`](https://ganymede-server.com/docs/cell-api/device#device-folders-list-options)                                                                         | `Folder[]`                                                 | yes          | none          | no            | no            |
+| [`device.output({ text, url, files })`](https://ganymede-server.com/docs/cell-api/device#device-output-result-options)                                                          | nothing                                                    | no           | none          | no            | no            |
+| [`device.widget.update(kind, content)`](https://ganymede-server.com/docs/cell-api/device#device-widget-update-kind-content-options)                                             | nothing                                                    | yes          | none          | no            | no            |
+| [`device.shortcuts.run(name, { input })`](https://ganymede-server.com/docs/cell-api/device#device-shortcuts-run-name-options)                                                   | the Shortcut's text output, or `null`                      | yes          | shortcuts     | no            | no            |
+| [`device.secrets.get(name)`](https://ganymede-server.com/docs/cell-api/device#device-secrets-get-name-options)                                                                  | the value, or `null`                                       | yes          | secrets       | no            | no            |
+| [`device.secrets.set(name, value)`](https://ganymede-server.com/docs/cell-api/device#device-secrets-set-name-value-options)                                                     | nothing                                                    | yes          | secrets       | no            | no            |
+| [`device.secrets.delete(name)`](https://ganymede-server.com/docs/cell-api/device#device-secrets-delete-name-options)                                                            | `true`, or `false` when there was none                     | yes          | secrets       | no            | no            |
+| [`device.secrets.list()`](https://ganymede-server.com/docs/cell-api/device#device-secrets-list-options)                                                                         | `string[]`, names only                                     | yes          | secrets       | no            | no            |
+| [`device.vision.recognizeText(image, { languages, accurate, languageCorrection })`](https://ganymede-server.com/docs/cell-api/device#device-vision-recognizetext-image-options) | a `VisionTextResult`                                       | yes          | none          | no            | no            |
+| [`device.vision.barcodes(image, { symbologies })`](https://ganymede-server.com/docs/cell-api/device#device-vision-barcodes-image-options)                                       | `VisionBarcode[]`                                          | yes          | none          | no            | no            |
+| [`device.on(event, handler)`](https://ganymede-server.com/docs/cell-api/device#device-on-event-handler-options)                                                                 | a function that removes the handler                        | yes          | none          | no            | no            |
 
 - `device.info()`: A browser has no model or battery.
 - `device.clipboard.readText()`: iPadOS shows its paste prompt; a browser needs a click for the Clipboard API.
@@ -257,6 +256,9 @@ and interrupting the cell closes it with `cancelled`.
 - `device.location.watch({ accuracy })`: Until the loop ends or the cell is interrupted; keeps the newest 16.
 - `device.location.geocode(address)`: Needs the network, not the location permission.
 - `device.location.reverseGeocode({ latitude, longitude })`: Needs the network, not the location permission.
+- `device.maps.search(query, { near, limit })`: MapKit local search. Needs the network, not location permission; never reads the device's location unless coordinates are passed.
+- `device.maps.directions(from, to, { transport, alternatives })`: MapKit route calculation. Needs the network, not location permission; transit is generally supported only by `travelTime()`.
+- `device.maps.travelTime(from, to, { transport })`: MapKit ETA calculation. Needs the network, not location permission.
 - `device.motion.watch({ interval })`: Attitude, rotation rate, gravity and acceleration every `interval` seconds (0.01 to 1); keeps the newest 64. A Mac has no motion sensors.
 - `device.motion.latest()`: Starts the sensors and keeps them running while calls keep coming; they stop about 10 seconds after the last.
 - `device.contacts.search(query)`: By name, or by email or phone number when the query is one. With limited access, only the contacts shared with the app.
@@ -269,16 +271,23 @@ and interrupting the cell closes it with `cancelled`.
 - `device.bluetooth.connect(id, { timeout })`: Services, read, write, notify and RSSI; close it, or hold it with `await using`. At most 8 per kernel.
 - `device.folders.pick({ write })`: The system folder picker, which is the consent; the folder stays the notebook's until revoked in Settings. A browser would need the File System Access API, which Safari doesn't have.
 - `device.folders.list()`: A `Folder` lists, reads, writes and removes inside the folder only; reads up to 16 MiB.
-- `device.output({ text, url, files })`: Only in a run the share sheet, Shortcuts or a widget started, which also has `device.input`; a notebook has nothing to hand a result to.
-- `device.widget.update(kind, content)`: Stored in the app's App Group for its widgets; a widget can't run a script itself.
+- `device.output({ text, url, files })`: Hands a result back to the share sheet or Shortcuts, which also supply `device.input`; a notebook has nothing to hand a result to, and widgets publish through `device.widget.update`.
+- `device.widget.update(kind, content)`: Stored in the app's App Group for its widgets. By default a widget shows only what a run last published; opt-in background refresh can rerun an added notebook copy headless in the widget extension.
 - `device.shortcuts.run(name, { input })`: Through the Shortcuts app, which comes forward while it runs. On iPad and iPhone the kernel stops about 30 seconds after the app leaves the screen, so keep the Shortcut short.
 - `device.secrets.get(name)`: Shared named secrets in the keychain, this device only and never synced. Read access is granted per notebook and per name (`secrets:<name>`); names are 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched case-insensitively. Headless runs answer only with a kept read grant.
 - `device.secrets.set(name, value)`: Replaces an existing secret for every notebook that reads it; never creates a new name (only the person creates names, in Settings or `get`'s prompt). Needs separate per-name change access (`secrets.set:<name>`), which may be kept for unattended token refreshes, including headless runs. Values up to 64 KiB as UTF-8.
 - `device.secrets.delete(name)`: Deletes the shared secret for every notebook. Always asks (`secrets.delete:<name>`) and is never kept, so headless runs always fail `denied`.
 - `device.secrets.list()`: Sorted names of existing secrets this notebook has a kept read grant for; never prompts and never lists other names. Works the same in headless runs.
+- `device.vision.recognizeText(image, { languages, accurate, languageCorrection })`: On-device Vision OCR with top-left normalized bounding boxes; image bytes at most 16 MiB.
+- `device.vision.barcodes(image, { symbologies })`: On-device Vision barcode and QR detection with top-left normalized bounding boxes; image bytes at most 16 MiB.
 - `device.on(event, handler)`: Appearance, foreground, background, battery and locale changes; an interrupt doesn't remove a handler.
 
 <!-- device-table:end -->
+
+> [!NOTE]
+> **Unreleased.** Opt-in background widget refresh is available only from a
+> build of `main` (HEAD), not in the latest release (where a widget shows
+> only what a run last published and cannot run a script itself).
 
 `writeImage` takes PNG, JPEG, GIF, HEIC or TIFF bytes (a `Uint8Array`,
 `ArrayBuffer` or `Blob`). Haptics are there only on an iPhone: iPads and
@@ -374,6 +383,34 @@ work only in kernels in the app:
 - `device.bluetooth`: scan for Bluetooth LE peripherals, connect to
   one, and read, write and subscribe to its characteristics.
 
+### Maps
+
+> [!NOTE]
+> **Unreleased.** `device.maps` is available only from a build of `main`
+> (HEAD), not in the latest release.
+
+`device.maps` runs local place search (`search`), route calculation
+(`directions`), and travel-time estimates (`travelTime`) over Apple
+MapKit on Mac, iPad and iPhone. Queries need the network but need no
+location permission and no notebook permission prompt: MapKit never reads
+the device's own position unless the cell passes coordinates explicitly.
+It works in kernels in the app and in headless runs (Shortcuts and the
+share sheet), not from a remote kernel or browser. Note that MapKit
+generally supports `"transit"` only for `travelTime()`.
+
+```ts
+const [cafe] = await device.maps.search('coffee', {
+  near: { latitude: 45.5231, longitude: -122.6765, radiusMeters: 2000 },
+  limit: 5,
+});
+if (cafe) {
+  const eta = await device.maps.travelTime({ latitude: 45.5231, longitude: -122.6765 }, cafe, {
+    transport: 'walking',
+  });
+  console.log(cafe.name, Math.round(eta.expectedTravelTimeSeconds / 60), 'min walk');
+}
+```
+
 ### Host events
 
 `device.on(event, handler)` calls `handler` when the app changes:
@@ -429,6 +466,89 @@ run Shortcuts or the share sheet started.
 ```ts
 const summary = await device.shortcuts.run('Summarize Text', { input: 'Notes from today' });
 ```
+
+### Vision (OCR and barcodes)
+
+> [!NOTE]
+> **Unreleased.** `device.vision` is available only from a build of `main`
+> (HEAD), not in the latest release.
+
+`device.vision.recognizeText(image, options?)` and
+`device.vision.barcodes(image, options?)` run Apple's Vision framework on
+image bytes you already hold (such as bytes from `device.camera.capture()`,
+`device.photos.pick()`, `device.clipboard.readImage()`, or a picked file,
+up to 16 MiB). They need no system permission and no app prompt, run off
+the main thread on Mac, iPad and iPhone, and work in headless runs (Share
+Sheet and Shortcuts) too. Bounding boxes are normalized to `[0, 1]` with
+their origin at the top-left of the image so they match canvas and CSS
+coordinates.
+
+```ts
+const [photo] = await device.photos.pick();
+if (photo) {
+  const { text, blocks } = await device.vision.recognizeText(photo, { languages: ['en-US'] });
+  const codes = await device.vision.barcodes(photo, { symbologies: ['qr'] });
+  console.log(text, blocks.length, codes);
+}
+```
+
+### Secrets
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+`device.secrets` keeps named credentials (such as API tokens) in this
+device's keychain, never synced to iCloud. Secrets are shared by name
+across notebooks, with read and change access granted separately per
+notebook and per name:
+
+- **Names and values.** A name is 1 to 64 ASCII letters, digits, `.`, `_`
+  and `-`, matched without regard to case (`"GitHub"` and `"github"` are
+  one secret; the first-saved spelling is kept as the display label).
+  Values are strings up to 64 KiB as UTF-8.
+- **Reading (`device.secrets.get(name)`).** Asks for read access on first
+  use (**Allow Once**, **Always Allow**, **Don’t Allow**, or **Don’t
+  Allow Any Secrets**). When the name isn't saved yet and the call runs
+  in a window, the prompt also offers a secure field so you can enter and
+  save the credential directly into the keychain without putting it in
+  cell source or output.
+- **Replacing (`device.secrets.set(name, value)`).** Only replaces an
+  existing secret; calling `set` for a name that hasn't been saved fails
+  `failed` before prompting. Only you create names (in Settings › Device
+  or in `get`'s prompt). Change access is granted separately from read
+  access and its prompt names the other notebooks allowed to read that
+  secret; **Always Allow** lets a notebook rotate an OAuth token
+  unattended.
+- **Deleting (`device.secrets.delete(name)`).** Removes the keychain item
+  for every notebook. It always asks (**Allow Once** or **Don’t Allow**,
+  never kept), so it always fails `denied` in a headless run.
+- **Listing (`device.secrets.list()`).** Never prompts; returns sorted
+  names that currently exist and that this notebook has a kept read
+  **Always Allow** for.
+- **Declaring upfront.** A notebook can list `"secrets:<name>"` in
+  `metadata.ganymede.device` (for example `["secrets:github"]`) so the
+  app asks for read access when you open it; a bare `"secrets"` entry and
+  `device.secrets.requestAuthorization()` ask nothing.
+- **Settings › Device › Secrets.** Add, replace, or delete secrets,
+  review which notebooks have access and when each last read a secret,
+  revoke access per notebook, reveal a value behind device authentication
+  (Touch ID, Face ID, or passcode), and clean up secrets flagged
+  **Unused** (unread for 90 days, or no notebook allowed for 30 days).
+- **On-device only.** Remote kernels and browsers never receive
+  `device.secrets`. Headless runs (Shortcuts, the share sheet and widget
+  background refreshes) use only kept **Always Allow** grants.
+
+```ts
+const token = await device.secrets.get('github');
+if (!token) console.log("Add a secret named 'github' in Settings › Device");
+```
+
+Note two limits: printing a secret in a cell saves it into the notebook's
+`.ipynb` output like any other output; and as with the rest of the
+ledger, access is keyed by what the notebook page tells the bridge each
+kernel runs, so script in a trusted notebook's output could use another
+notebook's grants.
 
 ## Permissions and the ledger
 
