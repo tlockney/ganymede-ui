@@ -105,9 +105,10 @@ struct ContentView: View {
     #if os(iOS)
     @Environment(\.scenePhase) private var phase
     @State private var picking = false
-    /// The folder picker for a link, from the Settings sheet or from a
-    /// terminal or editor cover, which the window's picker can't show over.
+    /// The folder picker for a link, from the Settings/API Reference sheets or
+    /// from a terminal or editor cover, which the window's picker can't show over.
     @State private var settingsPicking = false
+    @State private var apiReferencePicking = false
     @State private var coverPicking = false
     /// What the folder picker is for (#640).
     @State private var pickPurpose = FolderPick.openFolder
@@ -117,12 +118,8 @@ struct ContentView: View {
     @State private var placeSwitchGuard = SwitchSaveCoordinator()
     /// This window, in `OpenTextFiles`.
     @State private var windowID = UUID()
-    @State private var settings = false
-    /// The offline cell API reference sheet, opened from the iPad Help menu (#423).
-    @State private var apiReference = false
-    /// Queued sheet transitions so UIKit finishes dismissing one sheet before presenting the next.
-    @State private var pendingAPIReference = false
-    @State private var pendingSettings = false
+    /// Mutually exclusive Settings and API Reference sheet state (#423).
+    @State private var sheetState = IOSSheetCoordinator()
     /// The place this scene shows (#701): this device, or a connected
     /// machine, whose files and notebooks come through the app's mount. Both
     /// have the app's own sidebar and toolbar (#758); `switchPlace` changes it.
@@ -728,7 +725,7 @@ struct ContentView: View {
         iPadSplitView
         // Keep ⌘, opening Settings even when Settings sits in More (#914).
         .background {
-            Button("Settings") { settings = true }
+            Button("Settings") { openSettingsSheet(tab: nil) }
                 .keyboardShortcut(",")
                 .buttonStyle(.plain)
                 .opacity(0)
@@ -784,26 +781,18 @@ struct ContentView: View {
     }
 
     private var rootAlertsEnabled: Bool {
-        !settings && !apiReference && !coverShown
+        sheetState.rootAlertsEnabled(coverShown: coverShown)
     }
 
     private func showAPIReferenceSheet() {
-        if settings {
-            pendingAPIReference = true
-            settings = false
-        } else {
-            apiReference = true
-        }
+        sheetState.requestAPIReference(coverShown: coverShown)
     }
 
     private func openSettingsSheet(tab: SettingsTab?) {
-        settingsPath = SettingsTab.iosPath(for: tab)
-        if apiReference {
-            pendingSettings = true
-            apiReference = false
-        } else {
-            settings = true
+        if !coverShown {
+            settingsPath = SettingsTab.iosPath(for: tab)
         }
+        sheetState.requestSettings(coverShown: coverShown)
     }
 
     /// The iOS scene root with shared focused values and top-level alerts.
@@ -823,7 +812,7 @@ struct ContentView: View {
             \.iPadServerFolder,
             place.isMachine ? sidebarScope.map { FolderEntry.serverPath($0.folder) } : MountedFolders.appFolderName
         )
-        .focusedSceneValue(\.showAPIReference, APIReferenceAction(open: showAPIReferenceSheet))
+        .focusedSceneValue(\.showAPIReference, coverShown ? nil : APIReferenceAction(open: showAPIReferenceSheet))
         .modifier(KeychainAlert(model: model))
         // A link's alert shows on the topmost thing presented: the window,
         // the Settings sheet, or a cover. Only one of them takes it.
@@ -941,13 +930,21 @@ struct ContentView: View {
 
     private var iOSSettingsSheet: some View {
         NavigationStack(path: $settingsPath) {
-            SettingsScreen(page: pageModel) { settings = false }
+            SettingsScreen(page: pageModel) { sheetState.settings = false }
         }
         .environment(model)
         .modifier(LinkAlert(links: links, isEnabled: !coverShown, grant: startGrant, change: changeFolder))
         .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard, isEnabled: !coverShown))
         .modifier(FolderErrorAlert(model: model, isEnabled: !coverShown))
         .fileImporter(isPresented: $settingsPicking, allowedContentTypes: [.folder], onCompletion: linkFolderPicked)
+    }
+
+    private var iOSAPIReferenceSheet: some View {
+        APIReferenceSheet { sheetState.apiReference = false }
+            .modifier(LinkAlert(links: links, isEnabled: !coverShown, grant: startGrant, change: changeFolder))
+            .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard, isEnabled: !coverShown))
+            .modifier(FolderErrorAlert(model: model, isEnabled: !coverShown))
+            .fileImporter(isPresented: $apiReferencePicking, allowedContentTypes: [.folder], onCompletion: linkFolderPicked)
     }
 
     private func iOSTerminalCover(for request: TerminalRequest) -> some View {
@@ -984,23 +981,17 @@ struct ContentView: View {
     private var iOSPresentations: some View {
         iOSSpotlightAndLinks
         // Opened again from the root, not where the last visit ended.
-        .sheet(isPresented: $settings, onDismiss: {
+        .sheet(isPresented: $sheetState.settings, onDismiss: {
             settingsPath = []
-            if pendingAPIReference {
-                pendingAPIReference = false
-                apiReference = true
-            }
+            sheetState.settingsDismissed(coverShown: coverShown)
         }) {
             iOSSettingsSheet
         }
         .background {
-            Color.clear.sheet(isPresented: $apiReference, onDismiss: {
-                if pendingSettings {
-                    pendingSettings = false
-                    settings = true
-                }
+            Color.clear.sheet(isPresented: $sheetState.apiReference, onDismiss: {
+                sheetState.apiReferenceDismissed(coverShown: coverShown)
             }) {
-                APIReferenceSheet { apiReference = false }
+                iOSAPIReferenceSheet
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .showAppSettings)) { note in
@@ -1953,7 +1944,7 @@ struct ContentView: View {
                 onTogglePanel: togglePanel,
                 onToggleMainFill: toggleMainFill,
                 onToggleInspector: toggleInspector,
-                onOpenSettings: { settings = true },
+                onOpenSettings: { openSettingsSheet(tab: nil) },
                 onOpenFolder: {
                     pickPurpose = .openFolder
                     picking = true
@@ -2231,7 +2222,7 @@ struct ContentView: View {
             .accessibilityIdentifier("fill-screen-button")
         }
         Button {
-            settings = true
+            openSettingsSheet(tab: nil)
         } label: {
             Label("Settings", systemImage: "gearshape")
         }
@@ -2339,12 +2330,11 @@ struct ContentView: View {
         links.beginGrant(for: request)
         pickPurpose = .grantForLink
         Self.afterPresentationEnds {
-            if coverShown {
-                coverPicking = true
-            } else if settings {
-                settingsPicking = true
-            } else {
-                picking = true
+            switch sheetState.grantPickerTarget(coverShown: coverShown) {
+            case .cover: coverPicking = true
+            case .settings: settingsPicking = true
+            case .apiReference: apiReferencePicking = true
+            case .root: picking = true
             }
         }
     }

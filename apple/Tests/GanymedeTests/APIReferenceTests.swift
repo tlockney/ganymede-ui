@@ -2,7 +2,7 @@ import WebKit
 import XCTest
 
 /// Offline cell API reference resource resolution, URL builder, safe navigation
-/// policy, and live offline WebView rendering (#423).
+/// policy, scheme handler, sheet coordination, and live offline WebView rendering (#423).
 final class APIReferenceTests: XCTestCase {
     private var root: URL!
 
@@ -129,6 +129,68 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertNil(APIReferenceResources.file(for: escaped, in: root))
     }
 
+    /// Isolates each containment guard in `file(for:in:)` against real existing
+    /// files so removing any single guard causes a test failure.
+    func testPathContainmentGuardsEachIsolateRealExistingFiles() throws {
+        // 1. Backslash guard (`!rawPath.contains("\\")`) against an existing in-root file.
+        let backslashFile = root.appendingPathComponent("back\\slash.txt")
+        try Data("ok".utf8).write(to: backslashFile)
+        XCTAssertNil(
+            APIReferenceResources.file(for: URL(string: "ganymede-reference://app/back%5Cslash.txt")!, in: root),
+            "backslash guard must reject existing file containing \\"
+        )
+
+        // 2. Control-byte guard (`< 0x20 || == 0x7f`) against existing in-root files.
+        let newlineFile = root.appendingPathComponent("line\nbreak.txt")
+        try Data("ok".utf8).write(to: newlineFile)
+        XCTAssertNil(
+            APIReferenceResources.file(for: URL(string: "ganymede-reference://app/line%0Abreak.txt")!, in: root),
+            "control-byte guard must reject existing file containing \\n"
+        )
+        let delFile = root.appendingPathComponent("del\u{7f}file.txt")
+        try Data("ok".utf8).write(to: delFile)
+        XCTAssertNil(
+            APIReferenceResources.file(for: URL(string: "ganymede-reference://app/del%7Ffile.txt")!, in: root),
+            "control-byte guard must reject existing file containing DEL (0x7f)"
+        )
+
+        // 3. `..` segment guard targeting an existing in-root file (`assets/../reference.html`).
+        XCTAssertNil(
+            APIReferenceResources.file(for: URL(string: "ganymede-reference://app/assets/%2E%2E/reference.html")!, in: root),
+            "`..` guard must reject in-root parent traversal to existing reference.html"
+        )
+
+        // 4. `.` segment guard targeting an existing in-root file.
+        XCTAssertNil(
+            APIReferenceResources.file(for: URL(string: "ganymede-reference://app/%2E/reference.html")!, in: root),
+            "`.` guard must reject in-root dot segment to existing reference.html"
+        )
+
+        // 5. Empty segment guard (`$0.isEmpty`) targeting existing in-root files.
+        XCTAssertNil(
+            APIReferenceResources.file(for: URL(string: "ganymede-reference://app//reference.html")!, in: root),
+            "empty-segment guard must reject leading double-slash to existing reference.html"
+        )
+        XCTAssertNil(
+            APIReferenceResources.file(for: URL(string: "ganymede-reference://app/assets//reference-1.js")!, in: root),
+            "empty-segment guard must reject internal double-slash to existing asset"
+        )
+
+        // 6. Trailing `/` on `prefix`: sibling directory sharing `root.path` as a string prefix.
+        let siblingDir = URL(fileURLWithPath: root.path + "-sibling", isDirectory: true)
+        try FileManager.default.createDirectory(at: siblingDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: siblingDir) }
+        try Data("secret".utf8).write(to: siblingDir.appendingPathComponent("secret.txt"))
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("sibling"),
+            withDestinationURL: siblingDir
+        )
+        XCTAssertNil(
+            APIReferenceResources.file(for: URL(string: "ganymede-reference://app/sibling/secret.txt")!, in: root),
+            "trailing-slash prefix guard must reject symlink into <root>-sibling"
+        )
+    }
+
     func testMimeTypesAndResponseHeaders() throws {
         XCTAssertEqual(APIReferenceResources.mimeType(for: URL(fileURLWithPath: "/a/reference.html")), "text/html; charset=utf-8")
         XCTAssertEqual(APIReferenceResources.mimeType(for: URL(fileURLWithPath: "/a/app.js")), "text/javascript; charset=utf-8")
@@ -145,6 +207,63 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertEqual(response.value(forHTTPHeaderField: "Content-Type"), "text/javascript; charset=utf-8")
         XCTAssertEqual(response.value(forHTTPHeaderField: "Content-Length"), "23")
         XCTAssertEqual(response.value(forHTTPHeaderField: "X-Content-Type-Options"), "nosniff")
+    }
+
+    // MARK: - Scheme handler enforcement
+
+    @MainActor
+    func testSchemeHandlerEnforcesGetHeadAndHandlesMissingFiles() throws {
+        let handler = APIReferenceSchemeHandler(root: root)
+        let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let expectedBody = Data("<!doctype html><title>Ref</title>".utf8)
+
+        // GET returns 200 with full body and security headers.
+        var getReq = URLRequest(url: APIReferenceResources.pageURL)
+        getReq.httpMethod = "GET"
+        let getTask = MockURLSchemeTask(request: getReq)
+        handler.webView(webView, start: getTask)
+        let getResponse = try XCTUnwrap(getTask.receivedResponse as? HTTPURLResponse)
+        XCTAssertEqual(getResponse.statusCode, 200)
+        XCTAssertEqual(getResponse.value(forHTTPHeaderField: "Content-Type"), "text/html; charset=utf-8")
+        XCTAssertEqual(getResponse.value(forHTTPHeaderField: "X-Content-Type-Options"), "nosniff")
+        XCTAssertEqual(getTask.receivedData, expectedBody)
+        XCTAssertTrue(getTask.didFinishCalled)
+        XCTAssertNil(getTask.failedError)
+
+        // HEAD returns 200 with Content-Length header but zero body bytes.
+        var headReq = URLRequest(url: APIReferenceResources.pageURL)
+        headReq.httpMethod = "HEAD"
+        let headTask = MockURLSchemeTask(request: headReq)
+        handler.webView(webView, start: headTask)
+        let headResponse = try XCTUnwrap(headTask.receivedResponse as? HTTPURLResponse)
+        XCTAssertEqual(headResponse.statusCode, 200)
+        XCTAssertEqual(headResponse.value(forHTTPHeaderField: "Content-Length"), String(expectedBody.count))
+        XCTAssertTrue(headTask.receivedData.isEmpty, "HEAD must not send response body bytes")
+        XCTAssertTrue(headTask.didFinishCalled)
+        XCTAssertNil(headTask.failedError)
+
+        // Non-GET/HEAD methods (POST, PUT, DELETE) are rejected with HTTP 405.
+        for method in ["POST", "PUT", "DELETE"] {
+            var req = URLRequest(url: APIReferenceResources.pageURL)
+            req.httpMethod = method
+            let task = MockURLSchemeTask(request: req)
+            handler.webView(webView, start: task)
+            let response = try XCTUnwrap(task.receivedResponse as? HTTPURLResponse, method)
+            XCTAssertEqual(response.statusCode, 405, method)
+            XCTAssertEqual(response.value(forHTTPHeaderField: "Allow"), "GET, HEAD", method)
+            XCTAssertTrue(task.receivedData.isEmpty, method)
+            XCTAssertTrue(task.didFinishCalled, method)
+            XCTAssertNil(task.failedError, method)
+        }
+
+        // Missing file fails with URLError.fileDoesNotExist and sends no response.
+        let missingReq = URLRequest(url: URL(string: "ganymede-reference://app/missing.html")!)
+        let missingTask = MockURLSchemeTask(request: missingReq)
+        handler.webView(webView, start: missingTask)
+        XCTAssertNil(missingTask.receivedResponse)
+        XCTAssertTrue(missingTask.receivedData.isEmpty)
+        XCTAssertFalse(missingTask.didFinishCalled)
+        XCTAssertEqual((missingTask.failedError as? URLError)?.code, .fileDoesNotExist)
     }
 
     // MARK: - Safe navigation policy
@@ -294,6 +413,219 @@ final class APIReferenceTests: XCTestCase {
         }
     }
 
+    // MARK: - Coordinator live delegate & termination wiring
+
+    @MainActor
+    func testCoordinatorDecidePolicyForAndCreateWebViewWithWiring() async throws {
+        // Write a minimal interactive reference.html plus an index.html that
+        // must remain blocked by the coordinator's navigation policy.
+        let html = """
+        <!doctype html>
+        <html>
+        <head><title>Ref</title></head>
+        <body>
+          <a id="ext-same" href="https://ganymede-server.com/docs/">Docs</a>
+          <a id="ext-blank" href="https://ganymede-server.com/docs/blank" target="_blank">Blank</a>
+          <a id="ref-blank" href="/reference.html?page=widgets" target="_blank">Widgets</a>
+          <a id="blocked-index" href="/index.html">Index</a>
+          <a id="blocked-file" href="file:///etc/passwd" target="_blank">File</a>
+        </body>
+        </html>
+        """
+        try Data(html.utf8).write(to: root.appendingPathComponent("reference.html"))
+        try Data("<!doctype html><title>Index</title>".utf8)
+            .write(to: root.appendingPathComponent("index.html"))
+
+        var openedExternally: [URL] = []
+        let coordinator = APIReferenceWebCoordinator(root: root) { openedExternally.append($0) }
+        let webView = coordinator.makeWebView()
+        webView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
+        coordinator.load(APIReferenceResources.pageURL, in: webView)
+
+        let readyDeadline = Date().addingTimeInterval(10)
+        while Date() < readyDeadline {
+            if let title = try? await webView.evaluateJavaScript("document.title") as? String, title == "Ref" {
+                break
+            }
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        let initialTitle = try await webView.evaluateJavaScript("document.title") as? String
+        XCTAssertEqual(initialTitle, "Ref")
+
+        // 1. Clicking an in-root /index.html link must be cancelled by decidePolicyFor.
+        _ = try await webView.evaluateJavaScript("document.getElementById('blocked-index').click()")
+        try await Task.sleep(nanoseconds: 250_000_000)
+        XCTAssertEqual(webView.url?.path, APIReferenceResources.pagePath)
+        let titleAfterBlocked = try await webView.evaluateJavaScript("document.title") as? String
+        XCTAssertEqual(titleAfterBlocked, "Ref", "decidePolicyFor must cancel navigation to /index.html")
+        XCTAssertTrue(openedExternally.isEmpty)
+
+        // 2. Clicking an external https:// link (same frame) opens externally and keeps page loaded.
+        _ = try await webView.evaluateJavaScript("document.getElementById('ext-same').click()")
+        let extSameDeadline = Date().addingTimeInterval(5)
+        while Date() < extSameDeadline, openedExternally.count < 1 {
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        XCTAssertEqual(openedExternally, [URL(string: "https://ganymede-server.com/docs/")!])
+        XCTAssertEqual(webView.url?.path, APIReferenceResources.pagePath)
+
+        // 3. Clicking a target="_blank" external https:// link opens externally without navigating away.
+        _ = try await webView.evaluateJavaScript("document.getElementById('ext-blank').click()")
+        let extBlankDeadline = Date().addingTimeInterval(5)
+        while Date() < extBlankDeadline, openedExternally.count < 2 {
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        XCTAssertEqual(
+            openedExternally,
+            [
+                URL(string: "https://ganymede-server.com/docs/")!,
+                URL(string: "https://ganymede-server.com/docs/blank")!,
+            ]
+        )
+
+        // 4. Clicking a target="_blank" file:// link must NOT open externally or navigate.
+        _ = try await webView.evaluateJavaScript("document.getElementById('blocked-file').click()")
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(openedExternally.count, 2)
+        XCTAssertEqual(webView.url?.path, APIReferenceResources.pagePath)
+
+        // 5. Clicking a target="_blank" bundled /reference.html?page=widgets link exercises
+        // WKUIDelegate createWebViewWith -> loadInSelf inside the existing WebView.
+        _ = try await webView.evaluateJavaScript("document.getElementById('ref-blank').click()")
+        let widgetsDeadline = Date().addingTimeInterval(5)
+        while Date() < widgetsDeadline {
+            if webView.url?.absoluteString == "ganymede-reference://app/reference.html?page=widgets" {
+                break
+            }
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        XCTAssertEqual(webView.url?.absoluteString, "ganymede-reference://app/reference.html?page=widgets")
+    }
+
+    @MainActor
+    func testCoordinatorRecoveryURLAndTerminationHandling() {
+        let deviceURL = APIReferenceResources.pageURL(page: "device")
+        let widgetsURL = APIReferenceResources.pageURL(page: "widgets", anchor: "widget-model")
+
+        // recoveryURL rejects about:blank and non-reference URLs.
+        XCTAssertEqual(
+            APIReferenceWebCoordinator.recoveryURL(currentURL: URL(string: "about:blank"), loadedURL: deviceURL),
+            deviceURL
+        )
+        XCTAssertEqual(
+            APIReferenceWebCoordinator.recoveryURL(currentURL: URL(string: "https://example.com"), loadedURL: nil),
+            APIReferenceResources.pageURL
+        )
+        XCTAssertEqual(
+            APIReferenceWebCoordinator.recoveryURL(currentURL: widgetsURL, loadedURL: deviceURL),
+            widgetsURL
+        )
+
+        // Foreground termination reloads immediately and ignores about:blank.
+        var backgrounded = false
+        let coordinator = APIReferenceWebCoordinator(root: root, isBackgrounded: { backgrounded })
+        let webView = SpyWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        coordinator.load(deviceURL, in: webView)
+        webView.loadedRequests.removeAll()
+        webView.stubbedURL = URL(string: "about:blank")
+
+        coordinator.webViewWebContentProcessDidTerminate(webView)
+        XCTAssertFalse(coordinator.needsReloadAfterTermination)
+        XCTAssertEqual(webView.loadedRequests.map(\.url), [deviceURL])
+
+        // Background termination defers reload until reloadIfTerminated() runs on foreground.
+        backgrounded = true
+        webView.loadedRequests.removeAll()
+        webView.stubbedURL = widgetsURL
+        coordinator.webViewWebContentProcessDidTerminate(webView)
+        XCTAssertTrue(coordinator.needsReloadAfterTermination)
+        XCTAssertTrue(webView.loadedRequests.isEmpty, "must not reload while backgrounded")
+
+        backgrounded = false
+        coordinator.reloadIfTerminated()
+        XCTAssertFalse(coordinator.needsReloadAfterTermination)
+        XCTAssertEqual(webView.loadedRequests.map(\.url), [widgetsURL])
+
+        // Second reloadIfTerminated() is a no-op once recovered.
+        coordinator.reloadIfTerminated()
+        XCTAssertEqual(webView.loadedRequests.map(\.url), [widgetsURL])
+    }
+
+    // MARK: - iOS sheet / full-screen cover state machine
+
+    func testIOSSheetCoordinatorPreventsOverlappingSheetsAndClearsStalePendingFlags() {
+        var state = IOSSheetCoordinator()
+        XCTAssertTrue(state.rootAlertsEnabled(coverShown: false))
+        XCTAssertEqual(state.grantPickerTarget(coverShown: false), .root)
+
+        // Open API Reference -> press ⌘, (requestSettings): closes API Reference, queues Settings.
+        state.requestAPIReference(coverShown: false)
+        XCTAssertTrue(state.apiReference)
+        XCTAssertFalse(state.settings)
+        XCTAssertFalse(state.rootAlertsEnabled(coverShown: false))
+        XCTAssertEqual(state.grantPickerTarget(coverShown: false), .apiReference)
+
+        state.requestSettings(coverShown: false)
+        XCTAssertFalse(state.apiReference)
+        XCTAssertFalse(state.settings, "must wait for UIKit dismiss before presenting Settings")
+        XCTAssertTrue(state.pendingSettings)
+        XCTAssertFalse(state.pendingAPIReference)
+
+        state.apiReferenceDismissed(coverShown: false)
+        XCTAssertTrue(state.settings)
+        XCTAssertFalse(state.pendingSettings)
+        XCTAssertEqual(state.grantPickerTarget(coverShown: false), .settings)
+
+        // Open Settings -> Help › API Reference: closes Settings, queues API Reference.
+        state.requestAPIReference(coverShown: false)
+        XCTAssertFalse(state.settings)
+        XCTAssertFalse(state.apiReference)
+        XCTAssertTrue(state.pendingAPIReference)
+        XCTAssertFalse(state.pendingSettings)
+
+        state.settingsDismissed(coverShown: false)
+        XCTAssertTrue(state.apiReference)
+        XCTAssertFalse(state.pendingAPIReference)
+
+        // Opposite transition before onDismiss clears stale pending flag.
+        state.requestSettings(coverShown: false)
+        XCTAssertTrue(state.pendingSettings)
+        state.requestAPIReference(coverShown: false)
+        XCTAssertFalse(state.pendingSettings, "requestAPIReference must clear stale pendingSettings")
+        XCTAssertTrue(state.apiReference)
+        state.apiReferenceDismissed(coverShown: false)
+        XCTAssertFalse(state.settings, "stale Settings sheet must not present after dismiss")
+
+        // Same reverse cancellation: Settings -> requestAPIReference -> requestSettings clears pendingAPIReference.
+        state.requestSettings(coverShown: false)
+        XCTAssertTrue(state.settings)
+        state.requestAPIReference(coverShown: false)
+        XCTAssertTrue(state.pendingAPIReference)
+        state.requestSettings(coverShown: false)
+        XCTAssertFalse(state.pendingAPIReference, "requestSettings must clear stale pendingAPIReference")
+        XCTAssertTrue(state.settings)
+        state.settingsDismissed(coverShown: false)
+        XCTAssertFalse(state.apiReference)
+
+        // Full-screen cover guards: neither sheet opens behind a cover and root alerts stay off.
+        state.requestAPIReference(coverShown: true)
+        XCTAssertFalse(state.apiReference)
+        XCTAssertFalse(state.pendingAPIReference)
+        state.requestSettings(coverShown: true)
+        XCTAssertFalse(state.settings)
+        XCTAssertFalse(state.pendingSettings)
+        XCTAssertFalse(state.rootAlertsEnabled(coverShown: true))
+        XCTAssertEqual(state.grantPickerTarget(coverShown: true), .cover)
+
+        // Pending transition dropped if a cover appeared before onDismiss completed.
+        state.requestSettings(coverShown: false)
+        state.requestAPIReference(coverShown: false)
+        XCTAssertTrue(state.pendingAPIReference)
+        state.settingsDismissed(coverShown: true)
+        XCTAssertFalse(state.apiReference)
+        XCTAssertFalse(state.pendingAPIReference)
+    }
+
     // MARK: - Theme sync bridge
 
     func testAppThemeBridgeScriptsIncludeCuratedThemeAndAppearance() {
@@ -322,7 +654,22 @@ final class APIReferenceTests: XCTestCase {
             throw XCTSkip("apple/build/web/reference.html not built yet")
         }
 
-        let coordinator = APIReferenceWebCoordinator(root: buildWeb)
+        let suiteName = "ganymede.api-ref-test.\(UUID().uuidString)"
+        let testDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let catalog = try ThemeTestSupport.loadCatalog()
+        let testStore = ThemeStore(
+            defaults: testDefaults,
+            catalog: catalog,
+            updatesGlobalSnapshot: true
+        )
+        defer {
+            testDefaults.removePersistentDomain(forName: suiteName)
+            AppTheme.setThemeSnapshot(ThemeStore.shared.currentTheme)
+            ThemeStore.shared.applyAppearance()
+        }
+        testStore.setting = AppThemeSetting(theme: "ganymede", appearance: .light)
+
+        let coordinator = APIReferenceWebCoordinator(root: buildWeb, themeStore: testStore)
         let webView = coordinator.makeWebView()
         webView.frame = NSRect(x: 0, y: 0, width: 960, height: 720)
         coordinator.load(APIReferenceResources.pageURL, in: webView)
@@ -345,30 +692,90 @@ final class APIReferenceTests: XCTestCase {
             "unexpected rendered heading: \(renderedHeading)"
         )
 
-        // Verify live #1003 theme + appearance sync via AppTheme.updateScript.
-        _ = try await webView.evaluateJavaScript(
-            AppTheme.updateScript(for: AppThemeSetting(theme: "nord", appearance: .dark))
-        )
-        let nordTheme = try await webView.evaluateJavaScript("document.documentElement.dataset.appTheme") as? String
-        let nordScheme = try await webView.evaluateJavaScript("document.documentElement.dataset.theme") as? String
-        let nordBg = try await webView.evaluateJavaScript(
-            "document.documentElement.style.getPropertyValue('--window-bg')"
-        ) as? String
+        // Drive live #1003 theme + appearance updates through ThemeStore.setting
+        // so `observeAppTheme` wiring in APIReferenceWebCoordinator is proven end to end.
+        testStore.setting = AppThemeSetting(theme: "nord", appearance: .dark)
+        let nordDeadline = Date().addingTimeInterval(5)
+        var nordTheme: String?
+        var nordScheme: String?
+        var nordBg: String?
+        while Date() < nordDeadline {
+            nordTheme = try? await webView.evaluateJavaScript("document.documentElement.dataset.appTheme") as? String
+            nordScheme = try? await webView.evaluateJavaScript("document.documentElement.dataset.theme") as? String
+            nordBg = try? await webView.evaluateJavaScript(
+                "document.documentElement.style.getPropertyValue('--window-bg')"
+            ) as? String
+            if nordTheme == "nord" && nordScheme == "dark" && !(nordBg ?? "").isEmpty {
+                break
+            }
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
         XCTAssertEqual(nordTheme, "nord")
         XCTAssertEqual(nordScheme, "dark")
         XCTAssertFalse((nordBg ?? "").isEmpty)
 
-        _ = try await webView.evaluateJavaScript(
-            AppTheme.updateScript(for: AppThemeSetting(theme: "solarized", appearance: .light))
-        )
-        let solarizedTheme = try await webView.evaluateJavaScript("document.documentElement.dataset.appTheme") as? String
-        let solarizedScheme = try await webView.evaluateJavaScript("document.documentElement.dataset.theme") as? String
-        let solarizedBg = try await webView.evaluateJavaScript(
-            "document.documentElement.style.getPropertyValue('--window-bg')"
-        ) as? String
+        testStore.setting = AppThemeSetting(theme: "solarized", appearance: .light)
+        let solarizedDeadline = Date().addingTimeInterval(5)
+        var solarizedTheme: String?
+        var solarizedScheme: String?
+        var solarizedBg: String?
+        while Date() < solarizedDeadline {
+            solarizedTheme = try? await webView.evaluateJavaScript("document.documentElement.dataset.appTheme") as? String
+            solarizedScheme = try? await webView.evaluateJavaScript("document.documentElement.dataset.theme") as? String
+            solarizedBg = try? await webView.evaluateJavaScript(
+                "document.documentElement.style.getPropertyValue('--window-bg')"
+            ) as? String
+            if solarizedTheme == "solarized" && solarizedScheme == "light" && solarizedBg != nordBg {
+                break
+            }
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
         XCTAssertEqual(solarizedTheme, "solarized")
         XCTAssertEqual(solarizedScheme, "light")
         XCTAssertNotEqual(solarizedBg, nordBg)
     }
     #endif
+}
+
+// MARK: - Test doubles
+
+private final class MockURLSchemeTask: NSObject, WKURLSchemeTask {
+    let request: URLRequest
+    var receivedResponse: URLResponse?
+    var receivedData = Data()
+    var didFinishCalled = false
+    var failedError: Error?
+
+    init(request: URLRequest) {
+        self.request = request
+    }
+
+    func didReceive(_ response: URLResponse) {
+        receivedResponse = response
+    }
+
+    func didReceive(_ data: Data) {
+        receivedData.append(data)
+    }
+
+    func didFinish() {
+        didFinishCalled = true
+    }
+
+    func didFailWithError(_ error: Error) {
+        failedError = error
+    }
+}
+
+private final class SpyWebView: WKWebView {
+    var loadedRequests: [URLRequest] = []
+    var stubbedURL: URL?
+
+    override var url: URL? { stubbedURL ?? super.url }
+
+    @discardableResult
+    override func load(_ request: URLRequest) -> WKNavigation? {
+        loadedRequests.append(request)
+        return nil
+    }
 }

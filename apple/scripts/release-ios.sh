@@ -157,6 +157,7 @@ shown=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
   fail "the share extension isn't in the app (#449)"
 [[ -d "$archive/Products/Applications/Ganymede.app/PlugIns/GanymedeWidgets.appex" ]] ||
   fail "the notebook widget isn't in the app (#436)"
+"$apple/scripts/check-app-bundle.sh" "$archive/Products/Applications/Ganymede.app"
 
 # Export re-signs for App Store distribution. With destination `upload`
 # it also sends the build to App Store Connect, which processes it for

@@ -195,13 +195,29 @@ final class APIReferenceSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-        let method = (task.request.httpMethod ?? "GET").uppercased()
-        guard method == "GET" || method == "HEAD" else {
-            task.didFailWithError(URLError(.unsupportedURL))
+        guard let url = task.request.url else {
+            task.didFailWithError(URLError(.badURL))
             return
         }
-        guard let url = task.request.url,
-              let file = APIReferenceResources.file(for: url, in: root),
+        let method = (task.request.httpMethod ?? "GET").uppercased()
+        guard method == "GET" || method == "HEAD" else {
+            guard let response = HTTPURLResponse(
+                url: url,
+                statusCode: 405,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "Allow": "GET, HEAD",
+                    "Content-Length": "0",
+                ]
+            ) else {
+                task.didFailWithError(URLError(.unsupportedURL))
+                return
+            }
+            task.didReceive(response)
+            task.didFinish()
+            return
+        }
+        guard let file = APIReferenceResources.file(for: url, in: root),
               let data = try? Data(contentsOf: file)
         else {
             task.didFailWithError(URLError(.fileDoesNotExist))
@@ -226,13 +242,28 @@ final class APIReferenceSchemeHandler: NSObject, WKURLSchemeHandler {
 @MainActor
 final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
     let root: URL
-    private var loadedURL: URL?
+    private let themeStore: ThemeStore
+    private(set) var loadedURL: URL?
+    private weak var webView: WKWebView?
     private var themeObserver: ThemeObserver?
+    #if os(iOS)
+    private var foregroundObserver: ForegroundObserver?
+    #endif
+    private(set) var needsReloadAfterTermination = false
+    private var terminatedURL: URL?
     var openExternally: (URL) -> Void
+    var isBackgrounded: () -> Bool
 
-    init(root: URL, openExternally: ((URL) -> Void)? = nil) {
+    init(
+        root: URL,
+        themeStore: ThemeStore? = nil,
+        openExternally: ((URL) -> Void)? = nil,
+        isBackgrounded: (() -> Bool)? = nil
+    ) {
         self.root = root
+        self.themeStore = themeStore ?? .shared
         self.openExternally = openExternally ?? Self.defaultOpenExternally
+        self.isBackgrounded = isBackgrounded ?? Self.defaultIsBackgrounded
         super.init()
     }
 
@@ -244,10 +275,30 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         #endif
     }
 
-    private static func installPageScripts(on view: WKWebView) {
+    private static func defaultIsBackgrounded() -> Bool {
+        #if os(macOS)
+        return false
+        #else
+        return UIApplication.shared.applicationState == .background
+        #endif
+    }
+
+    /// Picks the safe bundled reference URL to reload after WebContent process
+    /// termination, refusing non-reference URLs such as `about:blank`.
+    static func recoveryURL(currentURL: URL?, loadedURL: URL?) -> URL {
+        if let currentURL, APIReferenceResources.isBundledReferencePage(currentURL) {
+            return currentURL
+        }
+        if let loadedURL, APIReferenceResources.isBundledReferencePage(loadedURL) {
+            return loadedURL
+        }
+        return APIReferenceResources.pageURL
+    }
+
+    private func installPageScripts(on view: WKWebView) {
         let controller = view.configuration.userContentController
         controller.removeAllUserScripts()
-        controller.addUserScript(ThemeStore.shared.pageScript)
+        controller.addUserScript(themeStore.pageScript)
     }
 
     func makeWebView() -> WKWebView {
@@ -257,12 +308,18 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         view.navigationDelegate = self
         view.uiDelegate = self
         view.isInspectable = true
-        Self.installPageScripts(on: view)
-        themeObserver = observeAppTheme { [weak view] in
-            guard let view else { return }
-            Self.installPageScripts(on: view)
-            view.evaluateJavaScript(ThemeStore.shared.updateScript, completionHandler: nil)
+        webView = view
+        installPageScripts(on: view)
+        themeObserver = observeAppTheme { [weak self, weak view] in
+            guard let self, let view else { return }
+            self.installPageScripts(on: view)
+            view.evaluateJavaScript(self.themeStore.updateScript, completionHandler: nil)
         }
+        #if os(iOS)
+        foregroundObserver = ForegroundObserver(name: UIApplication.didBecomeActiveNotification) { [weak self] in
+            self?.reloadIfTerminated()
+        }
+        #endif
         #if os(macOS)
         view.setValue(false, forKey: "drawsBackground")
         #else
@@ -276,7 +333,10 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     func load(_ url: URL, in view: WKWebView) {
         guard loadedURL != url else { return }
         loadedURL = url
-        Self.installPageScripts(on: view)
+        webView = view
+        needsReloadAfterTermination = false
+        terminatedURL = nil
+        installPageScripts(on: view)
         view.load(URLRequest(url: url))
     }
 
@@ -324,9 +384,120 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        let target = webView.url ?? loadedURL ?? APIReferenceResources.pageURL
-        Self.installPageScripts(on: webView)
-        webView.load(URLRequest(url: target))
+        self.webView = webView
+        let target = Self.recoveryURL(currentURL: webView.url, loadedURL: loadedURL)
+        if isBackgrounded() {
+            needsReloadAfterTermination = true
+            terminatedURL = target
+        } else {
+            needsReloadAfterTermination = false
+            terminatedURL = nil
+            installPageScripts(on: webView)
+            webView.load(URLRequest(url: target))
+        }
+    }
+
+    /// Reloads the reference page if WebContent terminated while backgrounded.
+    func reloadIfTerminated(in view: WKWebView? = nil) {
+        guard needsReloadAfterTermination, let targetView = view ?? webView else { return }
+        let target = Self.recoveryURL(currentURL: terminatedURL ?? targetView.url, loadedURL: loadedURL)
+        needsReloadAfterTermination = false
+        terminatedURL = nil
+        installPageScripts(on: targetView)
+        targetView.load(URLRequest(url: target))
+    }
+}
+
+#if os(iOS)
+/// Self-unregistering main-actor notification token for foreground recovery.
+private final class ForegroundObserver {
+    private let token: NSObjectProtocol
+
+    init(name: Notification.Name, onFire: @escaping @MainActor () -> Void) {
+        token = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+            Task { @MainActor in onFire() }
+        }
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(token)
+    }
+}
+#endif
+
+/// Coordinates mutually exclusive Settings and API Reference sheets on iOS so
+/// UIKit never receives overlapping modal presentations and full-screen covers
+/// never hide a sheet behind them (#423).
+struct IOSSheetCoordinator: Equatable, Sendable {
+    var settings = false
+    var apiReference = false
+    var pendingSettings = false
+    var pendingAPIReference = false
+
+    enum GrantPickerTarget: Equatable, Sendable {
+        case cover
+        case settings
+        case apiReference
+        case root
+    }
+
+    mutating func requestSettings(coverShown: Bool) {
+        pendingAPIReference = false
+        guard !coverShown else {
+            pendingSettings = false
+            return
+        }
+        if apiReference {
+            pendingSettings = true
+            apiReference = false
+        } else {
+            pendingSettings = false
+            settings = true
+        }
+    }
+
+    mutating func requestAPIReference(coverShown: Bool) {
+        pendingSettings = false
+        guard !coverShown else {
+            pendingAPIReference = false
+            return
+        }
+        if settings {
+            pendingAPIReference = true
+            settings = false
+        } else {
+            pendingAPIReference = false
+            apiReference = true
+        }
+    }
+
+    mutating func settingsDismissed(coverShown: Bool) {
+        settings = false
+        guard pendingAPIReference else { return }
+        pendingAPIReference = false
+        if !coverShown {
+            apiReference = true
+        }
+    }
+
+    mutating func apiReferenceDismissed(coverShown: Bool) {
+        apiReference = false
+        guard pendingSettings else { return }
+        pendingSettings = false
+        if !coverShown {
+            settings = true
+        }
+    }
+
+    func rootAlertsEnabled(coverShown: Bool) -> Bool {
+        !settings && !apiReference && !coverShown
+    }
+
+    func grantPickerTarget(coverShown: Bool) -> GrantPickerTarget {
+        if coverShown { return .cover }
+        if settings { return .settings }
+        if apiReference { return .apiReference }
+        return .root
     }
 }
 
