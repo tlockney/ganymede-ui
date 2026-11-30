@@ -119,10 +119,18 @@ struct WebView: UIViewRepresentable {
     var page: PageModel? = nil
     /// Opens a text file from the sidebar, by its path on the server (#122).
     var onOpenFile: ((String) -> Void)? = nil
+    /// Opens a tab the page asked for (`openTab`, #729) on iPad.
+    var onOpenTab: ((TabRequest) -> Void)? = nil
     /// Toggles the iPad's native inspector on the requested tab (#276).
     var onInspector: ((InspectorTab) -> Void)? = nil
+    /// Called when the WebContent process terminates; returning true means the
+    /// caller handled it (e.g., hibernated a background iPad tab) and skips
+    /// automatic reload.
+    var onProcessTerminated: (() -> Bool)? = nil
     /// Keeps the page alive while it is off screen (the iPhone, #209).
     var store: WebViewStore? = nil
+    /// Persistent live `WKWebView` + coordinator store owned by an iPad tab.
+    var tabStore: IPadPageWebViewStore? = nil
     /// Where the window's notebooks live (#701).
     var place: Place = .thisDevice
     /// Whether the page gets the person's name (#842): always on this
@@ -137,14 +145,24 @@ struct WebView: UIViewRepresentable {
     var pageRoot: PageRoot
 
     func makeCoordinator() -> WebViewCoordinator {
-        store?.coordinator
+        tabStore?.coordinator
+            ?? store?.coordinator
             ?? WebViewCoordinator(
                 place: place, sharesName: sharesName, usesDevice: usesDevice, pageRoot: pageRoot)
     }
 
     func makeUIView(context: Context) -> WKWebView {
         context.coordinator.hostedCount += 1
-        let view = store?.webView ?? context.coordinator.makeWebView()
+        let view: WKWebView
+        if let tabStore {
+            let owned = tabStore.webView
+            if owned.superview != nil {
+                owned.removeFromSuperview()
+            }
+            view = owned
+        } else {
+            view = store?.webView ?? context.coordinator.makeWebView()
+        }
         view.translatesAutoresizingMaskIntoConstraints = true
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         return view
@@ -154,12 +172,19 @@ struct WebView: UIViewRepresentable {
     /// let it go.
     static func dismantleUIView(_ view: WKWebView, coordinator: WebViewCoordinator) {
         coordinator.hostedCount = max(0, coordinator.hostedCount - 1)
+        // An iPad tab's store owns its own retirement (hibernation / close),
+        // so transient SwiftUI view updates don't tear down live tabs.
+        if coordinator.ownedByTabStore {
+            return
+        }
         // A page the scene dropped (another place, #758) must not write into
         // the shared `PageModel`. A stored page (the iPhone's) is only
         // parked: its coordinator keeps its model.
         if coordinator.park == nil {
             coordinator.page = nil
             coordinator.onInspector = nil
+            coordinator.onOpenTab = nil
+            coordinator.onProcessTerminated = nil
             coordinator.detach()
         }
         // After SwiftUI has taken the screen's views out of the window, and
@@ -173,8 +198,52 @@ struct WebView: UIViewRepresentable {
         context.coordinator.update(place: place, pageRoot: pageRoot, sharesName: sharesName)
         context.coordinator.page = page
         context.coordinator.onOpenFile = onOpenFile
+        context.coordinator.onOpenTab = onOpenTab
         context.coordinator.onInspector = onInspector
+        context.coordinator.onProcessTerminated = onProcessTerminated
         context.coordinator.load(url, in: view)
+    }
+}
+
+/// Owns a live iPad tab's `WKWebView` and `WebViewCoordinator` while the tab
+/// is hydrated in `IPadTabHost`. Uses default WebKit inactive throttling
+/// (`keepRunning: false`) and retires cleanly on tab close or LRU hibernation.
+@MainActor
+final class IPadPageWebViewStore: IPadWebViewRetiring {
+    let place: Place
+    let coordinator: WebViewCoordinator
+    let webView: WKWebView
+
+    init(
+        place: Place,
+        sharesName: Bool,
+        usesDevice: Bool,
+        pageRoot: PageRoot
+    ) {
+        self.place = place
+        self.coordinator = WebViewCoordinator(
+            place: place,
+            sharesName: sharesName,
+            usesDevice: usesDevice,
+            pageRoot: pageRoot
+        )
+        self.coordinator.ownedByTabStore = true
+        let view = coordinator.makeWebView(keepRunning: false)
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
+        self.webView = view
+    }
+
+    func retire() {
+        coordinator.page = nil
+        coordinator.onOpenFile = nil
+        coordinator.onOpenTab = nil
+        coordinator.onInspector = nil
+        coordinator.onProcessTerminated = nil
+        coordinator.detach()
+        webView.stopLoading()
+        webView.removeFromSuperview()
     }
 }
 #endif
@@ -422,6 +491,12 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     /// Live `WebView` representables currently owning the stored web view so
     /// background `.task` / `onAppear` hooks never re-park it mid-transition.
     var hostedCount = 0
+    /// True when owned by an iPad tab's `IPadPageWebViewStore`, which controls
+    /// explicit retirement on hibernation or tab close.
+    var ownedByTabStore = false
+    /// Called when the WebContent process terminates; returning true means the
+    /// tab store hibernated a background tab and no reload should be scheduled.
+    var onProcessTerminated: (() -> Bool)?
     #endif
     var page: PageModel? {
         didSet { page?.webView = webView }
@@ -560,6 +635,10 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         if names.contains("document") { handlers.add(DocumentHandler(self), name: "document") }
         // Notebooks, data files and DuckDB consoles open as tabs (#729).
         if names.contains("openFile") { handlers.add(OpenTabHandler(self), name: "openTab") }
+        #else
+        if !isPhone, drawsNativeChrome, names.contains("openFile") {
+            handlers.add(OpenTabHandler(self), name: "openTab")
+        }
         #endif
         #if os(macOS)
         // Sit transparently over PageTabContentView's themed backdrop so the
@@ -638,6 +717,9 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
             startLoad(target, start: AppModel.shared.serverStart, in: webView)
         }
         #else
+        if onProcessTerminated?() == true {
+            return
+        }
         if UIApplication.shared.applicationState != .background, let target {
             startLoad(target, start: AppModel.shared.serverStart, in: webView)
         } else {
@@ -1035,7 +1117,6 @@ private final class OpenFileHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
-#if os(macOS)
 extension WebViewCoordinator {
     /// The page's `openTab` message (#729): `{ path }` for a notebook or
     /// data file, `{ console: "duckdb", folder }` for a new DuckDB console,
@@ -1060,7 +1141,6 @@ private final class OpenTabHandler: NSObject, WKScriptMessageHandler {
         coordinator?.received(openTab: message)
     }
 }
-#endif
 
 extension WebViewCoordinator {
     /// The page's `agentKeys` message (#166). Only the page the app loaded

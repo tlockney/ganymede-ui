@@ -1,0 +1,161 @@
+#if os(iOS)
+import SwiftUI
+
+/// Renders all hydrated iPad tab sessions inside a single `ZStack` so
+/// switching between open notebooks, DuckDB consoles, connected machines, and
+/// text files is instant and preserves scroll position, cell focus, undo
+/// history, unsaved edits, and interactive outputs.
+///
+/// Hibernated `.page` tabs are omitted from the `ZStack` (their `WKWebView`
+/// is retired by `IPadTabStore` under LRU pool pressure or iOS memory
+/// warnings) and re-hydrate transparently when selected again.
+struct IPadTabHost: View {
+    var tabStore: IPadTabStore
+    let onOpenFile: (String, Place) -> Void
+    let onOpenTabRequest: (TabRequest, Place) -> Void
+    let onInspector: (InspectorTab) -> Void
+
+    var body: some View {
+        ZStack {
+            ForEach(tabStore.sessions) { session in
+                let isSelected = session.id == tabStore.selectedID
+                sessionView(session, isSelected: isSelected)
+                    .id(session.id)
+                    .opacity(isSelected ? 1 : 0)
+                    .allowsHitTesting(isSelected)
+                    .accessibilityHidden(!isSelected)
+                    .zIndex(isSelected ? 1 : 0)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sessionView(_ session: IPadTabSession, isSelected: Bool) -> some View {
+        switch session.payload {
+        case .page(let tab):
+            if tab.isHydrated {
+                IPadPageTabContentView(
+                    tab: tab,
+                    isSelected: isSelected,
+                    onOpenFile: { path in onOpenFile(path, tab.place) },
+                    onOpenTabRequest: { request in onOpenTabRequest(request, tab.place) },
+                    onInspector: { inspectorTab in
+                        guard tabStore.selectedID == session.id else { return }
+                        onInspector(inspectorTab)
+                    },
+                    onBackgroundProcessTerminated: {
+                        guard tabStore.selectedID != session.id, !tab.page.state.dirty else {
+                            return false
+                        }
+                        tabStore.noteWebContentProcessTerminated(tabID: session.id)
+                        return true
+                    }
+                )
+            }
+        case .editor(let tab):
+            EditorWindow(document: tab.document, embeddedInTab: true)
+        }
+    }
+}
+
+/// Live `WKWebView` pane for one hydrated `.page` tab inside `IPadTabHost`.
+private struct IPadPageTabContentView: View {
+    let tab: IPadPageTabState
+    let isSelected: Bool
+    let onOpenFile: (String) -> Void
+    let onOpenTabRequest: (TabRequest) -> Void
+    let onInspector: (InspectorTab) -> Void
+    let onBackgroundProcessTerminated: () -> Bool
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
+
+    private var place: Place { tab.place }
+
+    private var machineName: String? {
+        place.machineID.flatMap(model.machineName(_:))
+    }
+
+    private var pageURL: URL? {
+        guard let server = model.serverURL else { return nil }
+        let native = place.drawsNativeChrome(onMac: false, iosDraws: drawsNativeChrome)
+        return tab.loadedTarget.pageURL(
+            server: server,
+            kernels: "server",
+            nativeChrome: native,
+            machineName: machineName,
+            defaultFolder: MountedFolders.appFolderName
+        )
+    }
+
+    private var webViewStore: IPadPageWebViewStore {
+        if let existing = tab.webViewStore as? IPadPageWebViewStore,
+           existing.place == place {
+            return existing
+        }
+        tab.retireWebView()
+        let created = IPadPageWebViewStore(
+            place: place,
+            sharesName: model.sharesName(for: place),
+            usesDevice: model.usesDevice(for: place),
+            pageRoot: model.pageRoot(for: place)
+        )
+        tab.loadedPlace = place
+        tab.webViewStore = created
+        return created
+    }
+
+    private var surfaceColor: Color {
+        let variant = appTheme.variant(for: colorScheme)
+        let isMachineSurface = tab.target.isMachineLanding && !tab.page.state.hasNotebook && tab.page.state.console == nil
+        return variant.color(isMachineSurface ? .tabMachineSurface : .windowBackground)
+    }
+
+    var body: some View {
+        Group {
+            if let url = pageURL {
+                WebView(
+                    url: url,
+                    page: tab.page,
+                    onOpenFile: onOpenFile,
+                    onOpenTab: onOpenTabRequest,
+                    onInspector: onInspector,
+                    onProcessTerminated: onBackgroundProcessTerminated,
+                    tabStore: webViewStore,
+                    place: place,
+                    sharesName: model.sharesName(for: place),
+                    usesDevice: model.usesDevice(for: place),
+                    pageRoot: model.pageRoot(for: place)
+                )
+                .id(place)
+            } else if model.error != nil {
+                VStack(spacing: 12) {
+                    Text("Ganymede could not start").font(.headline)
+                    Text(model.error ?? "")
+                        .textSelection(.enabled)
+                        .multilineTextAlignment(.center)
+                    Button("Try Again") { model.start() }
+                }
+                .padding()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background(surfaceColor)
+        .task { model.startIfNeeded() }
+        .onAppear {
+            model.refreshThisMac()
+            tab.syncFromPageState(machineName: machineName)
+        }
+        .onChange(of: tab.page.state, initial: true) { _, _ in
+            tab.syncFromPageState(machineName: machineName)
+        }
+        .onChange(of: machineName) { _, name in
+            tab.syncFromPageState(machineName: name)
+        }
+    }
+}
+#endif
