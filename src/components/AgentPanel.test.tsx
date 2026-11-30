@@ -1,7 +1,8 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSnapshot } from '@ganymede-ui/agent/types';
+import { clampJumpCellIndex } from '../lib/agent-workspace';
 import { AgentPanel } from './AgentPanel';
 
 function snapshot(over: Partial<AgentSnapshot> = {}): AgentSnapshot {
@@ -17,7 +18,7 @@ function snapshot(over: Partial<AgentSnapshot> = {}): AgentSnapshot {
   };
 }
 
-function renderPanel(over: Partial<AgentSnapshot> = {}) {
+function renderPanel(over: Partial<AgentSnapshot> = {}, cellCount?: number) {
   const handlers = {
     onSend: vi.fn(),
     onStop: vi.fn(),
@@ -27,7 +28,7 @@ function renderPanel(over: Partial<AgentSnapshot> = {}) {
     onReset: vi.fn(),
     onOpenSettings: vi.fn(),
   };
-  const view = render(<AgentPanel snapshot={snapshot(over)} {...handlers} />);
+  const view = render(<AgentPanel snapshot={snapshot(over)} cellCount={cellCount} {...handlers} />);
   return { ...view, ...handlers };
 }
 
@@ -124,5 +125,65 @@ describe('AgentPanel', () => {
     expect(onResolveEdit).toHaveBeenCalledWith('edit-1', 'reject');
 
     expect(screen.getByRole('alert')).toHaveTextContent('Something happened');
+  });
+
+  it('shows file_write approval title, clamps append-proposal jumps, and ignores IME Enter', async () => {
+    expect(clampJumpCellIndex(3, 3)).toBe(2);
+    expect(clampJumpCellIndex(0, 3)).toBe(0);
+    expect(clampJumpCellIndex(2, undefined)).toBe(2);
+
+    const { onSend, onJumpToCell } = renderPanel(
+      {
+        status: 'idle',
+        pendingApproval: {
+          id: 'apr-write',
+          toolName: 'file_write',
+          summary: 'notes.txt (12 chars)',
+          arguments: { path: 'notes.txt', content: 'hello world!' },
+        },
+        pendingEdits: [
+          {
+            id: 'edit-append',
+            op: 'insert',
+            index: 3,
+            cellType: 'code',
+            proposedSource: 'print("tail")',
+          },
+        ],
+      },
+      3,
+    );
+
+    expect(screen.getByText('Write workspace file?')).toBeInTheDocument();
+    expect(screen.getByText('notes.txt (12 chars)')).toBeInTheDocument();
+
+    // Append proposal at index === cellCount (3) clamps to last existing cell (2).
+    await userEvent.click(screen.getByRole('button', { name: 'Jump to cell' }));
+    expect(onJumpToCell).toHaveBeenCalledWith(2);
+
+    // Enter while IME composition is active must not submit a partial message.
+    const input = screen.getByRole('textbox', { name: 'Message the agent' });
+    await userEvent.type(input, 'nihao');
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(input).toHaveValue('nihao');
+  });
+
+  it('disables Jump to cell when the notebook is empty', () => {
+    renderPanel(
+      {
+        pendingEdits: [
+          {
+            id: 'edit-empty',
+            op: 'insert',
+            index: 0,
+            cellType: 'code',
+            proposedSource: 'x = 1',
+          },
+        ],
+      },
+      0,
+    );
+    expect(screen.getByRole('button', { name: 'Jump to cell' })).toBeDisabled();
   });
 });

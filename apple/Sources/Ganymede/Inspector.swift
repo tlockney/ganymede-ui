@@ -41,7 +41,7 @@ struct Inspector: View {
                 case .variables:
                     VariablesInspector(page: page)
                 case .agent:
-                    AgentInspectorView(page: page, agent: page.agent)
+                    AgentInspectorView(page: page, agent: page.agent, onJump: fills ? toggleFill : {})
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

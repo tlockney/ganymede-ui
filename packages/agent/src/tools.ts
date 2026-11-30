@@ -3,12 +3,17 @@
 // They go through the same objects the app already uses: the notebook's
 // shared model (so edits show in the open notebook at once and the app's
 // saver stays the only writer), the notebook's kernel connection, the
-// backend's contents manager for workspace files, and the server's terminals
-// manager when available (#123, #249). Nothing here knows which backend is
-// behind them, so the tools work the same against Ganymede, the in-page
-// kernels or any Jupyter server.
+// backend's contents manager for workspace files, and the server's
+// `/api/terminals` REST + WebSocket endpoints when available (#123, #249).
+// Nothing here knows which backend is behind them, so the tools work the same
+// against Ganymede, the in-page kernels or any Jupyter server.
 
-import type { Contents, Kernel, KernelMessage, Terminal } from '@jupyterlab/services';
+import {
+  ServerConnection,
+  type Contents,
+  type Kernel,
+  type KernelMessage,
+} from '@jupyterlab/services';
 import type { ISharedNotebook } from '@jupyter/ydoc';
 import { int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import {
@@ -38,10 +43,29 @@ export interface NotebookTarget {
   kernel(): Kernel.IKernelConnection | null | undefined;
   /** Workspace contents manager for `file_list`, `file_read`, and `file_write`. */
   contents?(): Contents.IManager | null | undefined;
-  /** Server terminal manager for `shell_run` (absent on browser-only backends). */
-  terminals?(): Terminal.IManager | null | undefined;
-  /** Relative folder of the open notebook ('' for workspace root). */
+  /**
+   * HTTP/WebSocket server settings for `/api/terminals` (`shell_run`), absent on
+   * browser-only backends without a server. On `kernels: 'page'` backends, pass
+   * `contents.serverSettings` so requests hit the real server rather than the
+   * in-page JupyterLite server.
+   */
+  serverSettings?(): ServerConnection.ISettings | null | undefined;
+  /**
+   * Confining workspace root relative to the server's contents root.
+   * - `''` (or omitted): the server itself is rooted at the workspace.
+   * - Non-empty path (e.g. `'Users/me/project'`): confines all file tools
+   *   strictly beneath this folder (essential when the Mac embedded server
+   *   serves `/`).
+   * - `null`: refuses workspace file access (e.g. a `/` server with no active
+   *   folder or notebook).
+   */
+  workspaceRoot?(): string | null | undefined;
+  /** Full server-relative path of the currently open notebook (used to block `file_write` overwrites). */
+  notebookPath?(): string | undefined;
+  /** Relative folder of the open notebook ('' for server root), used as default shell `cwd`. */
   cwd?(): string | undefined;
+  /** Whether the open notebook is read-only (#839): refuses cell edits and kernel execution. */
+  readOnly?(): boolean;
   /**
    * Optional proposal gate for `notebook_edit` (#249). When supplied, edits
    * wait for user Accept / Reject before mutating the notebook; when omitted,
@@ -56,9 +80,10 @@ export interface NotebookTarget {
 export type ApproveResult = boolean | ApprovalDecision;
 
 /**
- * Asked before a tool that runs code or shell commands. Resolves true /
- * `'allow_once'` / `'allow_session'` to run it. Runs before the call's intent
- * is stored, so after a crash the question is asked again.
+ * Asked before a tool that runs code, runs shell commands, or writes workspace
+ * files. Resolves true / `'allow_once'` / `'allow_session'` to run it. Runs
+ * before the call's intent is stored, so after a crash the question is asked
+ * again.
  */
 export type Approve = (
   call: {
@@ -80,8 +105,12 @@ export interface NotebookExtensionOptions {
   shellTimeoutMs?: number;
 }
 
-/** Tools that execute code or shell commands and so need approval. */
-export const RUNS_CODE: ReadonlySet<string> = new Set(['kernel_execute', 'shell_run']);
+/** Tools that execute code, run shell commands, or write workspace files and so need approval. */
+export const RUNS_CODE: ReadonlySet<string> = new Set([
+  'kernel_execute',
+  'shell_run',
+  'file_write',
+]);
 
 const MAX_TEXT = 4000;
 const MAX_FILE_CHARS = 64 * 1024;
@@ -120,15 +149,53 @@ export function stripAnsi(raw: string): string {
   return raw.replace(ANSI_ESCAPE, '');
 }
 
+function normalizeServerPath(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw
+    .trim()
+    .replace(/^\/+|\/+$/g, '')
+    .split('/')
+    .filter(Boolean)
+    .join('/');
+}
+
+function normalizeRoot(root: string): { ok: true; path: string } | { ok: false; error: string } {
+  const trimmed = root.trim();
+  if (!trimmed) return { ok: true, path: '' };
+  if (trimmed.includes('\0') || trimmed.includes('\\')) {
+    return { ok: false, error: 'Workspace root is invalid.' };
+  }
+  const parts: string[] = [];
+  for (const segment of trimmed.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      return { ok: false, error: 'Workspace root cannot contain "..".' };
+    }
+    parts.push(segment);
+  }
+  return { ok: true, path: parts.join('/') };
+}
+
 /**
  * Validates and normalizes a workspace-relative path for Contents API calls.
  * Rejects path traversal (`..`), absolute paths (`/`, `~`, Windows drive),
- * backslashes, and null bytes.
+ * backslashes, and null bytes. When `options.root` is non-empty, confines the
+ * resulting server path strictly underneath that folder; when `options.root`
+ * is `null`, refuses file access (e.g. a Mac `/` server with no active folder).
  */
 export function resolveWorkspacePath(
   raw: string | undefined,
-  options: { allowEmpty?: boolean } = {},
+  options: { allowEmpty?: boolean; root?: string | null } = {},
 ): { ok: true; path: string } | { ok: false; error: string } {
+  if (options.root === null) {
+    return {
+      ok: false,
+      error: 'Workspace file access is unavailable until a folder or notebook is open.',
+    };
+  }
+  const base = normalizeRoot(options.root ?? '');
+  if (!base.ok) return base;
+
   const input = (raw ?? '').trim();
   if (input.includes('\0')) {
     return { ok: false, error: 'Path contains an invalid null character.' };
@@ -150,11 +217,34 @@ export function resolveWorkspacePath(
     }
     parts.push(segment);
   }
-  const normalized = parts.join('/');
-  if (!normalized && !options.allowEmpty) {
+  const relative = parts.join('/');
+  if (!relative && !options.allowEmpty) {
     return { ok: false, error: 'Path must name a file inside the workspace.' };
   }
-  return { ok: true, path: normalized };
+  if (!base.path) {
+    return { ok: true, path: relative };
+  }
+  const combined = relative ? `${base.path}/${relative}` : base.path;
+  if (combined !== base.path && !combined.startsWith(`${base.path}/`)) {
+    return { ok: false, error: 'Path escapes the active workspace root.' };
+  }
+  return { ok: true, path: combined };
+}
+
+function displayWorkspacePath(resolvedPath: string, root: string | null | undefined): string {
+  if (!root) return resolvedPath;
+  const normalized = normalizeRoot(root);
+  if (!normalized.ok || !normalized.path) return resolvedPath;
+  if (resolvedPath === normalized.path) return '';
+  if (resolvedPath.startsWith(`${normalized.path}/`)) {
+    return resolvedPath.slice(normalized.path.length + 1);
+  }
+  return resolvedPath;
+}
+
+function isOpenNotebookPath(resolvedPath: string, notebookPath: string | undefined): boolean {
+  const open = normalizeServerPath(notebookPath);
+  return !!open && resolvedPath === open;
 }
 
 function formatSize(bytes: number | undefined): string {
@@ -266,122 +356,162 @@ export interface ShellRunResult {
   text: string;
 }
 
+function joinServerUrl(base: string, ...parts: string[]): string {
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  const suffix = parts
+    .map(p => p.replace(/^\/+|\/+$/g, ''))
+    .filter(Boolean)
+    .join('/');
+  return normalizedBase + suffix;
+}
+
+const terminalsAvailableCache = new WeakMap<ServerConnection.ISettings, boolean>();
+const terminalsProbeInFlight = new WeakMap<ServerConnection.ISettings, Promise<boolean>>();
+
 /**
- * Runs one shell command in an ephemeral Jupyter terminal session via
- * `@jupyterlab/services` `Terminal.IManager`, captures its output between
- * echo-proof start/end markers, clips it, and disposes the terminal cleanly.
+ * Probes `GET /api/terminals` directly via `ServerConnection.makeRequest`
+ * instead of `@jupyterlab/services` `TerminalManager.isAvailable()` (which
+ * reads `PageConfig.getOption('terminalsAvailable')`, always false in
+ * ganymede-ui). Caches definitive `200` (array) and `404`/`405`/`501` answers
+ * per `ServerConnection.ISettings` instance.
+ */
+export async function probeTerminalsAvailable(
+  settings: ServerConnection.ISettings,
+): Promise<boolean> {
+  if (typeof settings.WebSocket !== 'function') return false;
+  const cached = terminalsAvailableCache.get(settings);
+  if (cached !== undefined) return cached;
+  const existing = terminalsProbeInFlight.get(settings);
+  if (existing) return existing;
+
+  const probe = (async (): Promise<boolean> => {
+    try {
+      const res = await ServerConnection.makeRequest(
+        joinServerUrl(settings.baseUrl, 'api/terminals'),
+        { method: 'GET' },
+        settings,
+      );
+      if (res.status === 404 || res.status === 405 || res.status === 501) {
+        terminalsAvailableCache.set(settings, false);
+        return false;
+      }
+      if (!res.ok) return false;
+      const body: unknown = await res.json().catch(() => undefined);
+      const ok = Array.isArray(body);
+      if (ok) terminalsAvailableCache.set(settings, true);
+      return ok;
+    } catch {
+      return false;
+    } finally {
+      terminalsProbeInFlight.delete(settings);
+    }
+  })();
+
+  terminalsProbeInFlight.set(settings, probe);
+  return probe;
+}
+
+async function deleteTerminal(settings: ServerConnection.ISettings, name: string): Promise<void> {
+  try {
+    await ServerConnection.makeRequest(
+      joinServerUrl(settings.baseUrl, 'api/terminals', encodeURIComponent(name)),
+      { method: 'DELETE' },
+      settings,
+    );
+  } catch {
+    // Terminal may have already exited or been removed.
+  }
+}
+
+function terminalWebSocketUrl(settings: ServerConnection.ISettings, name: string): string {
+  const wsBase = settings.wsUrl || settings.baseUrl.replace(/^http/, 'ws');
+  let url = joinServerUrl(wsBase, 'terminals/websocket', encodeURIComponent(name));
+  if (settings.appendToken && settings.token) {
+    url += `?token=${encodeURIComponent(settings.token)}`;
+  }
+  return url;
+}
+
+/**
+ * Runs one POSIX shell command in an ephemeral Jupyter terminal via
+ * `POST /api/terminals` + `/terminals/websocket/<name>` + `DELETE /api/terminals/<name>`.
+ * Requires a POSIX-compatible login shell (`sh`, `bash`, `zsh`) on the server
+ * for the echo-proof start/exit marker wrapper.
  */
 export async function runShellCommand(
-  terminals: Terminal.IManager,
+  settings: ServerConnection.ISettings,
   command: string,
   options: ShellRunOptions = {},
 ): Promise<ShellRunResult> {
+  if (!command.trim()) {
+    return { ok: false, text: 'Shell command cannot be empty.' };
+  }
   if (options.signal?.aborted) {
     return { ok: false, text: 'Shell command aborted.' };
   }
+  if (typeof settings.WebSocket !== 'function') {
+    return { ok: false, text: 'Shell execution is not available on this backend (no WebSocket).' };
+  }
+
   const timeoutMs = Math.min(
-    Math.max(1000, options.timeoutMs ?? DEFAULT_SHELL_TIMEOUT_MS),
+    Math.max(10, options.timeoutMs ?? DEFAULT_SHELL_TIMEOUT_MS),
     MAX_SHELL_TIMEOUT_MS,
   );
-  const startOpts = options.cwd ? { cwd: options.cwd } : undefined;
-  const conn = await terminals.startNew(startOpts);
 
-  const token = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-  const startMark = `__GN_S_${token}__`;
-  const endRegex = new RegExp(`__GN_E_${token}:(\\d+)__`);
+  let createRes: Response;
+  try {
+    createRes = await ServerConnection.makeRequest(
+      joinServerUrl(settings.baseUrl, 'api/terminals'),
+      {
+        method: 'POST',
+        body: JSON.stringify(options.cwd ? { cwd: options.cwd } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+      },
+      settings,
+    );
+  } catch (err) {
+    if (options.signal?.aborted) {
+      return { ok: false, text: 'Shell command aborted.' };
+    }
+    return { ok: false, text: `Could not start terminal: ${errorMessage(err)}` };
+  }
 
-  let raw = '';
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let settled = false;
-
-  return new Promise<ShellRunResult>(resolve => {
-    const finish = (result: ShellRunResult) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      if (onAbort) options.signal?.removeEventListener('abort', onAbort);
-      conn.messageReceived.disconnect(onMessage);
-      void conn
-        .shutdown()
-        .catch(() => {})
-        .finally(() => {
-          if (!conn.isDisposed) conn.dispose();
-        });
-      resolve(result);
+  if (createRes.status === 404 || createRes.status === 405 || createRes.status === 501) {
+    terminalsAvailableCache.set(settings, false);
+    return {
+      ok: false,
+      text: 'Shell execution is not available on this backend (no server terminal).',
     };
+  }
+  if (!createRes.ok) {
+    return { ok: false, text: `Could not start terminal (HTTP ${createRes.status}).` };
+  }
 
-    const extractBody = (clean: string, endIndex?: number): string => {
-      const startIdx = clean.indexOf(startMark);
-      if (startIdx < 0) return clean.trim();
-      let bodyStart = startIdx + startMark.length;
-      if (clean[bodyStart] === '\n') bodyStart += 1;
-      const slice =
-        endIndex === undefined ? clean.slice(bodyStart) : clean.slice(bodyStart, endIndex);
-      return slice.replace(/\n$/, '');
-    };
+  let payload: unknown;
+  try {
+    payload = await createRes.json();
+  } catch {
+    return { ok: false, text: 'The server returned an invalid terminal response.' };
+  }
+  const name =
+    payload && typeof payload === 'object' && 'name' in payload && typeof payload.name === 'string'
+      ? payload.name
+      : '';
+  if (!name) {
+    return { ok: false, text: 'The server did not name the new terminal.' };
+  }
+  terminalsAvailableCache.set(settings, true);
 
-    const onMessage = (_sender: Terminal.ITerminalConnection, msg: Terminal.IMessage) => {
-      if (settled) return;
-      if (msg.type === 'disconnect') {
-        const clean = stripAnsi(raw);
-        const partial = extractBody(clean);
-        finish({
-          ok: false,
-          text: partial ? `${partial}\n[Terminal disconnected]` : 'Terminal disconnected.',
-        });
-        return;
-      }
-      if (msg.type !== 'stdout' || !msg.content?.length) return;
-      const chunk = msg.content.map(part => String(part ?? '')).join('');
-      raw += chunk;
-      const clean = stripAnsi(raw);
-      const startIdx = clean.indexOf(startMark);
-      if (startIdx < 0) return;
-      const afterStart = clean.slice(startIdx + startMark.length);
-      const match = endRegex.exec(afterStart);
-      if (!match) return;
-      const exitCode = Number(match[1]);
-      const body = extractBody(clean, startIdx + startMark.length + match.index);
-      finish({ ok: exitCode === 0, exitCode, text: body });
-    };
-
-    const onAbort = options.signal
-      ? () => {
-          try {
-            conn.send({ type: 'stdin', content: ['\x03'] });
-          } catch {
-            // Terminal may already be closed.
-          }
-          const clean = stripAnsi(raw);
-          const partial = extractBody(clean);
-          finish({
-            ok: false,
-            text: partial ? `${partial}\n[Command aborted]` : 'Shell command aborted.',
-          });
-        }
-      : undefined;
-
-    if (onAbort && options.signal) {
-      options.signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    // Re-check abort immediately after creating the terminal so an already-aborted
+    // call deletes the ephemeral terminal without opening the socket or running anything.
+    if (options.signal?.aborted) {
+      return { ok: false, text: 'Shell command aborted.' };
     }
 
-    timer = setTimeout(() => {
-      try {
-        conn.send({ type: 'stdin', content: ['\x03'] });
-      } catch {
-        // Ignore send errors on timeout.
-      }
-      const clean = stripAnsi(raw);
-      const partial = extractBody(clean);
-      finish({
-        ok: false,
-        text: partial
-          ? `${partial}\n[Timed out after ${Math.round(timeoutMs / 1000)} s]`
-          : `Shell command timed out after ${Math.round(timeoutMs / 1000)} s.`,
-      });
-    }, timeoutMs);
-
-    conn.messageReceived.connect(onMessage);
+    const token = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    const startMark = `__GN_S_${token}__`;
+    const endRegex = new RegExp(`__GN_E_${token}:(\\d+)__`);
 
     // Split the marker literals inside single quotes so PTY echo of the typed
     // command line never matches `startMark` or `endRegex`.
@@ -389,8 +519,166 @@ export async function runShellCommand(
       `printf '__GN_S_''${token}__\\n'; ` +
       `{ ${command}\n}; ` +
       `printf '\\n__GN_E_''${token}:%d__\\n' "$?"\n`;
-    conn.send({ type: 'stdin', content: [script] });
-  });
+
+    let ws: WebSocket;
+    try {
+      ws = new settings.WebSocket(terminalWebSocketUrl(settings, name));
+    } catch (err) {
+      return { ok: false, text: `Could not open terminal WebSocket: ${errorMessage(err)}` };
+    }
+
+    return await new Promise<ShellRunResult>(resolve => {
+      let raw = '';
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let settled = false;
+      let sent = false;
+
+      const extractBody = (clean: string, endIndex?: number): string => {
+        const startIdx = clean.indexOf(startMark);
+        if (startIdx < 0) return clean.trim();
+        let bodyStart = startIdx + startMark.length;
+        if (clean[bodyStart] === '\n') bodyStart += 1;
+        const slice =
+          endIndex === undefined ? clean.slice(bodyStart) : clean.slice(bodyStart, endIndex);
+        return slice.replace(/\n$/, '');
+      };
+
+      const sendControlC = () => {
+        if (ws.readyState !== 1) return;
+        try {
+          ws.send(JSON.stringify(['stdin', '\x03']));
+        } catch {
+          // Socket may already be closing.
+        }
+      };
+
+      const finish = (result: ShellRunResult) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        if (onAbort) options.signal?.removeEventListener('abort', onAbort);
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        try {
+          ws.close();
+        } catch {
+          // Ignore close errors during teardown.
+        }
+        resolve(result);
+      };
+
+      const finishDisconnect = () => {
+        const clean = stripAnsi(raw);
+        const partial = extractBody(clean);
+        finish({
+          ok: false,
+          text: partial ? `${partial}\n[Terminal disconnected]` : 'Terminal disconnected.',
+        });
+      };
+
+      const sendScript = () => {
+        if (settled || sent) return;
+        sent = true;
+        try {
+          ws.send(JSON.stringify(['stdin', script]));
+        } catch (err) {
+          finish({ ok: false, text: `Could not send shell command: ${errorMessage(err)}` });
+        }
+      };
+
+      const onAbort = options.signal
+        ? () => {
+            sendControlC();
+            const clean = stripAnsi(raw);
+            const partial = extractBody(clean);
+            finish({
+              ok: false,
+              text: partial ? `${partial}\n[Command aborted]` : 'Shell command aborted.',
+            });
+          }
+        : undefined;
+
+      if (onAbort && options.signal) {
+        options.signal.addEventListener('abort', onAbort, { once: true });
+        if (options.signal.aborted) {
+          onAbort();
+          return;
+        }
+      }
+
+      timer = setTimeout(() => {
+        sendControlC();
+        const clean = stripAnsi(raw);
+        const partial = extractBody(clean);
+        const seconds = Math.max(1, Math.round(timeoutMs / 1000));
+        finish({
+          ok: false,
+          text: partial
+            ? `${partial}\n[Timed out after ${seconds} s]`
+            : `Shell command timed out after ${seconds} s.`,
+        });
+      }, timeoutMs);
+
+      ws.onopen = () => {
+        sendScript();
+      };
+
+      ws.onmessage = event => {
+        if (settled || typeof event.data !== 'string') return;
+        let frame: unknown;
+        try {
+          frame = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (!Array.isArray(frame) || typeof frame[0] !== 'string') return;
+        const kind = frame[0];
+        if (kind === 'disconnect') {
+          finishDisconnect();
+          return;
+        }
+        if (kind !== 'stdout') return;
+        const chunk = frame
+          .slice(1)
+          .map(part => String(part ?? ''))
+          .join('');
+        if (!chunk) return;
+        raw += chunk;
+        const clean = stripAnsi(raw);
+        const startIdx = clean.indexOf(startMark);
+        if (startIdx < 0) return;
+        const afterStart = clean.slice(startIdx + startMark.length);
+        const match = endRegex.exec(afterStart);
+        if (!match) return;
+        const exitCode = Number(match[1]);
+        const body = extractBody(clean, startIdx + startMark.length + match.index);
+        finish({ ok: exitCode === 0, exitCode, text: body });
+      };
+
+      ws.onerror = () => {
+        if (!settled && ws.readyState === 3) {
+          finishDisconnect();
+        }
+      };
+
+      ws.onclose = () => {
+        if (!settled) {
+          finishDisconnect();
+        }
+      };
+
+      if (ws.readyState === 1) {
+        sendScript();
+      }
+    });
+  } finally {
+    await deleteTerminal(settings, name);
+  }
 }
 
 export function createNotebookExtension(
@@ -432,9 +720,12 @@ export function createNotebookExtension(
     }),
     executionMode: 'sequential',
     execute: async (args, _api, context) => {
-      let notebook = target.notebook();
-      if (!notebook) return fail('No notebook is open.');
-      const count = notebook.cells.length;
+      const originalNotebook = target.notebook();
+      if (!originalNotebook) return fail('No notebook is open.');
+      if (target.readOnly?.()) {
+        return fail('This notebook is read-only and cannot be edited.');
+      }
+      const count = originalNotebook.cells.length;
       if (args.op === 'insert') {
         if (args.index > count) {
           return fail(`index ${args.index} is past the end (${count} cells).`);
@@ -443,7 +734,8 @@ export function createNotebookExtension(
         return fail(`No cell ${args.index} (${count} cells).`);
       }
 
-      const existing = args.op === 'insert' ? undefined : notebook.cells[args.index];
+      const existing = args.op === 'insert' ? undefined : originalNotebook.cells[args.index];
+      const existingId = existing?.id;
       const cellType: 'code' | 'markdown' =
         args.op === 'insert'
           ? (args.cell_type ?? 'code')
@@ -451,11 +743,12 @@ export function createNotebookExtension(
             ? 'markdown'
             : 'code';
 
+      let notebook = originalNotebook;
       if (target.proposeEdit) {
         const proposal: ProposedEditRequest = {
           op: args.op,
           index: args.index,
-          ...(existing?.id ? { cellId: existing.id } : {}),
+          ...(existingId ? { cellId: existingId } : {}),
           cellType,
           ...(existing ? { originalSource: existing.getSource() } : {}),
           ...(args.op !== 'delete' ? { proposedSource: args.source ?? '' } : {}),
@@ -464,8 +757,14 @@ export function createNotebookExtension(
         if (decision === 'reject') {
           return fail('The person rejected this proposed notebook edit.');
         }
-        notebook = target.notebook();
-        if (!notebook) return fail('The notebook was closed before the edit could be applied.');
+        const current = target.notebook();
+        if (!current || current !== originalNotebook) {
+          return fail('The notebook changed or was closed before the edit could be applied.');
+        }
+        if (target.readOnly?.()) {
+          return fail('This notebook is read-only and cannot be edited.');
+        }
+        notebook = current;
       }
 
       if (args.op === 'insert') {
@@ -480,13 +779,16 @@ export function createNotebookExtension(
         return text(`Inserted a ${cellType} cell at ${insertAt}.`);
       }
 
-      // Resolve by id first if cells shifted while awaiting proposal review.
+      // Resolve by id so shifts during review still target the right cell,
+      // and never silently fall back to `args.index` if that cell was deleted.
       let targetIndex = args.index;
-      if (existing?.id) {
-        const byId = notebook.cells.findIndex(c => c.id === existing.id);
-        if (byId >= 0) targetIndex = byId;
-      }
-      if (targetIndex >= notebook.cells.length) {
+      if (existingId) {
+        const byId = notebook.cells.findIndex(c => c.id === existingId);
+        if (byId < 0) {
+          return fail('The target cell no longer exists.');
+        }
+        targetIndex = byId;
+      } else if (targetIndex >= notebook.cells.length) {
         return fail(`No cell ${args.index} (${notebook.cells.length} cells).`);
       }
 
@@ -512,6 +814,9 @@ export function createNotebookExtension(
     parameters: obj({ code: str() }),
     executionMode: 'sequential',
     execute: async (args, _api, context) => {
+      if (target.readOnly?.()) {
+        return fail('This notebook is read-only; kernel execution is disabled.');
+      }
       const kernel = target.kernel();
       if (!kernel) return fail('The notebook has no running kernel.');
       const result = await execute(kernel, args.code, context.abortSignal);
@@ -528,12 +833,14 @@ export function createNotebookExtension(
     execute: async args => {
       const contents = target.contents?.();
       if (!contents) return fail('Workspace file access is not available.');
-      const resolved = resolveWorkspacePath(args.path, { allowEmpty: true });
+      const root = target.workspaceRoot?.();
+      const resolved = resolveWorkspacePath(args.path, { allowEmpty: true, root });
       if (!resolved.ok) return fail(resolved.error);
+      const shown = displayWorkspacePath(resolved.path, root);
       try {
         const model = await contents.get(resolved.path, { type: 'directory', content: true });
         if (model.type !== 'directory' || !Array.isArray(model.content)) {
-          return fail(`"${resolved.path || '/'}" is not a directory.`);
+          return fail(`"${shown || '/'}" is not a directory.`);
         }
         const entries = (model.content as Contents.IModel[]).slice().sort((a, b) => {
           if (a.type === 'directory' && b.type !== 'directory') return -1;
@@ -541,7 +848,7 @@ export function createNotebookExtension(
           return a.name.localeCompare(b.name);
         });
         if (entries.length === 0) {
-          return text(`Directory "${resolved.path || '/'}" is empty.`);
+          return text(`Directory "${shown || '/'}" is empty.`);
         }
         const lines = entries.slice(0, MAX_LIST_ENTRIES).map(item => {
           const suffix = item.type === 'directory' ? '/' : '';
@@ -549,12 +856,13 @@ export function createNotebookExtension(
           const meta = size ? `${item.type}, ${size}` : item.type;
           return `${item.name}${suffix} (${meta})`;
         });
+        const body = clip(lines.join('\n'));
         if (entries.length > MAX_LIST_ENTRIES) {
-          lines.push(`[... ${entries.length - MAX_LIST_ENTRIES} more entries]`);
+          return text(`${body}\n[... ${entries.length - MAX_LIST_ENTRIES} more entries]`);
         }
-        return text(clip(lines.join('\n')));
+        return text(body);
       } catch (err) {
-        return fail(`Could not list "${resolved.path || '/'}": ${errorMessage(err)}`);
+        return fail(`Could not list "${shown || '/'}": ${errorMessage(err)}`);
       }
     },
   });
@@ -569,15 +877,17 @@ export function createNotebookExtension(
     execute: async args => {
       const contents = target.contents?.();
       if (!contents) return fail('Workspace file access is not available.');
-      const resolved = resolveWorkspacePath(args.path);
+      const root = target.workspaceRoot?.();
+      const resolved = resolveWorkspacePath(args.path, { root });
       if (!resolved.ok) return fail(resolved.error);
+      const shown = displayWorkspacePath(resolved.path, root);
       try {
         const model = await contents.get(resolved.path, { content: true });
         if (model.type === 'directory') {
-          return fail(`"${resolved.path}" is a directory. Use file_list instead.`);
+          return fail(`"${shown}" is a directory. Use file_list instead.`);
         }
         if (model.format === 'base64') {
-          return fail(`"${resolved.path}" is a binary file and cannot be read as text.`);
+          return fail(`"${shown}" is a binary file and cannot be read as text.`);
         }
         const raw =
           model.type === 'notebook' || model.format === 'json'
@@ -587,7 +897,7 @@ export function createNotebookExtension(
               : String(model.content ?? '');
         return text(clip(raw, MAX_FILE_CHARS));
       } catch (err) {
-        return fail(`Could not read "${resolved.path}": ${errorMessage(err)}`);
+        return fail(`Could not read "${shown}": ${errorMessage(err)}`);
       }
     },
   });
@@ -595,20 +905,28 @@ export function createNotebookExtension(
   const fileWrite = defineTool({
     name: 'file_write',
     description:
-      'Create or overwrite a text file in the workspace. Path is relative to the workspace root. Use notebook_edit for the open notebook.',
+      'Create or overwrite a text file in the workspace (subject to user approval). Path is relative to the workspace root. Use notebook_edit for the open notebook.',
     parameters: obj({ path: str(), content: str() }),
+    executionMode: 'sequential',
     execute: async args => {
       const contents = target.contents?.();
       if (!contents) return fail('Workspace file access is not available.');
-      const resolved = resolveWorkspacePath(args.path);
+      const root = target.workspaceRoot?.();
+      const resolved = resolveWorkspacePath(args.path, { root });
       if (!resolved.ok) return fail(resolved.error);
+      if (isOpenNotebookPath(resolved.path, target.notebookPath?.())) {
+        return fail(
+          'Cannot overwrite the currently open notebook with file_write. Use notebook_edit instead.',
+        );
+      }
+      const shown = displayWorkspacePath(resolved.path, root);
       try {
         if (resolved.path.endsWith('.ipynb')) {
           let parsed: unknown;
           try {
             parsed = JSON.parse(args.content);
           } catch (err) {
-            return fail(`Invalid notebook JSON for "${resolved.path}": ${errorMessage(err)}`);
+            return fail(`Invalid notebook JSON for "${shown}": ${errorMessage(err)}`);
           }
           await contents.save(resolved.path, {
             type: 'notebook',
@@ -622,9 +940,9 @@ export function createNotebookExtension(
             content: args.content,
           });
         }
-        return text(`Wrote ${args.content.length} characters to ${resolved.path}.`);
+        return text(`Wrote ${args.content.length} characters to ${shown}.`);
       } catch (err) {
-        return fail(`Could not write "${resolved.path}": ${errorMessage(err)}`);
+        return fail(`Could not write "${shown}": ${errorMessage(err)}`);
       }
     },
   });
@@ -632,7 +950,7 @@ export function createNotebookExtension(
   const shellRun = defineTool({
     name: 'shell_run',
     description:
-      'Run a shell command on the Ganymede server terminal and return its output (clipped to 4000 characters). ' +
+      'Run a POSIX shell command (sh, bash, zsh) on the Ganymede server terminal and return its output (clipped to 4000 characters). ' +
       'Unavailable on browser-only backends without a server terminal.',
     parameters: obj({
       command: str(),
@@ -640,12 +958,15 @@ export function createNotebookExtension(
     }),
     executionMode: 'sequential',
     execute: async (args, _api, context) => {
-      const terminals = target.terminals?.();
-      if (!terminals || !terminals.isAvailable()) {
+      if (!args.command.trim()) {
+        return fail('Shell command cannot be empty.');
+      }
+      const settings = target.serverSettings?.();
+      if (!settings || !(await probeTerminalsAvailable(settings))) {
         return fail('Shell execution is not available on this backend (no server terminal).');
       }
       try {
-        const result = await runShellCommand(terminals, args.command, {
+        const result = await runShellCommand(settings, args.command, {
           cwd: target.cwd?.(),
           timeoutMs: args.timeout_ms ?? options.shellTimeoutMs,
           signal: context.abortSignal,
@@ -669,16 +990,25 @@ export function createNotebookExtension(
     sections: [
       section(
         'preamble',
-        () => {
+        async () => {
           const cwd = target.cwd?.();
-          const hasTerminals = !!target.terminals?.()?.isAvailable();
+          const settings = target.serverSettings?.();
+          const hasTerminals = settings ? await probeTerminalsAvailable(settings) : false;
+          const readOnly = !!target.readOnly?.();
+          const hasWorkspace = !!target.contents?.() && target.workspaceRoot?.() !== null;
           const parts = [
             'You help with the Jupyter notebook the person has open in Ganymede.',
-            'Read the notebook before changing it, keep edits small, and explain what you changed.',
+            readOnly
+              ? 'This notebook is currently read-only: you can read and discuss it, but cannot edit cells or execute code in its kernel.'
+              : 'Read the notebook before changing it, keep edits small, and explain what you changed.',
             cwd ? `The open notebook is in folder "${cwd}".` : undefined,
-            hasTerminals
-              ? 'You can inspect workspace files and run shell commands (subject to user approval).'
-              : 'You can inspect workspace files. Server shell terminals are not available on this backend.',
+            hasWorkspace
+              ? hasTerminals
+                ? 'You can inspect workspace files, write files (subject to user approval), and run POSIX shell commands (subject to user approval).'
+                : 'You can inspect workspace files and write files (subject to user approval). Server shell terminals are not available on this backend.'
+              : hasTerminals
+                ? 'Workspace file access is not available. You can run POSIX shell commands (subject to user approval).'
+                : 'Workspace file access and server shell terminals are not available on this backend.',
           ];
           return parts.filter(Boolean).join(' ');
         },
@@ -689,19 +1019,43 @@ export function createNotebookExtension(
       hook(ToolTask, {
         beforeTool: async (call, _api, context) => {
           if (!RUNS_CODE.has(call.name)) return undefined;
+          const args = call.arguments as Record<string, unknown>;
+          if (call.name === 'kernel_execute' && target.readOnly?.()) {
+            return {
+              block: 'This notebook is read-only; kernel execution is disabled.',
+            };
+          }
           if (call.name === 'shell_run') {
-            const terminals = target.terminals?.();
-            if (!terminals || !terminals.isAvailable()) {
+            if (typeof args.command !== 'string' || !args.command.trim()) {
+              return { block: 'Shell command cannot be empty.' };
+            }
+            const settings = target.serverSettings?.();
+            if (!settings || !(await probeTerminalsAvailable(settings))) {
               return {
                 block: 'Shell execution is not available on this backend (no server terminal).',
               };
             }
           }
+          if (call.name === 'file_write') {
+            if (!target.contents?.()) {
+              return { block: 'Workspace file access is not available.' };
+            }
+            const resolved = resolveWorkspacePath(
+              typeof args.path === 'string' ? args.path : undefined,
+              { root: target.workspaceRoot?.() },
+            );
+            if (!resolved.ok) {
+              return { block: resolved.error };
+            }
+            if (isOpenNotebookPath(resolved.path, target.notebookPath?.())) {
+              return {
+                block:
+                  'Cannot overwrite the currently open notebook with file_write. Use notebook_edit instead.',
+              };
+            }
+          }
           if (sessionPolicy.isAllowed()) return undefined;
-          const decision = await approve(
-            { name: call.name, arguments: call.arguments as Record<string, unknown> },
-            context.abortSignal,
-          );
+          const decision = await approve({ name: call.name, arguments: args }, context.abortSignal);
           if (decision === true || decision === 'allow_once') return undefined;
           if (decision === 'allow_session') {
             sessionPolicy.allowSession();
@@ -711,7 +1065,9 @@ export function createNotebookExtension(
             block:
               call.name === 'shell_run'
                 ? 'The person declined to run this shell command.'
-                : 'The person declined to run this code.',
+                : call.name === 'file_write'
+                  ? 'The person declined to write this file.'
+                  : 'The person declined to run this code.',
           };
         },
       }),

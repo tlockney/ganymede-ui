@@ -312,9 +312,10 @@ it. The window keeps whether it shows, its tab and its width.
 > Settings > Agent (off by default, with zero agent runtime code loaded
 > until enabled), the Agent tab lets you chat about the open notebook,
 > inspect workspace files, review inline **Accept / Reject** proposals for
-> cell edits, and approve kernel or server shell execution (**Allow once**,
-> **Allow for session**, or **Decline**). Cells authored or edited by the
-> built-in agent carry a subtle attribution mark in the cell gutter.
+> cell edits, and approve kernel execution, server shell commands, or
+> workspace file writes (**Allow once**, **Allow for session**, or
+> **Decline**). Cells authored or edited by the built-in agent carry a
+> subtle attribution mark in the cell gutter.
 
 On the Mac the inspector is only for a tab that shows a notebook. A DuckDB
 console, a data file and the start screen have no Outline or Variables, so
@@ -1031,7 +1032,8 @@ speaks the debugger protocol, expanding objects a level at a time), and
 **Agent** (the optional built-in agent, off by default in Settings ›
 Agent until turned on, letting you chat about the open notebook, inspect
 workspace files, review inline **Accept / Reject** proposals for cell
-edits, and approve kernel or server shell execution).
+edits, and approve kernel execution, server shell commands, or workspace
+file writes).
 
 - **Landscape (wide):** opens as a trailing column beside the notebook
   whenever the scene is regular width, wider than tall, and has room for

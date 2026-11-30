@@ -127,4 +127,95 @@ describe('attachCellProposals (#123, #249)', () => {
     proposals.dispose();
     expect(document.querySelector(`.${PROPOSAL_BANNER}`)).toBeNull();
   });
+
+  it('renders delete proposal banners, insert-before-cell banners, empty-notebook inserts, and 24-line truncation', () => {
+    // Delete proposal banner shows removed source lines and Accept/Reject.
+    proposals.update([
+      {
+        id: 'edit-del',
+        op: 'delete',
+        index: 1,
+        cellId: 'c1',
+        cellType: 'markdown',
+        originalSource: '# Heading\nLine 2',
+      },
+    ]);
+    const cell1 = notebook.widgets[1]!.node;
+    const delBanner = cell1.querySelector(`.${PROPOSAL_BANNER}`)!;
+    expect(delBanner).not.toBeNull();
+    expect(delBanner.textContent).toContain('deleting this Markdown cell');
+    expect(delBanner.textContent).toContain('- # Heading');
+    expect(delBanner.textContent).toContain('- Line 2');
+    delBanner.querySelector<HTMLButtonElement>('.gn-proposal-accept')!.click();
+    expect(onResolve).toHaveBeenCalledWith('edit-del', 'accept');
+
+    // Insert before an existing cell (index 0) + 24-line truncation.
+    const longSource = Array.from({ length: 30 }, (_, i) => `line_${i}`).join('\n');
+    proposals.update([
+      {
+        id: 'edit-before',
+        op: 'insert',
+        index: 0,
+        cellType: 'code',
+        proposedSource: longSource,
+      },
+    ]);
+    const cell0 = notebook.widgets[0]!.node;
+    const beforeBanner = cell0.querySelector(`.${PROPOSAL_BANNER}`)!;
+    expect(beforeBanner).not.toBeNull();
+    expect(beforeBanner.textContent).toContain('inserting a code cell above');
+    expect(beforeBanner.querySelectorAll('.gn-diff-add')).toHaveLength(24);
+    expect(beforeBanner.textContent).toContain('… 6 more lines');
+
+    // Empty notebook mounts insert banner directly on notebook.node.
+    notebook.model!.sharedModel.deleteCell(1);
+    notebook.model!.sharedModel.deleteCell(0);
+    proposals.update([
+      {
+        id: 'edit-empty',
+        op: 'insert',
+        index: 0,
+        cellType: 'code',
+        proposedSource: 'print(1)',
+      },
+    ]);
+    const emptyBanner = notebook.node.querySelector(`.${PROPOSAL_BANNER}`)!;
+    expect(emptyBanner).not.toBeNull();
+    expect(emptyBanner.textContent).toContain('Agent proposes inserting a code cell');
+    expect(emptyBanner.textContent).not.toContain('above');
+    expect(emptyBanner.textContent).not.toContain('below');
+  });
+
+  it('does not fall back to widgets[edit.index] when the target cellId was deleted', () => {
+    proposals.update([
+      {
+        id: 'edit-stale',
+        op: 'delete',
+        index: 0,
+        cellId: 'c0',
+        cellType: 'code',
+        originalSource: 'const x = 1;',
+      },
+    ]);
+    expect(notebook.widgets[0]!.node.querySelector(`.${PROPOSAL_BANNER}`)).not.toBeNull();
+
+    // User deletes cell c0; c1 shifts into index 0. Re-rendering the stale proposal must NOT
+    // attach its delete banner to c1.
+    notebook.model!.sharedModel.deleteCell(0);
+    proposals.update([
+      {
+        id: 'edit-stale',
+        op: 'delete',
+        index: 0,
+        cellId: 'c0',
+        cellType: 'code',
+        originalSource: 'const x = 1;',
+      },
+    ]);
+
+    expect(notebook.widgets).toHaveLength(1);
+    expect(notebook.widgets[0]!.model.id).toBe('c1');
+    expect(notebook.widgets[0]!.node.classList.contains(CELL_HAS_PROPOSAL)).toBe(false);
+    expect(notebook.node.querySelector(`.${PROPOSAL_BANNER}`)).toBeNull();
+  });
 });

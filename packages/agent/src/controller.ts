@@ -147,6 +147,10 @@ function describeRunFailure(failure: RunFailure): string {
 function approvalSummary(name: string, args: Record<string, unknown>): string {
   if (name === 'kernel_execute' && typeof args.code === 'string') return args.code;
   if (name === 'shell_run' && typeof args.command === 'string') return args.command;
+  if (name === 'file_write' && typeof args.path === 'string') {
+    const content = typeof args.content === 'string' ? args.content : '';
+    return content ? `${args.path} (${content.length} chars)` : args.path;
+  }
   try {
     return JSON.stringify(args, null, 2);
   } catch {
@@ -154,7 +158,17 @@ function approvalSummary(name: string, args: Record<string, unknown>): string {
   }
 }
 
-function buildMessages(
+/**
+ * Normalizes a Pi Durable `ToolSlot` status (including `'waiting'` and
+ * `'sleeping'`) to the UI's `AgentToolCall['status']`.
+ */
+export function normalizeToolSlotStatus(status: ToolSlot['status']): AgentToolCall['status'] {
+  if (status === 'done') return 'done';
+  if (status === 'pending') return 'pending';
+  return 'running';
+}
+
+export function buildMessages(
   entries: readonly EntryRecord[],
   live: LiveState | undefined,
 ): AgentMessage[] {
@@ -211,8 +225,7 @@ function buildMessages(
       const tc = toolById.get(slot.callId);
       if (!tc) continue;
       if (tc.status !== 'done' && tc.status !== 'error') {
-        tc.status =
-          slot.status === 'done' ? 'done' : slot.status === 'pending' ? 'pending' : 'running';
+        tc.status = normalizeToolSlotStatus(slot.status);
         if (slot.output) tc.output = slot.output;
       }
     }
@@ -271,6 +284,8 @@ export class AgentSessionController {
   private currentModels: Models | undefined;
   private session: OpenSession | undefined;
   private opening: Promise<OpenSession | undefined> | undefined;
+  private tearingDown: Promise<void> | undefined;
+  private settingsGeneration = 0;
   private disposed = false;
   private seq = 0;
 
@@ -340,12 +355,15 @@ export class AgentSessionController {
 
   async stop(): Promise<void> {
     this.cancelPendingInteractions();
-    if (!this.session) {
+    const session =
+      this.session ?? (this.opening ? await this.opening.catch(() => undefined) : undefined);
+    this.cancelPendingInteractions();
+    if (!session || this.disposed) {
       this.emit();
       return;
     }
     try {
-      await this.session.root.abort(this.session.context);
+      await session.root.abort(session.context);
     } catch (err) {
       this.transientError = err instanceof Error ? err.message : String(err);
     }
@@ -385,8 +403,11 @@ export class AgentSessionController {
     this.cancelPendingInteractions();
     this.sessionAllowed = false;
     this.transientError = undefined;
-    const session = this.session;
-    if (session) {
+    const session =
+      this.session ??
+      (this.settings.enabled && !this.disposed ? await this.ensureOpen() : undefined);
+    this.cancelPendingInteractions();
+    if (session && !this.disposed) {
       try {
         if (this.lastLive?.run) {
           await session.root.abort(session.context);
@@ -396,6 +417,7 @@ export class AgentSessionController {
         this.transientError = err instanceof Error ? err.message : String(err);
       }
     }
+    if (this.disposed) return;
     this.messages = [];
     this.lastLive = undefined;
     this.emit();
@@ -420,6 +442,9 @@ export class AgentSessionController {
   }
 
   private async ensureOpen(): Promise<OpenSession | undefined> {
+    if (this.tearingDown) {
+      await this.tearingDown.catch(() => {});
+    }
     if (this.disposed || !this.settings.enabled) return undefined;
     if (this.session) return this.session;
     if (this.opening) return this.opening;
@@ -472,8 +497,19 @@ export class AgentSessionController {
         // Ensure stored root conversation model matches current settings on reopen.
         await opened.root.configure({ model: this.resolveModelRef(this.settings) }, opened.context);
 
+        if (this.disposed || !this.settings.enabled) {
+          await opened.harness.close(opened.context);
+          return undefined;
+        }
+
         const { context: watchCtx, cancel: cancelWatch } = withCancel(opened.context);
         const watch = await opened.root.watch(watchCtx, { min: 100, max: 200 });
+        if (this.disposed || !this.settings.enabled) {
+          cancelWatch();
+          await watch.stop().catch(() => {});
+          await opened.harness.close(opened.context).catch(() => {});
+          return undefined;
+        }
         const openSession: OpenSession = {
           ...opened,
           watch,
@@ -493,8 +529,10 @@ export class AgentSessionController {
         });
         return openSession;
       } catch (err) {
-        this.transientError = err instanceof Error ? err.message : String(err);
-        this.emit();
+        if (!this.disposed && this.settings.enabled) {
+          this.transientError = err instanceof Error ? err.message : String(err);
+          this.emit();
+        }
         return undefined;
       } finally {
         this.opening = undefined;
@@ -507,11 +545,15 @@ export class AgentSessionController {
 
   private async handleSettingsChange(): Promise<void> {
     if (this.disposed) return;
+    const generation = ++this.settingsGeneration;
     const next = this.settingsSource.load();
     this.settings = next;
 
     if (!next.enabled) {
       await this.teardownSession();
+      if (this.disposed || generation !== this.settingsGeneration || this.settings.enabled) {
+        return;
+      }
       this.messages = [];
       this.lastLive = undefined;
       this.sessionAllowed = false;
@@ -524,9 +566,17 @@ export class AgentSessionController {
       this.currentModels = this.buildModels(next);
       this.transientError = undefined;
     } catch (err) {
+      if (this.disposed || generation !== this.settingsGeneration) return;
       this.transientError = err instanceof Error ? err.message : String(err);
       this.emit();
       return;
+    }
+
+    if (this.tearingDown) {
+      await this.tearingDown.catch(() => {});
+      if (this.disposed || generation !== this.settingsGeneration || !this.settings.enabled) {
+        return;
+      }
     }
 
     if (this.session) {
@@ -536,8 +586,10 @@ export class AgentSessionController {
           this.session.context,
         );
       } catch (err) {
+        if (this.disposed || generation !== this.settingsGeneration) return;
         this.transientError = err instanceof Error ? err.message : String(err);
       }
+      if (this.disposed || generation !== this.settingsGeneration) return;
       this.emit();
     } else {
       this.emit();
@@ -546,17 +598,30 @@ export class AgentSessionController {
   }
 
   private async teardownSession(): Promise<void> {
-    this.cancelPendingInteractions();
-    const pendingOpen = this.opening;
-    if (pendingOpen) {
-      await pendingOpen.catch(() => {});
+    const existing = this.tearingDown;
+    if (existing) {
+      await existing.catch(() => {});
+      if (!this.opening && !this.session) return;
     }
-    const active = this.session;
-    this.session = undefined;
-    if (!active) return;
-    active.cancelWatch();
-    await active.watch.stop().catch(() => {});
-    await active.harness.close(active.context).catch(() => {});
+    const task = (async () => {
+      this.cancelPendingInteractions();
+      const pendingOpen = this.opening;
+      if (pendingOpen) {
+        await pendingOpen.catch(() => {});
+      }
+      const active = this.session;
+      this.session = undefined;
+      if (!active) return;
+      active.cancelWatch();
+      await active.watch.stop().catch(() => {});
+      await active.harness.close(active.context).catch(() => {});
+    })();
+    this.tearingDown = task;
+    try {
+      await task;
+    } finally {
+      if (this.tearingDown === task) this.tearingDown = undefined;
+    }
   }
 
   private cancelPendingInteractions(): void {

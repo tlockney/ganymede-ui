@@ -7,9 +7,12 @@ import type {
   EditDecision,
   PendingEdit,
 } from '@ganymede-ui/agent/types';
+import { clampJumpCellIndex } from '../lib/agent-workspace';
 
 type Props = {
   snapshot: AgentSnapshot;
+  /** Number of cells in the open notebook, used to clamp append-proposal jumps. */
+  cellCount?: number;
   onSend(prompt: string): void;
   onStop(): void;
   onApprove(id: string, decision: ApprovalDecision): void;
@@ -18,6 +21,17 @@ type Props = {
   onReset(): void;
   onOpenSettings(): void;
 };
+
+function approvalTitle(toolName: string): string {
+  switch (toolName) {
+    case 'shell_run':
+      return 'Run shell command?';
+    case 'file_write':
+      return 'Write workspace file?';
+    default:
+      return 'Run code in kernel?';
+  }
+}
 
 function toolLabel(name: string): string {
   switch (name) {
@@ -106,6 +120,7 @@ function MessageBubble({ message }: { message: AgentMessage }) {
  */
 export function AgentPanel({
   snapshot,
+  cellCount,
   onSend,
   onStop,
   onApprove,
@@ -139,7 +154,7 @@ export function AgentPanel({
           {snapshot.sessionAllowed && (
             <span
               className="agent-session-badge"
-              title="Code and shell commands run without asking for the rest of this conversation"
+              title="Code, shell commands, and file writes run without asking for the rest of this conversation"
             >
               Auto-run
             </span>
@@ -174,11 +189,7 @@ export function AgentPanel({
 
         {snapshot.pendingApproval && (
           <section className="agent-card agent-approval" aria-label="Approval required">
-            <h3 className="agent-card-title">
-              {snapshot.pendingApproval.toolName === 'shell_run'
-                ? 'Run shell command?'
-                : 'Run code in kernel?'}
-            </h3>
+            <h3 className="agent-card-title">{approvalTitle(snapshot.pendingApproval.toolName)}</h3>
             <pre className="agent-code-block">{snapshot.pendingApproval.summary}</pre>
             <div className="agent-card-actions">
               <button
@@ -213,7 +224,8 @@ export function AgentPanel({
               <button
                 type="button"
                 className="link-button"
-                onClick={() => onJumpToCell(edit.index)}
+                disabled={cellCount === 0}
+                onClick={() => onJumpToCell(clampJumpCellIndex(edit.index, cellCount))}
               >
                 Jump to cell
               </button>
@@ -265,7 +277,7 @@ export function AgentPanel({
           value={draft}
           onChange={e => setDraft(e.target.value)}
           onKeyDown={e => {
-            if (e.key === 'Enter' && !e.shiftKey) {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               submit();
             }

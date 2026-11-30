@@ -16,6 +16,7 @@ export {
   createNotebookExtension,
   execute,
   outputText,
+  probeTerminalsAvailable,
   resolveWorkspacePath,
   RUNS_CODE,
   runShellCommand,

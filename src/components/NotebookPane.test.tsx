@@ -5225,4 +5225,68 @@ describe('standard Jupyter server without jupyter-collaboration (#706)', () => {
       join.mockRestore();
     }
   });
+
+  it('exposes sharedModel on the controller and renders/resolves pending agent edit proposals (#123, #249)', async () => {
+    const fake = fakeServices();
+    fake.contents.get = vi.fn(async () => ({
+      path: 'moons/Io.ipynb',
+      content: structuredClone(NOTEBOOK),
+      writable: true,
+    })) as never;
+    const backend = fakeBackend(fake.services);
+    const controllers: (NotebookController | undefined)[] = [];
+    const onResolveEdit = vi.fn();
+    const edit = {
+      id: 'edit-pane-1',
+      op: 'replace' as const,
+      index: 0,
+      cellType: 'code' as const,
+      originalSource: '1 + 1',
+      proposedSource: '2 + 2',
+    };
+
+    const view = render(
+      <NotebookPane
+        backend={backend}
+        path="moons/Io.ipynb"
+        pendingEdits={[edit]}
+        onResolveEdit={onResolveEdit}
+        onController={c => controllers.push(c)}
+      />,
+    );
+    try {
+      await waitFor(() => expect(controllers.at(-1)?.path).toBe('moons/Io.ipynb'));
+      const ctrl = controllers.at(-1)!;
+      expect(ctrl.sharedModel).toBeDefined();
+      expect(ctrl.sharedModel?.cells.length).toBeGreaterThan(0);
+
+      // Inline proposal banner is mounted inside the notebook DOM via cellProposals.update().
+      const banner = await waitFor(() => {
+        const el = view.container.querySelector('.gn-agent-proposal');
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      expect(banner.textContent).toContain('+ 2 + 2');
+
+      banner.querySelector<HTMLButtonElement>('.gn-proposal-accept')!.click();
+      expect(onResolveEdit).toHaveBeenCalledWith('edit-pane-1', 'accept');
+
+      banner.querySelector<HTMLButtonElement>('.gn-proposal-reject')!.click();
+      expect(onResolveEdit).toHaveBeenCalledWith('edit-pane-1', 'reject');
+
+      // Clearing pendingEdits removes the banner.
+      view.rerender(
+        <NotebookPane
+          backend={backend}
+          path="moons/Io.ipynb"
+          pendingEdits={[]}
+          onResolveEdit={onResolveEdit}
+          onController={c => controllers.push(c)}
+        />,
+      );
+      await waitFor(() => expect(view.container.querySelector('.gn-agent-proposal')).toBeNull());
+    } finally {
+      view.unmount();
+    }
+  });
 });

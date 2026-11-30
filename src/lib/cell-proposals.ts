@@ -133,12 +133,16 @@ export function attachCellProposals(
           placement = 'empty';
         }
       } else {
-        const target =
-          (edit.cellId ? notebook.widgets.find(w => w.model.id === edit.cellId) : undefined) ??
-          notebook.widgets[edit.index];
+        const target = edit.cellId
+          ? notebook.widgets.find(w => w.model.id === edit.cellId)
+          : notebook.widgets[edit.index];
         if (target) {
           host = target.node;
           placement = 'cell';
+        } else if (edit.cellId) {
+          // Target cell was deleted while awaiting review; never attach the
+          // banner to an unrelated cell shifted into `edit.index`.
+          continue;
         } else {
           host = notebook.node;
           placement = 'empty';

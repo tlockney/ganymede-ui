@@ -61,12 +61,20 @@ enum AgentJSONValue: Codable, Equatable, Sendable {
     }
 }
 
-/// Pending approval request for `kernel_execute` or `shell_run`.
+/// Pending approval request for `kernel_execute`, `shell_run`, or `file_write`.
 struct AgentPendingApproval: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let toolName: String
     let summary: String
     let arguments: [String: AgentJSONValue]
+
+    var title: String {
+        switch toolName {
+        case "shell_run": return "Run shell command?"
+        case "file_write": return "Write workspace file?"
+        default: return "Run code in kernel?"
+        }
+    }
 }
 
 /// Pending proposed cell edit awaiting Accept / Reject (#249).
@@ -90,6 +98,15 @@ struct AgentPendingEdit: Codable, Equatable, Identifiable, Sendable {
 
     var previewSource: String? {
         op == "delete" ? originalSource : (proposedSource ?? originalSource)
+    }
+
+    /// Target cell index for `go-to-cell`, clamping append proposals (`index == cellCount`)
+    /// to the last existing cell when the notebook is non-empty, returning `nil` when empty,
+    /// and falling back to `max(0, index)` if the page did not report `cellCount`.
+    func jumpIndex(cellCount: Int?) -> Int? {
+        guard let count = cellCount else { return max(0, index) }
+        guard count > 0 else { return nil }
+        return max(0, min(index, count - 1))
     }
 }
 
@@ -324,7 +341,7 @@ struct AgentInspectorView: View {
                     .padding(.vertical, 2)
                     .background(ThemeColor(.accentSoft), in: Capsule())
                     .foregroundStyle(ThemeColor(.accentText))
-                    .help("Code and shell commands run without asking for the rest of this conversation")
+                    .help("Code, shell commands, and file writes run without asking for the rest of this conversation")
             }
             Button("New") {
                 send(.reset)
@@ -404,7 +421,7 @@ struct AgentInspectorView: View {
 
     private func approvalCard(_ approval: AgentPendingApproval) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(approval.toolName == "shell_run" ? "Run shell command?" : "Run code in kernel?")
+            Text(approval.title)
                 .font(.caption.weight(.semibold))
             Text(approval.summary)
                 .font(.system(.caption, design: .monospaced))
@@ -412,22 +429,24 @@ struct AgentInspectorView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(6)
                 .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
-            HStack(spacing: 6) {
-                Button("Allow once") {
-                    send(.approve(id: approval.id, decision: .allowOnce))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    allowOnceButton(approval)
+                    allowSessionButton(approval)
+                    declineButton(approval)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                Button("Allow for session") {
-                    send(.approve(id: approval.id, decision: .allowSession))
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        allowOnceButton(approval)
+                        declineButton(approval)
+                    }
+                    allowSessionButton(approval)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                Button("Decline") {
-                    send(.approve(id: approval.id, decision: .deny))
+                VStack(alignment: .leading, spacing: 6) {
+                    allowOnceButton(approval)
+                    allowSessionButton(approval)
+                    declineButton(approval)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             }
         }
         .padding(10)
@@ -442,19 +461,52 @@ struct AgentInspectorView: View {
         )
     }
 
+    private func allowOnceButton(_ approval: AgentPendingApproval) -> some View {
+        Button("Allow once") {
+            send(.approve(id: approval.id, decision: .allowOnce))
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func allowSessionButton(_ approval: AgentPendingApproval) -> some View {
+        Button("Allow for session") {
+            send(.approve(id: approval.id, decision: .allowSession))
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func declineButton(_ approval: AgentPendingApproval) -> some View {
+        Button("Decline") {
+            send(.approve(id: approval.id, decision: .deny))
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
     private func editCard(_ edit: AgentPendingEdit) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let jumpTarget = edit.jumpIndex(cellCount: page.state.cellCount)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(edit.title)
                     .font(.caption.weight(.semibold))
                 Spacer(minLength: 4)
                 Button("Jump") {
-                    page.run("go-to-cell", arg: String(edit.index))
+                    guard let jumpTarget else { return }
+                    page.run("go-to-cell", arg: String(jumpTarget))
                     onJump()
                 }
                 .buttonStyle(.borderless)
                 .controlSize(.small)
                 .font(.caption)
+                .disabled(jumpTarget == nil)
             }
             if let source = edit.previewSource, !source.isEmpty {
                 Text(source)

@@ -1,8 +1,8 @@
 /**
  * The left margin of a code cell (#852): a round run button, the cell's
  * execution count under it, the seconds a run has taken beside them, and a
- * subtle agent attribution mark when the built-in agent (or an MCP agent)
- * wrote or edited the cell (#123, #249).
+ * subtle agent attribution mark when the built-in agent wrote or edited the
+ * cell (#123, #249).
  * JupyterLab's own prompts (`[1]:`) go on desktop; the touch layout keeps
  * them and its Run in the cell menu, so no second Run is added there
  * (jupyter.css shows this gutter only without `.touch-ui`).

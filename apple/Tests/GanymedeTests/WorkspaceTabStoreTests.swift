@@ -332,22 +332,44 @@ final class WorkspaceTabStoreTests: XCTestCase {
         XCTAssertEqual(tab1.page.pendingCount, 3)
 
         // Built-in agent inspection tracks the active page tab the same way (#123).
+        let agentOn = PageCommand.script("agent-open", arg: "on")
+        let agentOff = PageCommand.script("agent-open", arg: "off")
+
         controller.syncAgentInspection(wantsAgent: true)
         XCTAssertTrue(controller.inspectedAgentPage === tab1.page)
-        XCTAssertEqual(tab1.page.pendingCount, 4)
+        XCTAssertEqual(tab1.page.pendingCommands.last, agentOn)
 
         controller.select(controller.sessions[0].id)
         controller.syncAgentInspection(wantsAgent: true)
         XCTAssertTrue(controller.inspectedAgentPage === tab0.page)
-        XCTAssertEqual(tab1.page.pendingCount, 5)
-        XCTAssertEqual(tab0.page.pendingCount, 4)
+        XCTAssertEqual(tab1.page.pendingCommands.last, agentOff)
+        XCTAssertEqual(tab0.page.pendingCommands.last, agentOn)
 
+        // Reload re-sync sends `agent-open on` when snapshot is nil...
+        let countBeforeReload = tab0.page.pendingCount
         controller.ensureAgentInspectionOnReload(wantsAgent: true)
-        XCTAssertEqual(tab0.page.pendingCount, 5)
+        XCTAssertEqual(tab0.page.pendingCount, countBeforeReload + 1)
+        XCTAssertEqual(tab0.page.pendingCommands.last, agentOn)
+
+        // ...and skips when the page already holds a live snapshot.
+        tab0.page.updateAgent(AgentSnapshot(enabled: true, status: "idle", modelLabel: "Anthropic · claude-sonnet-5-5"))
+        let countWithSnapshot = tab0.page.pendingCount
+        controller.ensureAgentInspectionOnReload(wantsAgent: true)
+        XCTAssertEqual(tab0.page.pendingCount, countWithSnapshot)
+
+        // Detaching the inspected page tab clears `inspectedAgentPage`.
+        let detachedTab0 = controller.detachSession(controller.sessions[0].id)
+        XCTAssertNotNil(detachedTab0)
+        XCTAssertNil(controller.inspectedAgentPage)
+
+        // Re-syncing against the remaining active tab (tab1) works cleanly and turns off.
+        controller.syncAgentInspection(wantsAgent: true)
+        XCTAssertTrue(controller.inspectedAgentPage === tab1.page)
+        XCTAssertEqual(tab1.page.pendingCommands.last, agentOn)
 
         controller.syncAgentInspection(wantsAgent: false)
         XCTAssertNil(controller.inspectedAgentPage)
-        XCTAssertEqual(tab0.page.pendingCount, 6)
+        XCTAssertEqual(tab1.page.pendingCommands.last, agentOff)
     }
 
     func testCustomStripFocusesExistingInWindowTabAndFallsBackWhenNoPageActive() throws {

@@ -2,14 +2,14 @@
 // and the native Apple inspector bridge (#123, #249). Type-only: erased at
 // build time so importing these never pulls Pi into the main bundle.
 
-/** User's decision on a code or shell execution approval request. */
+/** User's decision on a code, shell, or file-write approval request. */
 export type ApprovalDecision = 'allow_once' | 'allow_session' | 'deny';
 
-/** Pending approval request for `kernel_execute` or `shell_run`. */
+/** Pending approval request for `kernel_execute`, `shell_run`, or `file_write`. */
 export interface PendingApproval {
   id: string;
   toolName: string;
-  /** Concise description of what will run (code snippet or shell command). */
+  /** Concise description of what will run or be written (code snippet, shell command, or target path). */
   summary: string;
   arguments: Record<string, unknown>;
 }

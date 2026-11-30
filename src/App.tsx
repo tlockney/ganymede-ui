@@ -63,6 +63,12 @@ import {
 } from '@ganymede-ui/agent/settings';
 import type { AgentSnapshot, ApprovalDecision, EditDecision } from '@ganymede-ui/agent/types';
 import type { AgentSessionHandle } from './lib/agent-runtime';
+import {
+  moveAgentStorageKeys,
+  rememberAgentStorageKey,
+  resolveAgentStorageKey,
+  resolveAgentWorkspaceRoot,
+} from './lib/agent-workspace';
 import { SHOW_SHORTCUTS_EVENT, matches } from './lib/shortcuts';
 import {
   LAUNCH_PARAMS,
@@ -255,6 +261,8 @@ export function App() {
   );
   /** The folder the sidebar starts in; the server root once the sheet picks a backend. */
   const [sidebarRoot, setSidebarRoot] = useState(launch.dir);
+  const sidebarRootRef = useRef(sidebarRoot);
+  sidebarRootRef.current = sidebarRoot;
   /** The folder the sidebar shows, where new notebooks go. */
   const [folder, setFolder] = useState(launch.dir);
   /** Whether `folder` accepts new files/notebooks (`listing.writable`). */
@@ -277,6 +285,7 @@ export function App() {
       movePositions(scope, from, to);
       // The recent consoles in it follow, as the one shown does (#735).
       moveConsoleFolders(scope, from, to);
+      moveAgentStorageKeys(scope, from, to);
       const localRecovery = getLocalRecoveryStore();
       if (to === null) void localRecovery.removeUnder(scope, from);
       else void localRecovery.moveUnder(scope, from, to);
@@ -388,6 +397,7 @@ export function App() {
         const scope = recentsKey(b.config);
         moveChosenViews(scope, from, to);
         movePositions(scope, from, to);
+        moveAgentStorageKeys(scope, from, to);
         void getLocalRecoveryStore().moveUnder(scope, from, to);
       }
       setOpenPath(p => (p === from ? to : p));
@@ -1317,7 +1327,11 @@ export function App() {
   const shownRef = useRef(shown);
   shownRef.current = shown;
   const agentViewing = (showInspector && inspectorTab === 'agent') || appAgent;
-  const agentKey = backend && shownPath ? `${recentsKey(backend.config)}:${shownPath}` : undefined;
+  const agentNotebookPath = openPath && !dataKind(openPath) && !openFailed ? openPath : undefined;
+  const agentKey =
+    backend && agentNotebookPath
+      ? resolveAgentStorageKey(recentsKey(backend.config), agentNotebookPath)
+      : undefined;
   const [loadedAgentKey, setLoadedAgentKey] = useState<string>();
   useEffect(() => {
     if (!agentSettings.enabled || !agentKey) {
@@ -1339,18 +1353,19 @@ export function App() {
   }, [loadedAgentKey, agentSettings]);
   // Lazily load Pi Durable only once the agent is enabled in Settings AND opened (#123).
   useEffect(() => {
-    if (!loadedAgentKey || !backend || !shownPath) {
+    if (!loadedAgentKey || !backend) {
       agentReadyRef.current = null;
       return;
     }
     let cancelled = false;
     let session: AgentSessionHandle | undefined;
     let unsubscribe: (() => void) | undefined;
-    const notebookDir = shownPath.includes('/')
-      ? shownPath.slice(0, shownPath.lastIndexOf('/'))
-      : '';
+    const initialPath = shownRef.current?.path ?? openPathRef.current;
+    if (initialPath) {
+      rememberAgentStorageKey(recentsKey(backend.config), initialPath, loadedAgentKey);
+    }
     const ready = import('./lib/agent-runtime')
-      .then(({ createAgentSession }) => {
+      .then(async ({ createAgentSession }) => {
         if (cancelled) return null;
         session = createAgentSession({
           storageKey: loadedAgentKey,
@@ -1358,12 +1373,25 @@ export function App() {
             notebook: () => shownRef.current?.sharedModel,
             kernel: () => shownRef.current?.kernel,
             contents: () => backendRef.current?.services.contents,
-            terminals: () => {
+            serverSettings: () => mountsSettings(backendRef.current),
+            workspaceRoot: () => {
               const b = backendRef.current;
-              if (!b || b.config.kind === 'browser') return undefined;
-              return b.services.terminals;
+              const macRootServer = !!b && canOpenTabs() && isAppServer(b.config);
+              return resolveAgentWorkspaceRoot({
+                sidebarRoot: sidebarRootRef.current,
+                notebookPath: shownRef.current?.path,
+                macRootServer,
+              });
             },
-            cwd: () => notebookDir,
+            notebookPath: () => shownRef.current?.path,
+            cwd: () => {
+              const currentPath = shownRef.current?.path;
+              if (currentPath && currentPath.includes('/')) {
+                return currentPath.slice(0, currentPath.lastIndexOf('/'));
+              }
+              return sidebarRootRef.current;
+            },
+            readOnly: () => !!shownRef.current?.readOnly,
           },
         });
         agentSessionRef.current = session;
@@ -1371,6 +1399,8 @@ export function App() {
         unsubscribe = session.subscribe(next => {
           if (!cancelled) setAgentSnapshot(next);
         });
+        await session.ready();
+        if (cancelled) return null;
         return session;
       })
       .catch(err => {
@@ -1391,7 +1421,7 @@ export function App() {
       if (agentSessionRef.current === session) agentSessionRef.current = null;
       if (session) void session.dispose();
     };
-  }, [loadedAgentKey, backend, shownPath]);
+  }, [loadedAgentKey, backend]);
   // Post agent snapshots to the native app's dedicated `agent` handler while its Agent tab shows.
   useEffect(() => {
     if (!appAgent) return;
@@ -1841,12 +1871,14 @@ export function App() {
                   <Suspense fallback={<p className="inspector-empty">Loading Agent…</p>}>
                     <LazyAgentPanel
                       snapshot={agentSnapshot}
+                      cellCount={shown?.cellCount}
                       onSend={handleAgentSend}
                       onStop={handleAgentStop}
                       onApprove={handleAgentApprove}
                       onResolveEdit={handleAgentResolveEdit}
                       onJumpToCell={index => {
-                        shown?.goToCell(index);
+                        if (!shown || shown.cellCount === 0) return;
+                        shown.goToCell(Math.max(0, Math.min(index, shown.cellCount - 1)));
                       }}
                       onReset={handleAgentReset}
                       onOpenSettings={openSettings}

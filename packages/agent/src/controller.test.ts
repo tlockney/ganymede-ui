@@ -9,12 +9,24 @@ import {
   fauxText,
   fauxToolCall,
 } from '@earendil-works/pi-ai/providers/faux';
-import { MemoryStorage } from '@earendil-works/pi-durable';
+import {
+  AssistantEntry,
+  MemoryStorage,
+  type EntryRecord,
+  type LiveState,
+  type Storage,
+} from '@earendil-works/pi-durable';
 import { IndexedDbStorage } from '@earendil-works/pi-durable/storage/indexeddb';
 import { describe, expect, it, vi } from 'vitest';
-import { AgentSessionController, agentStorageName } from './controller';
+import {
+  AgentSessionController,
+  agentStorageName,
+  buildMessages,
+  normalizeToolSlotStatus,
+} from './controller';
 import { AGENT_CELL_METADATA_KEY, DEFAULT_SETTINGS, type AgentSettings } from './settings';
 import type { AgentSnapshot } from './types';
+import type { Contents } from '@jupyterlab/services';
 
 function call(name: string, args: Parameters<typeof fauxToolCall>[1]) {
   return fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
@@ -295,5 +307,367 @@ describe('AgentSessionController', () => {
     expect(kernelCall?.isError).toBe(true);
     expect(kernelCall?.output).toMatch(/interrupt/i);
     await second.dispose();
+  });
+
+  it('does not wipe a newly re-enabled live session when an earlier disable teardown finishes', async () => {
+    const notebook = YNotebook.create();
+    const { faux, createModels: buildModels, modelRef } = fauxEnv();
+    const settings = settingsHarness({ enabled: true });
+
+    let releaseFirstClose!: () => void;
+    const firstCloseGate = new Promise<void>(resolve => {
+      releaseFirstClose = resolve;
+    });
+    let openCount = 0;
+
+    const openStorage = async (): Promise<Storage> => {
+      openCount += 1;
+      const inner = new MemoryStorage();
+      if (openCount === 1) {
+        const originalClose = inner.close.bind(inner);
+        inner.close = async ctx => {
+          await firstCloseGate;
+          return originalClose(ctx);
+        };
+      }
+      return inner;
+    };
+
+    faux.setResponses([
+      fauxAssistantMessage(fauxText('First reply')),
+      fauxAssistantMessage(fauxText('Second reply after quick re-enable')),
+    ]);
+
+    const controller = new AgentSessionController({
+      storageKey: 'test:disable-reenable-race',
+      target: { notebook: () => notebook, kernel: () => null },
+      openStorage,
+      createModels: buildModels,
+      modelRef,
+      settingsSource: settings.source,
+    });
+
+    await controller.send('Turn 1');
+    await expect
+      .poll(() => controller.snapshot.messages.some(m => m.text === 'First reply'))
+      .toBe(true);
+
+    // Disable (blocks inside first storage.close()), then immediately re-enable before close finishes.
+    settings.update({ enabled: false });
+    settings.update({ enabled: true });
+    releaseFirstClose();
+
+    await expect.poll(() => openCount).toBe(2);
+    await controller.send('Turn 2');
+    await expect
+      .poll(
+        () =>
+          controller.snapshot.status === 'idle' &&
+          controller.snapshot.messages.some(m => m.text === 'Second reply after quick re-enable'),
+      )
+      .toBe(true);
+
+    // Stale disable teardown must NOT have wiped the live re-enabled session's messages.
+    expect(controller.snapshot.enabled).toBe(true);
+    expect(controller.snapshot.messages.map(m => m.text)).toEqual([
+      'Turn 2',
+      'Second reply after quick re-enable',
+    ]);
+    await controller.dispose();
+  });
+
+  it('awaits an in-flight opening in stop() and aborts a resumed run cleanly', async () => {
+    const dbName = `ganymede-agent-stop-race-${Math.random().toString(36).slice(2)}`;
+    const notebook = YNotebook.create();
+    const stuck = fakeKernel({ hang: true });
+    const env1 = fauxEnv();
+    env1.faux.setResponses([call('kernel_execute', { code: 'hang()' })]);
+
+    const first = new AgentSessionController({
+      storageKey: dbName,
+      target: { notebook: () => notebook, kernel: () => stuck.kernel },
+      openStorage: () => IndexedDbStorage.open(dbName),
+      createModels: env1.createModels,
+      modelRef: env1.modelRef,
+      settingsSource: settingsHarness({ enabled: true }).source,
+      proposeEdits: false,
+    });
+    await first.send('Hang');
+    await expect.poll(() => first.snapshot.pendingApproval !== null).toBe(true);
+    first.resolveApproval(first.snapshot.pendingApproval!.id, 'allow_once');
+    await expect.poll(() => stuck.ran.length).toBe(1);
+
+    // Reopen with a gated openStorage and call stop() while opening is still in flight.
+    let releaseOpen!: () => void;
+    const openGate = new Promise<void>(resolve => {
+      releaseOpen = resolve;
+    });
+    const env2 = fauxEnv();
+    // If stop() didn't abort the resumed run, the model would ask to run another tool.
+    env2.faux.setResponses([
+      call('kernel_execute', { code: 'should_not_run()' }),
+      fauxAssistantMessage(fauxText('Should not reach')),
+    ]);
+    const fresh = fakeKernel();
+    const second = new AgentSessionController({
+      storageKey: dbName,
+      target: { notebook: () => notebook, kernel: () => fresh.kernel },
+      openStorage: async () => {
+        await openGate;
+        return IndexedDbStorage.open(dbName);
+      },
+      createModels: env2.createModels,
+      modelRef: env2.modelRef,
+      settingsSource: settingsHarness({ enabled: true }).source,
+      proposeEdits: false,
+    });
+
+    const readyPromise = second.ready();
+    const stopPromise = second.stop();
+    releaseOpen();
+    await Promise.all([readyPromise, stopPromise]);
+
+    await expect.poll(() => second.snapshot.status).toBe('idle');
+    expect(second.snapshot.pendingApproval).toBeNull();
+    expect(fresh.ran).toEqual([]);
+    await second.dispose();
+  });
+
+  it('opens storage on reset() before send() so old IndexedDB history is cleared', async () => {
+    const dbName = `ganymede-agent-reset-before-open-${Math.random().toString(36).slice(2)}`;
+    const notebook = YNotebook.create();
+    const env1 = fauxEnv();
+    env1.faux.setResponses([fauxAssistantMessage(fauxText('Old answer'))]);
+
+    const first = new AgentSessionController({
+      storageKey: dbName,
+      target: { notebook: () => notebook, kernel: () => null },
+      openStorage: () => IndexedDbStorage.open(dbName),
+      createModels: env1.createModels,
+      modelRef: env1.modelRef,
+      settingsSource: settingsHarness({ enabled: true }).source,
+    });
+    await first.send('Old question');
+    await expect.poll(() => first.snapshot.messages.some(m => m.text === 'Old answer')).toBe(true);
+    await first.dispose();
+
+    // Fresh controller: click New (reset) BEFORE calling ready() or send().
+    const env2 = fauxEnv();
+    env2.faux.setResponses([fauxAssistantMessage(fauxText('Fresh answer'))]);
+    const second = new AgentSessionController({
+      storageKey: dbName,
+      target: { notebook: () => notebook, kernel: () => null },
+      openStorage: () => IndexedDbStorage.open(dbName),
+      createModels: env2.createModels,
+      modelRef: env2.modelRef,
+      settingsSource: settingsHarness({ enabled: true }).source,
+    });
+    await second.reset();
+    expect(second.snapshot.messages).toEqual([]);
+
+    await second.send('Fresh question');
+    await expect
+      .poll(
+        () =>
+          second.snapshot.status === 'idle' &&
+          second.snapshot.messages.some(m => m.text === 'Fresh answer'),
+      )
+      .toBe(true);
+    expect(second.snapshot.messages.map(m => m.text)).toEqual(['Fresh question', 'Fresh answer']);
+    await second.dispose();
+  });
+
+  it('reconfigures provider and model live on an already-open session', async () => {
+    const notebook = YNotebook.create();
+    const fauxA = fauxProvider();
+    const fauxB = fauxProvider();
+    const modelA = fauxA.getModel();
+    const modelB = fauxB.getModel();
+    fauxA.setResponses([fauxAssistantMessage(fauxText('From Anthropic'))]);
+    fauxB.setResponses([fauxAssistantMessage(fauxText('From OpenAI'))]);
+
+    const settings = settingsHarness({
+      enabled: true,
+      provider: 'anthropic',
+      model: 'claude-sonnet-5-5',
+    });
+
+    const controller = new AgentSessionController({
+      storageKey: 'test:live-reconfigure',
+      target: { notebook: () => notebook, kernel: () => null },
+      openStorage: async () => new MemoryStorage(),
+      createModels: s => {
+        const models = createModels();
+        models.setProvider(s.provider === 'openai' ? fauxB.provider : fauxA.provider);
+        return models;
+      },
+      modelRef: s =>
+        s.provider === 'openai'
+          ? { provider: modelB.provider, modelId: modelB.id }
+          : { provider: modelA.provider, modelId: modelA.id },
+      settingsSource: settings.source,
+    });
+
+    await controller.ready();
+    expect(controller.snapshot.modelLabel).toBe('Anthropic · claude-sonnet-5-5');
+
+    await controller.send('Hello A');
+    await expect
+      .poll(() => controller.snapshot.messages.some(m => m.text === 'From Anthropic'))
+      .toBe(true);
+
+    // Switch provider + model live while session is open.
+    settings.update({ provider: 'openai', model: 'gpt-5.5' });
+    await expect.poll(() => controller.snapshot.modelLabel).toBe('OpenAI · gpt-5.5');
+
+    await controller.send('Hello B');
+    await expect
+      .poll(() => controller.snapshot.messages.some(m => m.text === 'From OpenAI'))
+      .toBe(true);
+    await controller.dispose();
+  });
+
+  it('handles deny, file_write approval summary, and multi-approval queuing', async () => {
+    const notebook = YNotebook.create();
+    const { kernel, ran } = fakeKernel();
+    const saved: string[] = [];
+    const contents = {
+      async get() {
+        throw new Error('not found');
+      },
+      async save(path: string) {
+        saved.push(path);
+        return { path };
+      },
+    } as unknown as Contents.IManager;
+
+    const { faux, createModels: buildModels, modelRef } = fauxEnv();
+    faux.setResponses([
+      call('kernel_execute', { code: 'bad()' }),
+      call('file_write', { path: 'notes.txt', content: 'hello' }),
+      call('kernel_execute', { code: 'good()' }),
+      fauxAssistantMessage(fauxText('All handled.')),
+    ]);
+
+    const controller = new AgentSessionController({
+      storageKey: 'test:deny-and-file-write',
+      target: { notebook: () => notebook, kernel: () => kernel, contents: () => contents },
+      openStorage: async () => new MemoryStorage(),
+      createModels: buildModels,
+      modelRef,
+      settingsSource: settingsHarness({ enabled: true }).source,
+    });
+
+    await controller.send('Run tools');
+
+    // First approval: deny kernel_execute.
+    await expect.poll(() => controller.snapshot.pendingApproval?.toolName).toBe('kernel_execute');
+    expect(controller.resolveApproval(controller.snapshot.pendingApproval!.id, 'deny')).toBe(true);
+
+    // Second approval: file_write shows target path and length in summary -> allow_once.
+    await expect.poll(() => controller.snapshot.pendingApproval?.toolName).toBe('file_write');
+    expect(controller.snapshot.pendingApproval!.summary).toBe('notes.txt (5 chars)');
+    expect(controller.resolveApproval(controller.snapshot.pendingApproval!.id, 'allow_once')).toBe(
+      true,
+    );
+
+    // Third approval: still prompts after allow_once -> allow_once.
+    await expect.poll(() => controller.snapshot.pendingApproval?.toolName).toBe('kernel_execute');
+    expect(controller.resolveApproval(controller.snapshot.pendingApproval!.id, 'allow_once')).toBe(
+      true,
+    );
+
+    await expect
+      .poll(
+        () =>
+          controller.snapshot.status === 'idle' &&
+          controller.snapshot.messages.some(m => m.text === 'All handled.'),
+      )
+      .toBe(true);
+
+    expect(ran).toEqual(['good()']);
+    expect(saved).toEqual(['notes.txt']);
+    expect(controller.resolveApproval('non-existent-id', 'deny')).toBe(false);
+    await controller.dispose();
+  });
+
+  it('auto-allows queued approvals when allow_session is chosen', async () => {
+    const notebook = YNotebook.create();
+    const controller = new AgentSessionController({
+      storageKey: 'test:multi-approval-queue',
+      target: { notebook: () => notebook, kernel: () => null },
+      openStorage: async () => new MemoryStorage(),
+      settingsSource: settingsHarness({ enabled: true }).source,
+    });
+    // Exercise the internal approval queue directly with two concurrent requests.
+    const ask = (
+      controller as unknown as {
+        requestApproval: (
+          call: { name: string; arguments: Record<string, unknown> },
+          signal?: AbortSignal,
+        ) => Promise<string>;
+      }
+    ).requestApproval.bind(controller);
+
+    const p1 = ask({ name: 'kernel_execute', arguments: { code: 'a()' } });
+    const p2 = ask({ name: 'shell_run', arguments: { command: 'ls' } });
+    expect(controller.snapshot.pendingApproval?.summary).toBe('a()');
+
+    // allow_session on the first resolves both queued approvals immediately.
+    expect(
+      controller.resolveApproval(controller.snapshot.pendingApproval!.id, 'allow_session'),
+    ).toBe(true);
+    expect(await Promise.all([p1, p2])).toEqual(['allow_session', 'allow_session']);
+    expect(controller.snapshot.pendingApproval).toBeNull();
+    expect(controller.snapshot.sessionAllowed).toBe(true);
+    await controller.dispose();
+  });
+
+  it('normalizes waiting and sleeping Pi Durable tool slot states to running', () => {
+    expect(normalizeToolSlotStatus('pending')).toBe('pending');
+    expect(normalizeToolSlotStatus('running')).toBe('running');
+    expect(normalizeToolSlotStatus('waiting')).toBe('running');
+    expect(normalizeToolSlotStatus('sleeping')).toBe('running');
+    expect(normalizeToolSlotStatus('done')).toBe('done');
+
+    const assistantRecord = {
+      id: 1,
+      kind: AssistantEntry.kind,
+      model: [
+        {
+          role: 'assistant',
+          content: [
+            { type: 'toolCall', id: 'tc-wait', name: 'shell_run', arguments: { command: 'ls' } },
+            { type: 'toolCall', id: 'tc-sleep', name: 'kernel_execute', arguments: { code: '1' } },
+          ],
+          timestamp: 1000,
+        },
+      ],
+    } as unknown as EntryRecord;
+
+    const live = {
+      tools: [
+        { callId: 'tc-wait', status: 'waiting', output: 'waiting output' },
+        { callId: 'tc-sleep', status: 'sleeping' },
+      ],
+    } as unknown as LiveState;
+
+    const messages = buildMessages([assistantRecord], live);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.toolCalls).toEqual([
+      {
+        id: 'tc-wait',
+        name: 'shell_run',
+        arguments: { command: 'ls' },
+        status: 'running',
+        output: 'waiting output',
+      },
+      {
+        id: 'tc-sleep',
+        name: 'kernel_execute',
+        arguments: { code: '1' },
+        status: 'running',
+      },
+    ]);
   });
 });

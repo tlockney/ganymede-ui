@@ -30,6 +30,7 @@ import { resetUpdateNoticeForTests, UPDATE_NOTICE_KEY } from './lib/update-notic
 import { saveAgentSettings, DEFAULT_SETTINGS } from '@ganymede-ui/agent/settings';
 import type { AgentSnapshot, EditDecision, PendingEdit } from '@ganymede-ui/agent/types';
 import type { AgentSessionHandle } from './lib/agent-runtime';
+import { resetAgentStorageKeysForTests } from './lib/agent-workspace';
 
 // The shell's wiring: which backend it connects to, the sheet, and new
 // notebooks. The backends and the notebook pane are tested on their own.
@@ -237,6 +238,7 @@ beforeEach(() => {
   mocks.paletteFolder = undefined;
   mocks.signedInHere.mockReset().mockResolvedValue(false);
   localStorage.clear();
+  resetAgentStorageKeysForTests();
   resetOnboardingForTests();
   resetStorageNoticeForTests();
   sessionStorage.clear();
@@ -1169,13 +1171,14 @@ describe('App', () => {
     expect(screen.getByRole('complementary', { name: 'Variables' })).toBeInTheDocument();
   });
 
-  it('lazily loads the built-in Agent when enabled and bridges browser & native commands (#123, #249)', async () => {
+  it('lazily loads the built-in Agent when enabled, calls ready(), wires all target callbacks, and bridges browser & native commands (#123, #249)', async () => {
     saveAgentSettings({ ...DEFAULT_SETTINGS, enabled: true });
     const postedAgent: AgentSnapshot[] = [];
     vi.stubGlobal('webkit', {
       messageHandlers: {
         state: { postMessage: vi.fn() },
         agent: { postMessage: (m: AgentSnapshot) => postedAgent.push(m) },
+        openTab: { postMessage: vi.fn() },
       },
     });
 
@@ -1201,6 +1204,7 @@ describe('App', () => {
         listeners.add(l);
         return () => listeners.delete(l);
       }),
+      ready: vi.fn(async () => {}),
       send: vi.fn(async (prompt: string) => {
         emit({
           ...currentSnapshot,
@@ -1215,10 +1219,9 @@ describe('App', () => {
           pendingEdits: [
             {
               id: 'edit-1',
-              op: 'replace',
-              index: 0,
+              op: 'insert',
+              index: 2,
               cellType: 'code',
-              originalSource: 'x = 1',
               proposedSource: 'x = 2',
             },
           ],
@@ -1242,10 +1245,35 @@ describe('App', () => {
     } as unknown as AgentSessionHandle;
     mocks.createAgentSession.mockReturnValue(fakeSession);
 
-    mocks.controller = { dirty: false, save: vi.fn(async () => true) };
-    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
-    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
-    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    const sharedModel = { cells: [] };
+    const kernel = { id: 'k-1' };
+    const goToCell = vi.fn(() => true);
+    mocks.controller = {
+      dirty: false,
+      save: vi.fn(async () => true),
+      sharedModel,
+      kernel,
+      readOnly: true,
+      cellCount: 2,
+      goToCell,
+    };
+    const realServerSettings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:8888/',
+      wsUrl: 'ws://127.0.0.1:8888/',
+      token: 'tok',
+    });
+    const fake = fakeServices({
+      'Users/me/project': [{ name: 'Io.ipynb', type: 'notebook' }],
+    });
+    Object.assign(fake.contents, { serverSettings: realServerSettings });
+    mocks.connect.mockResolvedValue(
+      fakeBackend(fake.services, { kind: 'ganymede', url: '', token: '', kernels: 'page' }),
+    );
+    history.replaceState(
+      null,
+      '',
+      '/?kernels=page&dir=/Users/me/project&open=/Users/me/project/Io.ipynb',
+    );
     render(<App />);
     await screen.findByTestId('pane');
 
@@ -1257,6 +1285,33 @@ describe('App', () => {
     expect(await run('agent-open', 'on')).toBe(true);
 
     await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(fakeSession.ready).toHaveBeenCalledTimes(1));
+
+    // Exercise every target callback wired by App.tsx so none can be gutted.
+    const createdOptions = mocks.createAgentSession.mock.calls[0]![0] as {
+      storageKey: string;
+      target: {
+        notebook: () => unknown;
+        kernel: () => unknown;
+        contents: () => unknown;
+        serverSettings: () => unknown;
+        workspaceRoot: () => string | null;
+        notebookPath: () => string | undefined;
+        cwd: () => string | undefined;
+        readOnly: () => boolean;
+      };
+    };
+    expect(createdOptions.target.notebook()).toBe(sharedModel);
+    expect(createdOptions.target.kernel()).toBe(kernel);
+    expect(createdOptions.target.contents()).toBe(fake.services.contents);
+    // On kernels: 'page', serverSettings uses contents.serverSettings (real server).
+    expect(createdOptions.target.serverSettings()).toBe(realServerSettings);
+    // On Mac `/` server (openTab + isAppServer), workspaceRoot confines to the window folder.
+    expect(createdOptions.target.workspaceRoot()).toBe('Users/me/project');
+    expect(createdOptions.target.notebookPath()).toBe('Users/me/project/Io.ipynb');
+    expect(createdOptions.target.cwd()).toBe('Users/me/project');
+    expect(createdOptions.target.readOnly()).toBe(true);
+
     await waitFor(() =>
       expect(postedAgent.at(-1)).toMatchObject({
         enabled: true,
@@ -1269,6 +1324,11 @@ describe('App', () => {
     await waitFor(() => expect(mocks.pendingEdits).toHaveLength(1));
     await waitFor(() => expect(postedAgent.at(-1)?.pendingApproval?.id).toBe('apr-1'));
 
+    // Inline NotebookPane onResolveEdit callback routes to session.resolveEdit.
+    expect(mocks.onResolveEdit).toBeDefined();
+    mocks.onResolveEdit!('edit-1', 'reject');
+    expect(fakeSession.resolveEdit).toHaveBeenCalledWith('edit-1', 'reject');
+
     expect(
       await run('agent-approve', JSON.stringify({ id: 'apr-1', decision: 'allow_session' })),
     ).toBe(true);
@@ -1279,15 +1339,27 @@ describe('App', () => {
     );
     expect(fakeSession.resolveEdit).toHaveBeenCalledWith('edit-1', 'accept');
 
+    // Browser Agent panel renders lazily too, and Jump to cell clamps append index === cellCount.
+    expect(await run('toggle-agent')).toBe(true);
+    expect(await screen.findByRole('log', { name: 'Agent transcript' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Jump to cell' }));
+    expect(goToCell).toHaveBeenCalledWith(1);
+
     expect(await run('agent-stop')).toBe(true);
     expect(fakeSession.stop).toHaveBeenCalledTimes(1);
 
     expect(await run('agent-reset')).toBe(true);
     expect(fakeSession.reset).toHaveBeenCalledTimes(1);
 
-    // Browser Agent panel renders lazily too.
-    expect(await run('toggle-agent')).toBe(true);
-    expect(await screen.findByRole('log', { name: 'Agent transcript' })).toBeInTheDocument();
+    // Renaming the notebook preserves the durable storageKey instead of orphaning IndexedDB history.
+    const originalStorageKey = createdOptions.storageKey;
+    act(() => mocks.onRenamed?.('Users/me/project/Io.ipynb', 'Users/me/project/Europa.ipynb'));
+    await waitFor(() =>
+      expect(createdOptions.target.notebookPath()).toBe('Users/me/project/Europa.ipynb'),
+    );
+    // Session kept the same storage key (no second session with an orphaned key created).
+    expect(mocks.createAgentSession).toHaveBeenCalledTimes(1);
+    expect(originalStorageKey).toContain('Users/me/project/Io.ipynb');
   });
 
   it('tells the app what is running and shuts kernels down for it', async () => {

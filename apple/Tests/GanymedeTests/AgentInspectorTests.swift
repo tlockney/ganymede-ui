@@ -125,4 +125,33 @@ final class AgentInspectorTests: XCTestCase {
         XCTAssertEqual(InspectorTab.agent.title, "Agent")
         XCTAssertEqual(InspectorTab.agent.systemImage, "sparkles")
     }
+
+    func testPendingApprovalTitlesAndJumpIndexClamping() {
+        let kernelApproval = AgentPendingApproval(
+            id: "a1", toolName: "kernel_execute", summary: "1+1", arguments: [:]
+        )
+        let shellApproval = AgentPendingApproval(
+            id: "a2", toolName: "shell_run", summary: "ls", arguments: [:]
+        )
+        let writeApproval = AgentPendingApproval(
+            id: "a3", toolName: "file_write", summary: "notes.txt (5 chars)", arguments: [:]
+        )
+        XCTAssertEqual(kernelApproval.title, "Run code in kernel?")
+        XCTAssertEqual(shellApproval.title, "Run shell command?")
+        XCTAssertEqual(writeApproval.title, "Write workspace file?")
+
+        let appendEdit = AgentPendingEdit(
+            id: "e1",
+            op: "insert",
+            index: 3,
+            cellId: nil,
+            cellType: "code",
+            originalSource: nil,
+            proposedSource: "print(1)"
+        )
+        XCTAssertEqual(appendEdit.jumpIndex(cellCount: 3), 2)
+        XCTAssertEqual(appendEdit.jumpIndex(cellCount: 5), 3)
+        XCTAssertNil(appendEdit.jumpIndex(cellCount: 0))
+        XCTAssertEqual(appendEdit.jumpIndex(cellCount: nil), 3)
+    }
 }
