@@ -495,6 +495,7 @@ export class AgentSessionController {
         }
 
         // Ensure stored root conversation model matches current settings on reopen.
+        let configuredGen = this.settingsGeneration;
         await opened.root.configure({ model: this.resolveModelRef(this.settings) }, opened.context);
 
         if (this.disposed || !this.settings.enabled) {
@@ -504,6 +505,35 @@ export class AgentSessionController {
 
         const { context: watchCtx, cancel: cancelWatch } = withCancel(opened.context);
         const watch = await opened.root.watch(watchCtx, { min: 100, max: 200 });
+        if (this.disposed || !this.settings.enabled) {
+          cancelWatch();
+          await watch.stop().catch(() => {});
+          await opened.harness.close(opened.context).catch(() => {});
+          return undefined;
+        }
+
+        // If settings changed while `root.configure` or `root.watch` was in flight,
+        // re-apply the latest model before exposing the live session.
+        try {
+          while (configuredGen !== this.settingsGeneration) {
+            if (this.disposed || !this.settings.enabled) {
+              cancelWatch();
+              await watch.stop().catch(() => {});
+              await opened.harness.close(opened.context).catch(() => {});
+              return undefined;
+            }
+            configuredGen = this.settingsGeneration;
+            await opened.root.configure(
+              { model: this.resolveModelRef(this.settings) },
+              opened.context,
+            );
+          }
+        } catch (err) {
+          cancelWatch();
+          await watch.stop().catch(() => {});
+          await opened.harness.close(opened.context).catch(() => {});
+          throw err;
+        }
         if (this.disposed || !this.settings.enabled) {
           cancelWatch();
           await watch.stop().catch(() => {});

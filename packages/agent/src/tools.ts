@@ -232,14 +232,17 @@ export function resolveWorkspacePath(
 }
 
 function displayWorkspacePath(resolvedPath: string, root: string | null | undefined): string {
-  if (!root) return resolvedPath;
+  if (root === null) return '';
+  const clean = normalizeServerPath(resolvedPath);
+  if (!clean) return '';
+  if (!root) return clean;
   const normalized = normalizeRoot(root);
-  if (!normalized.ok || !normalized.path) return resolvedPath;
-  if (resolvedPath === normalized.path) return '';
-  if (resolvedPath.startsWith(`${normalized.path}/`)) {
-    return resolvedPath.slice(normalized.path.length + 1);
+  if (!normalized.ok || !normalized.path) return clean;
+  if (clean === normalized.path) return '';
+  if (clean.startsWith(`${normalized.path}/`)) {
+    return clean.slice(normalized.path.length + 1);
   }
-  return resolvedPath;
+  return '';
 }
 
 function isOpenNotebookPath(resolvedPath: string, notebookPath: string | undefined): boolean {
@@ -423,6 +426,16 @@ async function deleteTerminal(settings: ServerConnection.ISettings, name: string
   }
 }
 
+function isValidTerminalName(name: string): boolean {
+  if (!name || name === '.' || name === '..') return false;
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return false;
+    if (name[i] === '/' || name[i] === '\\') return false;
+  }
+  return true;
+}
+
 function terminalWebSocketUrl(settings: ServerConnection.ISettings, name: string): string {
   const wsBase = settings.wsUrl || settings.baseUrl.replace(/^http/, 'ws');
   let url = joinServerUrl(wsBase, 'terminals/websocket', encodeURIComponent(name));
@@ -499,6 +512,9 @@ export async function runShellCommand(
       : '';
   if (!name) {
     return { ok: false, text: 'The server did not name the new terminal.' };
+  }
+  if (!isValidTerminalName(name)) {
+    return { ok: false, text: 'The server returned an invalid terminal name.' };
   }
   terminalsAvailableCache.set(settings, true);
 
@@ -991,11 +1007,13 @@ export function createNotebookExtension(
       section(
         'preamble',
         async () => {
-          const cwd = target.cwd?.();
+          const root = target.workspaceRoot?.();
+          const rawCwd = target.cwd?.();
+          const cwd = rawCwd ? displayWorkspacePath(rawCwd, root) : '';
           const settings = target.serverSettings?.();
           const hasTerminals = settings ? await probeTerminalsAvailable(settings) : false;
           const readOnly = !!target.readOnly?.();
-          const hasWorkspace = !!target.contents?.() && target.workspaceRoot?.() !== null;
+          const hasWorkspace = !!target.contents?.() && root !== null;
           const parts = [
             'You help with the Jupyter notebook the person has open in Ganymede.',
             readOnly

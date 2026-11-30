@@ -1085,7 +1085,7 @@ export function App() {
         return true;
       }
       case 'agent-stop': {
-        const session = agentSessionRef.current;
+        const session = agentSessionRef.current ?? (await agentReadyRef.current);
         if (!session) return false;
         await session.stop();
         return true;
@@ -1101,7 +1101,7 @@ export function App() {
         return agentSessionRef.current.resolveEdit(parsed.id, parsed.decision);
       }
       case 'agent-reset': {
-        const session = agentSessionRef.current;
+        const session = agentSessionRef.current ?? (await agentReadyRef.current);
         if (!session) return false;
         await session.reset();
         return true;
@@ -1433,7 +1433,9 @@ export function App() {
       : agentReadyRef.current?.then(s => s?.send(prompt)));
   }, []);
   const handleAgentStop = useCallback(() => {
-    void agentSessionRef.current?.stop();
+    void (agentSessionRef.current
+      ? agentSessionRef.current.stop()
+      : agentReadyRef.current?.then(s => s?.stop()));
   }, []);
   const handleAgentApprove = useCallback((id: string, decision: ApprovalDecision) => {
     agentSessionRef.current?.resolveApproval(id, decision);
@@ -1442,7 +1444,9 @@ export function App() {
     agentSessionRef.current?.resolveEdit(id, decision);
   }, []);
   const handleAgentReset = useCallback(() => {
-    void agentSessionRef.current?.reset();
+    void (agentSessionRef.current
+      ? agentSessionRef.current.reset()
+      : agentReadyRef.current?.then(s => s?.reset()));
   }, []);
   // The app's inspector's Variables view (#249), for the notebook shown.
   const inspected = useVariables(shown?.kernel, shown?.status, appVariables);

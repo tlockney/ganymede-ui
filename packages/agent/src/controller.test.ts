@@ -309,11 +309,17 @@ describe('AgentSessionController', () => {
     await second.dispose();
   });
 
-  it('does not wipe a newly re-enabled live session when an earlier disable teardown finishes', async () => {
+  it('serializes teardown and preserves live state across a rapid disable→re-enable race', async () => {
+    const dbName = `ganymede-agent-disable-reenable-${Math.random().toString(36).slice(2)}`;
     const notebook = YNotebook.create();
+    const { kernel, ran } = fakeKernel();
     const { faux, createModels: buildModels, modelRef } = fauxEnv();
     const settings = settingsHarness({ enabled: true });
 
+    let signalFirstCloseEntered!: () => void;
+    const firstCloseEntered = new Promise<void>(resolve => {
+      signalFirstCloseEntered = resolve;
+    });
     let releaseFirstClose!: () => void;
     const firstCloseGate = new Promise<void>(resolve => {
       releaseFirstClose = resolve;
@@ -322,10 +328,11 @@ describe('AgentSessionController', () => {
 
     const openStorage = async (): Promise<Storage> => {
       openCount += 1;
-      const inner = new MemoryStorage();
+      const inner = await IndexedDbStorage.open(dbName);
       if (openCount === 1) {
         const originalClose = inner.close.bind(inner);
         inner.close = async ctx => {
+          signalFirstCloseEntered();
           await firstCloseGate;
           return originalClose(ctx);
         };
@@ -334,12 +341,119 @@ describe('AgentSessionController', () => {
     };
 
     faux.setResponses([
+      call('kernel_execute', { code: 'x = 1' }),
       fauxAssistantMessage(fauxText('First reply')),
+      call('kernel_execute', { code: 'x = 2' }),
       fauxAssistantMessage(fauxText('Second reply after quick re-enable')),
     ]);
 
     const controller = new AgentSessionController({
-      storageKey: 'test:disable-reenable-race',
+      storageKey: dbName,
+      target: { notebook: () => notebook, kernel: () => kernel },
+      openStorage,
+      createModels: buildModels,
+      modelRef,
+      settingsSource: settings.source,
+    });
+
+    await controller.send('Turn 1');
+    await expect.poll(() => controller.snapshot.pendingApproval !== null).toBe(true);
+    controller.resolveApproval(controller.snapshot.pendingApproval!.id, 'allow_session');
+    await expect
+      .poll(
+        () =>
+          controller.snapshot.status === 'idle' &&
+          controller.snapshot.messages.some(m => m.text === 'First reply'),
+      )
+      .toBe(true);
+    expect(controller.snapshot.sessionAllowed).toBe(true);
+
+    // Disable (pauses inside first storage.close()), then immediately re-enable before close finishes.
+    settings.update({ enabled: false });
+    await firstCloseEntered;
+
+    const snapshotsAfterReenable: AgentSnapshot[] = [];
+    const unsubscribe = controller.subscribe(snap => {
+      snapshotsAfterReenable.push(snap);
+    });
+
+    settings.update({ enabled: true });
+    // Calling ready() directly while teardown is still in flight exercises ensureOpen()'s tearingDown guard.
+    const readyPromise = controller.ready();
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    // Second storage handle MUST NOT open until the first teardown finishes closing.
+    expect(openCount).toBe(1);
+
+    releaseFirstClose();
+    await readyPromise;
+    await expect
+      .poll(
+        () => openCount === 2 && controller.snapshot.messages.some(m => m.text === 'First reply'),
+      )
+      .toBe(true);
+
+    // Stale disable teardown must NOT have wiped messages or sessionAllowed.
+    expect(controller.snapshot.enabled).toBe(true);
+    expect(controller.snapshot.sessionAllowed).toBe(true);
+    expect(snapshotsAfterReenable.some(s => s.enabled && s.messages.length === 0)).toBe(false);
+
+    // Turn 2's kernel_execute must succeed without re-prompting because sessionAllowed survived.
+    await controller.send('Turn 2');
+    await expect
+      .poll(
+        () =>
+          controller.snapshot.status === 'idle' &&
+          controller.snapshot.messages.some(m => m.text === 'Second reply after quick re-enable'),
+      )
+      .toBe(true);
+
+    unsubscribe();
+    expect(controller.snapshot.pendingApproval).toBeNull();
+    expect(controller.snapshot.sessionAllowed).toBe(true);
+    expect(ran).toEqual(['x = 1', 'x = 2']);
+    expect(controller.snapshot.messages.map(m => m.text).filter(Boolean)).toEqual([
+      'Turn 1',
+      'First reply',
+      'Turn 2',
+      'Second reply after quick re-enable',
+    ]);
+    await controller.dispose();
+  });
+
+  it('ignores a superseded enable emitted during disable→enable→disable while tearing down', async () => {
+    const dbName = `ganymede-agent-disable-enable-disable-${Math.random().toString(36).slice(2)}`;
+    const notebook = YNotebook.create();
+    const { faux, createModels: buildModels, modelRef } = fauxEnv();
+    const settings = settingsHarness({ enabled: true });
+
+    let signalFirstCloseEntered!: () => void;
+    const firstCloseEntered = new Promise<void>(resolve => {
+      signalFirstCloseEntered = resolve;
+    });
+    let releaseFirstClose!: () => void;
+    const firstCloseGate = new Promise<void>(resolve => {
+      releaseFirstClose = resolve;
+    });
+    let openCount = 0;
+
+    const openStorage = async (): Promise<Storage> => {
+      openCount += 1;
+      const inner = await IndexedDbStorage.open(dbName);
+      if (openCount === 1) {
+        const originalClose = inner.close.bind(inner);
+        inner.close = async ctx => {
+          signalFirstCloseEntered();
+          await firstCloseGate;
+          return originalClose(ctx);
+        };
+      }
+      return inner;
+    };
+
+    faux.setResponses([fauxAssistantMessage(fauxText('First reply'))]);
+
+    const controller = new AgentSessionController({
+      storageKey: dbName,
       target: { notebook: () => notebook, kernel: () => null },
       openStorage,
       createModels: buildModels,
@@ -352,27 +466,25 @@ describe('AgentSessionController', () => {
       .poll(() => controller.snapshot.messages.some(m => m.text === 'First reply'))
       .toBe(true);
 
-    // Disable (blocks inside first storage.close()), then immediately re-enable before close finishes.
     settings.update({ enabled: false });
+    await firstCloseEntered;
+
+    const emitted: AgentSnapshot[] = [];
+    const unsubscribe = controller.subscribe(snap => emitted.push(snap));
+
+    // Flip enable→disable while teardown is still blocked: the superseded enable
+    // must wait on tearingDown rather than emitting enabled: true or reopening.
     settings.update({ enabled: true });
+    settings.update({ enabled: false });
     releaseFirstClose();
 
-    await expect.poll(() => openCount).toBe(2);
-    await controller.send('Turn 2');
     await expect
-      .poll(
-        () =>
-          controller.snapshot.status === 'idle' &&
-          controller.snapshot.messages.some(m => m.text === 'Second reply after quick re-enable'),
-      )
+      .poll(() => !controller.snapshot.enabled && controller.snapshot.messages.length === 0)
       .toBe(true);
 
-    // Stale disable teardown must NOT have wiped the live re-enabled session's messages.
-    expect(controller.snapshot.enabled).toBe(true);
-    expect(controller.snapshot.messages.map(m => m.text)).toEqual([
-      'Turn 2',
-      'Second reply after quick re-enable',
-    ]);
+    unsubscribe();
+    expect(emitted.some(s => s.enabled)).toBe(false);
+    expect(openCount).toBe(1);
     await controller.dispose();
   });
 
@@ -479,12 +591,35 @@ describe('AgentSessionController', () => {
 
   it('reconfigures provider and model live on an already-open session', async () => {
     const notebook = YNotebook.create();
-    const fauxA = fauxProvider();
-    const fauxB = fauxProvider();
-    const modelA = fauxA.getModel();
-    const modelB = fauxB.getModel();
-    fauxA.setResponses([fauxAssistantMessage(fauxText('From Anthropic'))]);
-    fauxB.setResponses([fauxAssistantMessage(fauxText('From OpenAI'))]);
+    const seenModels: string[] = [];
+    const fauxA = fauxProvider({
+      provider: 'anthropic',
+      models: [{ id: 'claude-sonnet-5-5' }],
+    });
+    const fauxB = fauxProvider({
+      provider: 'openai',
+      models: [{ id: 'gpt-5.5' }],
+    });
+    fauxA.setResponses([
+      (_ctx, _opts, _state, model) => {
+        seenModels.push(`${model.provider}:${model.id}`);
+        return fauxAssistantMessage(fauxText('From Anthropic'));
+      },
+      (_ctx, _opts, _state, model) => {
+        seenModels.push(`${model.provider}:${model.id}`);
+        return fauxAssistantMessage(fauxText('Still Anthropic'));
+      },
+    ]);
+    fauxB.setResponses([
+      (_ctx, _opts, _state, model) => {
+        seenModels.push(`${model.provider}:${model.id}`);
+        return fauxAssistantMessage(fauxText('From OpenAI'));
+      },
+    ]);
+
+    const models = createModels();
+    models.setProvider(fauxA.provider);
+    models.setProvider(fauxB.provider);
 
     const settings = settingsHarness({
       enabled: true,
@@ -496,15 +631,10 @@ describe('AgentSessionController', () => {
       storageKey: 'test:live-reconfigure',
       target: { notebook: () => notebook, kernel: () => null },
       openStorage: async () => new MemoryStorage(),
-      createModels: s => {
-        const models = createModels();
-        models.setProvider(s.provider === 'openai' ? fauxB.provider : fauxA.provider);
-        return models;
-      },
-      modelRef: s =>
-        s.provider === 'openai'
-          ? { provider: modelB.provider, modelId: modelB.id }
-          : { provider: modelA.provider, modelId: modelA.id },
+      // Both providers stay registered in the same Models registry so only
+      // `root.configure({ model })` can switch which model handles turn 2.
+      createModels: () => models,
+      modelRef: s => ({ provider: s.provider, modelId: s.model }),
       settingsSource: settings.source,
     });
 
@@ -522,8 +652,98 @@ describe('AgentSessionController', () => {
 
     await controller.send('Hello B');
     await expect
-      .poll(() => controller.snapshot.messages.some(m => m.text === 'From OpenAI'))
+      .poll(
+        () =>
+          controller.snapshot.status === 'idle' &&
+          controller.snapshot.messages.some(m => m.text === 'Hello B') &&
+          seenModels.length === 2,
+      )
       .toBe(true);
+
+    expect(seenModels).toEqual(['anthropic:claude-sonnet-5-5', 'openai:gpt-5.5']);
+    expect(controller.snapshot.messages.some(m => m.text === 'From OpenAI')).toBe(true);
+    await controller.dispose();
+  });
+
+  it('re-applies model settings switched while ensureOpen() is awaiting root.watch()', async () => {
+    const notebook = YNotebook.create();
+    const seenModels: string[] = [];
+    const fauxA = fauxProvider({
+      provider: 'anthropic',
+      models: [{ id: 'claude-sonnet-5-5' }],
+    });
+    const fauxB = fauxProvider({
+      provider: 'openai',
+      models: [{ id: 'gpt-5.5' }],
+    });
+    fauxA.setResponses([
+      (_ctx, _opts, _state, model) => {
+        seenModels.push(`${model.provider}:${model.id}`);
+        return fauxAssistantMessage(fauxText('From Anthropic'));
+      },
+    ]);
+    fauxB.setResponses([
+      (_ctx, _opts, _state, model) => {
+        seenModels.push(`${model.provider}:${model.id}`);
+        return fauxAssistantMessage(fauxText('From OpenAI'));
+      },
+    ]);
+
+    const models = createModels();
+    models.setProvider(fauxA.provider);
+    models.setProvider(fauxB.provider);
+
+    let signalWatchEntered!: () => void;
+    const watchEntered = new Promise<void>(resolve => {
+      signalWatchEntered = resolve;
+    });
+    let releaseWatch!: () => void;
+    const watchGate = new Promise<void>(resolve => {
+      releaseWatch = resolve;
+    });
+
+    const settings = settingsHarness({
+      enabled: true,
+      provider: 'anthropic',
+      model: 'claude-sonnet-5-5',
+    });
+
+    const controller = new AgentSessionController({
+      storageKey: 'test:watch-configure-race',
+      target: { notebook: () => notebook, kernel: () => null },
+      openStorage: async () => {
+        const inner = new MemoryStorage();
+        const originalScanEntries = inner.scanEntries.bind(inner);
+        let paused = false;
+        inner.scanEntries = async (query, limit, cursor, ctx) => {
+          if (!paused) {
+            paused = true;
+            signalWatchEntered();
+            await watchGate;
+          }
+          return originalScanEntries(query, limit, cursor, ctx);
+        };
+        return inner;
+      },
+      createModels: () => models,
+      modelRef: s => ({ provider: s.provider, modelId: s.model }),
+      settingsSource: settings.source,
+    });
+
+    const readyPromise = controller.ready();
+    // Wait until ensureOpen() has finished root.configure(anthropic) and is inside root.watch().
+    await watchEntered;
+    settings.update({ provider: 'openai', model: 'gpt-5.5' });
+    releaseWatch();
+    await readyPromise;
+
+    await controller.send('Hello after watch race');
+    await expect
+      .poll(() => controller.snapshot.status === 'idle' && seenModels.length === 1)
+      .toBe(true);
+
+    expect(seenModels).toEqual(['openai:gpt-5.5']);
+    expect(controller.snapshot.messages.some(m => m.text === 'From OpenAI')).toBe(true);
     await controller.dispose();
   });
 

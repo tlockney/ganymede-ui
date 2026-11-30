@@ -30,7 +30,7 @@ import { resetUpdateNoticeForTests, UPDATE_NOTICE_KEY } from './lib/update-notic
 import { saveAgentSettings, DEFAULT_SETTINGS } from '@ganymede-ui/agent/settings';
 import type { AgentSnapshot, EditDecision, PendingEdit } from '@ganymede-ui/agent/types';
 import type { AgentSessionHandle } from './lib/agent-runtime';
-import { resetAgentStorageKeysForTests } from './lib/agent-workspace';
+import { resetAgentStorageKeysForTests, resolveAgentStorageKey } from './lib/agent-workspace';
 
 // The shell's wiring: which backend it connects to, the sheet, and new
 // notebooks. The backends and the notebook pane are tested on their own.
@@ -1360,6 +1360,144 @@ describe('App', () => {
     // Session kept the same storage key (no second session with an orphaned key created).
     expect(mocks.createAgentSession).toHaveBeenCalledTimes(1);
     expect(originalStorageKey).toContain('Users/me/project/Io.ipynb');
+    vi.unstubAllGlobals();
+  });
+
+  it('preserves the durable agent storageKey when an enclosing folder is renamed via file-moved (#123, #249)', async () => {
+    saveAgentSettings({ ...DEFAULT_SETTINGS, enabled: true });
+    const fakeSession = {
+      snapshot: {
+        enabled: true,
+        status: 'idle' as const,
+        messages: [],
+        pendingApproval: null,
+        pendingEdits: [],
+        sessionAllowed: false,
+        modelLabel: 'Anthropic · claude-sonnet-5-5',
+      },
+      subscribe: vi.fn(() => () => {}),
+      ready: vi.fn(async () => {}),
+      send: vi.fn(async () => {}),
+      stop: vi.fn(async () => {}),
+      resolveApproval: vi.fn(() => true),
+      resolveEdit: vi.fn(() => true),
+      reset: vi.fn(async () => {}),
+      dispose: vi.fn(async () => {}),
+    } as unknown as AgentSessionHandle;
+    mocks.createAgentSession.mockReturnValue(fakeSession);
+
+    mocks.controller = { dirty: false, save: vi.fn(async () => true) };
+    const backendConfig: BackendConfig = { kind: 'ganymede', url: '', token: '' };
+    const fake = fakeServices({
+      'Users/me/project': [{ name: 'Io.ipynb', type: 'notebook' }],
+    });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services, backendConfig));
+    history.replaceState(
+      null,
+      '',
+      '/?kernels=server&dir=/Users/me/project&open=/Users/me/project/Io.ipynb',
+    );
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    const run = window.ganymede!.command;
+    expect(await run('agent-open', 'on')).toBe(true);
+    await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(fakeSession.ready).toHaveBeenCalledTimes(1));
+
+    const createdOptions = mocks.createAgentSession.mock.calls[0]![0] as {
+      storageKey: string;
+      target: { notebookPath: () => string | undefined };
+    };
+    const originalStorageKey = createdOptions.storageKey;
+    expect(originalStorageKey).toContain('Users/me/project/Io.ipynb');
+
+    // Rename the enclosing folder via native `file-moved`, which flows through `followFolder`.
+    expect(
+      await run('file-moved', JSON.stringify({ from: 'Users/me/project', to: 'Users/me/renamed' })),
+    ).toBe(true);
+    await waitFor(() =>
+      expect(screen.getByTestId('pane')).toHaveTextContent('Users/me/renamed/Io.ipynb'),
+    );
+    await waitFor(() =>
+      expect(createdOptions.target.notebookPath()).toBe('Users/me/renamed/Io.ipynb'),
+    );
+
+    // `moveAgentStorageKeys` kept the session attached to its original durable key without recreating it.
+    expect(mocks.createAgentSession).toHaveBeenCalledTimes(1);
+    expect(fakeSession.dispose).not.toHaveBeenCalled();
+    expect(resolveAgentStorageKey(recentsKey(backendConfig), 'Users/me/renamed/Io.ipynb')).toBe(
+      originalStorageKey,
+    );
+  });
+
+  it('delivers agent stop and reset calls made while agent-runtime is still importing (#123)', async () => {
+    saveAgentSettings({ ...DEFAULT_SETTINGS, enabled: true });
+
+    const makeSession = (status: 'idle' | 'running') =>
+      ({
+        snapshot: {
+          enabled: true,
+          status,
+          messages: [],
+          pendingApproval: null,
+          pendingEdits: [],
+          sessionAllowed: false,
+          modelLabel: 'Anthropic · claude-sonnet-5-5',
+        },
+        subscribe: vi.fn(() => () => {}),
+        ready: vi.fn(async () => {}),
+        send: vi.fn(async () => {}),
+        stop: vi.fn(async () => {}),
+        resolveApproval: vi.fn(() => true),
+        resolveEdit: vi.fn(() => true),
+        reset: vi.fn(async () => {}),
+        dispose: vi.fn(async () => {}),
+      }) as unknown as AgentSessionHandle;
+
+    const firstSession = makeSession('running');
+    const secondSession = makeSession('idle');
+    mocks.createAgentSession.mockReturnValueOnce(firstSession).mockReturnValueOnce(secondSession);
+
+    mocks.controller = { dirty: false, save: vi.fn(async () => true) };
+    const fake = fakeServices({
+      '': [
+        { name: 'Io.ipynb', type: 'notebook' },
+        { name: 'Europa.ipynb', type: 'notebook' },
+      ],
+    });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    const run = window.ganymede!.command;
+    // Mount the lazy Agent panel once on Io.ipynb (in 'running' status so both Stop and New render),
+    // and keep appAgent on so switching notebooks transitions loadedAgentKey directly without hiding it.
+    expect(await run('agent-open', 'on')).toBe(true);
+    expect(await run('toggle-agent')).toBe(true);
+    await screen.findByRole('button', { name: 'Stop' });
+    await waitFor(() => expect(firstSession.ready).toHaveBeenCalledTimes(1));
+
+    // Switch to Europa.ipynb synchronously: cleanup clears agentSessionRef.current to null and
+    // queues a fresh dynamic import('./lib/agent-runtime') in agentReadyRef.current.
+    act(() => {
+      void run('open', 'Europa.ipynb');
+    });
+    expect(mocks.createAgentSession).toHaveBeenCalledTimes(1);
+
+    // Invoke both panel buttons and both native commands before the dynamic import resolves.
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    fireEvent.click(screen.getByRole('button', { name: 'New' }));
+    const stopCmd = run('agent-stop');
+    const resetCmd = run('agent-reset');
+
+    expect(await stopCmd).toBe(true);
+    expect(await resetCmd).toBe(true);
+    await waitFor(() => expect(secondSession.stop).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(secondSession.reset).toHaveBeenCalledTimes(2));
+    expect(firstSession.stop).not.toHaveBeenCalled();
+    expect(firstSession.reset).not.toHaveBeenCalled();
   });
 
   it('tells the app what is running and shuts kernels down for it', async () => {

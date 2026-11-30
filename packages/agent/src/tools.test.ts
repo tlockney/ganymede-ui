@@ -130,6 +130,8 @@ interface MockSocketHandle {
 interface FakeTerminalServerBehavior {
   /** HTTP status for `GET /api/terminals` and `POST /api/terminals` (default: 200). */
   status?: number;
+  /** Override the terminal name returned by `POST /api/terminals`. */
+  terminalName?: string;
   /** Optional hook to delay or intercept `POST /api/terminals`. */
   beforeCreate?: () => Promise<void>;
   /** Handles the initial command script sent over WebSocket `["stdin", script]`. */
@@ -178,7 +180,7 @@ function fakeTerminalServer(behavior: FakeTerminalServerBehavior = {}) {
       }
       const parsed = bodyText ? (JSON.parse(bodyText) as { cwd?: string }) : {};
       createdCwds.push(parsed.cwd);
-      const name = `term-${++seq}`;
+      const name = behavior.terminalName !== undefined ? behavior.terminalName : `term-${++seq}`;
       return new Response(JSON.stringify({ name }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -755,6 +757,122 @@ describe('shell_run over /api/terminals and per-session approval', () => {
     expect(results[0]).toEqual({ tool: 'shell_run', error: false, text: 'ok' });
     expect(results[1]).toMatchObject({ tool: 'shell_run', error: true });
     expect(results[1]!.text).toContain('declined');
+  });
+
+  it('rejects unsafe server-returned terminal names before opening WebSocket or issuing DELETE', async () => {
+    const invalidNames = [
+      '.',
+      '..',
+      '../other',
+      'a/b',
+      'a\\b',
+      'term\x00id',
+      'term\nid',
+      'term\x1fid',
+      'term\x7fid',
+    ];
+    for (const terminalName of invalidNames) {
+      const server = fakeTerminalServer({ terminalName });
+      const res = await runShellCommand(server.settings, 'echo hi');
+      expect(res.ok).toBe(false);
+      expect(res.text).toMatch(/invalid terminal name/i);
+      expect(server.openedSockets).toEqual([]);
+      expect(server.requests.filter(r => r.method === 'DELETE')).toEqual([]);
+    }
+  });
+});
+
+describe('preamble workspace-relative cwd formatting', () => {
+  async function captureSystemPrompt(target: NotebookTarget): Promise<string> {
+    let captured = '';
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const model = faux.getModel();
+    faux.setResponses([
+      ctx => {
+        captured = ctx.messages
+          .filter(m => m.role === 'system')
+          .flatMap(m => {
+            const base =
+              typeof m.content === 'string'
+                ? m.content
+                : m.content.map(block => block.text).join('\n');
+            const sectionTexts = Object.values(m.sections ?? {}).filter(
+              (v): v is string => typeof v === 'string',
+            );
+            return [base, ...sectionTexts];
+          })
+          .filter(Boolean)
+          .join('\n');
+        return fauxAssistantMessage(fauxText('ok'));
+      },
+    ]);
+    const { harness, root, context } = await openAgent({
+      storage: new MemoryStorage(),
+      models,
+      model: { provider: model.provider, modelId: model.id },
+      target,
+      approve: async () => true,
+    });
+    await (await root.submit({ type: 'input', content: 'hi' }, context)).wait(context);
+    await harness.close(context);
+    return captured;
+  }
+
+  it('omits the folder prefix when cwd equals workspaceRoot and strips workspaceRoot for nested subfolders', async () => {
+    const notebook = YNotebook.create();
+    const { contents } = fakeContents();
+
+    const atRoot = await captureSystemPrompt({
+      notebook: () => notebook,
+      kernel: () => null,
+      contents: () => contents,
+      workspaceRoot: () => 'Users/me/project',
+      cwd: () => 'Users/me/project',
+    });
+    expect(atRoot).toContain('You help with the Jupyter notebook');
+    expect(atRoot).not.toContain('Users/me/project');
+    expect(atRoot).not.toContain('The open notebook is in folder');
+
+    const nested = await captureSystemPrompt({
+      notebook: () => notebook,
+      kernel: () => null,
+      contents: () => contents,
+      workspaceRoot: () => 'Users/me/project',
+      cwd: () => 'Users/me/project/analysis/sub',
+    });
+    expect(nested).toContain('The open notebook is in folder "analysis/sub".');
+    expect(nested).not.toContain('Users/me/project');
+
+    const unscoped = await captureSystemPrompt({
+      notebook: () => notebook,
+      kernel: () => null,
+      contents: () => contents,
+      workspaceRoot: () => '',
+      cwd: () => 'analysis',
+    });
+    expect(unscoped).toContain('The open notebook is in folder "analysis".');
+
+    const refused = await captureSystemPrompt({
+      notebook: () => notebook,
+      kernel: () => null,
+      contents: () => contents,
+      workspaceRoot: () => null,
+      cwd: () => 'Users/me/project',
+    });
+    expect(refused).not.toContain('Users/me/project');
+    expect(refused).not.toContain('The open notebook is in folder');
+
+    const outsideRoot = await captureSystemPrompt({
+      notebook: () => notebook,
+      kernel: () => null,
+      contents: () => contents,
+      workspaceRoot: () => 'Users/me/project',
+      cwd: () => 'Users/other/secret',
+    });
+    expect(outsideRoot).not.toContain('Users/other/secret');
+    expect(outsideRoot).not.toContain('The open notebook is in folder');
   });
 });
 
