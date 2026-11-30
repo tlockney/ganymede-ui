@@ -90,8 +90,13 @@ final class LinkOpener {
     /// the folder its running server was started on (nil while none is
     /// up). They differ during a restart.
     func handle(
-        _ url: URL, root: URL, served: URL?, mounts: MountTable? = nil,
-        openFiles: () -> [String], show: (String) -> Void
+        _ url: URL,
+        root: URL,
+        served: URL?,
+        mounts: MountTable? = nil,
+        openFiles: () -> [String],
+        openSettings: (SettingsTab?) -> Void = { _ in },
+        show: (String) -> Void
     ) {
         pending = nil
         let request: AppURL
@@ -102,8 +107,8 @@ final class LinkOpener {
             return
         }
         open(
-            request, root: root, served: served, mounts: mounts,
-            openFiles: openFiles, deferNotices: false, show: show
+            request, root: root, served: served, mounts: mounts, openFiles: openFiles,
+            openSettings: openSettings, deferNotices: false, show: show
         )
     }
 
@@ -181,16 +186,24 @@ final class LinkOpener {
     }
 
     private func open(
-        _ request: AppURL, root: URL, served: URL?, mounts: MountTable? = nil,
-        openFiles: () -> [String], deferNotices: Bool,
-        failureTitle: String = LinkOpener.linkFailureTitle, show: (String) -> Void
+        _ request: AppURL,
+        root: URL,
+        served: URL?,
+        mounts: MountTable? = nil,
+        openFiles: () -> [String],
+        openSettings: (SettingsTab?) -> Void = { _ in },
+        deferNotices: Bool,
+        failureTitle: String = LinkOpener.linkFailureTitle,
+        show: (String) -> Void
     ) {
+        if request.dispatchSettings(openSettings) { return }
         let target: LinkFolders.Target
         switch request.command {
         case .open(let path): target = .path(path)
         case .openInFolder(let folder, let file): target = .inFolder(folder: folder, file: file)
         case .new: return fail(AppURLError.macOnly("new"), title: failureTitle, deferred: deferNotices)
         case .run: return fail(AppURLError.macOnly("run"), title: failureTitle, deferred: deferNotices)
+        case .settings: return
         }
 
         if let mounts {

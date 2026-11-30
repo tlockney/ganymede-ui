@@ -860,7 +860,7 @@ struct ContentView: View {
             DispatchQueue.main.async(execute: drainPendingIntentOpensIfActive)
         }
         // A Shortcut a cell ran, calling back (ganymede-device#40), or a
-        // link to open a notebook (#640).
+        // link to open a notebook (#640) or Settings (#494).
         .onOpenURL { url in
             if LinkOpener.isShortcutsCallback(url) {
                 KernelHost.shortcuts.handle(url)
@@ -868,8 +868,16 @@ struct ContentView: View {
                 // Nothing closes for a link: it may be from any web page,
                 // and a shell, an SSH session or an edit would be lost.
                 links.handle(
-                    url, root: model.serverRootFolder, served: model.servedRoot, mounts: model.mountTable,
-                    openFiles: { OpenTextFiles.shared.all }, show: showNotebook
+                    url,
+                    root: model.serverRootFolder,
+                    served: model.servedRoot,
+                    mounts: model.mountTable,
+                    openFiles: { OpenTextFiles.shared.all },
+                    openSettings: { tab in
+                        settingsPath = SettingsTab.iosPath(for: tab)
+                        settings = true
+                    },
+                    show: showNotebook
                 )
                 showThisDeviceForParkedLink()
             }
@@ -950,12 +958,7 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .showAppSettings)) { note in
             guard note.object as? PageModel === pageModel else { return }
-            switch note.userInfo?["tab"] as? SettingsTab {
-            case .appearance: settingsPath = [.appearance]
-            case .agent: settingsPath = [.agent]
-            case .shortcuts: settingsPath = [.shortcuts]
-            default: settingsPath = []
-            }
+            settingsPath = SettingsTab.iosPath(for: note.userInfo?["tab"] as? SettingsTab)
             settings = true
         }
         .fullScreenCover(item: $terminal) { request in
@@ -1001,6 +1004,9 @@ struct ContentView: View {
                 (pageModel.webView?.navigationDelegate as? WebViewCoordinator)?.reloadIfTerminated()
                 Task { await model.resume() }
                 SpotlightSettings.shared.syncIfStale()
+                LinkFolderStore.shared.withAccess { _ in
+                    _ = WidgetCleanup.pruneMissing()
+                }
                 if !model.pendingIntentOpens.isEmpty {
                     DispatchQueue.main.async(execute: drainPendingIntentOpensIfActive)
                 }
@@ -1131,7 +1137,8 @@ struct ContentView: View {
     /// app's mount. Nil for a machine until the server listens.
     private var fileSource: (any FileSource)? {
         guard let id = activePlace.machineID else { return LocalFileSource() }
-        return model.serverURL.map { MachineFileSource(id: id, server: $0) }
+        let localRoot = MachineFileSource.localRoot(for: activePlace, thisMacRoot: model.thisMacRoot(for: activePlace))
+        return model.serverURL.map { MachineFileSource(id: id, server: $0, localRoot: localRoot) }
     }
 
     private var sidebar: some View {

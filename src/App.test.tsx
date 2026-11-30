@@ -1441,6 +1441,60 @@ describe('App', () => {
     vi.unstubAllGlobals();
   });
 
+  it('reports file-moved renames and deletes to kernelRelay on the app server only (#494)', async () => {
+    const relay: unknown[] = [];
+    vi.stubGlobal('webkit', {
+      messageHandlers: {
+        state: { postMessage: () => {} },
+        kernelRelay: { postMessage: (m: unknown) => relay.push(m) },
+      },
+    });
+    localStorage.setItem('ganymede-ui:backend', JSON.stringify({ kind: 'ganymede', url: '' }));
+    const tree = { '': [{ name: 'Io.ipynb', type: 'notebook' as const }] };
+    mocks.connect.mockResolvedValue(fakeBackend(fakeServices(tree).services));
+    const local = render(<App />);
+    await waitFor(() => expect(window.ganymede?.command).toBeDefined());
+
+    expect(
+      await act(() =>
+        window.ganymede!.command(
+          'file-moved',
+          JSON.stringify({ from: 'Io.ipynb', to: 'moons/Io.ipynb' }),
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      await act(() =>
+        window.ganymede!.command('file-moved', JSON.stringify({ from: 'moons', to: null })),
+      ),
+    ).toBe(true);
+    expect(relay).toEqual([
+      { op: 'moved', from: 'Io.ipynb', to: 'moons/Io.ipynb' },
+      { op: 'deleted', path: 'moons' },
+    ]);
+    local.unmount();
+
+    // A remote server's file-moved must be refused and never post to kernelRelay.
+    relay.length = 0;
+    mocks.connect.mockResolvedValue(
+      fakeBackend(fakeServices(tree).services, {
+        kind: 'ganymede',
+        url: 'http://io:8888',
+        token: '',
+      }),
+    );
+    const remote = render(<App />);
+    await waitFor(() => expect(window.ganymede?.command).toBeDefined());
+    expect(
+      await act(() =>
+        window.ganymede!.command('file-moved', JSON.stringify({ from: 'moons', to: null })),
+      ),
+    ).toBe(false);
+    expect(relay).toEqual([]);
+    remote.unmount();
+    vi.unstubAllGlobals();
+  });
+
   it('opens other files in the app’s editor, on the app’s server or its mount of a machine (#855)', async () => {
     const opened: unknown[] = [];
     vi.stubGlobal('webkit', {
@@ -4016,9 +4070,10 @@ describe('multi-root mounts (#465)', () => {
 
     // Sidebar must leave deleted Notes, close inline rename, show Folders, and list Work.
     await waitFor(() => expect(screen.getByText('Folders')).toBeInTheDocument());
+    expect(await within(files).findByText('Work')).toBeInTheDocument();
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(within(files).queryByText('Notes')).toBeNull();
-    expect(within(files).getByText('Work')).toBeInTheDocument();
+    expect(within(files).queryByText(/No such directory/)).toBeNull();
   });
 
   it('keeps the user inside an unrelated folder when the launch ?dir= mount is removed', async () => {

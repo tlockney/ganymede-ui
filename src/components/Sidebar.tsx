@@ -167,6 +167,8 @@ export function Sidebar({
   const [dir, setDir] = useState(root);
   const dirRef = useRef(dir);
   dirRef.current = dir;
+  const renderedDirRef = useRef(dir);
+  renderedDirRef.current = dir;
   const [items, setItems] = useState<Contents.IModel[]>([]);
   const [dirWritable, setDirWritable] = useState(true);
   const [error, setError] = useState<string>();
@@ -233,7 +235,13 @@ export function Sidebar({
         return;
       }
     }
-    if (dirRef.current === '' || within(dirRef.current, event.name)) {
+    // If an earlier event in this same batch already queued `setDir('')`,
+    // `refreshRef.current` still closes over the old deleted `dir`; skip it
+    // and let the upcoming `dir` render effect fetch `""` once (#465).
+    if (
+      dirRef.current === renderedDirRef.current &&
+      (dirRef.current === '' || within(dirRef.current, event.name))
+    ) {
       void refreshRef.current();
     }
   }, []);

@@ -158,6 +158,46 @@ final class LinkOpenerTests: XCTestCase {
     }
 
     @MainActor
+    func testSettingsLinkRoutesToOpenSettingsAndRejectsInvalidTabs() throws {
+        let f = try fixture(granting: false)
+        var openedTabs: [SettingsTab?] = []
+        f.opener.handle(
+            try link("settings", ["tab": "device"]),
+            root: f.root, served: f.root, openFiles: { [] },
+            openSettings: { openedTabs.append($0) },
+            show: { _ in XCTFail("should open Settings, not a notebook") }
+        )
+        XCTAssertEqual(openedTabs, [.device])
+        XCTAssertNil(f.opener.notice)
+
+        f.opener.handle(
+            try link("settings", [:]),
+            root: f.root, served: f.root, openFiles: { [] },
+            openSettings: { openedTabs.append($0) },
+            show: { _ in XCTFail("should open Settings, not a notebook") }
+        )
+        XCTAssertEqual(openedTabs, [.device, nil])
+        XCTAssertNil(f.opener.notice)
+
+        f.opener.handle(
+            try link("settings", ["tab": "developer"]),
+            root: f.root, served: f.root, openFiles: { [] },
+            openSettings: { _ in XCTFail("developer tab must be refused") },
+            show: { _ in XCTFail("opened") }
+        )
+        XCTAssertEqual(f.opener.notice?.message, AppURLError.badValue("tab", "developer").errorDescription)
+
+        f.opener.notice = nil
+        f.opener.handle(
+            try link("settings", ["tab": "device", "extra": "1"]),
+            root: f.root, served: f.root, openFiles: { [] },
+            openSettings: { _ in XCTFail("extra params must be refused") },
+            show: { _ in XCTFail("opened") }
+        )
+        XCTAssertEqual(f.opener.notice?.message, AppURLError.unexpectedParameter("extra").errorDescription)
+    }
+
+    @MainActor
     func testRunAndNewWorkOnlyOnTheMac() throws {
         let f = try fixture(granting: true)
         for (route, items) in [("run", ["path": "a.ipynb"]), ("new", ["dir": "x"])] {
@@ -656,5 +696,33 @@ final class LinkOpenerTests: XCTestCase {
         XCTAssertEqual(f.opener.notice?.message, "Port unavailable.")
         f.opener.pageReady(served: f.root, mounts: mounts) { shown.append($0) }
         XCTAssertEqual(shown, [])
+    }
+
+    @MainActor
+    func testMultiRootSettingsLinkDispatchesOpenSettings() throws {
+        let f = try fixture(granting: false)
+        let mounts = MountTable([
+            .init(name: "Ganymede", url: f.root),
+            .init(name: "Vault", url: f.vault),
+        ])
+        var tabs: [SettingsTab?] = []
+        var shown: [String] = []
+        f.opener.handle(
+            try link("settings", ["tab": "device"]),
+            root: f.root, served: f.root, mounts: mounts,
+            openFiles: { [] },
+            openSettings: { tabs.append($0) },
+            show: { shown.append($0) }
+        )
+        f.opener.handle(
+            try link("settings", [:]),
+            root: f.root, served: f.root, mounts: mounts,
+            openFiles: { [] },
+            openSettings: { tabs.append($0) },
+            show: { shown.append($0) }
+        )
+        XCTAssertEqual(tabs, [.device, nil])
+        XCTAssertEqual(shown, [])
+        XCTAssertNil(f.opener.notice)
     }
 }
