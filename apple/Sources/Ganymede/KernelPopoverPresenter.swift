@@ -26,15 +26,63 @@ final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
         weak var view: NSView?
     }
 
+    /// Owns the active local event monitor, window-close observer, and popover
+    /// reference so they are always torn down even if the presenter is
+    /// deallocated without an explicit `close()`.
+    private final class ActivePresentation {
+        var monitor: Any?
+        var closeObserver: NSObjectProtocol?
+        var popover: NSPopover?
+        var onDeinit: (() -> Void)?
+
+        func invalidate(closingPopover: Bool) {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+            if let closeObserver {
+                NotificationCenter.default.removeObserver(closeObserver)
+                self.closeObserver = nil
+            }
+            let current = popover
+            popover = nil
+            if closingPopover, let current {
+                current.delegate = nil
+                if current.isShown {
+                    current.close()
+                }
+                current.contentViewController = nil
+            }
+        }
+
+        deinit {
+            if Thread.isMainThread {
+                invalidate(closingPopover: true)
+            } else {
+                if let monitor {
+                    NSEvent.removeMonitor(monitor)
+                }
+                if let closeObserver {
+                    NotificationCenter.default.removeObserver(closeObserver)
+                }
+            }
+            onDeinit?()
+        }
+    }
+
     private var anchorViews: [WeakView] = []
     private weak var lastToolbarItem: NSToolbarItem?
     private weak var lastWindow: NSWindow?
     private weak var activeHitTarget: NSView?
-    private var popover: NSPopover?
-    private var monitor: Any?
-    private var closeObserver: NSObjectProtocol?
+    private var activePresentation: ActivePresentation?
 
-    var isShown: Bool { popover?.isShown == true }
+    var isShown: Bool { activePresentation?.popover?.isShown == true }
+    var activePopover: NSPopover? { activePresentation?.popover }
+    var hasActiveMonitor: Bool { activePresentation?.monitor != nil }
+    var hasCloseObserver: Bool { activePresentation?.closeObserver != nil }
+
+    /// Optional test hook invoked when an active presentation tears down on `deinit`.
+    var onActivePresentationDeinit: (() -> Void)?
 
     /// Records an `AnchorView` instance created by `KernelPopoverAnchorReader`.
     /// On macOS 26+, SwiftUI/AppKit toolbars maintain offscreen copies of a
@@ -71,20 +119,38 @@ final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
 
     /// Resolves the onscreen anchor (preferring the enclosing visible
     /// `NSToolbarItem.view` so the popover aligns with and hit-tests the full
-    /// toolbar pill) or falls back to the item itself when overflowed.
+    /// toolbar pill) or falls back to the item itself when overflowed. Returns
+    /// `nil` when the toolbar is hidden (`toolbar.isVisible == false`), the
+    /// window isn't visible for an overflowed item, or the item is no longer in
+    /// the toolbar.
     func resolvePresentationTarget() -> PresentationTarget? {
         if let anchor = resolvedAnchorView(), let parent = anchor.window {
-            if let item = visibleToolbarItem(containing: anchor, in: parent) {
+            if let toolbar = parent.toolbar, let item = toolbarItem(containing: anchor, in: parent) {
                 lastToolbarItem = item
                 lastWindow = parent
-                if let itemView = item.view,
+                guard toolbar.isVisible else { return nil }
+
+                if visibleToolbarItem(containing: anchor, in: parent) === item,
+                   let itemView = item.view,
                    itemView.window === parent,
                    !itemView.isHiddenOrHasHiddenAncestor,
                    itemView.bounds.width > 0,
                    itemView.bounds.height > 0 {
                     return .view(itemView, parent: parent, hitTarget: itemView)
                 }
-                return .toolbarItem(item, parent: parent)
+
+                // If the item is overflowed (not in visibleItems) or its view is
+                // hidden/zero-sized while still attached to the window, fall back
+                // to `NSPopover.show(relativeTo: NSToolbarItem)` when valid.
+                if canPresentRelativeToToolbarItem(item, in: parent) {
+                    return .toolbarItem(item, parent: parent)
+                }
+                if !anchor.isHiddenOrHasHiddenAncestor,
+                   anchor.bounds.width > 0,
+                   anchor.bounds.height > 0 {
+                    return .view(anchor, parent: parent, hitTarget: anchor)
+                }
+                return nil
             }
             rememberToolbarContext(for: anchor)
             return .view(anchor, parent: parent, hitTarget: anchor)
@@ -92,10 +158,7 @@ final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
 
         if let item = lastToolbarItem,
            let parent = lastWindow,
-           parent.isVisible,
-           let toolbar = parent.toolbar,
-           item.toolbar === toolbar,
-           toolbar.items.contains(where: { $0 === item }) {
+           canPresentRelativeToToolbarItem(item, in: parent) {
             return .toolbarItem(item, parent: parent)
         }
         return nil
@@ -132,7 +195,11 @@ final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
         popover.animates = animates
         popover.delegate = self
         popover.contentViewController = hostingController
-        self.popover = popover
+
+        let presentation = ActivePresentation()
+        presentation.popover = popover
+        presentation.onDeinit = onActivePresentationDeinit
+        activePresentation = presentation
 
         switch target {
         case .view(let anchor, _, let hitTarget):
@@ -145,12 +212,12 @@ final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
         }
 
         guard popover.isShown else {
-            cleanup(closing: popover)
+            cleanup(closingPopover: true)
             return false
         }
 
         let parent = target.parentWindow
-        closeObserver = NotificationCenter.default.addObserver(
+        presentation.closeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification,
             object: parent,
             queue: .main
@@ -158,26 +225,34 @@ final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
             MainActor.assumeIsolated { self?.close() }
         }
 
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+        presentation.monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
             MainActor.assumeIsolated {
-                guard let self, let popover = self.popover, popover.isShown else { return event }
-                if event.type == .keyDown, event.keyCode == 53 {
-                    self.close()
-                    return nil
-                }
-                if event.type == .leftMouseDown || event.type == .rightMouseDown {
-                    if self.isEventInsidePopover(event, popover: popover) {
-                        return event
-                    }
-                    if self.isEventOnToggleTarget(event) {
-                        return event
-                    }
-                    self.close()
-                }
-                return event
+                self?.handleLocalEvent(event) ?? event
             }
         }
         return true
+    }
+
+    /// Processes local mouse-down and Escape key events while the popover is
+    /// shown: Escape dismisses and consumes the event; clicks inside the
+    /// popover (or its child/sheet windows) or on the toolbar pill pass through;
+    /// clicks anywhere else dismiss the popover.
+    func handleLocalEvent(_ event: NSEvent) -> NSEvent? {
+        guard let popover = activePresentation?.popover, popover.isShown else { return event }
+        if event.type == .keyDown, event.keyCode == 53 {
+            close()
+            return nil
+        }
+        if event.type == .leftMouseDown || event.type == .rightMouseDown {
+            if isEventInsidePopover(event, popover: popover) {
+                return event
+            }
+            if isEventOnToggleTarget(event) {
+                return event
+            }
+            close()
+        }
+        return event
     }
 
     func isEventInsidePopover(_ event: NSEvent, popover: NSPopover) -> Bool {
@@ -207,35 +282,33 @@ final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
     }
 
     func close() {
-        let current = popover
-        cleanup(closing: current)
+        cleanup(closingPopover: true)
     }
 
     nonisolated func popoverDidClose(_ notification: Notification) {
         MainActor.assumeIsolated {
-            guard let closed = notification.object as? NSPopover, closed === self.popover else { return }
-            cleanup(closing: nil)
+            guard let closed = notification.object as? NSPopover,
+                  closed === self.activePresentation?.popover else { return }
+            cleanup(closingPopover: false)
         }
     }
 
-    private func cleanup(closing current: NSPopover?) {
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
-            self.monitor = nil
-        }
-        if let closeObserver {
-            NotificationCenter.default.removeObserver(closeObserver)
-            self.closeObserver = nil
-        }
+    private func cleanup(closingPopover: Bool) {
         activeHitTarget = nil
-        popover = nil
-        if let current {
-            current.delegate = nil
-            if current.isShown {
-                current.close()
-            }
-            current.contentViewController = nil
+        let presentation = activePresentation
+        activePresentation = nil
+        presentation?.invalidate(closingPopover: closingPopover)
+    }
+
+    private func canPresentRelativeToToolbarItem(_ item: NSToolbarItem, in window: NSWindow) -> Bool {
+        guard window.isVisible,
+              let toolbar = window.toolbar,
+              toolbar.isVisible,
+              item.toolbar === toolbar,
+              toolbar.items.contains(where: { $0 === item }) else {
+            return false
         }
+        return true
     }
 
     private func rememberToolbarContext(for view: NSView) {
