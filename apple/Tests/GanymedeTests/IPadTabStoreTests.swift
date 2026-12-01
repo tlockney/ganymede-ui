@@ -222,19 +222,164 @@ final class IPadTabStoreTests: XCTestCase {
         XCTAssertEqual(spyActive.retiredCount, 0)
     }
 
-    func testBackgroundProcessTerminationHibernatesOnlyBackgroundTabs() {
+    func testBackgroundProcessTerminationHibernatesOnlyCleanBackgroundTabs() {
         let store = makeStore()
-        let bg = store.openNotebook(path: "Ganymede/bg.ipynb", place: .thisDevice)
+        let cleanBg = store.openNotebook(path: "Ganymede/bg.ipynb", place: .thisDevice)
+        let dirtyBg = store.openNotebook(path: "Ganymede/dirty.ipynb", place: .thisDevice)
         let fg = store.openNotebook(path: "Ganymede/fg.ipynb", place: .thisDevice)
+
+        store.session(id: dirtyBg)?.pageTab?.page.update(
+            makeState(path: "Ganymede/dirty.ipynb", dirty: true)
+        )
+
+        let spyClean = SpyWebViewStore()
+        let spyDirty = SpyWebViewStore()
+        let spyFg = SpyWebViewStore()
+        store.session(id: cleanBg)?.pageTab?.webViewStore = spyClean
+        store.session(id: dirtyBg)?.pageTab?.webViewStore = spyDirty
+        store.session(id: fg)?.pageTab?.webViewStore = spyFg
 
         store.noteWebContentProcessTerminated(tabID: fg)
         XCTAssertTrue(store.session(id: fg)?.pageTab?.isHydrated ?? false)
+        XCTAssertEqual(spyFg.retiredCount, 0)
 
-        store.noteWebContentProcessTerminated(tabID: bg)
-        XCTAssertFalse(store.session(id: bg)?.pageTab?.isHydrated ?? true)
+        store.noteWebContentProcessTerminated(tabID: dirtyBg)
+        XCTAssertTrue(
+            store.session(id: dirtyBg)?.pageTab?.isHydrated ?? false,
+            "Dirty background tab must not be hibernated on WebContent process termination"
+        )
+        XCTAssertEqual(spyDirty.retiredCount, 0)
+
+        store.noteWebContentProcessTerminated(tabID: cleanBg)
+        XCTAssertFalse(store.session(id: cleanBg)?.pageTab?.isHydrated ?? true)
+        XCTAssertEqual(spyClean.retiredCount, 1)
     }
 
-    // MARK: - File Move & Delete Synchronization
+    func testPrepareTabForReloadAndResetForServerStartRefreshLoadedTarget() {
+        let store = makeStore()
+        // Blank start tab is hydrated with webViewStore and reused via in-place `open`.
+        let initialID = store.selectedID
+        let initialTab = store.session(id: initialID)!.pageTab!
+        initialTab.webViewStore = SpyWebViewStore()
+        initialTab.page.update(makeState(path: nil))
+
+        let reusedID = store.openNotebook(path: "Ganymede/reused.ipynb", place: .thisDevice)
+        XCTAssertEqual(reusedID, initialID)
+        XCTAssertEqual(initialTab.target, .notebook(path: "Ganymede/reused.ipynb", place: .thisDevice))
+        XCTAssertEqual(initialTab.loadedTarget, .blank(place: .thisDevice, folder: nil))
+        XCTAssertTrue(initialTab.page.pendingCommands.contains { $0.contains("open") && $0.contains("Ganymede/reused.ipynb") })
+
+        // On WebContent termination of an active/dirty tab, prepareTabForReload refreshes loadedTarget.
+        store.prepareTabForReload(tabID: reusedID)
+        XCTAssertEqual(initialTab.loadedTarget, .notebook(path: "Ganymede/reused.ipynb", place: .thisDevice))
+
+        // Open a new notebook on a fresh tab and simulate the server naming it.
+        let createdID = store.openNewNotebook(in: "Ganymede", place: .thisDevice)
+        let createdTab = store.session(id: createdID)!.pageTab!
+        XCTAssertTrue(createdTab.page.pendingCommands.contains { $0.contains("new-notebook") && $0.contains("Ganymede") })
+        createdTab.page.update(makeState(path: "Ganymede/Untitled.ipynb", title: "Untitled"))
+
+        // Server restart refreshes loadedTarget for all tabs and resets PageModel readiness.
+        store.resetForServerStart(2)
+        XCTAssertEqual(createdTab.target, .notebook(path: "Ganymede/Untitled.ipynb", place: .thisDevice))
+        XCTAssertEqual(createdTab.loadedTarget, .notebook(path: "Ganymede/Untitled.ipynb", place: .thisDevice))
+        XCTAssertFalse(createdTab.page.ready)
+    }
+
+    func testRetireAllHibernatesTabsSoReselectRehydratesCleanly() {
+        let store = makeStore()
+        let a = store.openNotebook(path: "Ganymede/a.ipynb", place: .thisDevice)
+        let spy = SpyWebViewStore()
+        let tab = store.session(id: a)!.pageTab!
+        tab.webViewStore = spy
+        tab.page.update(makeState(path: "Ganymede/a.ipynb"))
+        XCTAssertTrue(tab.isHydrated)
+        XCTAssertTrue(tab.page.ready)
+
+        store.retireAll()
+        XCTAssertEqual(spy.retiredCount, 1)
+        XCTAssertNil(tab.webViewStore)
+        XCTAssertFalse(tab.isHydrated)
+        XCTAssertFalse(tab.page.ready)
+
+        store.select(a)
+        XCTAssertTrue(tab.isHydrated)
+        XCTAssertEqual(tab.loadedTarget, .notebook(path: "Ganymede/a.ipynb", place: .thisDevice))
+    }
+
+    // MARK: - PageState Synchronization & Data Files
+
+    func testSyncFromPageStatePreservesDataFilesAndPendingOpens() {
+        let store = makeStore()
+        let tabID = store.openNotebook(path: "Ganymede/sales.csv", place: .thisDevice)
+        let tab = store.session(id: tabID)!.pageTab!
+
+        // Initial blank ready state arriving before the queued/launch open finishes must not wipe target.
+        tab.page.update(makeState(path: nil))
+        tab.syncFromPageState()
+        XCTAssertEqual(tab.target, .notebook(path: "Ganymede/sales.csv", place: .thisDevice))
+
+        // Data file loads (`showsData == true`, `hasNotebook == false`).
+        let csvState = makeState(path: "Ganymede/sales.csv", title: nil, language: nil)
+        XCTAssertTrue(csvState.showsData)
+        XCTAssertFalse(csvState.hasNotebook)
+        tab.page.update(csvState)
+        tab.syncFromPageState()
+
+        XCTAssertEqual(tab.target, .notebook(path: "Ganymede/sales.csv", place: .thisDevice))
+        XCTAssertTrue(store.showsTabStrip)
+        XCTAssertTrue(store.canClose(id: tabID))
+        XCTAssertFalse(store.sessions[0].isBlankStartTab)
+
+        let descriptors = store.descriptors(machineNameResolver: { _ in nil })
+        XCTAssertEqual(descriptors.first?.title, "sales.csv")
+
+        // Opening another notebook must NOT clobber the data file tab as if it were blank.
+        let secondID = store.openNotebook(path: "Ganymede/analysis.ipynb", place: .thisDevice)
+        XCTAssertNotEqual(secondID, tabID)
+        XCTAssertEqual(store.sessions.count, 2)
+
+        // Closing the document inside the page once it had loaded reverts to blank.
+        tab.page.update(makeState(path: nil))
+        tab.syncFromPageState()
+        XCTAssertEqual(tab.target, .blank(place: .thisDevice, folder: nil))
+    }
+
+    func testSyncFromPageStatePreservesConsoleAndNotebookMetadataAcrossHibernation() {
+        let store = makeStore(maxLiveWebViews: 1)
+        let nbID = store.openNotebook(path: "Ganymede/report.ipynb", place: .thisDevice)
+        let nbTab = store.session(id: nbID)!.pageTab!
+        nbTab.page.update(makeState(path: "Ganymede/report.ipynb", title: "Quarterly Report", language: "python"))
+        nbTab.syncFromPageState()
+
+        var consoleState = makeState(path: nil, title: nil, language: "sql")
+        consoleState.console = PageState.Console(
+            id: "11111111-2222-3333-4444-555555555555",
+            name: "Analytics DuckDB"
+        )
+        let blankID = store.openBlankTab(place: .thisDevice, folder: "Ganymede")
+        let consoleTab = store.session(id: blankID)!.pageTab!
+        consoleTab.page.update(consoleState)
+        consoleTab.syncFromPageState()
+
+        // First tab was hibernated when the second opened, keeping cached title & language.
+        XCTAssertFalse(nbTab.isHydrated)
+        XCTAssertEqual(nbTab.cachedTitle, "Quarterly Report")
+        XCTAssertEqual(nbTab.cachedLanguage, "python")
+
+        XCTAssertEqual(
+            consoleTab.target,
+            .console(
+                folder: "Ganymede",
+                sessionID: UUID(uuidString: "11111111-2222-3333-4444-555555555555")!,
+                place: .thisDevice
+            )
+        )
+        XCTAssertEqual(consoleTab.cachedTitle, "Analytics DuckDB")
+        XCTAssertEqual(consoleTab.cachedLanguage, "sql")
+    }
+
+    // MARK: - File Move, Folder Rename, Mount & Place Removal
 
     func testFileRenameAndDeleteSyncAcrossLiveAndHibernatedTabs() {
         let store = makeStore(maxLiveWebViews: 1)
@@ -252,11 +397,173 @@ final class IPadTabStoreTests: XCTestCase {
         store.select(first)
         XCTAssertEqual(store.session(id: first)?.pageTab?.loadedTarget, .notebook(path: "Ganymede/renamed.ipynb", place: .thisDevice))
 
+        // Hydrated rename sends both `file-moved` and `open` and updates `target`.
+        let liveTab = store.session(id: first)!.pageTab!
+        store.handleFileMoved(from: "Ganymede/renamed.ipynb", to: "Ganymede/final.ipynb", in: .thisDevice)
+        XCTAssertEqual(liveTab.target, .notebook(path: "Ganymede/final.ipynb", place: .thisDevice))
+        XCTAssertTrue(liveTab.page.pendingCommands.contains { $0.contains("file-moved") })
+        XCTAssertTrue(liveTab.page.pendingCommands.contains { $0.contains("open") && $0.contains("Ganymede/final.ipynb") })
+
         // Deleting removes matching notebook and editor tabs.
-        store.handleFileMoved(from: "Ganymede/renamed.ipynb", to: nil, in: .thisDevice)
+        store.handleFileMoved(from: "Ganymede/final.ipynb", to: nil, in: .thisDevice)
         store.handleFileMoved(from: "Ganymede/readme.md", to: nil, in: .thisDevice)
         XCTAssertEqual(store.sessions.map(\.id), [second])
         XCTAssertNil(store.session(id: editor))
+    }
+
+    func testFolderRenameAndDeleteUpdateNotebooksEditorsAndConsoles() {
+        let store = makeStore(maxLiveWebViews: 4)
+        let nbID = store.openNotebook(path: "Ganymede/sub/work.ipynb", place: .thisDevice)
+        let editorID = store.openEditor(request: EditorRequest(path: "Ganymede/sub/notes.txt", place: .thisDevice))
+        let consoleID = store.openConsole(folder: "Ganymede/sub", place: .thisDevice)
+
+        let editorDoc = store.session(id: editorID)!.editorTab!.document
+        editorDoc.edited("unsaved text")
+
+        store.handleFileMoved(from: "Ganymede/sub", to: "Ganymede/archive", in: .thisDevice)
+
+        XCTAssertEqual(store.session(id: nbID)?.pageTab?.target, .notebook(path: "Ganymede/archive/work.ipynb", place: .thisDevice))
+        XCTAssertEqual(store.session(id: editorID)?.editorTab?.request.path, "Ganymede/archive/notes.txt")
+        XCTAssertEqual(editorDoc.path, "Ganymede/archive/notes.txt")
+        XCTAssertTrue(editorDoc.dirty, "Editor rename must preserve unsaved edits")
+        XCTAssertEqual(store.openThisDeviceEditorPaths, ["Ganymede/archive/notes.txt"])
+        if case .console(let folder, _, _) = store.session(id: consoleID)?.pageTab?.target {
+            XCTAssertEqual(folder, "Ganymede/archive")
+        } else {
+            XCTFail("Expected console tab target to update folder on rename")
+        }
+
+        // Open-path query sees background clean tabs too.
+        XCTAssertTrue(store.hasOpenPath("Ganymede/archive/work.ipynb", in: .thisDevice))
+        XCTAssertTrue(store.hasOpenPath("Ganymede/archive", in: .thisDevice))
+        XCTAssertTrue(store.hasDirtyOpenPath("Ganymede/archive/notes.txt", in: .thisDevice))
+        XCTAssertFalse(store.hasDirtyOpenPath("Ganymede/archive/work.ipynb", in: .thisDevice))
+
+        // Deleting the renamed folder closes notebook, editor, and console tabs cleanly.
+        store.handleFileMoved(from: "Ganymede/archive", to: nil, in: .thisDevice)
+        XCTAssertEqual(store.sessions.count, 1)
+        XCTAssertTrue(store.sessions[0].isBlankStartTab)
+    }
+
+    func testHandlePlaceRemovedAndMountRemovedEvictLiveAndHibernatedTabs() {
+        let store = makeStore(maxLiveWebViews: 1)
+        let remoteA = Place.machine("studio")
+        let localKeep = store.openNotebook(path: "Ganymede/keep.ipynb", place: .thisDevice)
+        let mountedNb = store.openNotebook(path: "WorkMount/analysis.ipynb", place: .thisDevice)
+        let mountedConsole = store.openConsole(folder: "WorkMount/sql", place: .thisDevice)
+        let mountedEditor = store.openEditor(request: EditorRequest(path: "WorkMount/readme.md", place: .thisDevice))
+        let remoteTab = store.openNotebook(path: "remote.ipynb", place: remoteA, machineName: "Studio")
+
+        // `mountedNb` is hibernated because maxLiveWebViews == 1.
+        XCTAssertFalse(store.session(id: mountedNb)?.pageTab?.isHydrated ?? true)
+
+        // Removing the mounted folder evicts even hibernated notebooks, consoles, and editors under it.
+        IPadTabStore.evictAllThisDevice(under: "WorkMount")
+        XCTAssertNil(store.session(id: mountedNb))
+        XCTAssertNil(store.session(id: mountedConsole))
+        XCTAssertNil(store.session(id: mountedEditor))
+        XCTAssertNotNil(store.session(id: localKeep))
+        XCTAssertNotNil(store.session(id: remoteTab))
+
+        // Removing the remote closes its tabs while keeping local tabs.
+        store.handlePlaceRemoved(remoteA)
+        XCTAssertNil(store.session(id: remoteTab))
+        XCTAssertEqual(store.sessions.map(\.id), [localKeep])
+    }
+
+    // MARK: - Security, Background Save, Inspector Sync & Wiring
+
+    func testCleanPathRejectsTraversalAndBackslashes() {
+        XCTAssertEqual(IPadTabTarget.cleanPath("/Ganymede//a.ipynb/"), "Ganymede/a.ipynb")
+        XCTAssertEqual(IPadTabTarget.cleanPath("."), "")
+        XCTAssertEqual(IPadTabTarget.cleanPath(".."), "")
+        XCTAssertEqual(IPadTabTarget.cleanPath("Ganymede/../secret.ipynb"), "")
+        XCTAssertEqual(IPadTabTarget.cleanPath("Ganymede/./a.ipynb"), "")
+        XCTAssertEqual(IPadTabTarget.cleanPath("%2e%2e/secret.ipynb"), "")
+        XCTAssertEqual(IPadTabTarget.cleanPath("Ganymede/%2E/a.ipynb"), "")
+        XCTAssertEqual(IPadTabTarget.cleanPath("Ganymede/.%2e/a.ipynb"), "")
+        XCTAssertEqual(IPadTabTarget.cleanPath("Ganymede\\a.ipynb"), "")
+        XCTAssertEqual(IPadTabTarget.cleanPath("Ganymede%5ca.ipynb"), "")
+    }
+
+    func testBackgroundSaveSelectsAllDirtyLiveTabsPlusActiveReadyTab() {
+        let store = makeStore(maxLiveWebViews: 3)
+        let hibernated = store.openNotebook(path: "Ganymede/hib.ipynb", place: .thisDevice)
+        let cleanBg = store.openNotebook(path: "Ganymede/clean.ipynb", place: .thisDevice)
+        let dirtyBg = store.openNotebook(path: "Ganymede/dirty.ipynb", place: .thisDevice)
+        let active = store.openNotebook(path: "Ganymede/active.ipynb", place: .thisDevice)
+
+        // `hibernated` was evicted when 4th tab opened.
+        XCTAssertFalse(store.session(id: hibernated)?.pageTab?.isHydrated ?? true)
+
+        store.session(id: cleanBg)?.pageTab?.page.update(makeState(path: "Ganymede/clean.ipynb", dirty: false))
+        store.session(id: dirtyBg)?.pageTab?.page.update(makeState(path: "Ganymede/dirty.ipynb", dirty: true))
+        store.session(id: active)?.pageTab?.page.update(makeState(path: "Ganymede/active.ipynb", dirty: false))
+
+        let selected = store.pageTabsForBackgroundSave(requireWebView: false).map(\.id)
+        XCTAssertEqual(Set(selected), Set([dirtyBg, active]))
+        XCTAssertFalse(selected.contains(cleanBg))
+        XCTAssertFalse(selected.contains(hibernated))
+    }
+
+    func testVariablesInspectionSyncSwitchesCleanlyBetweenTabs() {
+        var sync = VariablesInspectionSync()
+        let first = PageModel()
+        let second = PageModel()
+
+        XCTAssertEqual(sync.sync(wantsVariables: true, page: first), "on")
+        XCTAssertTrue(sync.active)
+
+        // Switching from first notebook to second disables variables on first and enables on second.
+        XCTAssertEqual(sync.switchTab(from: first, to: second, wantsVariables: true), "on")
+        XCTAssertTrue(first.pendingCommands.contains { $0.contains("inspect-variables") && $0.contains("off") })
+        XCTAssertTrue(second.pendingCommands.contains { $0.contains("inspect-variables") && $0.contains("on") })
+
+        // Switching to a nil page (e.g. editor tab) disables variables on second and leaves sync inactive.
+        XCTAssertNil(sync.switchTab(from: second, to: nil, wantsVariables: false))
+        XCTAssertFalse(sync.active)
+        XCTAssertTrue(second.pendingCommands.contains { $0.contains("inspect-variables") && $0.contains("off") })
+    }
+
+    func testOpenTabHandlerRegistrationPolicyAndSourceWiring() throws {
+        XCTAssertTrue(IPadTabStore.shouldRegisterOpenTabHandler(
+            isPhone: false, drawsNativeChrome: true, handlerNames: ["openFile", "state"]
+        ))
+        XCTAssertFalse(IPadTabStore.shouldRegisterOpenTabHandler(
+            isPhone: true, drawsNativeChrome: true, handlerNames: ["openFile", "state"]
+        ))
+        XCTAssertFalse(IPadTabStore.shouldRegisterOpenTabHandler(
+            isPhone: false, drawsNativeChrome: false, handlerNames: ["openFile", "state"]
+        ))
+        XCTAssertFalse(IPadTabStore.shouldRegisterOpenTabHandler(
+            isPhone: false, drawsNativeChrome: true, handlerNames: ["state"]
+        ))
+
+        let sourcesDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/Ganymede", isDirectory: true)
+
+        let webViewSource = try String(
+            contentsOf: sourcesDir.appendingPathComponent("WebView.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(webViewSource.contains("IPadTabStore.shouldRegisterOpenTabHandler("))
+        XCTAssertTrue(webViewSource.contains("handlers.add(OpenTabHandler(self), name: \"openTab\")"))
+
+        let contentViewSource = try String(
+            contentsOf: sourcesDir.appendingPathComponent("ContentView.swift"),
+            encoding: .utf8
+        )
+        XCTAssertFalse(
+            contentViewSource.contains("iPadTabStore.retireAll()"),
+            "iPadRoot must not call retireAll() on transient onDisappear under fullScreenCover"
+        )
+        XCTAssertTrue(
+            contentViewSource.contains("guard tabPlace.isThisDevice else { return }"),
+            "handleIPadOpenTabRequest must restrict DuckDB consoles to thisDevice"
+        )
     }
 
     // MARK: - URL Building, Restoration & Narrow Folding

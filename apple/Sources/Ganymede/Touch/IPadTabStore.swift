@@ -52,9 +52,19 @@ enum IPadTabTarget: Codable, Equatable, Hashable {
     }
 
     /// Normalizes a server-relative path (strips leading/trailing slashes and
-    /// collapses repeated slashes).
+    /// collapses repeated slashes). Rejects `.`, `..`, percent-encoded dot
+    /// segments (`%2e`), and backslashes (matching `src/lib/launch.ts` and
+    /// `Place.relativeMachinePath`), returning `""`.
     static func cleanPath(_ raw: String) -> String {
-        raw.split(separator: "/").map(String.init).joined(separator: "/")
+        guard !raw.contains("\\"), !raw.lowercased().contains("%5c") else { return "" }
+        let parts = raw.split(separator: "/").map(String.init)
+        for segment in parts {
+            let decoded = segment.lowercased().replacingOccurrences(of: "%2e", with: ".")
+            if decoded == "." || decoded == ".." {
+                return ""
+            }
+        }
+        return parts.joined(separator: "/")
     }
 
     /// Builds the in-app server URL that loads this target in a `WKWebView`,
@@ -145,8 +155,13 @@ final class IPadPageTabState: Identifiable {
     /// The initial target the current `WKWebView` was loaded with, kept
     /// separate from `target` so in-place `open` / `new-notebook` / `rename`
     /// commands inside an already-live page never trigger a redundant full
-    /// page reload. Refreshed on re-hydration or before first WebView creation.
+    /// page reload. Refreshed on re-hydration, server restart, or termination
+    /// reload.
     @ObservationIgnored var loadedTarget: IPadTabTarget
+    /// Server-relative path whose `open` is currently in flight (either via
+    /// launch URL or an in-place `open` command), preventing an initial blank
+    /// `PageState` from wiping `target` back to `.blank` before the file opens.
+    @ObservationIgnored var pendingOpenPath: String?
 
     init(
         id: UUID = UUID(),
@@ -168,6 +183,7 @@ final class IPadPageTabState: Identifiable {
         self.cachedMachineName = cachedMachineName
         self.loadedPlace = target.place
         self.loadedTarget = target
+        self.pendingOpenPath = target.notebookPath
     }
 
     var place: Place { target.place }
@@ -178,9 +194,10 @@ final class IPadPageTabState: Identifiable {
             cachedMachineName = machineName
         }
         let state = page.state
-        if state.hasNotebook, let rawPath = state.path, !rawPath.isEmpty {
+        if (state.hasNotebook || state.showsData), let rawPath = state.path, !rawPath.isEmpty {
             let clean = IPadTabTarget.cleanPath(rawPath)
             if !clean.isEmpty {
+                pendingOpenPath = nil
                 switch target {
                 case .notebook(let existing, let p) where existing == clean && p == place:
                     break
@@ -188,13 +205,20 @@ final class IPadPageTabState: Identifiable {
                     target = .notebook(path: clean, place: place)
                 }
             }
-            if let title = state.title, !title.isEmpty {
-                cachedTitle = title
-            }
-            if let lang = state.kernelLanguage, !lang.isEmpty {
-                cachedLanguage = lang
+            if state.hasNotebook {
+                if let title = state.title, !title.isEmpty {
+                    cachedTitle = title
+                }
+                if let lang = state.kernelLanguage, !lang.isEmpty {
+                    cachedLanguage = lang
+                }
+            } else {
+                // Data files (.csv, .parquet, .json) don't carry notebook titles or kernels.
+                cachedTitle = nil
+                cachedLanguage = nil
             }
         } else if let console = state.console {
+            pendingOpenPath = nil
             let folder: String = switch target {
             case .console(let existing, _, _): existing
             case .blank(_, let f), .machine(_, let f): f.map(IPadTabTarget.cleanPath) ?? (place.isThisDevice ? MountedFolders.appFolderName : "")
@@ -206,7 +230,12 @@ final class IPadPageTabState: Identifiable {
                 cachedTitle = console.name
             }
             cachedLanguage = "sql"
-        } else if page.ready, !state.hasNotebook, state.console == nil {
+        } else if page.ready,
+                  !state.hasNotebook,
+                  !state.showsData,
+                  state.console == nil,
+                  page.pendingCount == 0,
+                  pendingOpenPath == nil {
             if case .notebook(_, let p) = target {
                 target = p.isMachine ? .machine(place: p, folder: nil) : .blank(place: p, folder: nil)
                 cachedTitle = nil
@@ -222,6 +251,7 @@ final class IPadPageTabState: Identifiable {
         retireWebView()
         page.forgetPage()
         loadedTarget = target
+        pendingOpenPath = target.notebookPath
         isHydrated = false
     }
 
@@ -237,7 +267,7 @@ final class IPadPageTabState: Identifiable {
 @Observable
 final class IPadEditorTabState: Identifiable {
     let id: UUID
-    let request: EditorRequest
+    var request: EditorRequest
     let place: Place
     let document: EditorDocument
 
@@ -306,6 +336,7 @@ struct IPadTabSession: Identifiable {
         guard let pageTab else { return false }
         return pageTab.target.isBlankThisDevice
             && !pageTab.page.state.hasNotebook
+            && !pageTab.page.state.showsData
             && pageTab.page.state.console == nil
     }
 
@@ -408,6 +439,29 @@ struct IPadRestorableTabSet: Codable, Equatable {
 final class IPadTabStore {
     static let defaultMaxLiveWebViews = 4
 
+    /// Live scene stores tracked weakly so folder removal (`AppModel.requestRemoveFolder`)
+    /// can evict open and hibernated tabs under a removed mount across scenes.
+    private static let liveStores = NSHashTable<IPadTabStore>.weakObjects()
+
+    /// Closes open and hibernated `.thisDevice` tabs under `mountName` across
+    /// every live iPad scene store.
+    static func evictAllThisDevice(under mountName: String) {
+        for store in liveStores.allObjects {
+            store.handleMountRemoved(mountName)
+        }
+    }
+
+    /// Whether an iOS `WKWebView` should register the `openTab` bridge handler:
+    /// enabled on iPad with native chrome whenever `openFile` is allowed, and
+    /// disabled on iPhone (#1082).
+    static func shouldRegisterOpenTabHandler(
+        isPhone: Bool,
+        drawsNativeChrome: Bool,
+        handlerNames: Set<String>
+    ) -> Bool {
+        !isPhone && drawsNativeChrome && handlerNames.contains("openFile")
+    }
+
     let maxLiveWebViews: Int
     private(set) var sessions: [IPadTabSession]
     private(set) var selectedID: UUID
@@ -433,6 +487,7 @@ final class IPadTabStore {
         )
         self.sessions = [IPadTabSession(first)]
         self.selectedID = first.id
+        Self.liveStores.add(self)
     }
 
     // MARK: - Active Tab Queries
@@ -554,10 +609,13 @@ final class IPadTabStore {
         if let active = activePageTab,
            active.place == place,
            !active.page.state.hasNotebook,
+           !active.page.state.showsData,
            active.page.state.console == nil,
+           active.pendingOpenPath == nil,
            (active.target.isBlankThisDevice || active.target.isMachineLanding) {
             let nextTarget = IPadTabTarget.notebook(path: clean, place: place)
             active.target = nextTarget
+            active.pendingOpenPath = clean
             if let machineName { active.cachedMachineName = machineName }
             if active.isHydrated && (active.page.ready || active.webViewStore != nil) {
                 active.page.run("open", arg: clean)
@@ -596,7 +654,9 @@ final class IPadTabStore {
         if let active = activePageTab,
            active.place == place,
            !active.page.state.hasNotebook,
+           !active.page.state.showsData,
            active.page.state.console == nil,
+           active.pendingOpenPath == nil,
            (active.target.isBlankThisDevice || active.target.isMachineLanding) {
             hydrate(active)
             active.page.run("new-notebook", arg: folder)
@@ -786,10 +846,12 @@ final class IPadTabStore {
         }
     }
 
-    /// Retires every live WebView when the scene disappears.
+    /// Hibernates and retires every live WebView cleanly so `isHydrated`,
+    /// `PageModel`, and `loadedTarget` remain consistent if any tab is later
+    /// re-hydrated.
     func retireAll() {
         for tab in allPageTabs {
-            tab.retireWebView()
+            tab.hibernate()
         }
     }
 
@@ -834,14 +896,80 @@ final class IPadTabStore {
         tab.hibernate()
     }
 
-    /// Resets every hydrated tab's `PageModel` when the in-app server restarts.
+    /// Refreshes `loadedTarget` from live state before an active or dirty tab
+    /// reloads after WebContent process termination so in-place opens, new
+    /// notebooks, and renames reload their current document instead of a stale
+    /// blank or old path.
+    func prepareTabForReload(tabID: UUID) {
+        guard let tab = allPageTabs.first(where: { $0.id == tabID }) else { return }
+        tab.syncFromPageState()
+        tab.loadedTarget = tab.target
+        tab.pendingOpenPath = tab.target.notebookPath
+    }
+
+    /// Resets every page tab's `PageModel` and refreshes `loadedTarget` when
+    /// the in-app server restarts so reloaded tabs reopen their current
+    /// notebook, data file, or console rather than a stale initial target.
     func resetForServerStart(_ start: Int) {
         for tab in allPageTabs {
+            tab.syncFromPageState()
+            tab.loadedTarget = tab.target
+            tab.pendingOpenPath = tab.target.notebookPath
             tab.page.reset(forStart: start)
         }
     }
 
+    /// Returns live hydrated page tabs that should save when the scene enters
+    /// `.background`: every ready dirty live tab plus the ready active page tab.
+    func pageTabsForBackgroundSave(requireWebView: Bool = true) -> [IPadPageTabState] {
+        livePageTabs.filter { tab in
+            guard tab.page.ready else { return false }
+            if requireWebView && tab.page.webView == nil { return false }
+            return tab.page.state.dirty || tab.id == selectedID
+        }
+    }
+
     // MARK: - File System & Place Synchronization
+
+    /// Whether any open tab (active or background, notebook/data or editor) on
+    /// `place` holds a file at or inside `serverPath`.
+    func hasOpenPath(_ serverPath: String, in place: Place) -> Bool {
+        let clean = IPadTabTarget.cleanPath(serverPath)
+        guard !clean.isEmpty else { return false }
+        return sessions.contains { session in
+            guard session.place == place else { return false }
+            switch session.payload {
+            case .page(let tab):
+                if let p = tab.page.state.path ?? tab.target.notebookPath,
+                   FolderEntry.path(p, isAt: clean) {
+                    return true
+                }
+                if case .console(let folder, _, _) = tab.target,
+                   FolderEntry.path(folder, isAt: clean) {
+                    return true
+                }
+                return false
+            case .editor(let tab):
+                return FolderEntry.path(tab.request.path, isAt: clean)
+            }
+        }
+    }
+
+    /// Whether any dirty open tab on `place` holds a file at or inside `serverPath`.
+    func hasDirtyOpenPath(_ serverPath: String, in place: Place) -> Bool {
+        let clean = IPadTabTarget.cleanPath(serverPath)
+        guard !clean.isEmpty else { return false }
+        return sessions.contains { session in
+            guard session.place == place, session.isDirty else { return false }
+            switch session.payload {
+            case .page(let tab):
+                let p = tab.page.state.path ?? tab.target.notebookPath
+                return FolderEntry.path(p, isAt: clean)
+            case .editor(let tab):
+                return FolderEntry.path(tab.request.path, isAt: clean)
+            }
+        }
+    }
 
     /// Updates open and hibernated tabs after a sidebar rename (`to != nil`)
     /// or delete (`to == nil`) on `place`.
@@ -849,6 +977,7 @@ final class IPadTabStore {
         let from = IPadTabTarget.cleanPath(rawFrom)
         let to = rawTo.map(IPadTabTarget.cleanPath)
         guard !from.isEmpty else { return }
+        if rawTo != nil, to?.isEmpty == true { return }
 
         let moveArg = PageState.fileMoved(from: from, to: to)
         var toClose: [UUID] = []
@@ -859,26 +988,79 @@ final class IPadTabStore {
                 if tab.isHydrated {
                     tab.page.run("file-moved", arg: moveArg)
                 }
+                if case .console(let folder, let sessionID, _) = tab.target {
+                    if let to {
+                        if let moved = FolderEntry.path(folder, movedFrom: from, to: to) {
+                            let cleanMoved = IPadTabTarget.cleanPath(moved)
+                            if !cleanMoved.isEmpty {
+                                tab.target = .console(folder: cleanMoved, sessionID: sessionID, place: place)
+                            }
+                        }
+                    } else if FolderEntry.path(folder, isAt: from) {
+                        toClose.append(tab.id)
+                    }
+                    continue
+                }
                 let currentPath = tab.page.state.path ?? tab.target.notebookPath
                 if let to {
                     if let moved = FolderEntry.path(currentPath, movedFrom: from, to: to) {
                         let cleanMoved = IPadTabTarget.cleanPath(moved)
-                        tab.target = .notebook(path: cleanMoved, place: place)
-                        if tab.isHydrated {
-                            tab.page.run("open", arg: cleanMoved)
+                        if !cleanMoved.isEmpty {
+                            tab.target = .notebook(path: cleanMoved, place: place)
+                            tab.pendingOpenPath = cleanMoved
+                            if tab.isHydrated {
+                                tab.page.run("open", arg: cleanMoved)
+                            } else {
+                                tab.loadedTarget = tab.target
+                            }
                         }
                     }
                 } else if FolderEntry.path(currentPath, isAt: from) {
                     toClose.append(tab.id)
                 }
             case .editor(let tab):
-                if to == nil, FolderEntry.path(tab.request.path, isAt: from) {
+                if let to {
+                    if let moved = FolderEntry.path(tab.request.path, movedFrom: from, to: to) {
+                        let cleanMoved = IPadTabTarget.cleanPath(moved)
+                        if !cleanMoved.isEmpty {
+                            tab.request = EditorRequest(path: cleanMoved, machine: tab.request.machine)
+                            tab.document.relocate(to: cleanMoved)
+                        }
+                    }
+                } else if FolderEntry.path(tab.request.path, isAt: from) {
                     toClose.append(tab.id)
                 }
             }
         }
 
         for id in toClose {
+            closeTab(id)
+        }
+    }
+
+    /// Closes open and hibernated `.thisDevice` tabs (notebooks, data files,
+    /// consoles, and text editors) under a removed mounted folder.
+    func handleMountRemoved(_ rawMountName: String) {
+        let mountName = IPadTabTarget.cleanPath(rawMountName)
+        guard !mountName.isEmpty else { return }
+        var doomed: [UUID] = []
+        for session in sessions where session.place.isThisDevice {
+            switch session.payload {
+            case .page(let tab):
+                if let path = tab.page.state.path ?? tab.target.notebookPath,
+                   FolderEntry.path(path, isAt: mountName) {
+                    doomed.append(tab.id)
+                } else if case .console(let folder, _, _) = tab.target,
+                          FolderEntry.path(folder, isAt: mountName) {
+                    doomed.append(tab.id)
+                }
+            case .editor(let tab):
+                if FolderEntry.path(tab.request.path, isAt: mountName) {
+                    doomed.append(tab.id)
+                }
+            }
+        }
+        for id in doomed {
             closeTab(id)
         }
     }
@@ -1052,7 +1234,10 @@ final class IPadTabStore {
         runningSessions: [PageState.Session]
     ) -> IPadTabDescriptor {
         let state = tab.page.state
-        let isMachineLanding = tab.target.isMachineLanding && !state.hasNotebook && state.console == nil
+        let isMachineLanding = tab.target.isMachineLanding
+            && !state.hasNotebook
+            && !state.showsData
+            && state.console == nil
 
         if isMachineLanding {
             let trimmed = machineName?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1090,8 +1275,12 @@ final class IPadTabStore {
                 return "DuckDB Console"
             }
             if let path = activePath, !path.isEmpty {
-                let stem = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
-                return WindowTarget.displayName(fileStem: stem, metadataTitle: state.title ?? tab.cachedTitle)
+                let url = URL(fileURLWithPath: path)
+                if url.pathExtension.lowercased() == "ipynb" {
+                    let stem = url.deletingPathExtension().lastPathComponent
+                    return WindowTarget.displayName(fileStem: stem, metadataTitle: state.title ?? tab.cachedTitle)
+                }
+                return url.lastPathComponent
             }
             return MountedFolders.appFolderName
         }()

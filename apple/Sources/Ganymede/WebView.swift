@@ -127,6 +127,10 @@ struct WebView: UIViewRepresentable {
     /// caller handled it (e.g., hibernated a background iPad tab) and skips
     /// automatic reload.
     var onProcessTerminated: (() -> Bool)? = nil
+    /// Supplies the refreshed URL to reload after WebContent process
+    /// termination (so in-place opens/renames reload the current document
+    /// instead of a stale blank/old URL).
+    var reloadURL: (() -> URL?)? = nil
     /// Keeps the page alive while it is off screen (the iPhone, #209).
     var store: WebViewStore? = nil
     /// Persistent live `WKWebView` + coordinator store owned by an iPad tab.
@@ -185,6 +189,7 @@ struct WebView: UIViewRepresentable {
             coordinator.onInspector = nil
             coordinator.onOpenTab = nil
             coordinator.onProcessTerminated = nil
+            coordinator.reloadURL = nil
             coordinator.detach()
         }
         // After SwiftUI has taken the screen's views out of the window, and
@@ -201,6 +206,7 @@ struct WebView: UIViewRepresentable {
         context.coordinator.onOpenTab = onOpenTab
         context.coordinator.onInspector = onInspector
         context.coordinator.onProcessTerminated = onProcessTerminated
+        context.coordinator.reloadURL = reloadURL
         context.coordinator.load(url, in: view)
     }
 }
@@ -241,9 +247,26 @@ final class IPadPageWebViewStore: IPadWebViewRetiring {
         coordinator.onOpenTab = nil
         coordinator.onInspector = nil
         coordinator.onProcessTerminated = nil
+        coordinator.reloadURL = nil
         coordinator.detach()
         webView.stopLoading()
         webView.removeFromSuperview()
+    }
+
+    deinit {
+        let coordinator = self.coordinator
+        let webView = self.webView
+        Task { @MainActor in
+            coordinator.page = nil
+            coordinator.onOpenFile = nil
+            coordinator.onOpenTab = nil
+            coordinator.onInspector = nil
+            coordinator.onProcessTerminated = nil
+            coordinator.reloadURL = nil
+            coordinator.detach()
+            webView.stopLoading()
+            webView.removeFromSuperview()
+        }
     }
 }
 #endif
@@ -417,8 +440,8 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     var onOpenFile: ((String) -> Void)?
     /// The page's `inspector` message (#249, #276): toggles the native inspector.
     var onInspector: ((InspectorTab) -> Void)?
-    /// The page's `openTab` message (#729). Only the Mac's windows set it,
-    /// and only they register the handler.
+    /// The page's `openTab` message (#729, #1082). Set by Mac windows and
+    /// iPad tabs (`!isPhone && drawsNativeChrome`), which register the handler.
     var onOpenTab: ((TabRequest) -> Void)?
     /// A load committed (#883): the Mac window reads its place again.
     var onLoad: (() -> Void)?
@@ -497,6 +520,8 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     /// Called when the WebContent process terminates; returning true means the
     /// tab store hibernated a background tab and no reload should be scheduled.
     var onProcessTerminated: (() -> Bool)?
+    /// Refreshed URL to reload after WebContent process termination.
+    var reloadURL: (() -> URL?)?
     #endif
     var page: PageModel? {
         didSet { page?.webView = webView }
@@ -636,7 +661,9 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         // Notebooks, data files and DuckDB consoles open as tabs (#729).
         if names.contains("openFile") { handlers.add(OpenTabHandler(self), name: "openTab") }
         #else
-        if !isPhone, drawsNativeChrome, names.contains("openFile") {
+        if IPadTabStore.shouldRegisterOpenTabHandler(
+            isPhone: isPhone, drawsNativeChrome: drawsNativeChrome, handlerNames: names
+        ) {
             handlers.add(OpenTabHandler(self), name: "openTab")
         }
         #endif
@@ -710,16 +737,16 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         if place.allows(.deviceRemote, settings) { kernels.uiPageEnded() }
         page?.webContentProcessDidTerminate()
-        let target = webView.url ?? loaded
         loads.forget()
         #if os(macOS)
-        if let target {
+        if let target = webView.url ?? loaded {
             startLoad(target, start: AppModel.shared.serverStart, in: webView)
         }
         #else
         if onProcessTerminated?() == true {
             return
         }
+        let target = reloadURL?() ?? webView.url ?? loaded
         if UIApplication.shared.applicationState != .background, let target {
             startLoad(target, start: AppModel.shared.serverStart, in: webView)
         } else {
@@ -732,7 +759,10 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     #if os(iOS)
     /// Reloads the page if its WebContent process was terminated while backgrounded (#808).
     func reloadIfTerminated() {
-        guard needsReloadAfterTermination, let view = webView, let target = terminatedURL ?? view.url else {
+        guard needsReloadAfterTermination,
+              let view = webView,
+              let target = reloadURL?() ?? terminatedURL ?? view.url
+        else {
             return
         }
         needsReloadAfterTermination = false

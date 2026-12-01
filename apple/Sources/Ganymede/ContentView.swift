@@ -823,12 +823,17 @@ struct ContentView: View {
         }
         .onChange(of: iPadTabStore.selectedID) { _, _ in
             syncMachineFolderForCurrentPlace()
+            deliverParkedLinkIfReady()
+        }
+        .onChange(of: model.places.map(\.place)) { _, currentPlaces in
+            let valid = Set(currentPlaces)
+            let removed = Set(iPadTabStore.sessions.map(\.place).filter { $0.isMachine && !valid.contains($0) })
+            for place in removed {
+                iPadTabStore.handlePlaceRemoved(place)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             iPadTabStore.hibernateBackgroundTabs(preservingDirty: true)
-        }
-        .onDisappear {
-            iPadTabStore.retireAll()
         }
         .confirmationDialog(
             pendingEditorClose.map { "Save the changes to “\($0.document.name)”?" } ?? "",
@@ -878,7 +883,7 @@ struct ContentView: View {
                 NavigationStack { notebook }
             }
         }
-        .focusedSceneValue(\.pageModel, currentPageModel)
+        .focusedSceneValue(\.pageModel, isIPadTabbed ? iPadTabStore.activePageTab?.page : currentPageModel)
         .focusedSceneValue(\.iPadPlace, currentPlace)
         .focusedSceneValue(
             \.iPadServerFolder,
@@ -946,9 +951,13 @@ struct ContentView: View {
             guard currentPageModel.state.recents != nil, currentPlace.indexesLocally else { return }
             SpotlightSettings.shared.sync(recents: recentFiles)
         }
-        .onChange(of: currentPageModel.state.dirty) { was, now in
+        .onChange(of: IPadDirtyObservation(
+            tabID: isIPadTabbed ? iPadTabStore.selectedID : nil,
+            dirty: currentPageModel.state.dirty
+        )) { was, now in
+            guard was.tabID == now.tabID else { return }
             DocumentEffects.notifyLocalSave(
-                wasDirty: was, isDirty: now, path: currentPageModel.state.path,
+                wasDirty: was.dirty, isDirty: now.dirty, path: currentPageModel.state.path,
                 in: currentPlace, pageRoot: currentPageRoot
             ) { url in
                 // The page's paths are from its own server's root / mounts (#883, #465).
@@ -993,9 +1002,8 @@ struct ContentView: View {
         // started on. Only on the transition: a page from before the
         // restart isn't the new folder's.
         .onChange(of: currentPageModel.ready) { _, ready in
-            // This device's page: a machine's is not the folder's server.
-            if ready, currentPlace.isThisDevice {
-                links.pageReady(served: model.servedRoot, mounts: model.mountTable, show: showNotebook)
+            if ready {
+                deliverParkedLinkIfReady()
             }
         }
         // The page goes with its server, on every layout: commands and a
@@ -1127,11 +1135,10 @@ struct ContentView: View {
             // forwards live only while the app is active (#707).
             if phase == .background, oldPhase != .background {
                 openFiles.saveHidden()
-                if isIPadTabbed {
-                    for tab in iPadTabStore.allEditorTabs where tab.document.dirty {
-                        Task { await tab.document.save() }
-                    }
-                }
+                // Open iPad editor tabs are mounted in `IPadTabHost` as
+                // `EditorWindow(document:embeddedInTab: true)`, whose own
+                // `.editorBackgroundSave(document:model:)` coordinates saves
+                // with `UIBackgroundTask` and SSH tunnel teardown (#1066).
                 model.beginBackgroundSave()
                 saveNotebookOnBackground {
                     model.endBackgroundSave()
@@ -1139,7 +1146,13 @@ struct ContentView: View {
             }
             if phase == .active {
                 model.sceneBecameActive()
-                (currentPageModel.webView?.navigationDelegate as? WebViewCoordinator)?.reloadIfTerminated()
+                if isIPadTabbed {
+                    for tab in iPadTabStore.livePageTabs {
+                        (tab.page.webView?.navigationDelegate as? WebViewCoordinator)?.reloadIfTerminated()
+                    }
+                } else {
+                    (currentPageModel.webView?.navigationDelegate as? WebViewCoordinator)?.reloadIfTerminated()
+                }
                 Task { await model.resumeServerIfNeeded() }
                 SpotlightSettings.shared.syncIfStale()
                 LinkFolderStore.shared.withAccess { _ in
@@ -1888,17 +1901,11 @@ struct ContentView: View {
                 onFileMoved: tabbed ? { from, to in
                     iPadTabStore.handleFileMoved(from: from, to: to, in: activePlace)
                 } : nil,
+                hasOpenFile: tabbed ? { serverPath in
+                    iPadTabStore.hasOpenPath(serverPath, in: activePlace)
+                } : nil,
                 hasDirtyOpenFile: tabbed ? { serverPath in
-                    iPadTabStore.sessions.contains { session in
-                        guard session.place == activePlace, session.isDirty else { return false }
-                        switch session.payload {
-                        case .page(let tab):
-                            let p = tab.page.state.path ?? tab.target.notebookPath
-                            return FolderEntry.path(p, isAt: serverPath)
-                        case .editor(let tab):
-                            return FolderEntry.path(tab.request.path, isAt: serverPath)
-                        }
-                    }
+                    iPadTabStore.hasDirtyOpenPath(serverPath, in: activePlace)
                 } : nil,
                 opened: opened, tabbed: tabbed, panel: panel,
                 showTerminal: showTerminal,
@@ -2270,12 +2277,15 @@ struct ContentView: View {
     /// Handles a web page's `openTab` message (`{ path }` or DuckDB console)
     /// on iPad by opening or focusing a sibling tab in `iPadTabStore`.
     private func handleIPadOpenTabRequest(_ request: TabRequest, in tabPlace: Place) {
-        workspaceLayout.noteContentOpened()
         let name = tabPlace.machineID.flatMap(model.machineName(_:))
         switch request {
         case .file(let path):
+            workspaceLayout.noteContentOpened()
             iPadTabStore.openNotebook(path: path, place: tabPlace, machineName: name)
         case .duckdbConsole(let folder, let session):
+            // DuckDB consoles are local-only (matching `canCreateConsole: currentPlace.isThisDevice`).
+            guard tabPlace.isThisDevice else { return }
+            workspaceLayout.noteContentOpened()
             iPadTabStore.openConsole(folder: folder, sessionID: session, place: tabPlace)
         }
     }
@@ -2307,64 +2317,80 @@ struct ContentView: View {
                 return
             }
             iPadTabStore.select(id)
-            pendingEditorClose = PendingIPadEditorClose(tabID: id, document: tab.document, keepingOtherID: nil)
+            pendingEditorClose = PendingIPadEditorClose(tabID: id, document: tab.document, closeOthers: nil)
         }
     }
 
     /// Closes every iPad tab except `keptID`, saving or confirming any dirty
     /// notebook or editor tabs first.
     private func requestCloseOtherIPadTabs(keeping keptID: UUID) {
+        continueCloseOtherIPadTabs(keeping: keptID, approvedIDs: [])
+    }
+
+    /// Sequentially saves or confirms every dirty notebook and editor tab other
+    /// than `keptID` before closing any tab, re-verifying `keptID` still exists
+    /// after every async pause.
+    private func continueCloseOtherIPadTabs(keeping keptID: UUID, approvedIDs: Set<UUID>) {
+        guard iPadTabStore.session(id: keptID) != nil else { return }
         let others = iPadTabStore.sessions.filter { $0.id != keptID }
         guard !others.isEmpty else { return }
 
-        let dirtyPages: [IPadPageTabState] = others.compactMap { session in
-            guard let tab = session.pageTab, tab.isHydrated, tab.page.state.dirty else { return nil }
-            return tab
-        }
-
-        let finishEditors: @MainActor () -> Void = {
-            let remainingOthers = iPadTabStore.sessions.filter { $0.id != keptID }
-            for session in remainingOthers {
-                if let editor = session.editorTab, editor.document.dirty {
-                    iPadTabStore.select(session.id)
-                    pendingEditorClose = PendingIPadEditorClose(
-                        tabID: session.id,
-                        document: editor.document,
-                        keepingOtherID: keptID
-                    )
-                    return
-                }
-                iPadTabStore.closeTab(session.id)
+        if let nextDirtyPage = others.first(where: { session in
+            !approvedIDs.contains(session.id)
+                && session.pageTab.map { $0.isHydrated && $0.page.state.dirty } == true
+        }), let tab = nextDirtyPage.pageTab {
+            let tabID = nextDirtyPage.id
+            Task { @MainActor in
+                await tabCloseGuard.guardSwitch(
+                    targets: [SwitchSaveTarget(
+                        name: { tab.page.notebookDisplayName },
+                        save: {
+                            let outcome = await tab.page.save()
+                            if outcome != .saved {
+                                iPadTabStore.select(tabID)
+                            }
+                            return outcome
+                        },
+                        download: { await tab.page.downloadCopy() }
+                    )],
+                    action: .closingTab,
+                    commit: {
+                        var nextApproved = approvedIDs
+                        nextApproved.insert(tabID)
+                        continueCloseOtherIPadTabs(keeping: keptID, approvedIDs: nextApproved)
+                    }
+                )
             }
-            iPadTabStore.select(keptID)
-        }
-
-        if dirtyPages.isEmpty {
-            finishEditors()
             return
         }
 
-        let targets = dirtyPages.map { tab in
-            SwitchSaveTarget(
-                name: { tab.page.notebookDisplayName },
-                save: { await tab.page.save() },
-                download: { await tab.page.downloadCopy() }
+        if let nextDirtyEditor = others.first(where: { session in
+            !approvedIDs.contains(session.id) && session.editorTab?.document.dirty == true
+        }), let editor = nextDirtyEditor.editorTab {
+            iPadTabStore.select(nextDirtyEditor.id)
+            pendingEditorClose = PendingIPadEditorClose(
+                tabID: nextDirtyEditor.id,
+                document: editor.document,
+                closeOthers: PendingIPadEditorClose.CloseOthers(
+                    keptID: keptID,
+                    approvedIDs: approvedIDs
+                )
             )
+            return
         }
-        Task { @MainActor in
-            await tabCloseGuard.guardSwitch(
-                targets: targets,
-                action: .closingTab,
-                commit: finishEditors
-            )
-        }
+
+        guard iPadTabStore.session(id: keptID) != nil else { return }
+        iPadTabStore.closeOtherTabs(keeping: keptID)
     }
 
     private func completePendingEditorClose(_ pending: PendingIPadEditorClose) {
         pendingEditorClose = nil
-        iPadTabStore.closeTab(pending.tabID)
-        if let keptID = pending.keepingOtherID {
-            requestCloseOtherIPadTabs(keeping: keptID)
+        if let closeOthers = pending.closeOthers {
+            var nextApproved = closeOthers.approvedIDs
+            nextApproved.insert(pending.tabID)
+            continueCloseOtherIPadTabs(keeping: closeOthers.keptID, approvedIDs: nextApproved)
+        } else {
+            iPadTabStore.closeTab(pending.tabID)
         }
     }
 
@@ -2734,14 +2760,30 @@ struct ContentView: View {
     }
 
     /// A link parked for this device's server while a machine shows (#762):
-    /// show this device, whose page opens it once ready. The switch makes
-    /// the page not ready (`PageModel.forgetPage`), so this device's page
-    /// becoming ready is a transition that `pageReady` sees.
+    /// show this device, whose page opens it once ready. On iPad multi-tab, an
+    /// existing `.thisDevice` tab may already be ready (no `false -> true`
+    /// transition), so check `deliverParkedLinkIfReady()` right after switching.
     private func showThisDeviceForParkedLink() {
         guard links.waitsForThisDevice(showing: currentPlace) else { return }
         Task { @MainActor in
-            await switchPlace(.thisDevice, onCancel: { links.cancelPending() })
+            await switchPlace(.thisDevice, onCancel: { links.cancelPending() }, then: {
+                if isIPadTabbed, iPadTabStore.activePageTab == nil {
+                    iPadTabStore.openBlankTab(place: .thisDevice)
+                }
+                deliverParkedLinkIfReady()
+            })
         }
+    }
+
+    /// Delivers any parked `ganymede://` link when a `.thisDevice` page is ready.
+    private func deliverParkedLinkIfReady() {
+        guard currentPlace.isThisDevice else { return }
+        if isIPadTabbed {
+            guard let activePage = iPadTabStore.activePageTab?.page, activePage.ready else { return }
+        } else {
+            guard currentPageModel.ready else { return }
+        }
+        links.pageReady(served: model.servedRoot, mounts: model.mountTable, show: showNotebook)
     }
 
     /// Whether a terminal or editor is over the window, and the sheet.
@@ -2782,9 +2824,7 @@ struct ContentView: View {
     private func saveNotebookOnBackground(after: @escaping @MainActor () -> Void = {}) {
         let pagesToSave: [PageModel]
         if isIPadTabbed {
-            pagesToSave = iPadTabStore.livePageTabs
-                .map(\.page)
-                .filter { $0.ready && $0.webView != nil && ($0.state.dirty || $0 === currentPageModel) }
+            pagesToSave = iPadTabStore.pageTabsForBackgroundSave(requireWebView: true).map(\.page)
         } else if pageModel.ready, pageModel.webView != nil {
             pagesToSave = [pageModel]
         } else {
@@ -3039,13 +3079,26 @@ private struct IPadNotebookBarSurface: ViewModifier {
 #endif
 
 #if os(iOS)
+/// Pairs the selected iPad tab ID with its `dirty` flag so `DocumentEffects.notifyLocalSave`
+/// ignores dirty -> clean transitions caused by switching tabs.
+private struct IPadDirtyObservation: Equatable {
+    let tabID: UUID?
+    let dirty: Bool
+}
+
 /// Tracks a dirty iPad editor tab waiting on Save / Don't Save confirmation.
 private struct PendingIPadEditorClose: Identifiable {
+    struct CloseOthers {
+        let keptID: UUID
+        let approvedIDs: Set<UUID>
+    }
+
     let id = UUID()
     let tabID: UUID
     let document: EditorDocument
-    /// When set, resuming `Close Other Tabs` after this editor closes.
-    let keepingOtherID: UUID?
+    /// When set, resumes `Close Other Tabs` after approving this editor tab
+    /// without closing any tabs until every dirty tab is resolved.
+    let closeOthers: CloseOthers?
 }
 
 /// Keeps the iPad right inspector's persisted scene state, availability,
@@ -3080,13 +3133,13 @@ private struct IPadInspectorSync: ViewModifier {
                 inspector.available = showsNotebook
                 variablesSync.sync(wantsVariables: wantsVariables, page: page)
             }
-            .onChange(of: activeTabID) { oldID, _ in
-                if variablesSync.active, let oldPage = pageForID(oldID) {
-                    oldPage.run("inspect-variables", arg: "off")
-                }
-                variablesSync.reset()
+            .onChange(of: activeTabID) { oldID, newID in
                 inspector.available = showsNotebook
-                variablesSync.sync(wantsVariables: wantsVariables, page: page)
+                variablesSync.switchTab(
+                    from: pageForID(oldID),
+                    to: pageForID(newID),
+                    wantsVariables: wantsVariables
+                )
             }
             .onChange(of: showsNotebook, initial: true) { _, shows in
                 inspector.available = shows

@@ -53,6 +53,8 @@ struct IPadSidebar: View {
     var onNewNotebook: ((String) -> Void)? = nil
     /// Notifies all tabs on this place after a sidebar rename or delete.
     var onFileMoved: ((String, String?) -> Void)? = nil
+    /// Checks whether any open tab (active or background) at/inside `serverPath` is open.
+    var hasOpenFile: ((String) -> Bool)? = nil
     /// Checks whether any open tab at/inside `serverPath` has unsaved edits.
     var hasDirtyOpenFile: ((String) -> Bool)? = nil
     /// After a notebook is opened from the sidebar.
@@ -836,9 +838,10 @@ struct IPadSidebar: View {
         guard let deleting else { return nil }
         let targetPath = path(deleting)
         let dirty = hasDirtyOpenFile?(targetPath) ?? (FolderEntry.path(page.state.path, isAt: targetPath) && page.state.dirty)
+        let holdsOpen = (hasOpenFile?(targetPath) ?? FolderEntry.path(page.state.path, isAt: targetPath)) || dirty
         return RemoveAction.deleteAlert(
             place: place, for: deleting,
-            holdsOpen: FolderEntry.path(page.state.path, isAt: targetPath) || dirty, dirty: dirty)
+            holdsOpen: holdsOpen, dirty: dirty)
     }
 
     // MARK: A machine's gates (#758)

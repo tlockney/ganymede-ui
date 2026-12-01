@@ -44,11 +44,12 @@ struct IPadTabHost: View {
                         onInspector(inspectorTab)
                     },
                     onBackgroundProcessTerminated: {
-                        guard tabStore.selectedID != session.id, !tab.page.state.dirty else {
-                            return false
+                        if tabStore.selectedID != session.id && !tab.page.state.dirty {
+                            tabStore.noteWebContentProcessTerminated(tabID: session.id)
+                            return true
                         }
-                        tabStore.noteWebContentProcessTerminated(tabID: session.id)
-                        return true
+                        tabStore.prepareTabForReload(tabID: session.id)
+                        return false
                     }
                 )
             }
@@ -108,11 +109,17 @@ private struct IPadPageTabContentView: View {
 
     private var surfaceColor: Color {
         let variant = appTheme.variant(for: colorScheme)
-        let isMachineSurface = tab.target.isMachineLanding && !tab.page.state.hasNotebook && tab.page.state.console == nil
+        let isMachineSurface = tab.target.isMachineLanding
+            && !tab.page.state.hasNotebook
+            && !tab.page.state.showsData
+            && tab.page.state.console == nil
         return variant.color(isMachineSurface ? .tabMachineSurface : .windowBackground)
     }
 
     var body: some View {
+        // Observe `serverStart` so a restart on the same `serverURL` still
+        // re-evaluates `body` and triggers `WebView.updateUIView` -> `load`.
+        let _ = model.serverStart
         Group {
             if let url = pageURL {
                 WebView(
@@ -122,6 +129,7 @@ private struct IPadPageTabContentView: View {
                     onOpenTab: onOpenTabRequest,
                     onInspector: onInspector,
                     onProcessTerminated: onBackgroundProcessTerminated,
+                    reloadURL: { pageURL },
                     tabStore: webViewStore,
                     place: place,
                     sharesName: model.sharesName(for: place),
