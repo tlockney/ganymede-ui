@@ -1,0 +1,288 @@
+#if os(macOS)
+import AppKit
+import Foundation
+import Observation
+import ServiceManagement
+
+/// Version and bundle path of a running `GanymedeMenuBar.app` helper process
+/// observed by `Ganymede.app` on launch (#1092).
+struct RunningMenuBarHelper: Equatable, Sendable {
+    var pid: Int32
+    var bundleURL: URL?
+    var shortVersion: String?
+    var buildVersion: String?
+}
+
+/// Expected version and canonical bundle path of the `GanymedeMenuBar.app`
+/// embedded inside the running `Ganymede.app` (#1092).
+struct ExpectedMenuBarHelper: Equatable, Sendable {
+    var bundleURL: URL
+    var shortVersion: String?
+    var buildVersion: String?
+    var hasLaunchAgentPlist: Bool
+
+    /// Reads metadata for `Contents/Helpers/GanymedeMenuBar.app` and
+    /// `Contents/Library/LaunchAgents/com.ganymede-server.Ganymede.menubar.plist`
+    /// inside `appBundleURL`. Returns `nil` if `GanymedeMenuBar.app` is absent.
+    static func read(
+        from appBundleURL: URL = Bundle.main.bundleURL,
+        fileManager: FileManager = .default
+    ) -> ExpectedMenuBarHelper? {
+        let helperURL = appBundleURL
+            .appendingPathComponent(MenuBarAgent.helperRelativePath, isDirectory: true)
+            .standardizedFileURL
+        guard fileManager.fileExists(atPath: helperURL.path) else {
+            return nil
+        }
+        let infoURL = helperURL.appendingPathComponent("Contents/Info.plist")
+        let info = NSDictionary(contentsOf: infoURL) as? [String: Any]
+        let shortVersion = info?["CFBundleShortVersionString"] as? String
+        let buildVersion = info?["CFBundleVersion"] as? String
+        let plistURL = appBundleURL
+            .appendingPathComponent("Contents/Library/LaunchAgents/\(MenuBarAgent.plistName)")
+        return ExpectedMenuBarHelper(
+            bundleURL: helperURL.resolvingSymlinksInPath().standardizedFileURL,
+            shortVersion: shortVersion,
+            buildVersion: buildVersion,
+            hasLaunchAgentPlist: fileManager.fileExists(atPath: plistURL.path)
+        )
+    }
+
+    /// Whether a running helper matches this embedded helper's canonical path
+    /// and bundle versions.
+    func matches(_ running: RunningMenuBarHelper) -> Bool {
+        guard let runningURL = running.bundleURL?.resolvingSymlinksInPath().standardizedFileURL else {
+            return false
+        }
+        return runningURL == bundleURL
+            && running.shortVersion == shortVersion
+            && running.buildVersion == buildVersion
+    }
+}
+
+/// Drives **Settings › General › Show Ganymede in the menu bar**, first-launch
+/// registration, and post-update helper re-registration for
+/// `com.ganymede-server.Ganymede.menubar.plist` (#1089, #1092).
+///
+/// All system interactions are injected behind protocols/closures so unit tests
+/// never touch real `launchd`, Login Items, running apps, or
+/// `DistributedNotificationCenter`.
+@MainActor
+@Observable
+final class MenuBarAgentController {
+    /// The last status read from `service`.
+    private(set) var serviceStatus: SMAppService.Status
+    /// Error from the last register or unregister attempt, if any.
+    private(set) var error: String?
+
+    @ObservationIgnored private let service: any BackgroundServerService
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let expectedHelperProvider: () -> ExpectedMenuBarHelper?
+    @ObservationIgnored private let runningHelpersProvider: @MainActor () -> [RunningMenuBarHelper]
+    @ObservationIgnored private let restartHelperAction: () throws -> Void
+    @ObservationIgnored private let notifyStatusChanged: () -> Void
+    @ObservationIgnored private let isUITesting: Bool
+
+    init(
+        service: any BackgroundServerService = DisabledBackgroundServerService.defaultService(
+            plistName: MenuBarAgent.plistName
+        ),
+        defaults: UserDefaults = .standard,
+        expectedHelper: @escaping () -> ExpectedMenuBarHelper? = { ExpectedMenuBarHelper.read() },
+        runningHelpers: @escaping @MainActor () -> [RunningMenuBarHelper] = {
+            MenuBarAgentController.liveRunningHelpers()
+        },
+        restartHelper: @escaping () throws -> Void = {
+            let backend = SystemServiceControlBackend()
+            if backend.status(for: .menubar) == .enabled || backend.status(for: .menubar) == .requiresApproval {
+                try backend.unregister(.menubar)
+            }
+            try backend.register(.menubar)
+        },
+        notifyStatusChanged: @escaping () -> Void = ServiceControlCLI.postStatusChangedNotification,
+        isUITesting: Bool = MenuBarAgentController.defaultIsUITesting
+    ) {
+        self.service = service
+        self.defaults = defaults
+        self.expectedHelperProvider = expectedHelper
+        self.runningHelpersProvider = runningHelpers
+        self.restartHelperAction = restartHelper
+        self.notifyStatusChanged = notifyStatusChanged
+        self.isUITesting = isUITesting
+        self.serviceStatus = service.status
+    }
+
+    /// Whether the current app bundle includes `GanymedeMenuBar.app` and its
+    /// LaunchAgent plist.
+    var isAvailable: Bool {
+        expectedHelperProvider()?.hasLaunchAgentPlist == true
+    }
+
+    /// Whether the menu bar LaunchAgent is currently registered (enabled or
+    /// awaiting approval in System Settings › Login Items).
+    var isEnabled: Bool {
+        serviceStatus == .enabled || serviceStatus == .requiresApproval
+    }
+
+    /// Whether macOS requires approval in System Settings › Login Items.
+    var needsApproval: Bool {
+        serviceStatus == .requiresApproval
+    }
+
+    /// Caption shown under the Settings › General toggle, or `nil` when off.
+    ///
+    /// Note: macOS BTM returns `.notFound` on a brand-new plist before its
+    /// first `register()` (#1090). When the plist is verified present in the
+    /// bundle (`isAvailable == true`), `.notFound` is treated cleanly as off
+    /// rather than reporting a missing bundle resource.
+    var statusText: String? {
+        switch serviceStatus {
+        case .enabled:
+            "Enabled — stays in the menu bar after you quit Ganymede"
+        case .requiresApproval:
+            "Needs approval in System Settings › Login Items"
+        case .notFound:
+            isAvailable ? nil : "Menu bar helper configuration was not found in the app bundle."
+        case .notRegistered:
+            nil
+        @unknown default:
+            nil
+        }
+    }
+
+    /// Turns the menu bar LaunchAgent on or off from Settings › General.
+    func setEnabled(_ enabled: Bool) {
+        // Explicit user choice supersedes first-launch auto-registration so
+        // turning the toggle off is always respected on future launches.
+        defaults.set(true, forKey: MenuBarAgent.didAutoRegisterKey)
+        do {
+            if enabled {
+                try service.register()
+            } else {
+                try service.unregister()
+            }
+            error = nil
+            notifyStatusChanged()
+        } catch {
+            self.error = error.localizedDescription
+        }
+        serviceStatus = service.status
+    }
+
+    /// Re-reads the LaunchAgent status from macOS (e.g. after **Quit Menu Bar**
+    /// or returning from System Settings).
+    func refresh() {
+        let updated = service.status
+        if updated != serviceStatus {
+            serviceStatus = updated
+            if updated == .enabled { error = nil }
+        }
+    }
+
+    /// Opens System Settings › General › Login Items & Extensions.
+    func openLoginItemsSettings() {
+        service.openLoginItemsSettings()
+    }
+
+    /// Performs one-time first-launch registration and post-update helper
+    /// version/path reconciliation when `Ganymede.app` launches (#1092).
+    ///
+    /// - Under `-UITesting`, does nothing so UI tests never touch real `launchd`.
+    /// - On first launch of a build bundling `GanymedeMenuBar.app` (when
+    ///   `MenuBarAgent.didAutoRegisterKey` has never been set), registers the
+    ///   LaunchAgent automatically unless it is already registered. If
+    ///   registration fails (e.g. an unsigned local dev build), leaves
+    ///   `didAutoRegisterKey` unset so a future signed build still registers.
+    /// - When already `.enabled` and any running `GanymedeMenuBar.app` has a
+    ///   different path or version than the embedded helper (e.g. after a
+    ///   Sparkle update), unregisters and re-registers the LaunchAgent so
+    ///   `launchd` immediately spawns the updated helper (#1090).
+    @discardableResult
+    func reconcileOnLaunch() -> LaunchReconcileOutcome {
+        guard !isUITesting, let expected = expectedHelperProvider(), expected.hasLaunchAgentPlist else {
+            return .skipped
+        }
+
+        refresh()
+
+        if !defaults.bool(forKey: MenuBarAgent.didAutoRegisterKey) {
+            if isEnabled {
+                defaults.set(true, forKey: MenuBarAgent.didAutoRegisterKey)
+            } else {
+                do {
+                    try service.register()
+                    error = nil
+                    serviceStatus = service.status
+                    if isEnabled {
+                        defaults.set(true, forKey: MenuBarAgent.didAutoRegisterKey)
+                        notifyStatusChanged()
+                        return .registeredOnFirstLaunch
+                    }
+                } catch {
+                    // Do not persist didAutoRegisterKey on failure (e.g. unsigned
+                    // local build) so a later signed install still auto-registers.
+                    self.error = error.localizedDescription
+                    serviceStatus = service.status
+                    return .registrationFailed(error.localizedDescription)
+                }
+            }
+        }
+
+        guard serviceStatus == .enabled else {
+            return .noChange
+        }
+
+        let running = runningHelpersProvider()
+        let hasMismatch = running.contains { !expected.matches($0) }
+        guard hasMismatch else {
+            return .noChange
+        }
+
+        do {
+            try restartHelperAction()
+            error = nil
+            serviceStatus = service.status
+            notifyStatusChanged()
+            return .restartedForUpdate
+        } catch {
+            self.error = error.localizedDescription
+            serviceStatus = service.status
+            return .updateRestartFailed(error.localizedDescription)
+        }
+    }
+
+    enum LaunchReconcileOutcome: Equatable, Sendable {
+        case skipped
+        case noChange
+        case registeredOnFirstLaunch
+        case registrationFailed(String)
+        case restartedForUpdate
+        case updateRestartFailed(String)
+    }
+
+    nonisolated static var defaultIsUITesting: Bool {
+        #if DEBUG && !GANYMEDE_MENUBAR
+        return UITestHarness.isActive
+        #elseif DEBUG
+        return ProcessInfo.processInfo.arguments.contains("-UITesting")
+        #else
+        return false
+        #endif
+    }
+
+    static func liveRunningHelpers() -> [RunningMenuBarHelper] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: MenuBarAgent.bundleIdentifier).map { app in
+            let url = app.bundleURL
+            let info = url
+                .map { $0.appendingPathComponent("Contents/Info.plist") }
+                .flatMap { NSDictionary(contentsOf: $0) as? [String: Any] }
+            return RunningMenuBarHelper(
+                pid: app.processIdentifier,
+                bundleURL: url,
+                shortVersion: info?["CFBundleShortVersionString"] as? String,
+                buildVersion: info?["CFBundleVersion"] as? String
+            )
+        }
+    }
+}
+#endif

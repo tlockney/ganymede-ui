@@ -17,7 +17,76 @@ enum BackgroundServer {
     static let helperIdentifier = "com.ganymede-server.Ganymede.helper"
     /// Synthetic mount id on the embedded server for the verified background
     /// server when local notebooks route through it (#954).
-    static let mountID = ThisMacServers.backgroundMountID
+    static let mountID = ThisMacServer.backgroundMountID
+    /// Default log file path written by the background server LaunchAgent
+    /// (`com.ganymede-server.Ganymede.server.plist`, #912, #1092).
+    static func defaultLogFileURL(
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL {
+        home.appendingPathComponent("Library/Logs/Ganymede/server.log")
+    }
+
+    /// Whether the background server owns tailnet serving for this Mac (#954):
+    /// when enabled, the background server reads `[tailscale]` from the shared
+    /// `ganymede.toml` and the embedded server does not run its own tailnet
+    /// listener alongside it.
+    static func backgroundOwnsTailnet(_ status: SMAppService.Status) -> Bool {
+        status == .enabled
+    }
+
+    /// Picks the verified background server to mount for local routing:
+    /// prefers the server covering `preferredRoot` with the deepest root path,
+    /// else falls back to the verified server with the broadest root.
+    static func selectPrimaryServer(
+        from verified: [ThisMacServer],
+        preferredRoot: URL? = nil,
+        fileManager: FileManager = .default
+    ) -> ThisMacServer? {
+        guard !verified.isEmpty else { return nil }
+        if let preferredRoot {
+            let resolvedPreferred = resolvedFileURL(preferredRoot, fileManager: fileManager).path
+            let covering = verified.filter { server in
+                let rootPath = resolvedFileURL(server.root, fileManager: fileManager).path
+                if rootPath == "/" { return true }
+                return resolvedPreferred == rootPath || resolvedPreferred.hasPrefix(rootPath + "/")
+            }
+            if let best = covering.max(by: { $0.root.standardizedFileURL.path.count < $1.root.standardizedFileURL.path.count }) {
+                return best
+            }
+        }
+        return verified.min(by: { $0.root.standardizedFileURL.path.count < $1.root.standardizedFileURL.path.count })
+    }
+
+    private static let maxSymlinkHops = 16
+
+    /// Canonicalizes `url` by resolving `.`, `..`, and symlinks through the
+    /// deepest existing ancestor (including dangling symlinks), matching
+    /// `AppURL.resolvedURL(_:)` without importing `DeviceBridge` (#1091, #1092).
+    static func resolvedFileURL(
+        _ url: URL, fileManager: FileManager = .default, linksFollowed: Int = 0
+    ) -> URL {
+        var existing = url.standardizedFileURL
+        var missing: [String] = []
+        while existing.path != "/", !fileManager.fileExists(atPath: existing.path) {
+            if linksFollowed < maxSymlinkHops,
+               let destination = try? fileManager.destinationOfSymbolicLink(atPath: existing.path)
+            {
+                let target = destination.hasPrefix("/")
+                    ? URL(fileURLWithPath: destination)
+                    : existing.deletingLastPathComponent().appendingPathComponent(destination)
+                var followed = resolvedFileURL(
+                    target, fileManager: fileManager, linksFollowed: linksFollowed + 1
+                )
+                for name in missing { followed.appendPathComponent(name) }
+                return followed
+            }
+            missing.insert(existing.lastPathComponent, at: 0)
+            existing = existing.deletingLastPathComponent()
+        }
+        var resolved = existing.resolvingSymlinksInPath().standardizedFileURL
+        for name in missing { resolved.appendPathComponent(name) }
+        return resolved.standardizedFileURL
+    }
 }
 
 /// The `SMAppService` calls the background server setting makes (#912),
@@ -68,11 +137,15 @@ struct DisabledBackgroundServerService: BackgroundServerService {
     func unregister() throws {}
     func openLoginItemsSettings() {}
 
-    static func defaultService() -> any BackgroundServerService {
-        #if DEBUG
+    static func defaultService(plistName: String = BackgroundServer.plistName) -> any BackgroundServerService {
+        #if DEBUG && !GANYMEDE_MENUBAR
         if UITestHarness.isActive { return DisabledBackgroundServerService() }
+        #elseif DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-UITesting") {
+            return DisabledBackgroundServerService()
+        }
         #endif
-        return SystemBackgroundServerService()
+        return SystemBackgroundServerService(plistName: plistName)
     }
 }
 
