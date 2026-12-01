@@ -2875,6 +2875,8 @@ button {
   text-align: left;
   vertical-align: top;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .agent-md tbody tr:last-child td {
@@ -2890,7 +2892,8 @@ button {
 .agent-md td code,
 .agent-md th code {
   font-size: 0.9em;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .agent-thinking {

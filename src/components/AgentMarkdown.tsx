@@ -33,11 +33,14 @@ const NAMED_ENTITIES: Record<string, string> = {
   rarr: '\u2192',
 };
 
+const EMAIL_AUTOLINK_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+
 /**
  * Validate a link target URL inside an assistant reply.
- * Only permits explicit `http:`, `https:`, and `mailto:` URLs (plus `www.`
- * autolinks normalized to `https:`), rejecting `javascript:`, `data:`, `file:`,
- * `ganymede:`, protocol-relative `//...`, and relative paths.
+ * Only permits explicit `http://`, `https://`, and non-empty `mailto:` URLs
+ * (plus `www.` autolinks normalized to `https://`), rejecting `javascript:`,
+ * `data:`, `file:`, `ganymede:`, protocol-relative `//...`, same-scheme
+ * path-only `http:/...` / `http:foo` URLs, and relative paths.
  */
 function isSafeAgentLinkUrl(raw: string): string | null {
   const trimmed = raw.trim();
@@ -45,12 +48,13 @@ function isSafeAgentLinkUrl(raw: string): string | null {
   const candidate = /^www\./i.test(trimmed) ? `https://${trimmed}` : trimmed;
   try {
     const parsed = new URL(candidate);
-    if (
-      parsed.protocol === 'http:' ||
-      parsed.protocol === 'https:' ||
-      parsed.protocol === 'mailto:'
-    ) {
-      return candidate;
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      if (!/^https?:\/\//i.test(candidate) || !parsed.hostname) return null;
+      return parsed.href;
+    }
+    if (parsed.protocol === 'mailto:') {
+      if (!parsed.pathname.trim()) return null;
+      return parsed.href;
     }
     return null;
   } catch {
@@ -134,7 +138,19 @@ function extractInlineCode(node: SyntaxNode, src: string, inTableCell: boolean):
       else if (m.to === node.to) innerTo = m.from;
     }
   }
-  let code = src.slice(innerFrom, Math.max(innerFrom, innerTo)).replace(/\r?\n/g, ' ');
+  const parts: string[] = [];
+  let cursor = innerFrom;
+  for (let m = node.firstChild; m; m = m.nextSibling) {
+    if (m.name !== 'QuoteMark' || m.to <= innerFrom || m.from >= innerTo) continue;
+    if (m.from > cursor) parts.push(src.slice(cursor, m.from));
+    let next = Math.min(innerTo, Math.max(cursor, m.to));
+    if (next < innerTo && src[next] === ' ') next++;
+    cursor = next;
+  }
+  if (cursor < innerTo) {
+    parts.push(src.slice(cursor, innerTo));
+  }
+  let code = parts.join('').replace(/\r?\n/g, ' ');
   if (code.length >= 2 && code.startsWith(' ') && code.endsWith(' ') && /[^ ]/.test(code)) {
     code = code.slice(1, -1);
   }
@@ -246,7 +262,9 @@ function renderInlineRange(
           refLabelNode.from + 1,
           Math.max(refLabelNode.from + 1, refLabelNode.to - 1),
         );
-        safeHref = ctx.linkDefs.get(normalizeLinkLabel(refText)) ?? null;
+        const refKey =
+          normalizeLinkLabel(refText) || normalizeLinkLabel(src.slice(label.from, label.to));
+        safeHref = ctx.linkDefs.get(refKey) ?? null;
       } else {
         const shortcutKey = normalizeLinkLabel(src.slice(label.from, label.to));
         safeHref = ctx.linkDefs.get(shortcutKey) ?? null;
@@ -272,7 +290,9 @@ function renderInlineRange(
     } else if (name === 'Autolink' || name === 'URL') {
       const urlNode = name === 'URL' ? c : c.getChild('URL');
       const rawUrl = urlNode ? src.slice(urlNode.from, urlNode.to) : '';
-      const safeHref = isSafeAgentLinkUrl(rawUrl);
+      const candidate =
+        name === 'Autolink' && EMAIL_AUTOLINK_RE.test(rawUrl) ? `mailto:${rawUrl}` : rawUrl;
+      const safeHref = isSafeAgentLinkUrl(candidate);
       if (safeHref && !ctx.inLink) {
         out.push(
           <a key={key} href={safeHref} target="_blank" rel="noopener noreferrer">

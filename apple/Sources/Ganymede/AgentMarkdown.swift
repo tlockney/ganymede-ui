@@ -56,10 +56,13 @@ enum AgentMarkdownParser {
         let normalized = markdown
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
-        let lines = normalized
+        let rawLines = normalized
             .split(separator: "\n", omittingEmptySubsequences: false)
             .map(String.init)
-        return parse(lines: lines, depth: 0)
+        let (lines, linkDefs) = extractLinkDefinitions(from: rawLines)
+        let blocks = parse(lines: lines, depth: 0)
+        guard !linkDefs.isEmpty else { return blocks }
+        return blocks.map { resolveReferenceLinks(in: $0, definitions: linkDefs) }
     }
 
     private static func parse(lines: [String], depth: Int) -> [AgentMarkdownBlock] {
@@ -74,18 +77,9 @@ enum AgentMarkdownParser {
             }
 
             if let fence = parseFenceOpen(line) {
-                var codeLines: [String] = []
-                var j = i + 1
-                while j < lines.count {
-                    if isFenceClose(lines[j], char: fence.char, minLength: fence.length) {
-                        j += 1
-                        break
-                    }
-                    codeLines.append(lines[j])
-                    j += 1
-                }
-                blocks.append(.codeBlock(language: fence.language, code: codeLines.joined(separator: "\n")))
-                i = j
+                let (code, nextIndex) = consumeFencedCode(lines: lines, start: i + 1, fence: fence)
+                blocks.append(.codeBlock(language: fence.language, code: code))
+                i = nextIndex
                 continue
             }
 
@@ -123,8 +117,8 @@ enum AgentMarkdownParser {
             }
 
             if parseListItem(line) != nil {
-                let (items, nextIndex) = parseList(lines: lines, start: i)
-                blocks.append(.list(items))
+                let (listBlocks, nextIndex) = parseList(lines: lines, start: i)
+                blocks.append(contentsOf: listBlocks)
                 i = nextIndex
                 continue
             }
@@ -168,16 +162,34 @@ enum AgentMarkdownParser {
         return count
     }
 
+    /// Leading indentation width counting each space as 1 and each tab as 2 (matching `parseListItem`).
+    private static func leadingIndentWidth(_ line: String) -> Int {
+        var width = 0
+        for ch in line {
+            if ch == " " {
+                width += 1
+            } else if ch == "\t" {
+                width += 2
+            } else {
+                break
+            }
+        }
+        return width
+    }
+
     private struct FenceOpen {
         let char: Character
         let length: Int
         let language: String?
+        let indentWidth: Int
     }
 
-    private static func parseFenceOpen(_ line: String) -> FenceOpen? {
-        let spaces = leadingSpacesCount(line)
-        guard spaces <= 3 else { return nil }
-        let rest = line.dropFirst(spaces)
+    private static func parseFenceOpen(_ line: String, allowAnyIndent: Bool = false) -> FenceOpen? {
+        let indentWidth = allowAnyIndent ? leadingIndentWidth(line) : leadingSpacesCount(line)
+        if !allowAnyIndent, indentWidth > 3 { return nil }
+        let rest = allowAnyIndent
+            ? line.drop(while: { $0 == " " || $0 == "\t" })
+            : line.dropFirst(indentWidth)
         guard let mark = rest.first, mark == "`" || mark == "~" else { return nil }
         let run = rest.prefix(while: { $0 == mark }).count
         guard run >= 3 else { return nil }
@@ -186,16 +198,65 @@ enum AgentMarkdownParser {
         if mark == "`", info.contains("`") { return nil }
         let trimmedInfo = info.trimmingCharacters(in: .whitespaces)
         let lang = trimmedInfo.split(whereSeparator: { $0.isWhitespace }).first.map(String.init)
-        return FenceOpen(char: mark, length: run, language: lang)
+        return FenceOpen(char: mark, length: run, language: lang, indentWidth: indentWidth)
     }
 
-    private static func isFenceClose(_ line: String, char: Character, minLength: Int) -> Bool {
-        let spaces = leadingSpacesCount(line)
-        guard spaces <= 3 else { return false }
-        let rest = line.dropFirst(spaces)
+    private static func isFenceClose(
+        _ line: String,
+        char: Character,
+        minLength: Int,
+        allowAnyIndent: Bool = false
+    ) -> Bool {
+        if !allowAnyIndent, leadingSpacesCount(line) > 3 { return false }
+        let rest = allowAnyIndent
+            ? line.drop(while: { $0 == " " || $0 == "\t" })
+            : line.dropFirst(leadingSpacesCount(line))
         let run = rest.prefix(while: { $0 == char }).count
         guard run >= minLength else { return false }
         return rest.dropFirst(run).allSatisfy { $0 == " " || $0 == "\t" }
+    }
+
+    private static func stripIndent(_ line: String, upTo targetWidth: Int) -> String {
+        guard targetWidth > 0 else { return line }
+        var remaining = targetWidth
+        var idx = line.startIndex
+        while idx < line.endIndex, remaining > 0 {
+            let ch = line[idx]
+            if ch == " " {
+                remaining -= 1
+                idx = line.index(after: idx)
+            } else if ch == "\t" {
+                remaining -= 2
+                idx = line.index(after: idx)
+            } else {
+                break
+            }
+        }
+        return String(line[idx...])
+    }
+
+    private static func consumeFencedCode(
+        lines: [String],
+        start: Int,
+        fence: FenceOpen,
+        allowIndentedClose: Bool = false
+    ) -> (String, Int) {
+        var codeLines: [String] = []
+        var j = start
+        while j < lines.count {
+            if isFenceClose(
+                lines[j],
+                char: fence.char,
+                minLength: fence.length,
+                allowAnyIndent: allowIndentedClose
+            ) {
+                j += 1
+                break
+            }
+            codeLines.append(allowIndentedClose ? stripIndent(lines[j], upTo: fence.indentWidth) : lines[j])
+            j += 1
+        }
+        return (codeLines.joined(separator: "\n"), j)
     }
 
     private static func parseATXHeading(_ line: String) -> (level: Int, text: String)? {
@@ -369,7 +430,7 @@ enum AgentMarkdownParser {
         guard start + 1 < lines.count else { return nil }
         let headerLine = lines[start]
         let delimiterLine = lines[start + 1]
-        guard headerLine.contains("|") || delimiterLine.contains("|") else { return nil }
+        guard delimiterLine.contains("|") else { return nil }
         guard let alignments = parseTableDelimiterRow(delimiterLine) else { return nil }
         let headers = splitTableRow(headerLine)
         guard !headers.isEmpty, headers.count == alignments.count else { return nil }
@@ -486,18 +547,31 @@ enum AgentMarkdownParser {
     private static func parseList(
         lines: [String],
         start: Int
-    ) -> ([AgentMarkdownListItem], Int) {
+    ) -> ([AgentMarkdownBlock], Int) {
+        var blocks: [AgentMarkdownBlock] = []
         var items: [AgentMarkdownListItem] = []
         var indentStack: [Int] = []
         var j = start
 
+        func flushItems() {
+            if !items.isEmpty {
+                blocks.append(.list(items))
+                items.removeAll()
+            }
+        }
+
         while j < lines.count {
             let line = lines[j]
             if line.trimmingCharacters(in: .whitespaces).isEmpty {
-                // Allow a single blank line between loose list items.
-                if j + 1 < lines.count, parseListItem(lines[j + 1]) != nil {
-                    j += 1
-                    continue
+                // Allow a single blank line between loose list items or before an indented code fence.
+                if j + 1 < lines.count {
+                    let next = lines[j + 1]
+                    if parseListItem(next) != nil
+                        || (leadingIndentWidth(next) >= 2 && parseFenceOpen(next, allowAnyIndent: true) != nil)
+                    {
+                        j += 1
+                        continue
+                    }
                 }
                 break
             }
@@ -526,10 +600,27 @@ enum AgentMarkdownParser {
                 continue
             }
 
-            // Indented continuation line belonging to the current list item.
+            // Indented fenced code block nested inside a list item (including 4-space or tab indents).
+            if (!items.isEmpty || !blocks.isEmpty),
+               leadingIndentWidth(line) >= 2,
+               let fence = parseFenceOpen(line, allowAnyIndent: true)
+            {
+                flushItems()
+                let (code, nextIndex) = consumeFencedCode(
+                    lines: lines,
+                    start: j + 1,
+                    fence: fence,
+                    allowIndentedClose: true
+                )
+                blocks.append(.codeBlock(language: fence.language, code: code))
+                j = nextIndex
+                continue
+            }
+
+            // Indented continuation line (spaces or tabs) belonging to the current list item.
             if !items.isEmpty,
-               leadingSpacesCount(line) >= 2,
-               parseFenceOpen(line) == nil,
+               leadingIndentWidth(line) >= 2,
+               parseFenceOpen(line, allowAnyIndent: true) == nil,
                parseATXHeading(line) == nil,
                !isBlockquoteLine(line),
                parseTable(lines: lines, start: j) == nil
@@ -552,16 +643,296 @@ enum AgentMarkdownParser {
             break
         }
 
-        return (items, j)
+        flushItems()
+        return (blocks, j)
+    }
+
+    // MARK: - Reference-style link definitions
+
+    private static func normalizeLinkLabel(_ raw: String) -> String {
+        raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").lowercased()
+    }
+
+    private static func parseLinkReferenceDefinition(_ line: String) -> (label: String, destination: String)? {
+        let spaces = leadingSpacesCount(line)
+        guard spaces <= 3 else { return nil }
+        let rest = line.dropFirst(spaces)
+        guard rest.first == "[" else { return nil }
+
+        var idx = rest.index(after: rest.startIndex)
+        var labelChars: [Character] = []
+        var foundClose = false
+        while idx < rest.endIndex {
+            let ch = rest[idx]
+            if ch == "\\", rest.index(after: idx) < rest.endIndex {
+                let next = rest.index(after: idx)
+                labelChars.append(rest[next])
+                idx = rest.index(after: next)
+                continue
+            }
+            if ch == "]" {
+                foundClose = true
+                idx = rest.index(after: idx)
+                break
+            }
+            if ch == "[" { return nil }
+            labelChars.append(ch)
+            idx = rest.index(after: idx)
+        }
+        guard foundClose, idx < rest.endIndex, rest[idx] == ":" else { return nil }
+
+        let key = normalizeLinkLabel(String(labelChars))
+        guard !key.isEmpty else { return nil }
+
+        let afterColon = rest[rest.index(after: idx)...].drop(while: { $0 == " " || $0 == "\t" })
+        guard !afterColon.isEmpty else { return nil }
+
+        let destination: String
+        let trailing: Substring
+        if afterColon.first == "<" {
+            let inner = afterColon.dropFirst()
+            guard let closeAngle = inner.firstIndex(of: ">") else { return nil }
+            destination = String(inner[..<closeAngle]).trimmingCharacters(in: .whitespaces)
+            trailing = inner[inner.index(after: closeAngle)...].drop(while: { $0 == " " || $0 == "\t" })
+        } else {
+            let end = afterColon.firstIndex(where: { $0 == " " || $0 == "\t" }) ?? afterColon.endIndex
+            destination = String(afterColon[..<end])
+            trailing = afterColon[end...].drop(while: { $0 == " " || $0 == "\t" })
+        }
+
+        guard !destination.isEmpty,
+              let url = URL(string: destination),
+              let scheme = url.scheme,
+              !scheme.isEmpty
+        else { return nil }
+
+        // Reject prose lines like `[Note]: foo bar` where extra tokens aren't a quoted/parenthesized title.
+        if let firstTrailing = trailing.first,
+           firstTrailing != "\"" && firstTrailing != "'" && firstTrailing != "("
+        {
+            return nil
+        }
+
+        return (key, destination)
+    }
+
+    private static func extractLinkDefinitions(from lines: [String]) -> ([String], [String: String]) {
+        var defs: [String: String] = [:]
+        var remaining: [String] = []
+        remaining.reserveCapacity(lines.count)
+        var openFence: FenceOpen?
+
+        for line in lines {
+            if let fence = openFence {
+                remaining.append(line)
+                if isFenceClose(line, char: fence.char, minLength: fence.length) {
+                    openFence = nil
+                }
+                continue
+            }
+            if let fence = parseFenceOpen(line) {
+                openFence = fence
+                remaining.append(line)
+                continue
+            }
+            if let def = parseLinkReferenceDefinition(line) {
+                if defs[def.label] == nil {
+                    defs[def.label] = def.destination
+                }
+                continue
+            }
+            remaining.append(line)
+        }
+        return (remaining, defs)
+    }
+
+    private static func resolveReferenceLinks(
+        in block: AgentMarkdownBlock,
+        definitions: [String: String]
+    ) -> AgentMarkdownBlock {
+        switch block {
+        case .heading(let level, let text):
+            return .heading(level: level, text: resolveReferenceLinks(in: text, definitions: definitions))
+        case .paragraph(let text):
+            return .paragraph(resolveReferenceLinks(in: text, definitions: definitions))
+        case .codeBlock:
+            return block
+        case .table(let headers, let alignments, let rows):
+            return .table(
+                headers: headers.map { resolveReferenceLinks(in: $0, definitions: definitions) },
+                alignments: alignments,
+                rows: rows.map { row in row.map { resolveReferenceLinks(in: $0, definitions: definitions) } }
+            )
+        case .list(let items):
+            return .list(items.map { item in
+                AgentMarkdownListItem(
+                    orderedNumber: item.orderedNumber,
+                    taskChecked: item.taskChecked,
+                    indent: item.indent,
+                    text: resolveReferenceLinks(in: item.text, definitions: definitions)
+                )
+            })
+        case .blockquote(let inner):
+            return .blockquote(inner.map { resolveReferenceLinks(in: $0, definitions: definitions) })
+        case .thematicBreak:
+            return block
+        }
+    }
+
+    private static func formatLinkDestination(_ destination: String) -> String {
+        if destination.contains(" ") || destination.contains("(") || destination.contains(")") {
+            return "<\(destination)>"
+        }
+        return destination
+    }
+
+    private static func findMatchingBracket(in chars: [Character], openIndex: Int) -> Int? {
+        var idx = openIndex + 1
+        var depth = 1
+        var inCodeSpanLength = 0
+        while idx < chars.count {
+            let ch = chars[idx]
+            if ch == "`" {
+                var runEnd = idx
+                while runEnd < chars.count && chars[runEnd] == "`" { runEnd += 1 }
+                let runLen = runEnd - idx
+                if inCodeSpanLength == 0 {
+                    if hasMatchingBacktickRun(in: chars, from: runEnd, length: runLen) {
+                        inCodeSpanLength = runLen
+                    }
+                } else if runLen == inCodeSpanLength {
+                    inCodeSpanLength = 0
+                }
+                idx = runEnd
+                continue
+            }
+            if inCodeSpanLength == 0 {
+                if ch == "\\", idx + 1 < chars.count {
+                    idx += 2
+                    continue
+                }
+                if ch == "[" {
+                    depth += 1
+                } else if ch == "]" {
+                    depth -= 1
+                    if depth == 0 { return idx }
+                }
+            }
+            idx += 1
+        }
+        return nil
+    }
+
+    private static func resolveReferenceLinks(
+        in text: String,
+        definitions: [String: String]
+    ) -> String {
+        guard text.contains("[") else { return text }
+        let chars = Array(text)
+        let count = chars.count
+        var result = ""
+        result.reserveCapacity(count)
+        var idx = 0
+        var inCodeSpanLength = 0
+
+        while idx < count {
+            let ch = chars[idx]
+            if ch == "`" {
+                var runEnd = idx
+                while runEnd < count && chars[runEnd] == "`" { runEnd += 1 }
+                let runLen = runEnd - idx
+                if inCodeSpanLength == 0 {
+                    if hasMatchingBacktickRun(in: chars, from: runEnd, length: runLen) {
+                        inCodeSpanLength = runLen
+                    }
+                } else if runLen == inCodeSpanLength {
+                    inCodeSpanLength = 0
+                }
+                result.append(contentsOf: chars[idx..<runEnd])
+                idx = runEnd
+                continue
+            }
+
+            if inCodeSpanLength == 0 {
+                if ch == "\\", idx + 1 < count {
+                    result.append(ch)
+                    result.append(chars[idx + 1])
+                    idx += 2
+                    continue
+                }
+                if ch == "!", idx + 1 < count, chars[idx + 1] == "[" {
+                    if let closeBracket = findMatchingBracket(in: chars, openIndex: idx + 1) {
+                        var end = closeBracket + 1
+                        if end < count, chars[end] == "[",
+                           let refClose = findMatchingBracket(in: chars, openIndex: end)
+                        {
+                            end = refClose + 1
+                        }
+                        result.append(contentsOf: chars[idx..<end])
+                        idx = end
+                        continue
+                    }
+                    result.append("![")
+                    idx += 2
+                    continue
+                }
+                if ch == "[", let closeBracket = findMatchingBracket(in: chars, openIndex: idx) {
+                    let label = String(chars[(idx + 1)..<closeBracket])
+                    let afterClose = closeBracket + 1
+                    if afterClose < count, chars[afterClose] == "(" {
+                        // Inline link `[label](url)`: keep verbatim.
+                        result.append(ch)
+                        idx += 1
+                        continue
+                    }
+                    if afterClose < count, chars[afterClose] == "[",
+                       let refClose = findMatchingBracket(in: chars, openIndex: afterClose)
+                    {
+                        let refRaw = String(chars[(afterClose + 1)..<refClose])
+                        let key = normalizeLinkLabel(refRaw.isEmpty ? label : refRaw)
+                        if let dest = definitions[key] {
+                            result.append("[\(label)](\(formatLinkDestination(dest)))")
+                            idx = refClose + 1
+                            continue
+                        }
+                    } else {
+                        let key = normalizeLinkLabel(label)
+                        if let dest = definitions[key] {
+                            result.append("[\(label)](\(formatLinkDestination(dest)))")
+                            idx = afterClose
+                            continue
+                        }
+                    }
+                }
+            }
+
+            result.append(ch)
+            idx += 1
+        }
+        return result
     }
 }
 
 /// Inline Markdown conversion and link sanitization for SwiftUI `Text`.
 enum AgentMarkdownInline {
-    /// Only allows external `http`, `https`, and `mailto` URLs inside assistant replies.
+    /// Only allows external `http://`, `https://` (with non-empty host), and non-empty `mailto:` URLs inside assistant replies.
     static func isSafeLinkURL(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased() else { return false }
-        return scheme == "http" || scheme == "https" || scheme == "mailto"
+        switch scheme {
+        case "http", "https":
+            guard url.absoluteString.lowercased().hasPrefix("\(scheme)://"),
+                  let host = url.host,
+                  !host.isEmpty
+            else { return false }
+            return true
+        case "mailto":
+            guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+                return false
+            }
+            return !components.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        default:
+            return false
+        }
     }
 
     /// Normalizes `<br>` / `<br/>` tags outside inline code spans (common inside GFM table cells) to newlines.
@@ -944,6 +1315,7 @@ private struct AgentMarkdownTableView: View {
                 Rectangle()
                     .fill(Color.primary.opacity(0.18))
                     .frame(height: 1)
+                    .gridCellUnsizedAxes(.horizontal)
 
                 ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
                     if rowIndex > 0 {

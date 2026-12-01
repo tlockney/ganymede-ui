@@ -113,6 +113,9 @@ describe('vite.config.ts built-in agent chunking & Workbox precache exclusion', 
     expect(appSource).not.toMatch(
       /^import\s+(?!type\s).*from\s+['"]\.\/components\/AgentPanel['"]/m,
     );
+    expect(appSource).not.toMatch(
+      /^import\s+(?!type\s).*from\s+['"]\.\/components\/AgentMarkdown['"]/m,
+    );
     expect(appSource).not.toMatch(/^import\s+(?!type\s).*from\s+['"]\.\/lib\/agent-runtime['"]/m);
     expect(appSource).not.toMatch(
       /^import\s+(?!type\s).*from\s+['"]@ganymede-ui\/agent\/controller['"]/m,

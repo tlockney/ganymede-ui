@@ -156,13 +156,47 @@ final class AgentMarkdownTests: XCTestCase {
             AgentMarkdownParser.splitTableRow("| 4 | code | Renders `unclosed |"),
             ["4", "code", "Renders `unclosed"]
         )
+
+        // Paragraph with a backticked or escaped pipe followed by `---` is NOT a 1-column table.
+        let notATable = """
+        Use `a | b` for union types.
+        ---
+        """
+        XCTAssertEqual(
+            AgentMarkdownParser.parse(notATable),
+            [
+                .paragraph("Use `a | b` for union types."),
+                .thematicBreak,
+            ]
+        )
+    }
+
+    func testCapsBlockquoteRecursionDepth() {
+        let deep = String(repeating: "> ", count: 10) + "deep text"
+        let blocks = AgentMarkdownParser.parse(deep)
+        XCTAssertEqual(blocks.count, 1)
+
+        var depth = 0
+        var current = blocks[0]
+        while case .blockquote(let inner) = current {
+            depth += 1
+            XCTAssertEqual(inner.count, 1)
+            current = inner[0]
+        }
+        XCTAssertEqual(depth, 8)
+        XCTAssertEqual(current, .paragraph("> > deep text"))
     }
 
     func testParsesNestedOrderedUnorderedAndTaskListsWithContinuations() {
         let markdown = """
         1. First item
            continued line
-        2. Second item
+        \ttab continued
+        2. Run code:
+            ```python
+            print(1)
+            ```
+        3. Second item
            - [x] Done task
            - [ ] Open task
              - Deep nested
@@ -177,10 +211,19 @@ final class AgentMarkdownTests: XCTestCase {
                         orderedNumber: 1,
                         taskChecked: nil,
                         indent: 0,
-                        text: "First item\ncontinued line"
+                        text: "First item\ncontinued line\ntab continued"
                     ),
                     AgentMarkdownListItem(
                         orderedNumber: 2,
+                        taskChecked: nil,
+                        indent: 0,
+                        text: "Run code:"
+                    ),
+                ]),
+                .codeBlock(language: "python", code: "print(1)"),
+                .list([
+                    AgentMarkdownListItem(
+                        orderedNumber: 3,
                         taskChecked: nil,
                         indent: 0,
                         text: "Second item"
@@ -208,6 +251,32 @@ final class AgentMarkdownTests: XCTestCase {
         )
     }
 
+    func testResolvesReferenceStyleLinksAndPreservesNonURLBracketNotes() {
+        let markdown = """
+        See [Full][docs], [docs][], [docs], and `[docs]` in code.
+
+        [Note]: this is plain prose, not a link definition.
+
+        ```md
+        [fenced]: https://ignored.example.com
+        ```
+
+        [docs]: https://docs.ganymede-server.com/guide
+        """
+
+        let blocks = AgentMarkdownParser.parse(markdown)
+        XCTAssertEqual(
+            blocks,
+            [
+                .paragraph(
+                    "See [Full](https://docs.ganymede-server.com/guide), [docs](https://docs.ganymede-server.com/guide), [docs](https://docs.ganymede-server.com/guide), and `[docs]` in code."
+                ),
+                .paragraph("[Note]: this is plain prose, not a link definition."),
+                .codeBlock(language: "md", code: "[fenced]: https://ignored.example.com"),
+            ]
+        )
+    }
+
     func testInlineMarkdownFormatsRunsNormalizesLineBreaksAndSanitizesLinks() {
         XCTAssertTrue(AgentMarkdownInline.isSafeLinkURL(URL(string: "https://ganymede-server.com")!))
         XCTAssertTrue(AgentMarkdownInline.isSafeLinkURL(URL(string: "http://localhost:8888")!))
@@ -217,22 +286,42 @@ final class AgentMarkdownTests: XCTestCase {
         XCTAssertFalse(AgentMarkdownInline.isSafeLinkURL(URL(string: "file:///etc/passwd")!))
         XCTAssertFalse(AgentMarkdownInline.isSafeLinkURL(URL(string: "ganymede://run?path=x.ipynb")!))
         XCTAssertFalse(AgentMarkdownInline.isSafeLinkURL(URL(string: "data:text/html,hi")!))
+        XCTAssertFalse(AgentMarkdownInline.isSafeLinkURL(URL(string: "http:/api/contents")!))
+        XCTAssertFalse(AgentMarkdownInline.isSafeLinkURL(URL(string: "http:secret.ipynb")!))
+        XCTAssertFalse(AgentMarkdownInline.isSafeLinkURL(URL(string: "https:///api/contents")!))
+        XCTAssertFalse(AgentMarkdownInline.isSafeLinkURL(URL(string: "mailto:")!))
+        XCTAssertFalse(AgentMarkdownInline.isSafeLinkURL(URL(string: "mailto:?subject=hi")!))
 
         XCTAssertEqual(
             AgentMarkdownInline.normalizeLineBreaks("a<br>b<BR/>c<br />d and `<br>`"),
             "a\nb\nc\nd and `<br>`"
         )
 
-        let input = "**TypeScript** on `cdp-kernel` — [Docs](https://ganymede-server.com) and [Bad](ganymede://run?path=evil.ipynb)"
+        let input = "**TypeScript**, *italic*, ~~old~~ on `cdp-kernel` — [Docs](https://ganymede-server.com), [BadApp](ganymede://run?path=evil.ipynb), [BadPath](http:/api/contents), and [EmptyMail](mailto:)"
         let attributed = AgentMarkdownInline.attributedString(from: input)
 
-        XCTAssertEqual(String(attributed.characters), "TypeScript on cdp-kernel — Docs and Bad")
+        XCTAssertEqual(
+            String(attributed.characters),
+            "TypeScript, italic, old on cdp-kernel — Docs, BadApp, BadPath, and EmptyMail"
+        )
 
         let hasBold = attributed.runs.contains { run in
             String(attributed[run.range].characters) == "TypeScript"
                 && run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
         }
         XCTAssertTrue(hasBold)
+
+        let hasItalic = attributed.runs.contains { run in
+            String(attributed[run.range].characters) == "italic"
+                && run.inlinePresentationIntent?.contains(.emphasized) == true
+        }
+        XCTAssertTrue(hasItalic)
+
+        let hasStrike = attributed.runs.contains { run in
+            String(attributed[run.range].characters) == "old"
+                && run.inlinePresentationIntent?.contains(.strikethrough) == true
+        }
+        XCTAssertTrue(hasStrike)
 
         let hasCode = attributed.runs.contains { run in
             String(attributed[run.range].characters) == "cdp-kernel"

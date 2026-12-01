@@ -158,9 +158,9 @@ describe('AgentMarkdown', () => {
     // Only safe links become <a> elements with noopener noreferrer.
     const links = Array.from(container.querySelectorAll('a'));
     expect(links.map(a => [a.textContent, a.getAttribute('href')])).toEqual([
-      ['Safe', 'https://ganymede-server.com'],
+      ['Safe', 'https://ganymede-server.com/'],
       ['Mail', 'mailto:hi@example.com'],
-      ['Ref', 'https://docs.ganymede-server.com'],
+      ['Ref', 'https://docs.ganymede-server.com/'],
     ]);
     for (const link of links) {
       expect(link).toHaveAttribute('target', '_blank');
@@ -174,20 +174,70 @@ describe('AgentMarkdown', () => {
     expect(container.textContent).toContain('Bad Rel');
   });
 
-  it('normalizes www autolinks and rejects data, protocol-relative, and control-char URLs', () => {
+  it('renders italic, strikethrough, autolinks, Setext headings, indented code, collapsed refs, and blockquote inline code', () => {
     const markdown = [
-      'Visit www.example.com and [Local](http://localhost:8888).',
-      '[Data](data:text/html,hi) [Proto](//evil.example) [Ctrl](https://example.com/\x00bad)',
+      'Setext One',
+      '===',
+      '',
+      'Setext Two',
+      '---',
+      '',
+      'Use *italic*, ~~deleted~~, <https://ganymede-server.com>, <user@example.com>, and [docs][].',
+      '',
+      '> `line1',
+      '> line2`',
+      '',
+      '    const indented = 1;',
+      '    const line2 = 2;',
+      '',
+      '[docs]: https://docs.ganymede-server.com/guide',
+    ].join('\n');
+
+    const { container } = render(<AgentMarkdown text={markdown} />);
+
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Setext One');
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Setext Two');
+    expect(container.querySelector('em')?.textContent).toBe('italic');
+    expect(container.querySelector('del')?.textContent).toBe('deleted');
+
+    const links = Array.from(container.querySelectorAll('a'));
+    expect(links.map(a => [a.textContent, a.getAttribute('href')])).toEqual([
+      ['https://ganymede-server.com', 'https://ganymede-server.com/'],
+      ['user@example.com', 'mailto:user@example.com'],
+      ['docs', 'https://docs.ganymede-server.com/guide'],
+    ]);
+
+    expect(container.querySelector('blockquote code')?.textContent).toBe('line1 line2');
+    expect(container.querySelector('pre code')?.textContent).toBe(
+      'const indented = 1;\nconst line2 = 2;',
+    );
+  });
+
+  it('normalizes www autolinks and rejects path-only http(s), empty mailto, data, protocol-relative, and control-char URLs', () => {
+    const markdown = [
+      'Visit www.example.com and [Local](http://localhost:8888/nb).',
+      '[PathOnly](http:/api/contents) [NoSlashes](http:secret.ipynb) [Backslash](http:\\\\secret.ipynb) [HttpsPath](https:/api/contents)',
+      '[EmptyMail](mailto:) [QueryMail](mailto:?subject=hi) [Data](data:text/html,hi) [Proto](//evil.example) [Ctrl](https://example.com/\x00bad)',
     ].join('\n');
 
     const { container } = render(<AgentMarkdown text={markdown} />);
     const links = Array.from(container.querySelectorAll('a'));
     expect(links.map(a => [a.textContent, a.getAttribute('href')])).toEqual([
-      ['www.example.com', 'https://www.example.com'],
-      ['Local', 'http://localhost:8888'],
+      ['www.example.com', 'https://www.example.com/'],
+      ['Local', 'http://localhost:8888/nb'],
     ]);
-    expect(container.textContent).toContain('Data');
-    expect(container.textContent).toContain('Proto');
-    expect(container.textContent).toContain('Ctrl');
+    for (const label of [
+      'PathOnly',
+      'NoSlashes',
+      'Backslash',
+      'HttpsPath',
+      'EmptyMail',
+      'QueryMail',
+      'Data',
+      'Proto',
+      'Ctrl',
+    ]) {
+      expect(container.textContent).toContain(label);
+    }
   });
 });

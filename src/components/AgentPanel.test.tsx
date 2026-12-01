@@ -189,8 +189,9 @@ describe('AgentPanel', () => {
 
   it('renders assistant replies as Markdown, keeps user messages plain text, and omits whitespace-only text', () => {
     const { container } = renderPanel({
+      status: 'running',
       messages: [
-        { id: 'u1', role: 'user', text: 'Keep **literal** `syntax`' },
+        { id: 'u1', role: 'user', text: 'Keep **literal** `syntax`\nSecond line' },
         {
           id: 'a1',
           role: 'assistant',
@@ -209,18 +210,26 @@ describe('AgentPanel', () => {
           role: 'assistant',
           text: 'Summary for **TypeScript** on `cdp-kernel`.\n\n| Cell | Type |\n|---|---|\n| 0 | code |',
         },
+        {
+          id: 'a3',
+          role: 'assistant',
+          text: '   \n\n',
+          streaming: true,
+        },
       ],
     });
 
     const articles = container.querySelectorAll('article.agent-msg');
-    expect(articles).toHaveLength(3);
+    expect(articles).toHaveLength(4);
 
-    // User bubble keeps raw Markdown syntax untouched.
+    // User bubble keeps raw Markdown syntax and newlines untouched.
     expect(articles[0]?.querySelector('strong')).toBeNull();
     expect(articles[0]?.querySelector('code')).toBeNull();
-    expect(articles[0]).toHaveTextContent('Keep **literal** `syntax`');
+    expect(articles[0]?.querySelector('.agent-msg-text')?.textContent).toBe(
+      'Keep **literal** `syntax`\nSecond line',
+    );
 
-    // Whitespace-only assistant turn omits empty text wrapper above tool calls.
+    // Whitespace-only finished assistant turn omits empty text wrapper above tool calls.
     expect(articles[1]?.querySelector('.agent-md')).toBeNull();
     expect(articles[1]?.querySelector('.agent-msg-text')).toBeNull();
     expect(articles[1]).toHaveTextContent('Read notebook');
@@ -229,5 +238,9 @@ describe('AgentPanel', () => {
     expect(articles[2]?.querySelector('strong')?.textContent).toBe('TypeScript');
     expect(articles[2]?.querySelector('code')?.textContent).toBe('cdp-kernel');
     expect(articles[2]?.querySelector('table')).toBeInTheDocument();
+
+    // Streaming whitespace-only turn still shows Thinking… rather than an empty bubble.
+    expect(articles[3]?.querySelector('.agent-md')).toBeNull();
+    expect(articles[3]?.querySelector('.agent-thinking')?.textContent).toBe('Thinking…');
   });
 });
