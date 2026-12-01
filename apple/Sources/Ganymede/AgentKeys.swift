@@ -6,7 +6,13 @@ import Foundation
 struct AgentKeys {
     /// The providers the Settings sheet offers (`PROVIDERS` in
     /// packages/agent/src/settings.ts). Nothing else gets an item.
-    static let providers: Set<String> = ["anthropic", "openai", "google", "local"]
+    static let providers: Set<String> = [
+        "anthropic",
+        "openai",
+        "google",
+        "openai-compatible",
+        "local",
+    ]
 
     let secrets: SecretStore
 
@@ -61,6 +67,24 @@ struct AgentKeys {
     }
 }
 
+/// One selection in `AgentSettingsView`'s Model picker: either a known model
+/// returned by the provider, or `custom` to enter an arbitrary model ID.
+enum AgentModelChoice: Hashable {
+    case known(String)
+    case custom
+
+    /// The picker's active selection for the current `model` and provider
+    /// catalog `models`. When `customSelected` is true, keeps `.custom` even
+    /// while `model` still matches a known ID (so editing doesn't collapse
+    /// the field out from under the cursor).
+    static func selection(model: String, known models: [String], customSelected: Bool) -> Self {
+        if customSelected || !models.contains(model) {
+            return .custom
+        }
+        return .known(model)
+    }
+}
+
 /// The agent's settings as the app's Settings screen edits them (#210):
 /// the page's `AgentPanel` (src/lib/native-agent.ts). The page keeps them;
 /// the API key is the Keychain's (`AgentKeys`).
@@ -70,12 +94,14 @@ struct AgentPanel: Equatable {
         let name: String
         let defaultModel: String
         let needsKey: Bool
+        let needsBaseUrl: Bool
+        let defaultBaseUrl: String
     }
 
     var enabled: Bool
     var provider: String
     var model: String
-    /// The local server's URL; only the `local` provider uses it.
+    /// The server's base URL; used by providers where `needsBaseUrl` is true.
     var baseUrl: String
     let providers: [Provider]
 
@@ -92,7 +118,16 @@ struct AgentPanel: Equatable {
             guard let id = p["id"] as? String, let name = p["name"] as? String,
                   let defaultModel = p["defaultModel"] as? String, let needsKey = p["needsKey"] as? Bool
             else { return nil }
-            return Provider(id: id, name: name, defaultModel: defaultModel, needsKey: needsKey)
+            let needsBaseUrl = (p["needsBaseUrl"] as? Bool) ?? (id == "local" || id == "openai-compatible")
+            let defaultBaseUrl = (p["defaultBaseUrl"] as? String) ?? (id == "local" ? "http://localhost:11434/v1" : "")
+            return Provider(
+                id: id,
+                name: name,
+                defaultModel: defaultModel,
+                needsKey: needsKey,
+                needsBaseUrl: needsBaseUrl,
+                defaultBaseUrl: defaultBaseUrl
+            )
         }
         guard !providers.isEmpty else { return nil }
         self.enabled = enabled
@@ -104,11 +139,15 @@ struct AgentPanel: Equatable {
 
     var current: Provider? { providers.first { $0.id == provider } }
 
-    /// Picks a provider, with its default model, as the page's sheet does.
+    /// Picks a provider, with its default model (and default server URL when
+    /// it takes one), as the page's sheet does.
     mutating func pick(_ id: String) {
         guard id != provider, let next = providers.first(where: { $0.id == id }) else { return }
         provider = id
         model = next.defaultModel
+        if next.needsBaseUrl {
+            baseUrl = next.defaultBaseUrl
+        }
     }
 
     /// The settings for `save-agent-settings`, and with `key` for
