@@ -217,16 +217,18 @@ enum MenuBarMenuBuilder {
                 subItems.append(kernelSubmenu(kernel: kernel, serverRoot: instance.server.root))
             }
         }
-        subItems.append(.separator)
-        subItems.append(.action(
-            title: "Open in Browser",
-            action: .openServerInBrowser(instance.server.openHTMLURL ?? instance.server.url)
-        ))
-        if instance.canStop {
+        if instance.server.kind != .embeddedApp {
+            subItems.append(.separator)
             subItems.append(.action(
-                title: "Stop Server",
-                action: .stopOtherServer(instance.server)
+                title: "Open in Browser",
+                action: .openServerInBrowser(instance.server.openHTMLURL ?? instance.server.url)
             ))
+            if instance.canStop {
+                subItems.append(.action(
+                    title: "Stop Server",
+                    action: .stopOtherServer(instance.server)
+                ))
+            }
         }
         return .submenu(
             title: instance.summaryLabel(homeDirectory: presentation.homeDirectory),
@@ -248,16 +250,17 @@ enum MenuBarRefreshTrigger: Equatable, Sendable {
     case runtimeDirectoryChange
     case processExit
     case postAction
+    case appLifecycle
     case timer
 
     /// Whether this trigger invokes `Ganymede --service-control status`.
     var queriesServiceControl: Bool {
-        self != .timer
+        self != .timer && self != .appLifecycle
     }
 
     /// Whether this trigger re-scans `~/Library/Jupyter/runtime/` for servers.
     var scansDiscovery: Bool {
-        self != .timer
+        self != .timer && self != .appLifecycle
     }
 }
 
