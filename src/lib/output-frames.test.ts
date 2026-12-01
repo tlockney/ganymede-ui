@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Contents } from '@jupyterlab/services';
 import { MimeModel } from '@jupyterlab/rendermime';
 import type { IRenderMime } from '@jupyterlab/rendermime-interfaces';
+import { Widget } from '@lumino/widgets';
 
 // The renderers the app swaps into JupyterLab's registry, rendered for
 // real in jsdom. jsdom doesn't run a frame's srcdoc, so what the frame
@@ -187,6 +188,250 @@ describe('output frames', () => {
   it('sanitizes Markdown outputs even when trusted', async () => {
     const node = await render('text/markdown', 'Io <img src=x onerror="pwned=1">', true);
     expect(node.querySelector('img')?.getAttribute('onerror')).toBeNull();
+  });
+
+  it('keeps currency dollars out of MathJax across lists and same-line pairs while typesetting real math', async () => {
+    const typesetCalls: string[] = [];
+    const fakeTypesetter: IRenderMime.ILatexTypesetter = {
+      typeset: async (el: HTMLElement) => {
+        typesetCalls.push(el.textContent ?? '');
+        const mjx = document.createElement('mjx-container');
+        mjx.textContent = el.textContent ?? '';
+        el.replaceChildren(mjx);
+      },
+    };
+    const localRendermime = rendermime.clone({ latexTypesetter: fakeTypesetter });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const renderer = localRendermime.createRenderer('text/markdown');
+    renderers.push(renderer);
+    try {
+      Widget.attach(renderer, host);
+      const summary = [
+        '## Summary (data pulled 2026-11-17)',
+        '',
+        '1. **Funnel:** 293 customers billing $16.11M a year.',
+        '2. **Most fixes are mechanical.** 1,418 conflicts.',
+        '3. **Full cleanup:** 1,089 Salesforce edits.',
+        '4. **Billing is concentrated.** Top 25 hold 63%.',
+        '5. **Deals:** 22 open opportunities ($182,747) at 13 customers.',
+        '6. **Rankings:** urgency ignores deal size ($0 and $78,990 both get 35), Inspire ($1.20M) is #32.',
+        '7. **Pilot:** Roots, Bridge, The Foundry.',
+        '8. **Verified:** matches Python.',
+      ].join('\n');
+
+      await renderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': summary }, trusted: true }),
+      );
+      expect(typesetCalls).toEqual([]);
+      expect(renderer.node.querySelectorAll('ol > li')).toHaveLength(8);
+      expect(renderer.node.textContent).toContain('$16.11M');
+      expect(renderer.node.textContent).toContain('$182,747');
+      expect(renderer.node.textContent).toContain('($0 and $78,990 both get 35)');
+      expect(renderer.node.textContent).toContain('($1.20M)');
+
+      // Escaped dollars also stay untouched by MathJax after marked unescapes `\$` -> `$`.
+      await renderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': 'Deals: \\$0 and \\$78,990.' }, trusted: true }),
+      );
+      expect(typesetCalls).toEqual([]);
+      expect(renderer.node.textContent).toContain('Deals: $0 and $78,990.');
+
+      // Mixed currency + real math typesets ONLY the math spans, never the surrounding `$10`/`$20`.
+      await renderer.renderModel(
+        new MimeModel({
+          data: {
+            'text/markdown': '## Cost $E=mc^2$\n\nPrice $10 when $x < y$, or $20 with $$a^2$$.',
+          },
+          trusted: true,
+        }),
+      );
+      expect(typesetCalls).toEqual(['$E=mc^2$', '$x < y$', '$$a^2$$']);
+      expect(renderer.node.querySelectorAll('mjx-container')).toHaveLength(3);
+      expect(renderer.node.querySelector('h2')?.getAttribute('data-jupyter-id')).toBe(
+        'Cost-$E=mc^2$',
+      );
+      expect(renderer.node.textContent).toContain('Price $10');
+      expect(renderer.node.textContent).toContain('or $20');
+    } finally {
+      if (renderer.isAttached) Widget.detach(renderer);
+      host.remove();
+    }
+  });
+
+  it('typesets detached Markdown math on attach without scanning literal currency dollars', async () => {
+    const typesetCalls: string[] = [];
+    const fakeTypesetter: IRenderMime.ILatexTypesetter = {
+      typeset: async (el: HTMLElement) => {
+        typesetCalls.push(el.textContent ?? '');
+        const mjx = document.createElement('mjx-container');
+        mjx.textContent = el.textContent ?? '';
+        el.replaceChildren(mjx);
+      },
+    };
+    const localRendermime = rendermime.clone({ latexTypesetter: fakeTypesetter });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const renderer = localRendermime.createRenderer('text/markdown');
+    renderers.push(renderer);
+    try {
+      await renderer.renderModel(
+        new MimeModel({
+          data: { 'text/markdown': 'Between $10 and $20, $x^2$ grows.' },
+          trusted: true,
+        }),
+      );
+      // Not attached yet, so typesetter has not been invoked.
+      expect(typesetCalls).toEqual([]);
+
+      Widget.attach(renderer, host);
+      await vi.waitFor(() => {
+        expect(typesetCalls).toEqual(['$x^2$']);
+      });
+      expect(renderer.node.querySelectorAll('mjx-container')).toHaveLength(1);
+      expect(renderer.node.textContent).toContain('Between $10 and $20');
+    } finally {
+      if (renderer.isAttached) Widget.detach(renderer);
+      host.remove();
+    }
+  });
+
+  it('renders currency dollars cleanly with the real MathJaxTypesetter', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const renderer = rendermime.createRenderer('text/markdown');
+    renderers.push(renderer);
+    try {
+      Widget.attach(renderer, host);
+      const finding = [
+        '**Finding.** Two rankings.',
+        "- **A's flaw:** bills $1,688 a year.",
+        "- **B's flaw:** $0 or $78,990. Inspire ($1.20M) sits at #32. Formula $x + 1$.",
+      ].join('\n');
+      await renderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': finding }, trusted: true }),
+      );
+      expect(renderer.node.querySelectorAll('ul > li')).toHaveLength(2);
+      expect(renderer.node.querySelectorAll('mjx-container')).toHaveLength(1);
+      expect(renderer.node.textContent).toContain('$1,688');
+      expect(renderer.node.textContent).toContain('$0 or $78,990');
+      expect(renderer.node.textContent).toContain('($1.20M)');
+
+      // Also verify `\\(...\\)`, `\\[...\\]`, and `\begin{equation}` with real MathJax.
+      const latexForms = [
+        'Inline \\\\(a + b\\\\) and display:',
+        '',
+        '\\\\[c^2 = a^2 + b^2\\\\]',
+        '',
+        '\\begin{equation}',
+        'E = mc^2',
+        '\\end{equation}',
+      ].join('\n');
+      await renderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': latexForms }, trusted: true }),
+      );
+      expect(renderer.node.querySelectorAll('mjx-container')).toHaveLength(3);
+      expect(renderer.node.querySelectorAll("mjx-container[display='true']")).toHaveLength(2);
+    } finally {
+      if (renderer.isAttached) Widget.detach(renderer);
+      host.remove();
+    }
+  });
+
+  it('drops stale in-flight Markdown renders when a newer render supersedes them', async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => {
+      releaseFirst = resolve;
+    });
+    const typesetCalls: string[] = [];
+    const slowTypesetter: IRenderMime.ILatexTypesetter = {
+      typeset: async (el: HTMLElement) => {
+        typesetCalls.push(el.textContent ?? '');
+        if (el.textContent === '$a$') await firstGate;
+        const mjx = document.createElement('mjx-container');
+        mjx.textContent = el.textContent ?? '';
+        el.replaceChildren(mjx);
+      },
+    };
+    const localRendermime = rendermime.clone({ latexTypesetter: slowTypesetter });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const renderer = localRendermime.createRenderer('text/markdown');
+    renderers.push(renderer);
+    try {
+      Widget.attach(renderer, host);
+      const first = renderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': 'First $a$ and $b$' }, trusted: true }),
+      );
+      await vi.waitFor(() => {
+        expect(typesetCalls).toEqual(['$a$']);
+      });
+      const second = renderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': 'Second $c$' }, trusted: true }),
+      );
+      await second;
+      releaseFirst();
+      await first;
+
+      // `$b$` from the superseded render must never be typeset.
+      expect(typesetCalls).toEqual(['$a$', '$c$']);
+      expect(renderer.node.textContent).toContain('Second');
+      expect(renderer.node.textContent).not.toContain('First');
+    } finally {
+      if (renderer.isAttached) Widget.detach(renderer);
+      host.remove();
+    }
+  });
+
+  it('resumes remaining math nodes after mid-typeset detach/reattach and keeps indented code literal', async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => {
+      releaseFirst = resolve;
+    });
+    const typesetCalls: string[] = [];
+    const slowTypesetter: IRenderMime.ILatexTypesetter = {
+      typeset: async (el: HTMLElement) => {
+        typesetCalls.push(el.textContent ?? '');
+        if (el.textContent === '$a$') await firstGate;
+        const mjx = document.createElement('mjx-container');
+        mjx.textContent = el.textContent ?? '';
+        el.replaceChildren(mjx);
+      },
+    };
+    const localRendermime = rendermime.clone({ latexTypesetter: slowTypesetter });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const renderer = localRendermime.createRenderer('text/markdown');
+    renderers.push(renderer);
+    try {
+      Widget.attach(renderer, host);
+      const rendering = renderer.renderModel(
+        new MimeModel({
+          data: { 'text/markdown': 'Math $a$ and $b$.\n\n    const indented = "$c$";' },
+          trusted: true,
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(typesetCalls).toEqual(['$a$']);
+      });
+      // Detach mid-typeset before `$b$` runs, then let `$a$` finish.
+      Widget.detach(renderer);
+      releaseFirst();
+      await rendering;
+      expect(typesetCalls).toEqual(['$a$']);
+
+      // Re-attaching resumes with `$b$` without re-typesetting `$a$`, and indented `$c$` stays code.
+      Widget.attach(renderer, host);
+      await vi.waitFor(() => {
+        expect(typesetCalls).toEqual(['$a$', '$b$']);
+      });
+      expect(renderer.node.querySelector('pre code')?.textContent).toContain(
+        'const indented = "$c$";',
+      );
+    } finally {
+      if (renderer.isAttached) Widget.detach(renderer);
+      host.remove();
+    }
   });
 
   it("sizes a frame from its own window's messages only", async () => {
