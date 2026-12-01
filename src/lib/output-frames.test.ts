@@ -541,30 +541,153 @@ describe('output frames', () => {
       resolveHost.remove();
     }
 
-    // 2b. `onAfterAttach` must not typeset if detached before its `.then` microtask runs.
-    const detachCalls: string[] = [];
-    const detachTypesetter: IRenderMime.ILatexTypesetter = {
+    // 2b. `!isAttached` guard when node is DOM-connected without `Widget.attach`, and
+    // pre-splice `seq !== _renderSeq` guard when stale `onAfterAttach` fires while attached.
+    let releaseRaceParse!: (html: string) => void;
+    const raceParser: IRenderMime.IMarkdownParser = {
+      render: (src: string) =>
+        src.includes('Race1')
+          ? new Promise<string>(resolve => {
+              releaseRaceParse = resolve;
+            })
+          : Promise.resolve(`<p>${src}</p>`),
+    };
+    const raceCalls: string[] = [];
+    const raceTypesetter: IRenderMime.ILatexTypesetter = {
       typeset: async (el: HTMLElement) => {
-        detachCalls.push(el.textContent ?? '');
+        raceCalls.push(el.textContent ?? '');
+        const mjx = document.createElement('mjx-container');
+        mjx.textContent = el.textContent ?? '';
+        el.replaceChildren(mjx);
       },
     };
-    const detachHost = document.createElement('div');
-    document.body.appendChild(detachHost);
-    const detachRenderer = rendermime
-      .clone({ latexTypesetter: detachTypesetter })
+    const raceHost = document.createElement('div');
+    document.body.appendChild(raceHost);
+    const raceRenderer = rendermime
+      .clone({ markdownParser: raceParser, latexTypesetter: raceTypesetter })
       .createRenderer('text/markdown');
-    renderers.push(detachRenderer);
+    renderers.push(raceRenderer);
     try {
-      await detachRenderer.renderModel(
+      // `!isAttached` check must block typesetting even if the DOM node is connected directly.
+      await raceRenderer.renderModel(
         new MimeModel({ data: { 'text/markdown': 'Detached $x$' }, trusted: true }),
       );
-      Widget.attach(detachRenderer, detachHost);
-      Widget.detach(detachRenderer);
+      Widget.attach(raceRenderer, raceHost);
+      Widget.detach(raceRenderer);
+      raceHost.appendChild(raceRenderer.node);
       await new Promise(resolve => setTimeout(resolve, 0));
-      expect(detachCalls).toEqual([]);
+      expect(raceCalls).toEqual([]);
+      raceRenderer.node.remove();
+
+      // Stale `onAfterAttach` (seq=1) firing while re-attached must not splice seq=2's `_pendingMath`.
+      const slow1 = raceRenderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': 'Race1 $a$' }, trusted: true }),
+      );
+      Widget.attach(raceRenderer, raceHost);
+      Widget.detach(raceRenderer);
+      await raceRenderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': 'Race2 $b$' }, trusted: true }),
+      );
+      releaseRaceParse('<p>Stale1</p>');
+      Widget.attach(raceRenderer, raceHost);
+      await slow1;
+      await vi.waitFor(() => {
+        expect(raceCalls).toEqual(['$b$']);
+      });
     } finally {
-      if (detachRenderer.isAttached) Widget.detach(detachRenderer);
-      detachHost.remove();
+      if (raceRenderer.isAttached) Widget.detach(raceRenderer);
+      raceHost.remove();
+    }
+
+    // 2c. `isDisposed` guards mid-parse, mid-`renderHTML`, and mid-`typeset`.
+    let releaseDisposedParse!: (html: string) => void;
+    const disposedParseRenderer = rendermime
+      .clone({
+        markdownParser: {
+          render: () =>
+            new Promise<string>(resolve => {
+              releaseDisposedParse = resolve;
+            }),
+        },
+      })
+      .createRenderer('text/markdown');
+    renderers.push(disposedParseRenderer);
+    const dp = disposedParseRenderer.renderModel(
+      new MimeModel({ data: { 'text/markdown': 'Disposed parse' }, trusted: true }),
+    );
+    disposedParseRenderer.dispose();
+    releaseDisposedParse('<p>ShouldNotAppear</p>');
+    await dp;
+    expect(disposedParseRenderer.node.textContent).toBe('');
+
+    let releaseDisposedResolve: ((url: string) => void) | undefined;
+    const disposedResolveRenderer = rendermime
+      .clone({
+        resolver: {
+          resolveUrl: () =>
+            new Promise<string>(resolve => {
+              releaseDisposedResolve = resolve;
+            }),
+          getDownloadUrl: async (url: string) => `/files/${url}`,
+          isLocal: () => true,
+        },
+      })
+      .createRenderer('text/markdown');
+    renderers.push(disposedResolveRenderer);
+    const dr = disposedResolveRenderer.renderModel(
+      new MimeModel({ data: { 'text/markdown': '## Disposed $x$ ![i](a.png)' }, trusted: true }),
+    );
+    await vi.waitFor(() => {
+      expect(releaseDisposedResolve).toBeTypeOf('function');
+    });
+    disposedResolveRenderer.dispose();
+    releaseDisposedResolve!('a.png');
+    await dr;
+    expect(disposedResolveRenderer.node.querySelector('.gn-math')).toBeNull();
+    expect(disposedResolveRenderer.node.querySelector('a.jp-InternalAnchorLink')).toBeNull();
+
+    let releaseDisposedTypeset!: () => void;
+    const disposedTypesetCalls: string[] = [];
+    let mathLinkEl: HTMLAnchorElement | null = null;
+    const disposedTypesetHost = document.createElement('div');
+    document.body.appendChild(disposedTypesetHost);
+    const disposedTypesetRenderer = rendermime
+      .clone({
+        resolver: slowResolver,
+        latexTypesetter: {
+          typeset: async (el: HTMLElement) => {
+            disposedTypesetCalls.push(el.textContent ?? '');
+            const a = document.createElement('a');
+            a.href = 'https://example.com';
+            a.textContent = el.textContent ?? '';
+            el.replaceChildren(a);
+            if (el.textContent === '$a$') {
+              mathLinkEl = a;
+              await new Promise<void>(resolve => {
+                releaseDisposedTypeset = resolve;
+              });
+            }
+          },
+        },
+      })
+      .createRenderer('text/markdown');
+    renderers.push(disposedTypesetRenderer);
+    try {
+      Widget.attach(disposedTypesetRenderer, disposedTypesetHost);
+      const dt = disposedTypesetRenderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': 'Dispose $a$ and $b$' }, trusted: true }),
+      );
+      await vi.waitFor(() => {
+        expect(disposedTypesetCalls).toEqual(['$a$']);
+      });
+      disposedTypesetRenderer.dispose();
+      releaseDisposedTypeset();
+      await dt;
+      expect(disposedTypesetCalls).toEqual(['$a$']);
+      expect(mathLinkEl!.rel).toBe('');
+    } finally {
+      if (disposedTypesetRenderer.isAttached) Widget.detach(disposedTypesetRenderer);
+      disposedTypesetHost.remove();
     }
 
     // 3. `allowNamedProperties: true` sets `header.id` directly, and `markdownParser: null` renders safe `<pre>`.

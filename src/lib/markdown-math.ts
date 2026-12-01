@@ -92,6 +92,13 @@ function isAsciiAlpha(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 }
 
+/** CommonMark §2.1 ASCII punctuation character (backslash-escapable). */
+function isAsciiPunctuation(c: number): boolean {
+  return (
+    (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126)
+  );
+}
+
 function isEscaped(text: string, index: number): boolean {
   let backslashes = 0;
   for (let i = index - 1; i >= 0 && text.charCodeAt(i) === 92 /* '\\' */; i--) {
@@ -153,6 +160,68 @@ function quoteDepthAtPos(text: string, pos: number, scanTo: number): number {
   return lineQuotePrefix(text, lineStart, scanTo).depth;
 }
 
+function isAtxHeadingStart(text: string, contentStart: number, scanTo: number): boolean {
+  let j = contentStart;
+  let spaces = 0;
+  while (j < scanTo && spaces < 3 && text.charCodeAt(j) === 32) {
+    spaces++;
+    j++;
+  }
+  if (j >= scanTo || text.charCodeAt(j) !== 35 /* '#' */) return false;
+  let k = j;
+  while (k < scanTo && k - j < 6 && text.charCodeAt(k) === 35) k++;
+  return k >= scanTo || isAsciiSpace(text.charCodeAt(k));
+}
+
+function isThematicBreakStart(text: string, contentStart: number, scanTo: number): boolean {
+  let j = contentStart;
+  let spaces = 0;
+  while (j < scanTo && spaces < 3 && text.charCodeAt(j) === 32) {
+    spaces++;
+    j++;
+  }
+  if (j >= scanTo) return false;
+  const ch = text.charCodeAt(j);
+  if (ch !== 45 /* '-' */ && ch !== 42 /* '*' */ && ch !== 95 /* '_' */) return false;
+  let count = 0;
+  let k = j;
+  while (k < scanTo) {
+    const c = text.charCodeAt(k);
+    if (c === 10 || c === 13) break;
+    if (c === ch) count++;
+    else if (c !== 32 && c !== 9) return false;
+    k++;
+  }
+  return count >= 3;
+}
+
+function startsWithListMarker(text: string, contentStart: number, scanTo: number): boolean {
+  let j = contentStart;
+  let spaces = 0;
+  while (j < scanTo && spaces < 3 && text.charCodeAt(j) === 32) {
+    spaces++;
+    j++;
+  }
+  if (j >= scanTo) return false;
+  const ch = text.charCodeAt(j);
+  if (ch === 45 /* '-' */ || ch === 42 /* '*' */ || ch === 43 /* '+' */) {
+    const next = j + 1 < scanTo ? text.charCodeAt(j + 1) : 10;
+    return isAsciiSpace(next);
+  }
+  if (isAsciiDigit(ch)) {
+    let k = j;
+    while (k < scanTo && k - j < 9 && isAsciiDigit(text.charCodeAt(k))) k++;
+    if (
+      k < scanTo &&
+      (text.charCodeAt(k) === 46 /* '.' */ || text.charCodeAt(k) === 41) /* ')' */
+    ) {
+      const after = k + 1 < scanTo ? text.charCodeAt(k + 1) : 10;
+      return isAsciiSpace(after);
+    }
+  }
+  return false;
+}
+
 /**
  * Whether the line starting at `lineStart` begins a new Markdown block
  * (blank line, blockquote depth change, ATX heading, code fence, list item,
@@ -172,53 +241,19 @@ function isInlineMathLineBreakBoundary(
   // Blank line or end of range.
   if (j >= scanTo || text.charCodeAt(j) === 10 || text.charCodeAt(j) === 13) return true;
 
-  const ch = text.charCodeAt(j);
-  // ATX heading: `#`..`######` followed by whitespace or EOL.
-  if (ch === 35 /* '#' */) {
-    let k = j;
-    while (k < scanTo && k - j < 6 && text.charCodeAt(k) === 35) k++;
-    if (k >= scanTo || isAsciiSpace(text.charCodeAt(k))) return true;
-  }
   // Code fence: 3+ backticks or tildes.
+  const ch = text.charCodeAt(j);
   if (ch === 96 /* '`' */ || ch === 126 /* '~' */) {
     let k = j;
     while (k < scanTo && text.charCodeAt(k) === ch) k++;
     if (k - j >= 3) return true;
   }
-  // Unordered list marker (`- `, `* `, `+ `) or thematic break (`---`, `***`, `___`).
-  if (ch === 45 /* '-' */ || ch === 42 /* '*' */ || ch === 43 /* '+' */ || ch === 95 /* '_' */) {
-    const next = j + 1 < scanTo ? text.charCodeAt(j + 1) : 10;
-    if (ch !== 95 && isAsciiSpace(next)) return true;
-    if (ch !== 43) {
-      let count = 0;
-      let k = j;
-      let ok = true;
-      while (k < scanTo) {
-        const c = text.charCodeAt(k);
-        if (c === 10 || c === 13) break;
-        if (c === ch) count++;
-        else if (c !== 32 && c !== 9) {
-          ok = false;
-          break;
-        }
-        k++;
-      }
-      if (ok && count >= 3) return true;
-    }
-  }
-  // Ordered list marker: 1-9 digits + `.` or `)` + whitespace/EOL.
-  if (isAsciiDigit(ch)) {
-    let k = j;
-    while (k < scanTo && k - j < 9 && isAsciiDigit(text.charCodeAt(k))) k++;
-    if (
-      k < scanTo &&
-      (text.charCodeAt(k) === 46 /* '.' */ || text.charCodeAt(k) === 41) /* ')' */
-    ) {
-      const after = k + 1 < scanTo ? text.charCodeAt(k + 1) : 10;
-      if (isAsciiSpace(after)) return true;
-    }
-  }
-  return false;
+
+  return (
+    isAtxHeadingStart(text, contentStart, scanTo) ||
+    isThematicBreakStart(text, contentStart, scanTo) ||
+    startsWithListMarker(text, contentStart, scanTo)
+  );
 }
 
 /** Whether an unescaped single `$` at `i` may open inline math (Pandoc rules). */
@@ -361,7 +396,7 @@ function scanLinkDestination(
     let j = i + 1;
     while (j < scanTo) {
       const c = text.charCodeAt(j);
-      if (c === 92 /* '\\' */ && j + 1 < scanTo) {
+      if (c === 92 /* '\\' */ && j + 1 < scanTo && isAsciiPunctuation(text.charCodeAt(j + 1))) {
         j += 2;
         continue;
       }
@@ -375,7 +410,7 @@ function scanLinkDestination(
   let parenDepth = 0;
   while (j < scanTo) {
     const c = text.charCodeAt(j);
-    if (c === 92 /* '\\' */ && j + 1 < scanTo) {
+    if (c === 92 /* '\\' */ && j + 1 < scanTo && isAsciiPunctuation(text.charCodeAt(j + 1))) {
       j += 2;
       continue;
     }
@@ -404,7 +439,7 @@ function scanLinkTitle(text: string, i: number, scanTo: number): number {
   let j = i + 1;
   while (j < scanTo) {
     const c = text.charCodeAt(j);
-    if (c === 92 /* '\\' */ && j + 1 < scanTo) {
+    if (c === 92 /* '\\' */ && j + 1 < scanTo && isAsciiPunctuation(text.charCodeAt(j + 1))) {
       j += 2;
       continue;
     }
@@ -469,7 +504,7 @@ function skipRefLinkDefAt(text: string, lineStart: number, scanTo: number): numb
   let hasNonSpace = false;
   while (j < scanTo) {
     const c = text.charCodeAt(j);
-    if (c === 92 /* '\\' */ && j + 1 < scanTo) {
+    if (c === 92 /* '\\' */ && j + 1 < scanTo && isAsciiPunctuation(text.charCodeAt(j + 1))) {
       hasNonSpace = true;
       j += 2;
       continue;
@@ -565,42 +600,19 @@ function isIndentedCodeLine(
   return { isIndented: !isBlank && col >= 4, isBlank, depth };
 }
 
-function startsWithListMarker(text: string, contentStart: number, len: number): boolean {
-  let j = contentStart;
-  let spaces = 0;
-  while (j < len && spaces < 3 && text.charCodeAt(j) === 32) {
-    spaces++;
-    j++;
-  }
-  if (j >= len) return false;
-  const ch = text.charCodeAt(j);
-  if (ch === 45 || ch === 42 || ch === 43) {
-    const next = j + 1 < len ? text.charCodeAt(j + 1) : 10;
-    return isAsciiSpace(next);
-  }
-  if (isAsciiDigit(ch)) {
-    let k = j;
-    while (k < len && k - j < 9 && isAsciiDigit(text.charCodeAt(k))) k++;
-    if (k < len && (text.charCodeAt(k) === 46 || text.charCodeAt(k) === 41)) {
-      const after = k + 1 < len ? text.charCodeAt(k + 1) : 10;
-      return isAsciiSpace(after);
-    }
-  }
-  return false;
-}
-
 /**
- * Collect fenced code blocks, indented code blocks, and inline code spans in
- * normalized Markdown (`\n` line endings) in linear time.
+ * Collect fenced code blocks, indented code blocks, link reference definitions,
+ * and inline code spans in normalized Markdown (`\n` line endings) in linear time.
  */
 export function collectMarkdownCodeSkips(text: string): TextSpan[] {
   const skips: TextSpan[] = [];
   const len = text.length;
   let i = 0;
-  let prevWasBlankOrStart = true;
+  let canStartBlock = true;
   let inListBlock = false;
+  let prevQuoteDepth = 0;
 
-  // Paragraph-bounded cache of backtick run lengths known to have no closing match.
+  // Block-bounded cache of backtick run lengths known to have no closing match.
   const unmatchedUntil = new Map<number, number>();
 
   while (i < len) {
@@ -642,16 +654,23 @@ export function collectMarkdownCodeSkips(text: string): TextSpan[] {
           line = lineEnd < len ? lineEnd + 1 : len;
         }
         skips.push({ from: i, to: fenceEnd });
-        prevWasBlankOrStart = true;
+        canStartBlock = true;
         inListBlock = false;
+        prevQuoteDepth = fence.openDepth;
         i = fenceEnd;
         continue;
       }
 
       const lineInfo = isIndentedCodeLine(text, i, len);
+      if (lineInfo.depth !== prevQuoteDepth) {
+        canStartBlock = true;
+        inListBlock = false;
+        prevQuoteDepth = lineInfo.depth;
+      }
+
       if (lineInfo.isBlank) {
-        prevWasBlankOrStart = true;
-      } else if (lineInfo.isIndented && prevWasBlankOrStart && !inListBlock) {
+        canStartBlock = true;
+      } else if (lineInfo.isIndented && canStartBlock && !inListBlock) {
         // CommonMark §4.4 indented code block: consume consecutive indented or blank lines.
         let line = i;
         let lastCodeEnd = i;
@@ -670,21 +689,41 @@ export function collectMarkdownCodeSkips(text: string): TextSpan[] {
           }
         }
         skips.push({ from: i, to: lastCodeEnd });
-        prevWasBlankOrStart = false;
+        canStartBlock = true;
         i = lastCodeEnd;
         continue;
       } else {
-        const { contentStart } = lineQuotePrefix(text, i, len);
-        if (startsWithListMarker(text, contentStart, len)) {
-          inListBlock = true;
-        } else if (!lineInfo.isIndented) {
-          let leading = 0;
-          while (contentStart + leading < len && text.charCodeAt(contentStart + leading) === 32) {
-            leading++;
+        // CommonMark §4.7 link reference definitions cannot interrupt a paragraph.
+        if (canStartBlock) {
+          const afterRef = skipRefLinkDefAt(text, i, len);
+          if (afterRef !== -1) {
+            skips.push({ from: i, to: afterRef });
+            canStartBlock = true;
+            inListBlock = false;
+            i = afterRef;
+            continue;
           }
-          if (leading < 2) inListBlock = false;
         }
-        prevWasBlankOrStart = false;
+        const { contentStart } = lineQuotePrefix(text, i, len);
+        if (
+          isAtxHeadingStart(text, contentStart, len) ||
+          isThematicBreakStart(text, contentStart, len)
+        ) {
+          canStartBlock = true;
+          inListBlock = false;
+        } else if (startsWithListMarker(text, contentStart, len)) {
+          inListBlock = true;
+          canStartBlock = false;
+        } else {
+          if (!lineInfo.isIndented) {
+            let leading = 0;
+            while (contentStart + leading < len && text.charCodeAt(contentStart + leading) === 32) {
+              leading++;
+            }
+            if (leading < 2) inListBlock = false;
+          }
+          canStartBlock = false;
+        }
       }
     }
 
@@ -697,16 +736,15 @@ export function collectMarkdownCodeSkips(text: string): TextSpan[] {
         i = runEnd;
         continue;
       }
-      // Search for an exact `tickLen` run of backticks before a blank line or code fence.
+      // Search for an exact `tickLen` run of backticks before a block boundary.
+      const tickQuoteDepth = quoteDepthAtPos(text, i, len);
       let j = runEnd;
       let matchedEnd = -1;
       let stopPos = len;
       while (j < len) {
         const c = text.charCodeAt(j);
         if (c === 10) {
-          let k = j + 1;
-          while (k < len && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k++;
-          if ((k < len && text.charCodeAt(k) === 10) || matchCodeFenceStart(text, j + 1, len)) {
+          if (isInlineMathLineBreakBoundary(text, j + 1, len, tickQuoteDepth)) {
             stopPos = j;
             break;
           }
@@ -999,14 +1037,6 @@ export function findMathRanges(
 
       // Outside any open math span.
       if (skipInlineMarkup) {
-        const atLineStart = i === 0 || text.charCodeAt(i - 1) === 10;
-        if (atLineStart) {
-          const afterRef = skipRefLinkDefAt(text, i, scanTo);
-          if (afterRef !== -1) {
-            i = afterRef;
-            continue;
-          }
-        }
         if (ch === 60 /* '<' */) {
           const afterTag = skipHtmlOrAutolinkAt(text, i, scanTo);
           if (afterTag !== -1) {

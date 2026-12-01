@@ -206,21 +206,25 @@ describe('markdown-math', () => {
       '<a title = "$m$ and $n$">y</a>',
       '[p](https://en.wikipedia.org/wiki/Foo_(bar)/$f/$g)',
       '[q](<https://example.com/a)b/$h/$i>)',
+      '[q2](<https://example.com/a\\>b/$h/$i>)',
       '[r](https://example.com/a\\)$j/$k)',
-      '[t1](https://example.com "$o$ ) $p$")',
+      '[t1](https://example.com "say \\"$o$\\" ) $p$")',
       "[t2](https://example.com '$q$ ) $r$')",
       '[t3](https://example.com ($s$ $t$))',
       'escaped \\]($ok$)',
     ].join(' ');
     expect(extractMarkdownMath(markup).entries.map(e => e.raw)).toEqual(['$ok$']);
 
-    // Non-link `](...)` prose with spaces and HTML-like prose with quotes outside attr values still render math.
+    // Non-link `](...)` prose (spaces, missing whitespace before title) and HTML-like prose with quotes outside attr values still render math.
     expect(extractMarkdownMath('See [1](where $x + 1$ holds).').entries.map(e => e.raw)).toEqual([
       '$x + 1$',
     ]);
     expect(
       extractMarkdownMath("See [A](it's $x$ and that's $y$).").entries.map(e => e.raw),
     ).toEqual(['$x$', '$y$']);
+    expect(extractMarkdownMath('[a](<https://example.com>"$x$")').entries.map(e => e.raw)).toEqual([
+      '$x$',
+    ]);
     expect(
       extractMarkdownMath('For x <y where "a = $z$" and w > 0').entries.map(e => e.raw),
     ).toEqual(['$z$']);
@@ -252,28 +256,51 @@ describe('markdown-math', () => {
       '$$y$$',
     ]);
 
-    // Stray backtick before a code fence must not swallow math after the fence.
-    const strayTick = [
-      'Use a stray ` backtick',
-      '```js',
-      'const s = `hi`;',
-      '```',
-      'Formula $y$ and `code`',
-    ].join('\n');
-    expect(extractMarkdownMath(strayTick).entries.map(e => e.raw)).toEqual(['$y$']);
+    // Stray backtick stops at code fences, blockquote blank lines, and interrupting headings.
+    for (const strayCase of [
+      ['Use a stray ` backtick', '```js', 'const s = `hi`;', '```', 'Formula $y$ and `code`'].join(
+        '\n',
+      ),
+      ['> Use a stray ` backtick', '>', '> Formula $y$ and `code`'].join('\n'),
+      ['Use a stray ` backtick', '## Section', 'Formula $y$ and `code`'].join('\n'),
+    ]) {
+      expect(
+        extractMarkdownMath(strayCase).entries.map(e => e.raw),
+        strayCase,
+      ).toEqual(['$y$']);
+    }
 
-    // Indented code block `$$` does not bleed into the following paragraph, while list continuation still renders math.
-    expect(extractMarkdownMath('    const a = "$$";\nNormal **bold** and $$').entries).toEqual([]);
+    // Indented code blocks after start, blank lines, headings, thematic breaks, and list exits do not bleed `$$`;
+    // indented paragraph/list continuation lines still render math.
+    for (const codeCase of [
+      '    const a = "$$";\nNormal **bold** and $$',
+      '    const a = "$$";\n\n    const b = "$$";\nNormal $$',
+      '1. List\n\nNormal\n\n    const a = "$$";\nAfter $$',
+      '## Example\n    const a = "$$";\nNormal **bold** and $$',
+      '---\n    const a = "$$";\nNormal and $$',
+      '> - item 1\n\n    const a = "$$";\nNormal and $$',
+    ]) {
+      expect(extractMarkdownMath(codeCase).entries, codeCase).toEqual([]);
+    }
+    expect(extractMarkdownMath('Normal line\n    indented $x$').entries.map(e => e.raw)).toEqual([
+      '$x$',
+    ]);
     expect(
       extractMarkdownMath('1. First para\n\n    Second para $x + 1$').entries.map(e => e.raw),
     ).toEqual(['$x + 1$']);
 
-    // Reference link definitions keep `$` in their URL untouched, while prose `[note]: costs $x$` still renders math.
+    // Reference link definitions (including consecutive defs and escaped `]` in label) skip `$` in URLs,
+    // while paragraph continuations and invalid destinations still render math.
     const refLinks = [
       '[1]: ./dir/$a/$b.md',
-      '[img]: attachment:fig$a$b.png "title $c$"',
+      '[2]: ./dir/$c/$d.md',
+      '[a\\]b]: ./dir/$e/$f.md',
+      '[img]: attachment:fig$g$h.png "title $i$"',
       '',
-      '[note]: costs $x$ and $y$',
+      'First line of paragraph',
+      '[a]: $x$',
+      '',
+      '[note]: foo) $y$',
     ].join('\n');
     expect(extractMarkdownMath(refLinks).entries.map(e => e.raw)).toEqual(['$x$', '$y$']);
 

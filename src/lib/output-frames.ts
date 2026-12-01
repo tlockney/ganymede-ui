@@ -315,12 +315,7 @@ export class SanitizedMarkdown extends RenderedMarkdown {
     // Do not call `super.onAfterAttach`: upstream runs `latexTypesetter.typeset(this.node)`
     // across the whole host, which lets MathJax's `$...$` scanner capture literal currency `$`.
     const seq = this._renderSeq;
-    void this._lastRender
-      .then(() => {
-        if (seq !== this._renderSeq || !this.isAttached || this.isDisposed) return;
-        return this._typesetPending(seq);
-      })
-      .catch(console.warn);
+    void this._lastRender.then(() => this._typesetPending(seq)).catch(console.warn);
   }
 
   private async _renderSanitized(source: string, seq: number): Promise<void> {
@@ -363,6 +358,7 @@ export class SanitizedMarkdown extends RenderedMarkdown {
   }
 
   private async _typesetPending(seq: number): Promise<void> {
+    if (seq !== this._renderSeq || !this.isAttached) return;
     if (!this.latexTypesetter) {
       this._pendingMath = [];
       return;
@@ -372,7 +368,6 @@ export class SanitizedMarkdown extends RenderedMarkdown {
 
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i]!;
-      if (seq !== this._renderSeq || this.isDisposed) return;
       if (!node.isConnected) {
         // Widget was detached mid-typeset; keep remaining nodes for a future attach.
         this._pendingMath.unshift(...nodes.slice(i));
