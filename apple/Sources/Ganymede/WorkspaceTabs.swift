@@ -39,7 +39,7 @@ enum WorkspaceTabs {
         var openTab: @MainActor (WindowTarget, Bool) -> Bool
         var openEditor: @MainActor (EditorRequest) -> Bool
         var openTerminal: @MainActor (TerminalRequest) -> Bool
-        var newNotebook: @MainActor (String) -> Bool
+        var newNotebook: @MainActor (String?) -> Bool
 
         init(
             closeActiveTab: @escaping @MainActor () -> Bool,
@@ -49,7 +49,7 @@ enum WorkspaceTabs {
             openTab: (@MainActor (WindowTarget, Bool) -> Bool)? = nil,
             openEditor: @escaping @MainActor (EditorRequest) -> Bool = { _ in false },
             openTerminal: @escaping @MainActor (TerminalRequest) -> Bool = { _ in false },
-            newNotebook: @escaping @MainActor (String) -> Bool = { _ in false }
+            newNotebook: @escaping @MainActor (String?) -> Bool = { _ in false }
         ) {
             self.closeActiveTab = closeActiveTab
             self.openNewTab = openNewTab
@@ -246,6 +246,17 @@ enum WorkspaceTabs {
         var target: WindowTarget
         var alone: Bool
         var newNotebookFolder: String? = nil
+
+        /// Target and server-relative folder to apply on window appear,
+        /// keeping `newNotebookFolder` aligned if `ContentView.init` rerouted
+        /// `target` onto the background server.
+        func resolvedAppearance(loaded: WindowTarget) -> (target: WindowTarget, newNotebookFolder: String?) {
+            guard let folder = newNotebookFolder else {
+                return (loaded, nil)
+            }
+            let resolvedFolder = loaded != target ? FolderEntry.serverPath(loaded.folder) : folder
+            return (loaded, resolvedFolder)
+        }
     }
 
     /// The request the next notebook window opened on nothing takes. It
@@ -371,10 +382,11 @@ enum WorkspaceTabs {
         fallback(request)
     }
 
-    /// Opens a new notebook in `folderPath` in the front workspace window when
-    /// no `.page` tab is currently focused, or falls back otherwise.
+    /// Opens a new notebook in `folderPath` (or the host window's active folder
+    /// when `nil`) in the front workspace window when no `.page` tab is
+    /// currently focused, or falls back otherwise.
     static func newNotebook(
-        in folderPath: String,
+        in folderPath: String?,
         preferredWindow: NSWindow? = nil,
         fallback: () -> Void
     ) {

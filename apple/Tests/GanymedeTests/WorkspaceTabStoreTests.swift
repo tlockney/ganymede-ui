@@ -742,21 +742,120 @@ final class WorkspaceTabStoreTests: XCTestCase {
         _ = controller.addEditorTab(
             request: EditorRequest(path: "notes/readme.md", machine: machineID),
             machineName: "mini",
-            sidebarRoot: try XCTUnwrap(FolderEntry.machineURL(machineID, path: "notes"))
+            sidebarRoot: root
         )
-        XCTAssertEqual(controller.activePlace(using: resolve), .machine(machineID))
+        XCTAssertEqual(
+            controller.activePlace(using: resolve),
+            .machine(machineID),
+            "machine editor resolves its machine place even with a local sidebarRoot"
+        )
+
+        _ = controller.addEditorTab(
+            request: EditorRequest(path: "/Users/tester/Notebooks/bg.md", machine: nil),
+            machineName: nil,
+            sidebarRoot: bgSidebar
+        )
+        XCTAssertEqual(
+            controller.activePlace(using: resolve),
+            .thisMac(bgID),
+            "local editor with background-server sidebarRoot resolves .thisMac"
+        )
 
         _ = controller.addTerminalTab(target: .local(folder: root), sidebarRoot: root)
         XCTAssertEqual(controller.activePlace(using: resolve), .thisDevice)
 
         _ = controller.addTerminalTab(
             target: .server(machineUUID, folder: "notes"),
-            sidebarRoot: try XCTUnwrap(FolderEntry.machineURL(machineID, path: "notes"))
+            sidebarRoot: root
         )
-        XCTAssertEqual(controller.activePlace(using: resolve), .machine(machineID))
+        XCTAssertEqual(
+            controller.activePlace(using: resolve),
+            .machine(machineID),
+            "remote server terminal resolves its machine place even with a local sidebarRoot"
+        )
 
         _ = controller.addTerminalTab(target: .local(folder: root), sidebarRoot: bgSidebar)
         XCTAssertEqual(controller.activePlace(using: resolve), .thisMac(bgID))
+    }
+
+    func testResolveNewNotebookDestinationHandlesRoutingMismatchAndNilFolder() throws {
+        let defaultRoot = URL(fileURLWithPath: "/Users/tester/Notebooks", isDirectory: true)
+        let proj = defaultRoot.appendingPathComponent("proj", isDirectory: true)
+        let machineID = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
+        let bgID = ThisMacServers.backgroundMountID
+
+        let resolvePlace: (WindowTarget) -> Place = { target in
+            if target.place.machineID == bgID { return .thisMac(bgID) }
+            return target.place
+        }
+        let noRoute: (WindowTarget) -> WindowTarget = { $0 }
+        let routeToBackground: (WindowTarget) -> WindowTarget = { target in
+            if case .folder(let url) = target,
+               let rel = NotebookActions.apiPath(for: url, root: defaultRoot),
+               let routed = WindowTarget.machine(bgID, path: rel, isFolder: true) {
+                return routed
+            }
+            return target
+        }
+
+        // 1. Local terminal tab rerouted onto the background server replaces
+        //    the caller's `/`-relative serverFolder with the background server's
+        //    root-relative path.
+        let rerouteController = WorkspaceTabController(target: .folder(defaultRoot), root: defaultRoot)
+        _ = rerouteController.addTerminalTab(target: .local(folder: proj), sidebarRoot: proj)
+        let rerouted = rerouteController.resolveNewNotebookDestination(
+            requestedFolder: "Users/tester/Notebooks/proj",
+            defaultRoot: defaultRoot,
+            placeResolver: resolvePlace,
+            startFolder: { _ in nil },
+            routeLocal: routeToBackground
+        )
+        XCTAssertEqual(rerouted.target, .machineFolder(machine: bgID, path: "/proj"))
+        XCTAssertEqual(rerouted.serverFolder, "proj")
+
+        // 2. Local terminal tab without rerouting preserves an explicit
+        //    same-place requestedFolder.
+        let explicit = rerouteController.resolveNewNotebookDestination(
+            requestedFolder: "Users/tester/Notebooks/custom",
+            defaultRoot: defaultRoot,
+            placeResolver: resolvePlace,
+            startFolder: { _ in nil },
+            routeLocal: noRoute
+        )
+        XCTAssertEqual(explicit.target, .folder(proj))
+        XCTAssertEqual(explicit.serverFolder, "Users/tester/Notebooks/custom")
+
+        // 3. Machine editor with a mismatched local sidebarRoot ignores the
+        //    mismatched path and falls back to the machine's start folder.
+        let mismatchController = WorkspaceTabController(target: .folder(defaultRoot), root: defaultRoot)
+        _ = mismatchController.addEditorTab(
+            request: EditorRequest(path: "notes/readme.md", machine: machineID),
+            machineName: "mini",
+            sidebarRoot: defaultRoot
+        )
+        let mismatched = mismatchController.resolveNewNotebookDestination(
+            requestedFolder: "Users/tester/Notebooks",
+            defaultRoot: defaultRoot,
+            placeResolver: resolvePlace,
+            startFolder: { $0 == .machine(machineID) ? "notes" : nil },
+            routeLocal: noRoute
+        )
+        XCTAssertEqual(mismatched.target, .machineFolder(machine: machineID, path: "/notes"))
+        XCTAssertEqual(mismatched.serverFolder, "notes")
+
+        // 4. Non-workspace window (e.g. Settings) passes nil requestedFolder;
+        //    a connected-machine host derives the folder from its own sidebarRoot.
+        let machineTarget = try XCTUnwrap(WindowTarget.machine(machineID, path: "/notes/sub", isFolder: true))
+        let machineController = WorkspaceTabController(target: machineTarget, root: defaultRoot)
+        let fromSettings = machineController.resolveNewNotebookDestination(
+            requestedFolder: nil,
+            defaultRoot: defaultRoot,
+            placeResolver: resolvePlace,
+            startFolder: { $0 == .machine(machineID) ? "notes" : nil },
+            routeLocal: noRoute
+        )
+        XCTAssertEqual(fromSettings.target, .machineFolder(machine: machineID, path: "/notes"))
+        XCTAssertEqual(fromSettings.serverFolder, "notes/sub")
     }
 }
 #endif

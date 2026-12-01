@@ -504,6 +504,49 @@ final class WorkspaceTabController {
         return .thisDevice
     }
 
+    struct NewNotebookDestination: Equatable {
+        let target: WindowTarget
+        let serverFolder: String
+    }
+
+    /// Resolves the target and server-relative folder for opening a new
+    /// notebook tab in this window when `New Notebook` (`⌘N`) runs without a
+    /// focused page (from an editor/terminal tab or a non-workspace window
+    /// such as Settings).
+    func resolveNewNotebookDestination(
+        requestedFolder: String?,
+        defaultRoot: URL,
+        placeResolver: (WindowTarget) -> Place,
+        startFolder: (Place) -> String?,
+        routeLocal: (WindowTarget) -> WindowTarget
+    ) -> NewNotebookDestination {
+        let basePlace = activePlace(using: placeResolver)
+        let baseFolder = activePage?.sidebarRoot
+            ?? activeEditor?.sidebarRoot
+            ?? activeTerminal?.sidebarRoot
+            ?? defaultRoot
+        let rawTarget = WindowTarget.newTab(
+            place: basePlace,
+            folder: baseFolder,
+            root: defaultRoot,
+            startFolder: startFolder(basePlace)
+        )
+        let routedTarget = routeLocal(rawTarget)
+        let serverFolder: String
+        if routedTarget != rawTarget {
+            // `routeLocal` rerouted a local `.folder` onto the background
+            // server's mount (`.machineFolder`), whose root differs from `/`.
+            serverFolder = FolderEntry.serverPath(routedTarget.folder)
+        } else if !FolderEntry.isLocation(baseFolder, in: basePlace) {
+            serverFolder = FolderEntry.serverPath(routedTarget.folder)
+        } else if let requestedFolder {
+            serverFolder = requestedFolder
+        } else {
+            serverFolder = FolderEntry.serverPath(baseFolder)
+        }
+        return NewNotebookDestination(target: routedTarget, serverFolder: serverFolder)
+    }
+
     var descriptors: [WorkspaceTabDescriptor] {
         sessions.map(\.descriptor)
     }

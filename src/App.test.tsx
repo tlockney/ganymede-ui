@@ -2482,7 +2482,7 @@ describe('App', () => {
     });
 
     it('opens a new notebook tab without saving or prompting on a dirty open notebook', async () => {
-      const { opened } = stubApp(true);
+      const { opened, states } = stubApp(true);
       const save = vi.fn(async () => false);
       mocks.controller = { dirty: true, save, kernelName: 'python3' };
       const fake = fakeServices({
@@ -2501,12 +2501,51 @@ describe('App', () => {
       history.replaceState(null, '', '/?kernels=server&chrome=native&open=moons/Io.ipynb');
       render(<App />);
       await screen.findByTestId('pane');
+      await waitFor(() => expect(states.at(-1)?.dirty).toBe(true));
 
       expect(await window.ganymede!.command('new-notebook', 'moons')).toBe(true);
       expect(save).not.toHaveBeenCalled();
       expect(screen.queryByRole('dialog', { name: 'Unsaved edits' })).toBeNull();
       expect(opened).toEqual([{ path: 'moons/Untitled.ipynb' }]);
       expect(screen.getByTestId('pane')).toHaveTextContent('moons/Io.ipynb');
+      vi.unstubAllGlobals();
+    });
+
+    it('drops a pending new-notebook if the backend switches before creation completes', async () => {
+      const { opened } = stubApp(true);
+      let resolveUntitled!: (v: unknown) => void;
+      const first = fakeServices({ '': [{ name: 'moons', type: 'directory' }], moons: [] });
+      Object.assign(first.services, { dispose: vi.fn() });
+      first.contents.newUntitled.mockImplementationOnce(
+        () => new Promise(r => (resolveUntitled = r)),
+      );
+      first.contents.get.mockImplementation(async (path: string) =>
+        path.endsWith('.ipynb')
+          ? entry({ name: path, type: 'notebook', content: { metadata: {}, cells: [] } })
+          : entry({ name: '', path: '', type: 'directory', content: [] }),
+      );
+      const second = fakeServices({ '': [] });
+      mocks.connect
+        .mockResolvedValueOnce(fakeBackend(first.services))
+        .mockResolvedValue(fakeBackend(second.services, { kind: 'browser' }));
+      history.replaceState(null, '', '/?kernels=server&dir=moons');
+      render(<App />);
+      await waitFor(() => expect(window.ganymede).toBeDefined());
+
+      const pending = window.ganymede!.command('new-notebook', 'moons');
+      await waitFor(() => expect(first.contents.newUntitled).toHaveBeenCalledTimes(1));
+
+      expect(await window.ganymede!.command('connect')).toBe(true);
+      await userEvent.click(await screen.findByRole('radio', { name: /This browser/ }));
+      await userEvent.click(screen.getByRole('button', { name: 'Connect' }));
+      await waitFor(() => expect(mocks.connect).toHaveBeenLastCalledWith({ kind: 'browser' }));
+
+      resolveUntitled(
+        entry({ name: 'Untitled.ipynb', path: 'moons/Untitled.ipynb', type: 'notebook' }),
+      );
+      expect(await pending).toBe(false);
+      expect(opened).toEqual([]);
+      expect(screen.queryByTestId('pane')).toBeNull();
       vi.unstubAllGlobals();
     });
 

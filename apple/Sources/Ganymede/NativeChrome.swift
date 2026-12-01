@@ -1318,12 +1318,15 @@ struct NewCommands: View {
         }
         let _ = WorkspaceTabs.useOpener { [openWindow] in openWindow(id: $0) }
         Button("New Notebook") {
-            let serverFolder = scope?.serverFolder ?? FolderEntry.serverPath(folder ?? model.root)
             if let page {
                 // The window's folder on its own server: a machine's too.
+                let serverFolder = scope?.serverFolder ?? FolderEntry.serverPath(folder ?? model.root)
                 page.run("new-notebook", arg: serverFolder)
             } else {
-                WorkspaceTabs.newNotebook(in: serverFolder) {
+                WorkspaceTabs.newNotebook(in: scope?.serverFolder) {
+                    if model.backgroundServerStatus == .enabled {
+                        model.verifyThisMacNow()
+                    }
                     let target = model.routeLocalTarget(WindowTarget.folder(model.root))
                     WorkspaceTabs.open(
                         target: target,

@@ -385,14 +385,15 @@ struct ContentView: View {
             let isFirstAppear = !didRestoreTabs
             WorkspaceTabs.take(request)
             didRestoreTabs = true
-            if let initialTab = tabController.sessions.first?.pageTab, target == nil {
-                target = request.target
-                initialTab.target = request.target
-            }
-            if isFirstAppear,
-               let folder = request.newNotebookFolder,
-               let initialTab = tabController.sessions.first?.pageTab {
-                initialTab.page.run("new-notebook", arg: folder)
+            if let initialTab = tabController.sessions.first?.pageTab {
+                let resolved = request.resolvedAppearance(loaded: initialTab.loaded)
+                if target == nil {
+                    target = resolved.target
+                    initialTab.target = resolved.target
+                }
+                if isFirstAppear, let folder = resolved.newNotebookFolder {
+                    initialTab.page.run("new-notebook", arg: folder)
+                }
             }
         } else if !didRestoreTabs {
             UITestHarness.markInitialOpenConsumed()
