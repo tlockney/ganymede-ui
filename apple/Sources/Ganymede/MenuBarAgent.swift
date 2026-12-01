@@ -5,11 +5,13 @@ import Foundation
 import Observation
 import ServiceManagement
 
-/// Bundle path and process launch time of a running `GanymedeMenuBar.app`
+/// Bundle path and process start time of a running `GanymedeMenuBar.app`
 /// helper process observed by `Ganymede.app` on launch (#1092).
 ///
-/// `launchDate` is fixed by LaunchServices when the helper process starts, so
-/// comparing it against the embedded helper's on-disk timestamp reliably
+/// The start time is read from the kernel (`proc_pidinfo(PROC_PIDTBSDINFO)`)
+/// with `NSRunningApplication.launchDate` as fallback because macOS returns
+/// `launchDate == nil` for `launchd`-spawned LaunchAgents (`SMAppService.agent`).
+/// Comparing it against the embedded helper's on-disk timestamp reliably
 /// detects an in-place Sparkle update (where `bundleURL` stays identical and
 /// the on-disk `Info.plist` already holds the new version).
 struct RunningMenuBarHelper: Equatable, Sendable {
@@ -225,9 +227,10 @@ final class MenuBarAgentController {
     ///   registration fails (e.g. an unsigned local dev build), leaves
     ///   `didAutoRegisterKey` unset so a future signed build still registers.
     /// - When already `.enabled` and any running `GanymedeMenuBar.app` has a
-    ///   different path or version than the embedded helper (e.g. after a
-    ///   Sparkle update), unregisters and re-registers the LaunchAgent so
-    ///   `launchd` immediately spawns the updated helper (#1090).
+    ///   different canonical path or started before the embedded helper bundle
+    ///   was last updated on disk (e.g. after a Sparkle update), unregisters
+    ///   and re-registers the LaunchAgent so `launchd` immediately spawns the
+    ///   updated helper (#1090).
     @discardableResult
     func reconcileOnLaunch() -> LaunchReconcileOutcome {
         guard !isUITesting, let expected = expectedHelperProvider(), expected.hasLaunchAgentPlist else {
@@ -301,12 +304,28 @@ final class MenuBarAgentController {
         #endif
     }
 
+    /// Kernel process start timestamp for `pid` via `proc_pidinfo(PROC_PIDTBSDINFO)`.
+    /// Always populated for `launchd`-spawned LaunchAgents (unlike
+    /// `NSRunningApplication.launchDate`, which macOS returns as `nil` for
+    /// processes not launched through Launch Services).
+    nonisolated static func processStartDate(pid: Int32) -> Date? {
+        guard pid > 0 else { return nil }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        let got = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
+        guard got == size else { return nil }
+        let seconds = Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1_000_000
+        guard seconds > 0 else { return nil }
+        return Date(timeIntervalSince1970: seconds)
+    }
+
     static func liveRunningHelpers() -> [RunningMenuBarHelper] {
         NSRunningApplication.runningApplications(withBundleIdentifier: MenuBarAgent.bundleIdentifier).map { app in
-            RunningMenuBarHelper(
-                pid: app.processIdentifier,
+            let pid = app.processIdentifier
+            return RunningMenuBarHelper(
+                pid: pid,
                 bundleURL: app.bundleURL,
-                launchDate: app.launchDate
+                launchDate: processStartDate(pid: pid) ?? app.launchDate
             )
         }
     }

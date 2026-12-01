@@ -478,6 +478,35 @@ final class MenuBarHelperTests: XCTestCase {
         XCTAssertFalse(expected.matches(RunningMenuBarHelper(
             pid: 100, bundleURL: directory, launchDate: installedAt.addingTimeInterval(100)
         )))
+
+        // ExpectedMenuBarHelper.read takes max(exeURL, infoURL) in both orders.
+        let older = Date(timeIntervalSince1970: 1_700_000_000)
+        let newer = Date(timeIntervalSince1970: 1_700_000_500)
+        let exeNewer = try XCTUnwrap(ExpectedMenuBarHelper.read(from: appURL) { url in
+            url.lastPathComponent == "GanymedeMenuBar" ? newer : older
+        })
+        XCTAssertEqual(exeNewer.bundleUpdatedAt, newer)
+        let infoNewer = try XCTUnwrap(ExpectedMenuBarHelper.read(from: appURL) { url in
+            url.lastPathComponent == "Info.plist" ? newer : older
+        })
+        XCTAssertEqual(infoNewer.bundleUpdatedAt, newer)
+
+        // defaultFileUpdatedAt takes max(mtime, ctime): backdating mtime leaves ctime
+        // at now, proving archive-extracted files with old mtime still look updated.
+        let backdated = Date().addingTimeInterval(-3600)
+        try FileManager.default.setAttributes([.modificationDate: backdated], ofItemAtPath: exeURL.path)
+        let updatedAt = try XCTUnwrap(ExpectedMenuBarHelper.defaultFileUpdatedAt(exeURL))
+        XCTAssertGreaterThan(updatedAt, backdated.addingTimeInterval(1800))
+
+        // Kernel processStartDate works for live processes (including launchd agents
+        // whose NSRunningApplication.launchDate is nil) and rejects invalid PIDs.
+        let selfStart = try XCTUnwrap(
+            MenuBarAgentController.processStartDate(pid: ProcessInfo.processInfo.processIdentifier)
+        )
+        XCTAssertLessThanOrEqual(selfStart, Date().addingTimeInterval(1))
+        XCTAssertGreaterThan(selfStart, Date().addingTimeInterval(-86400))
+        XCTAssertNil(MenuBarAgentController.processStartDate(pid: 0))
+        XCTAssertNil(MenuBarAgentController.processStartDate(pid: -1))
     }
 
     func testMenuBarBundleIdentityDetectsInPlaceReplacementOnDisk() throws {
@@ -984,9 +1013,13 @@ final class MenuBarHelperTests: XCTestCase {
 
     private final class FakeConfigStore: GanymedeConfigStore, @unchecked Sendable {
         var config: [String: Any]
+        var readError: Error?
         var setCalls = 0
         init(_ config: [String: Any]) { self.config = config }
-        func read() throws -> [String: Any] { config }
+        func read() throws -> [String: Any] {
+            if let readError { throw readError }
+            return config
+        }
         func set(_ patch: [String: Any]) throws { setCalls += 1 }
     }
 
@@ -1051,6 +1084,14 @@ final class MenuBarHelperTests: XCTestCase {
         defaults.set(MCPMode.editOnly.rawValue, forKey: AppMCP.modeKey)
         store.config = [:]
         XCTAssertEqual(SharedConfig.readOnlySettings(defaults: defaults, store: store).mcpMode, .editOnly)
+
+        // Throwing store falls back to UserDefaults when unmigrated, and returns
+        // .off (with zero writes) when already migrated.
+        store.readError = FakeError(message: "corrupt toml")
+        XCTAssertEqual(SharedConfig.readOnlySettings(defaults: defaults, store: store).mcpMode, .editOnly)
+        defaults.set(true, forKey: SharedConfig.migratedKey)
+        XCTAssertEqual(SharedConfig.readOnlySettings(defaults: defaults, store: store).mcpMode, .off)
+        XCTAssertEqual(store.setCalls, 0)
     }
 
     func testRefreshTriggerCoalescerAndPollPolicy() {

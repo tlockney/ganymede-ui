@@ -636,7 +636,7 @@ struct MenuBarBundleIdentity: Equatable, Sendable {
         return MenuBarBundleIdentity(
             shortVersion: shortVersion,
             buildVersion: buildVersion,
-            executableDevice: hasStat ? UInt64(st.st_dev) : nil,
+            executableDevice: hasStat ? UInt64(UInt32(bitPattern: st.st_dev)) : nil,
             executableInode: hasStat ? UInt64(st.st_ino) : nil
         )
     }

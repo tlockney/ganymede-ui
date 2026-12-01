@@ -42,8 +42,10 @@ managed by `launchd` via `SMAppService` (Phase 2 of #1089):
   (no duplicate icons), added `applicationShouldHandleReopen(_:hasVisibleWindows:)`,
   added Settings › General › **Show Ganymede in the menu bar** with
   `DistributedNotificationCenter` sync, one-time first-launch registration,
-  post-update helper reconciliation comparing `NSRunningApplication.launchDate`
-  against the embedded helper's on-disk `max(mtime, ctime)` (plus helper-side
+  post-update helper reconciliation comparing kernel process start time via
+  `proc_pidinfo(PROC_PIDTBSDINFO)` (with `NSRunningApplication.launchDate` as
+  fallback, since `launchd` LaunchAgents report `launchDate == nil`) against
+  the embedded helper's on-disk `max(mtime, ctime)` (plus helper-side
   `MenuBarBundleIdentity` inode/`Info.plist` self-exit on in-place Sparkle
   updates), and `-UITesting` isolation. Signed `GanymedeMenuBar.app` innermost
   in `release-app.sh` and verified both the helper bundle and

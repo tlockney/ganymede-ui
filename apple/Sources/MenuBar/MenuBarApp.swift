@@ -82,7 +82,6 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         installRuntimeWatch()
         renderUI(forceMenuRebuild: true)
         scheduleRefresh(.launch)
-        startPollLoop()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -343,6 +342,9 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         }
 
         renderUI(forceMenuRebuild: false)
+        if pollTask == nil {
+            startPollLoop()
+        }
     }
 
     // MARK: Presentation & NSMenu Rendering
