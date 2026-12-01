@@ -1324,7 +1324,12 @@ struct NewCommands: View {
                 page.run("new-notebook", arg: serverFolder)
             } else {
                 WorkspaceTabs.newNotebook(in: serverFolder) {
-                    openWindow(value: model.routeLocalTarget(WindowTarget.folder(model.root)))
+                    let target = model.routeLocalTarget(WindowTarget.folder(model.root))
+                    WorkspaceTabs.open(
+                        target: target,
+                        alone: true,
+                        newNotebookFolder: FolderEntry.serverPath(target.folder)
+                    ) { openWindow(id: $0) }
                 }
             }
         }

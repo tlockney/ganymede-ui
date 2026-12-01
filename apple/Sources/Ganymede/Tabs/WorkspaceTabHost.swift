@@ -8,7 +8,7 @@ import SwiftUI
 struct WorkspaceTabHost: View {
     var controller: WorkspaceTabController
     let onOpenFile: (String, Place) -> Void
-    let onOpenTabRequest: (TabRequest) -> Void
+    let onOpenTabRequest: (TabRequest, Place) -> Void
     var onInspector: (InspectorTab) -> Void = { _ in }
 
     @State private var hostWindow = WeakWindow()
@@ -162,7 +162,7 @@ struct WorkspaceTabHost: View {
 
     private func openNewNotebookInWindow(serverFolder: String) -> Bool {
         let model = AppModel.shared
-        let basePlace = controller.activePage.map { $0.place(using: { model.place(for: $0) }) } ?? .thisDevice
+        let basePlace = controller.activePlace(using: { model.place(for: $0) })
         let baseFolder = controller.activePage?.sidebarRoot
             ?? controller.activeEditor?.sidebarRoot
             ?? controller.activeTerminal?.sidebarRoot
@@ -252,7 +252,7 @@ private struct TerminalTabSurface: View {
 private struct PageTabContentView: View {
     let tab: PageTabState
     let onOpenFile: (String, Place) -> Void
-    let onOpenTabRequest: (TabRequest) -> Void
+    let onOpenTabRequest: (TabRequest, Place) -> Void
     let onInspector: (InspectorTab) -> Void
     let onSyncDescriptor: (Place, String?) -> Void
 
@@ -316,7 +316,7 @@ private struct PageTabContentView: View {
                         },
                         document: tab.document,
                         page: tab.page,
-                        onOpenTab: onOpenTabRequest,
+                        onOpenTab: { request in onOpenTabRequest(request, place) },
                         onOpenFile: { path in onOpenFile(path, place) },
                         onInspector: onInspector,
                         place: place,
