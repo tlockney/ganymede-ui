@@ -1421,4 +1421,288 @@ describe('pyodide-kernel', () => {
       services.dispose();
     }
   });
+
+  it('advertises variable_inspector (debugger: false), uses pyodide-comlink.worker when non-isolated, and answers debug_request without busy/idle transitions (#1119)', async () => {
+    const { PYODIDE_DEBUG_INFO, PYODIDE_DEBUG_REPLY_KEY, PYODIDE_DEBUG_REQUEST_KEY } =
+      await import('./pyodide-inspector');
+    const { canListVariables } = await import('./variables');
+
+    let workerUrl: string | URL | undefined;
+    const sentMessages: KernelMessage.IMessage[] = [];
+    const seenDebugReqs: Array<{
+      id: number;
+      command: string;
+      arguments: Record<string, unknown>;
+    }> = [];
+
+    class DebugComlinkWorker extends EventTarget {
+      constructor(url: string | URL) {
+        super();
+        workerUrl = url;
+      }
+      postMessage(data: unknown) {
+        const msg = data as ComlinkApplyMsg & {
+          [PYODIDE_DEBUG_REQUEST_KEY]?: {
+            id: number;
+            command: string;
+            arguments: Record<string, unknown>;
+          };
+        };
+        if (msg.type === 'APPLY' && msg.id && msg.path?.[0] === 'initialize') {
+          queueMicrotask(() => {
+            this.dispatchEvent(
+              new MessageEvent('message', {
+                data: { id: msg.id, type: 'RAW', value: undefined },
+              }),
+            );
+          });
+          return;
+        }
+        if (msg.type === 'APPLY' && msg.id && msg.path?.[0] === 'execute') {
+          queueMicrotask(() => {
+            this.dispatchEvent(
+              new MessageEvent('message', {
+                data: { id: msg.id, type: 'RAW', value: { status: 'ok', execution_count: 1 } },
+              }),
+            );
+          });
+          return;
+        }
+        const dbg = msg[PYODIDE_DEBUG_REQUEST_KEY];
+        if (dbg) {
+          seenDebugReqs.push(dbg);
+          const body =
+            dbg.command === 'inspectVariables'
+              ? { variables: [{ name: 'x', value: '42', type: 'int', variablesReference: 0 }] }
+              : dbg.command === 'variables'
+                ? { variables: [], total: 0, totalMatched: 0 }
+                : { data: { 'text/plain': '42' }, metadata: {} };
+          queueMicrotask(() => {
+            this.dispatchEvent(
+              new MessageEvent('message', {
+                data: {
+                  [PYODIDE_DEBUG_REPLY_KEY]: { id: dbg.id, success: true, body },
+                },
+              }),
+            );
+          });
+        }
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', DebugComlinkWorker);
+    vi.stubGlobal('crossOriginIsolated', false);
+
+    const kernel = createPyodideKernel({
+      id: 'k-py-dbg-comlink',
+      name: 'python',
+      location: '',
+      sendMessage: msg => sentMessages.push(msg),
+      contentsManager: {} as Contents.IManager,
+      mountDrive: false,
+    });
+
+    try {
+      expect(String(workerUrl)).toContain('pyodide-comlink.worker');
+      const info = (await kernel.kernelInfoRequest()) as unknown as {
+        debugger?: boolean;
+        supported_features?: string[];
+      };
+      expect(info.debugger).toBe(false);
+      expect(info.supported_features).toEqual(['variable_inspector']);
+      expect(
+        await canListVariables({
+          info: Promise.resolve(info as unknown as KernelMessage.IInfoReply),
+          requestDebug: vi.fn() as never,
+        }),
+      ).toBe(true);
+
+      const sendDebug = (command: string, args: Record<string, unknown> = {}, seq = 1) =>
+        kernel.handleMessage(
+          KernelMessage.createMessage({
+            channel: 'control',
+            msgType: 'debug_request',
+            session: 'sess-1',
+            content: { type: 'request', seq, command, arguments: args } as never,
+          }),
+        );
+
+      sentMessages.length = 0;
+      await sendDebug('debugInfo', {}, 1);
+      await sendDebug('inspectVariables', {}, 2);
+      await sendDebug('variables', { variablesReference: 1, start: 0, count: 50 }, 3);
+      await sendDebug('richInspectVariables', { variableName: 'x' }, 4);
+      await sendDebug('setBreakpoints', {}, 5);
+
+      // Zero busy/idle status emissions so useVariables never enters a refresh loop.
+      expect(sentMessages.filter(m => m.channel === 'iopub')).toHaveLength(0);
+      expect(sentMessages).toHaveLength(5);
+      expect(
+        sentMessages.every(m => m.channel === 'control' && m.header.msg_type === 'debug_reply'),
+      ).toBe(true);
+
+      expect(sentMessages[0]!.content).toMatchObject({
+        command: 'debugInfo',
+        request_seq: 1,
+        success: true,
+        body: PYODIDE_DEBUG_INFO,
+      });
+      expect(sentMessages[1]!.content).toMatchObject({
+        command: 'inspectVariables',
+        request_seq: 2,
+        success: true,
+        body: { variables: [{ name: 'x', value: '42', type: 'int', variablesReference: 0 }] },
+      });
+      expect(sentMessages[2]!.content).toMatchObject({
+        command: 'variables',
+        request_seq: 3,
+        success: true,
+        body: { variables: [], total: 0, totalMatched: 0 },
+      });
+      expect(sentMessages[3]!.content).toMatchObject({
+        command: 'richInspectVariables',
+        request_seq: 4,
+        success: true,
+        body: { data: { 'text/plain': '42' }, metadata: {} },
+      });
+      expect(sentMessages[4]!.content).toMatchObject({
+        command: 'setBreakpoints',
+        request_seq: 5,
+        success: false,
+        message: 'Unsupported debug command: setBreakpoints',
+      });
+
+      // Only the 3 worker-backed commands crossed into the worker (debugInfo and setBreakpoints answered on main thread).
+      expect(seenDebugReqs.map(r => r.command)).toEqual([
+        'inspectVariables',
+        'variables',
+        'richInspectVariables',
+      ]);
+    } finally {
+      kernel.dispose();
+    }
+  });
+
+  it('answers debug_request in isolated (coincident) mode and settles pending debug requests cleanly on terminateWorker/dispose (#1119)', async () => {
+    const { PYODIDE_DEBUG_REPLY_KEY, PYODIDE_DEBUG_REQUEST_KEY } =
+      await import('./pyodide-inspector');
+    const pendingResults = new Map<number, string>();
+    const sentMessages: KernelMessage.IMessage[] = [];
+    let holdNextDebug = false;
+    let postedDebug = false;
+
+    class IsolatedDebugWorker extends EventTarget {
+      postMessage(data: unknown) {
+        const dbg = (
+          data as {
+            [PYODIDE_DEBUG_REQUEST_KEY]?: {
+              id: number;
+              command: string;
+              arguments: Record<string, unknown>;
+            };
+          }
+        )?.[PYODIDE_DEBUG_REQUEST_KEY];
+        if (dbg) {
+          postedDebug = true;
+          if (!holdNextDebug) {
+            queueMicrotask(() => {
+              this.dispatchEvent(
+                new MessageEvent('message', {
+                  data: {
+                    [PYODIDE_DEBUG_REPLY_KEY]: {
+                      id: dbg.id,
+                      success: true,
+                      body: {
+                        variables: [
+                          { name: 'iso', value: '1', type: 'int', variablesReference: 0 },
+                        ],
+                      },
+                    },
+                  },
+                }),
+              );
+            });
+          }
+          return;
+        }
+        const call = parseCoincidentPost(data);
+        if (!call) return;
+        const { id, sb, action, args } = call;
+        if (!action) {
+          const payload = pendingResults.get(id) ?? '';
+          pendingResults.delete(id);
+          queueMicrotask(() => writeCoincidentPhase2(sb, payload));
+          return;
+        }
+        if (action === 'initialize') {
+          queueMicrotask(() => replyCoincident(sb, pendingResults, id));
+        } else if (action === 'execute' && isPackagePolicyCall(args?.[1])) {
+          queueMicrotask(() =>
+            replyCoincident(sb, pendingResults, id, { status: 'ok', execution_count: 1 }),
+          );
+        }
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', IsolatedDebugWorker);
+    vi.stubGlobal('crossOriginIsolated', true);
+
+    const kernel = createPyodideKernel({
+      id: 'k-py-dbg-iso',
+      name: 'python',
+      location: '',
+      sendMessage: msg => sentMessages.push(msg),
+      contentsManager: {} as Contents.IManager,
+      mountDrive: true,
+    });
+
+    try {
+      await kernel.ready;
+
+      // Stale SIGINT is cleared when idle before inspectVariables runs.
+      expect(kernel.interrupt()).toBe(true);
+      expect(Atomics.load(kernel.interruptBuffer!, 0)).toBe(PYODIDE_SIGINT);
+
+      await kernel.handleMessage(
+        KernelMessage.createMessage({
+          channel: 'control',
+          msgType: 'debug_request',
+          session: 's-iso',
+          content: { type: 'request', seq: 1, command: 'inspectVariables', arguments: {} } as never,
+        }),
+      );
+      expect(Atomics.load(kernel.interruptBuffer!, 0)).toBe(0);
+      expect(sentMessages.filter(m => m.channel === 'iopub')).toHaveLength(0);
+      expect(sentMessages[0]!.content).toMatchObject({
+        command: 'inspectVariables',
+        success: true,
+        body: { variables: [{ name: 'iso', value: '1', type: 'int', variablesReference: 0 }] },
+      });
+
+      // Terminating the worker while a debug request is pending settles the promise with success: false without hanging.
+      holdNextDebug = true;
+      postedDebug = false;
+      sentMessages.length = 0;
+      const inFlight = kernel.handleMessage(
+        KernelMessage.createMessage({
+          channel: 'control',
+          msgType: 'debug_request',
+          session: 's-iso',
+          content: { type: 'request', seq: 2, command: 'inspectVariables', arguments: {} } as never,
+        }),
+      );
+      await vi.waitFor(() => expect(postedDebug).toBe(true));
+      kernel.terminateWorker();
+      await inFlight;
+      expect(sentMessages[0]!.content).toMatchObject({
+        command: 'inspectVariables',
+        success: false,
+        message: 'Python worker was terminated.',
+      });
+    } finally {
+      kernel.dispose();
+    }
+  });
 });
