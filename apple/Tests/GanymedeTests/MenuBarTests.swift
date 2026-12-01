@@ -292,9 +292,12 @@ final class MenuBarTests: XCTestCase {
             kernelsData: Data(kernelsJSON.utf8)
         )
         XCTAssertEqual(parsed, [
-            MenuBarKernel(id: "k3", name: "python3", notebook: nil, state: "starting"),
-            MenuBarKernel(id: "k2", name: "python3", notebook: "analysis", state: "busy"),
-            MenuBarKernel(id: "k1", name: "cdp-node", notebook: "Galilean moons", state: "idle"),
+            MenuBarKernel(id: "k3", name: "python3", notebook: nil, sessionPath: nil, state: "starting"),
+            MenuBarKernel(id: "k2", name: "python3", notebook: "analysis", sessionPath: "analysis.ipynb", state: "busy"),
+            MenuBarKernel(
+                id: "k1", name: "cdp-node", notebook: "Galilean moons",
+                sessionPath: "notes/Galilean moons.ipynb", state: "idle"
+            ),
         ])
         XCTAssertEqual(MenuBarSnapshot.parseKernels(sessionsData: Data("not json".utf8)), [])
     }
@@ -626,6 +629,418 @@ final class MenuBarTests: XCTestCase {
         } catch let failure as MenuBarController.HTTPFailure {
             XCTAssertEqual(failure, .init(statusCode: 500, message: "internal error"))
         }
+    }
+
+    // MARK: In-app kernel filtering (#1091)
+
+    func testInAppKernelConstantsMatchAppKernelsAndAppURL() {
+        XCTAssertEqual(MenuBarKernelFilter.inAppTypeScriptKernelName, AppKernels.inAppKernelName)
+        let appDisplayNames = Set(
+            AppKernels.providerSpecs.compactMap { ($0["display_name"] as? String)?.lowercased() }
+        )
+        XCTAssertEqual(MenuBarKernelFilter.inAppDisplayNames, appDisplayNames)
+        XCTAssertEqual(MenuBarKernel.urlScheme, AppURL.scheme)
+    }
+
+    func testParseKernelsFiltersInAppKernelsWhilePreservingOSKernels() {
+        let sessionsJSON = """
+        [
+          {
+            "id": "s1",
+            "path": "notes/ts-in-app.ipynb",
+            "kernel": { "id": "k-ts", "name": "cdp-browser", "execution_state": "idle" }
+          },
+          {
+            "id": "s2",
+            "path": "notes/pyodide.ipynb",
+            "kernel": { "id": "k-pyodide", "name": "python", "execution_state": "busy" }
+          },
+          {
+            "id": "s3",
+            "path": "notes/custom-provider.ipynb",
+            "kernel": { "id": "k-prov", "name": "custom-in-app", "execution_state": "idle", "provider": true }
+          },
+          {
+            "id": "s4",
+            "path": "notes/real-python.ipynb",
+            "kernel": { "id": "k-py3", "name": "python3", "execution_state": "idle" }
+          }
+        ]
+        """
+        let kernelsJSON = """
+        [
+          { "id": "k-standalone-ts", "name": "cdp-browser", "execution_state": "idle" },
+          { "id": "k-standalone-prov", "name": "lua", "execution_state": "idle", "provider": true },
+          { "id": "k-node", "name": "cdp-node", "execution_state": "busy", "provider": false }
+        ]
+        """
+        let pyodideSpecsJSON = """
+        {
+          "kernelspecs": {
+            "cdp-browser": {
+              "name": "cdp-browser",
+              "spec": { "display_name": "TypeScript (cdp-kernel, in app)", "language": "typescript" }
+            },
+            "python": {
+              "name": "python",
+              "spec": { "display_name": "Python (Pyodide, in app)", "language": "python", "argv": [] }
+            },
+            "python3": {
+              "name": "python3",
+              "spec": { "display_name": "Python 3", "language": "python", "argv": ["/usr/bin/python3", "-m", "ipykernel_launcher"] }
+            },
+            "cdp-node": {
+              "name": "cdp-node",
+              "spec": { "display_name": "TypeScript (Node)", "language": "typescript", "argv": ["cdp-kernel"] }
+            }
+          }
+        }
+        """
+
+        let filtered = MenuBarSnapshot.parseKernels(
+            sessionsData: Data(sessionsJSON.utf8),
+            kernelsData: Data(kernelsJSON.utf8),
+            kernelspecsData: Data(pyodideSpecsJSON.utf8)
+        )
+        XCTAssertEqual(filtered.map(\.id), ["k-node", "k-py3"])
+
+        // When a real OS kernelspec is named `python` (with a non-empty argv
+        // and non-in-app display name), it is preserved.
+        let osPythonSpecsJSON = """
+        {
+          "kernelspecs": {
+            "python": {
+              "name": "python",
+              "spec": { "display_name": "Python (venv)", "language": "python", "argv": ["/venv/bin/python", "-m", "ipykernel_launcher"] }
+            }
+          }
+        }
+        """
+        let preserved = MenuBarSnapshot.parseKernels(
+            sessionsData: Data(sessionsJSON.utf8),
+            kernelsData: Data(kernelsJSON.utf8),
+            kernelspecsData: Data(osPythonSpecsJSON.utf8)
+        )
+        XCTAssertEqual(preserved.map(\.id), ["k-node", "k-pyodide", "k-py3"])
+
+        // Without kernelspecs, `cdp-browser` and `"provider": true` are still excluded.
+        let withoutSpecs = MenuBarSnapshot.parseKernels(
+            sessionsData: Data(sessionsJSON.utf8),
+            kernelsData: Data(kernelsJSON.utf8),
+            kernelspecsData: nil
+        )
+        XCTAssertEqual(withoutSpecs.map(\.id), ["k-node", "k-pyodide", "k-py3"])
+    }
+
+    func testLoadKernelsFetchesKernelspecsToFilterPyodide() async throws {
+        let endpoint = ServerEndpoint(base: URL(string: "http://127.0.0.1:8888/")!, token: "tok")
+        let sessions = """
+        [
+          { "id": "s1", "path": "a.ipynb", "kernel": { "id": "k1", "name": "python", "execution_state": "idle" } },
+          { "id": "s2", "path": "b.ipynb", "kernel": { "id": "k2", "name": "python3", "execution_state": "busy" } }
+        ]
+        """
+        let specs = """
+        {
+          "kernelspecs": {
+            "python": { "name": "python", "spec": { "display_name": "Python (Pyodide, in app)" } },
+            "python3": { "name": "python3", "spec": { "display_name": "Python 3", "argv": ["python3"] } }
+          }
+        }
+        """
+        let loaded = try await MenuBarController.loadKernels(from: [endpoint]) { request in
+            switch request.url?.path {
+            case "/api/sessions": return (Data(sessions.utf8), 200)
+            case "/api/kernels": return (Data("[]".utf8), 200)
+            case "/api/kernelspecs": return (Data(specs.utf8), 200)
+            default: return (Data(), 404)
+            }
+        }
+        XCTAssertEqual(loaded.map(\.id), ["k2"])
+        XCTAssertEqual(loaded.first?.sessionPath, "b.ipynb")
+    }
+
+    // MARK: Open Notebook URL builder (#1091)
+
+    func testOpenNotebookURLResolvesRelativePathAndRejectsTraversal() throws {
+        let root = URL(fileURLWithPath: "/Users/me/work", isDirectory: true)
+
+        let nested = MenuBarKernel(
+            id: "k1", name: "python3", notebook: "Galilean moons",
+            sessionPath: "notes/Galilean moons.ipynb", state: "idle"
+        )
+        let url = try XCTUnwrap(nested.openNotebookURL(serverRoot: root))
+        let parsed = try AppURL(url)
+        XCTAssertEqual(parsed.command, .open(path: "/Users/me/work/notes/Galilean moons.ipynb"))
+
+        // Standalone kernel without a session path has no notebook URL.
+        let standalone = MenuBarKernel(id: "k2", name: "python3", notebook: nil, sessionPath: nil, state: "idle")
+        XCTAssertNil(standalone.openNotebookURL(serverRoot: root))
+
+        // Path traversal escaping serverRoot is rejected.
+        let escaped = MenuBarKernel(
+            id: "k3", name: "python3", notebook: "secret",
+            sessionPath: "../../etc/passwd", state: "idle"
+        )
+        XCTAssertNil(escaped.openNotebookURL(serverRoot: root))
+
+        // Absolute path outside serverRoot is rejected; inside serverRoot is allowed.
+        let outsideAbs = MenuBarKernel(
+            id: "k4", name: "python3", notebook: "other",
+            sessionPath: "/Users/me/other/n.ipynb", state: "idle"
+        )
+        XCTAssertNil(outsideAbs.openNotebookURL(serverRoot: root))
+
+        let insideAbs = MenuBarKernel(
+            id: "k5", name: "python3", notebook: "inside",
+            sessionPath: "/Users/me/work/sub/inside.ipynb", state: "idle"
+        )
+        let insideURL = try XCTUnwrap(insideAbs.openNotebookURL(serverRoot: root))
+        XCTAssertEqual(try AppURL(insideURL).command, .open(path: "/Users/me/work/sub/inside.ipynb"))
+    }
+
+    // MARK: Icon status states & tooltips (#1091)
+
+    func testIconStatesAndTooltipsCoverAllServerAndKernelConditions() {
+        let idleKernel = MenuBarKernel(id: "k1", name: "python3", notebook: "a", state: "idle")
+        let busyKernel = MenuBarKernel(id: "k2", name: "python3", notebook: "b", state: "busy")
+        let otherServer = MenuBarDiscoveredServer(
+            pid: 9000,
+            url: URL(string: "http://127.0.0.1:8891/")!,
+            token: "tok",
+            root: URL(fileURLWithPath: "/Users/me/src/fremont", isDirectory: true),
+            version: "0.18.0",
+            role: nil,
+            kind: .otherLocal,
+            isVerifiedBundled: false,
+            isVersionMismatched: false,
+            openHTMLURL: nil
+        )
+        let otherIdle = MenuBarServerInstance(server: otherServer, kernels: [idleKernel])
+        let otherBusy = MenuBarServerInstance(server: otherServer, kernels: [busyKernel])
+
+        // 1. Background running, all idle.
+        let runningIdle = MenuBarSnapshot.make(
+            backgroundStatus: .enabled, backgroundRunning: true,
+            embeddedRunning: false, embeddedError: nil,
+            mcpMode: .off, tailnetShare: false, tailnetURL: nil, tailnetError: nil,
+            kernels: [idleKernel]
+        )
+        XCTAssertEqual(runningIdle.iconState, .runningIdle)
+        XCTAssertEqual(runningIdle.accessibilityLabel, "Ganymede")
+        XCTAssertEqual(runningIdle.statusTooltip, "Ganymede — Background server running · 1 kernel")
+
+        // 2. Background running with busy kernel.
+        let runningBusy = MenuBarSnapshot.make(
+            backgroundStatus: .enabled, backgroundRunning: true,
+            embeddedRunning: false, embeddedError: nil,
+            mcpMode: .off, tailnetShare: false, tailnetURL: nil, tailnetError: nil,
+            kernels: [idleKernel, busyKernel]
+        )
+        XCTAssertEqual(runningBusy.iconState, .runningBusy)
+        XCTAssertEqual(runningBusy.statusTooltip, "Ganymede — Background server running · 2 kernels (1 busy)")
+
+        // 3. Needs approval and error states.
+        let needsApproval = MenuBarSnapshot.make(
+            backgroundStatus: .requiresApproval, backgroundRunning: false,
+            embeddedRunning: false, embeddedError: nil,
+            mcpMode: .off, tailnetShare: false, tailnetURL: nil, tailnetError: nil,
+            kernels: []
+        )
+        XCTAssertEqual(needsApproval.iconState, .needsApprovalOrError)
+        XCTAssertTrue(needsApproval.statusTooltip.contains("needs approval"))
+
+        let failed = MenuBarSnapshot.make(
+            backgroundStatus: .notRegistered, backgroundRunning: false,
+            embeddedRunning: false, embeddedError: "port busy",
+            mcpMode: .off, tailnetShare: false, tailnetURL: nil, tailnetError: nil,
+            kernels: []
+        )
+        XCTAssertEqual(failed.iconState, .needsApprovalOrError)
+        XCTAssertEqual(failed.statusTooltip, "Ganymede — Server error: port busy")
+
+        // 4. Background stopped, other local servers active.
+        let stoppedWithOthers = MenuBarSnapshot.make(
+            backgroundStatus: .notRegistered, backgroundRunning: false,
+            embeddedRunning: false, embeddedError: nil,
+            mcpMode: .off, tailnetShare: false, tailnetURL: nil, tailnetError: nil,
+            kernels: [],
+            otherServers: [otherIdle, otherBusy]
+        )
+        XCTAssertEqual(stoppedWithOthers.iconState, .stoppedWithOtherServers)
+        XCTAssertEqual(stoppedWithOthers.otherServersHeader, "Other Servers (2)")
+        XCTAssertEqual(
+            stoppedWithOthers.statusTooltip,
+            "Ganymede — Background server stopped · 2 other servers (1 busy)"
+        )
+
+        // 5. All servers stopped.
+        let allStopped = MenuBarSnapshot.make(
+            backgroundStatus: .notRegistered, backgroundRunning: false,
+            embeddedRunning: false, embeddedError: nil,
+            mcpMode: .off, tailnetShare: false, tailnetURL: nil, tailnetError: nil,
+            kernels: []
+        )
+        XCTAssertEqual(allStopped.iconState, .stopped)
+        XCTAssertEqual(allStopped.statusTooltip, "Ganymede — Server stopped")
+    }
+
+    // MARK: Active-kernel stop/restart confirmation prompts (#1091)
+
+    func testServerConfirmationPromptForZeroOneAndManyKernels() throws {
+        // 0 kernels -> no confirmation prompt needed.
+        XCTAssertNil(MenuBarServerConfirmation.make(
+            action: .stop, serverTitle: "the background server", kernels: []
+        ))
+        XCTAssertNil(MenuBarServerConfirmation.make(
+            action: .restart, serverTitle: "the background server", kernels: []
+        ))
+
+        let k1 = MenuBarKernel(id: "k1", name: "python3", notebook: "orbits", state: "busy")
+        let k2 = MenuBarKernel(id: "k2", name: "cdp-node", notebook: "analysis", state: "idle")
+        let k3 = MenuBarKernel(id: "k3", name: "julia", notebook: nil, state: "idle")
+        let k4 = MenuBarKernel(id: "k4", name: "python3", notebook: "report", state: "idle")
+        let k5 = MenuBarKernel(id: "k5", name: "python3", notebook: "scratch", state: "idle")
+
+        // 1 kernel -> singular phrasing.
+        let oneStop = try XCTUnwrap(MenuBarServerConfirmation.make(
+            action: .stop, serverTitle: "the background server", kernels: [k1]
+        ))
+        XCTAssertEqual(oneStop.title, "Stop the background server?")
+        XCTAssertEqual(
+            oneStop.message,
+            "1 kernel is running (orbits). Notebooks are saved, but in-memory kernel variables will be lost."
+        )
+        XCTAssertEqual(oneStop.confirmButtonTitle, "Stop Server")
+        XCTAssertEqual(oneStop.cancelButtonTitle, "Cancel")
+
+        // 2 kernels -> lists both, restart phrasing.
+        let twoRestart = try XCTUnwrap(MenuBarServerConfirmation.make(
+            action: .restart, serverTitle: "the background server", kernels: [k1, k2]
+        ))
+        XCTAssertEqual(twoRestart.title, "Restart the background server?")
+        XCTAssertEqual(
+            twoRestart.message,
+            "2 kernels are running (orbits, analysis). Notebooks are saved, but in-memory kernel variables will be lost."
+        )
+        XCTAssertEqual(twoRestart.confirmButtonTitle, "Restart Server")
+
+        // 5 kernels -> lists first 3 + "and 2 more".
+        let manyStop = try XCTUnwrap(MenuBarServerConfirmation.make(
+            action: .stop, serverTitle: "fremont (:8891)", kernels: [k1, k2, k3, k4, k5]
+        ))
+        XCTAssertEqual(manyStop.title, "Stop fremont (:8891)?")
+        XCTAssertEqual(
+            manyStop.message,
+            "5 kernels are running (orbits, analysis, julia, and 2 more). Notebooks are saved, but in-memory kernel variables will be lost."
+        )
+    }
+
+    // MARK: Multi-server controller refresh and Stop Server (#1091)
+
+    private final class SignalRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var recorded: [Int32] = []
+        var nextError: Error?
+
+        func send(_ pid: Int32) throws {
+            lock.lock()
+            defer { lock.unlock() }
+            if let nextError { throw nextError }
+            recorded.append(pid)
+        }
+
+        var pids: [Int32] {
+            lock.lock()
+            defer { lock.unlock() }
+            return recorded
+        }
+    }
+
+    @MainActor
+    func testControllerRefreshesMultiServerDiscoveryAndStopsOtherServer() async {
+        let service = FakeService()
+        service.status = .enabled
+
+        let primary = MenuBarDiscoveredServer(
+            pid: 1001,
+            url: URL(string: "http://127.0.0.1:8888/")!,
+            token: "bg-tok",
+            root: URL(fileURLWithPath: "/Users/me", isDirectory: true),
+            version: "0.18.0",
+            role: "background",
+            kind: .primaryBackground,
+            isVerifiedBundled: true,
+            isVersionMismatched: false,
+            openHTMLURL: nil
+        )
+        let otherHealthy = MenuBarDiscoveredServer(
+            pid: 2002,
+            url: URL(string: "http://127.0.0.1:8891/")!,
+            token: "other-tok",
+            root: URL(fileURLWithPath: "/Users/me/src/fremont", isDirectory: true),
+            version: "0.18.0",
+            role: nil,
+            kind: .otherLocal,
+            isVerifiedBundled: false,
+            isVersionMismatched: false,
+            openHTMLURL: nil
+        )
+        let otherFailing = MenuBarDiscoveredServer(
+            pid: 3003,
+            url: URL(string: "http://127.0.0.1:8892/")!,
+            token: "fail-tok",
+            root: URL(fileURLWithPath: "/Users/me/src/broken", isDirectory: true),
+            version: "0.17.0",
+            role: nil,
+            kind: .otherLocal,
+            isVerifiedBundled: false,
+            isVersionMismatched: false,
+            openHTMLURL: nil
+        )
+
+        let signals = SignalRecorder()
+        let controller = MenuBarController(
+            service: service,
+            fetchKernels: { endpoints in
+                guard let base = endpoints.first?.base.absoluteString else { return [] }
+                if base == primary.url.absoluteString {
+                    return [MenuBarKernel(id: "pk1", name: "python3", notebook: "main", state: "idle")]
+                }
+                if base == otherHealthy.url.absoluteString {
+                    return [MenuBarKernel(id: "ok1", name: "cdp-node", notebook: "bridge", state: "busy")]
+                }
+                throw FakeError(message: "connection refused")
+            },
+            fetchExecutions: { _ in .unsupported },
+            sendSignal: { pid in try signals.send(pid) }
+        )
+
+        let discovery = MenuBarDiscoveryResult(
+            primaryBackground: primary,
+            otherServers: [otherHealthy, otherFailing]
+        )
+        await controller.refresh(discovery: discovery)
+
+        XCTAssertEqual(controller.primaryServer, primary)
+        XCTAssertEqual(controller.kernels.map(\.id), ["pk1"])
+        XCTAssertNil(controller.kernelsError)
+        XCTAssertEqual(controller.otherServers.count, 2)
+        XCTAssertEqual(controller.otherServers[0].kernels.map(\.id), ["ok1"])
+        XCTAssertNil(controller.otherServers[0].kernelsError)
+        XCTAssertEqual(controller.otherServers[1].kernels, [])
+        XCTAssertEqual(controller.otherServers[1].kernelsError, "connection refused")
+
+        // Stopping a verified other server sends SIGTERM via the injected signaler.
+        let home = URL(fileURLWithPath: "/Users/me", isDirectory: true)
+        await controller.stopServer(otherHealthy, homeDirectory: home)
+        XCTAssertEqual(signals.pids, [2002])
+        XCTAssertNil(controller.actionError)
+
+        // Signal failures surface in actionError rather than being dropped.
+        signals.nextError = FakeError(message: "Operation not permitted")
+        await controller.stopServer(otherHealthy, homeDirectory: home)
+        XCTAssertEqual(controller.actionError, "Couldn’t stop fremont (:8891): Operation not permitted")
     }
 }
 #endif

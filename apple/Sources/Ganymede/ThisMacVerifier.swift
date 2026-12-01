@@ -33,6 +33,14 @@ protocol ThisMacProbe: Sendable {
     /// Whether this pid holds a TCP socket listening on `port` at a wildcard
     /// address (`0.0.0.0` or `::`), answering on every interface (#887).
     func isListeningOnWildcard(pid: Int32, port: Int) -> Bool
+    /// The parent process ID (`pbi_ppid`) of `pid`, or nil when unavailable
+    /// (#1091). Used to distinguish a `launchd`-spawned background server
+    /// (`PPID == 1`) from a manually started CLI server running the same binary.
+    func parentPID(of pid: Int32) -> Int32?
+}
+
+extension ThisMacProbe {
+    func parentPID(of pid: Int32) -> Int32? { nil }
 }
 
 /// Whether a `jpserver-<pid>.json` is this Mac's own Ganymede (#883).
@@ -74,7 +82,7 @@ struct ThisMacVerifier {
         let candidate = Candidate(
             pid: info.pid, url: info.url, hostname: hostname, port: info.port,
             token: info.token, root: info.root, version: info.version,
-            kernelProvidersSocket: info.kernelProvidersSocket)
+            kernelProvidersSocket: info.kernelProvidersSocket, role: info.role)
         return evaluate(
             candidate, team: team, identifier: identifier, helperPath: helperPath
         ) { probe.bundledVersion }.entry.failure
@@ -153,6 +161,7 @@ struct ThisMacVerifier {
         var root: URL?
         var version: String?
         var kernelProvidersSocket: String?
+        var role: String?
     }
 
     /// Evaluates one candidate info file, checking the cheaper conditions
@@ -222,7 +231,8 @@ struct ThisMacVerifier {
         let server = ThisMacServer(
             pid: candidate.pid, url: candidate.url, token: candidate.token,
             root: root, version: version,
-            kernelProvidersSocket: candidate.kernelProvidersSocket)
+            kernelProvidersSocket: candidate.kernelProvidersSocket,
+            role: candidate.role)
         guard bundled == version else {
             let entry = ThisMacScanEntry(
                 url: candidate.url, hostname: candidate.hostname, port: port,
@@ -253,10 +263,11 @@ struct ThisMacVerifier {
         let kernelProvidersSocket = (fields["kernel_providers_socket"] as? String).flatMap {
             $0.isEmpty ? nil : $0
         }
+        let role = (fields["role"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         return Candidate(
             pid: pid, url: url, hostname: hostname, port: port,
             token: token, root: root, version: version,
-            kernelProvidersSocket: kernelProvidersSocket)
+            kernelProvidersSocket: kernelProvidersSocket, role: role)
     }
 
     /// One info file's fields; nil when it isn't a server info file, belongs
@@ -272,7 +283,8 @@ struct ThisMacVerifier {
         return ThisMacServer(
             pid: candidate.pid, url: candidate.url, token: candidate.token,
             root: root, version: version,
-            kernelProvidersSocket: candidate.kernelProvidersSocket)
+            kernelProvidersSocket: candidate.kernelProvidersSocket,
+            role: candidate.role)
     }
 }
 
@@ -281,6 +293,30 @@ struct ThisMacVerifier {
 struct SystemThisMacProbe: ThisMacProbe {
     /// The app's `Contents/Helpers/ganymede`, which a server must be.
     var bundledTool: URL? = CommandLineTool.bundledTool()
+
+    /// Resolves `Contents/Helpers/ganymede` either directly inside `bundleURL`
+    /// (`Ganymede.app`) or from a nested helper bundle inside
+    /// `Ganymede.app/Contents/Helpers/<Helper>.app` (#1091).
+    static func enclosingAppBundledTool(
+        for bundleURL: URL = Bundle.main.bundleURL,
+        fileManager: FileManager = .default
+    ) -> URL? {
+        let direct = bundleURL.appendingPathComponent("Contents/Helpers/ganymede")
+        if fileManager.isExecutableFile(atPath: direct.path) {
+            return direct.standardizedFileURL
+        }
+        // Nested helper: Ganymede.app/Contents/Helpers/GanymedeMenuBar.app
+        let parent = bundleURL.deletingLastPathComponent()
+        if parent.lastPathComponent == "Helpers",
+           parent.deletingLastPathComponent().lastPathComponent == "Contents"
+        {
+            let sibling = parent.appendingPathComponent("ganymede")
+            if fileManager.isExecutableFile(atPath: sibling.path) {
+                return sibling.standardizedFileURL
+            }
+        }
+        return nil
+    }
 
     func infoFiles(in directory: URL) -> [URL] { AppMCP.serverInfoFiles(in: directory) }
 
@@ -324,7 +360,7 @@ struct SystemThisMacProbe: ThisMacProbe {
     /// (#883).
     var bundledVersion: String? {
         Self.cache.version {
-            guard let tool = CommandLineTool.bundledTool(),
+            guard let tool = bundledTool,
                   let line = CommandLineTool.version(of: tool.path)
             else { return nil }
             return line.split(whereSeparator: \.isWhitespace).last.map(String.init)
@@ -355,6 +391,17 @@ struct SystemThisMacProbe: ThisMacProbe {
         // Signal 0 asks without sending one; a process of another user
         // answers EPERM, which is still running.
         kill(pid, 0) == 0 || errno == EPERM
+    }
+
+    /// The parent PID of `pid` via `proc_pidinfo(PROC_PIDTBSDINFO)` (#1091),
+    /// or nil if the process exited or cannot be queried.
+    func parentPID(of pid: Int32) -> Int32? {
+        guard pid > 0 else { return nil }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        let got = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
+        guard got == size else { return nil }
+        return Int32(bitPattern: info.pbi_ppid)
     }
 
     /// The canonical path of `pid`'s executable (#912): `proc_pidpath` gives
