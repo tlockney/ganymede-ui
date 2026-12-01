@@ -312,11 +312,11 @@ describe('variables', () => {
 
     expect(
       filterAndSortRootVariables(vars, {
-        query: 'map',
+        query: 'string',
         sort: 'name-asc',
         hideFunctions: true,
       }).items.map(v => v.name),
-    ).toEqual(['mid']);
+    ).toEqual(['alpha']);
 
     const entries: Variable[] = [
       { name: 'k10', value: '2', type: 'number', variablesReference: 0 },
@@ -354,6 +354,25 @@ describe('variables', () => {
     expect(
       filterAndSortCollectionClient(mixed, { sortBy: 'value', sortDir: 'desc' }).map(e => e.value),
     ).toEqual(['"-5"', 'Infinity', '5', '-10', '-Infinity', 'NaN', 'null']);
+
+    // Python float representations (inf / -inf / nan) sort numerically with nan last in both directions.
+    const pyFloats: Variable[] = [
+      { name: 'p1', value: 'nan', type: 'float', variablesReference: 0 },
+      { name: 'p2', value: '3.5', type: 'float', variablesReference: 0 },
+      { name: 'p3', value: '-inf', type: 'float', variablesReference: 0 },
+      { name: 'p4', value: 'inf', type: 'float', variablesReference: 0 },
+      { name: 'p5', value: '-2.5', type: 'float', variablesReference: 0 },
+    ];
+    expect(
+      filterAndSortCollectionClient(pyFloats, { sortBy: 'value', sortDir: 'asc' }).map(
+        e => e.value,
+      ),
+    ).toEqual(['-inf', '-2.5', '3.5', 'inf', 'nan']);
+    expect(
+      filterAndSortCollectionClient(pyFloats, { sortBy: 'value', sortDir: 'desc' }).map(
+        e => e.value,
+      ),
+    ).toEqual(['inf', '3.5', '-2.5', '-inf', 'nan']);
   });
 
   it('formats V8 read-only side-effect errors with rewrite hints and runs evaluateReadOnly', async () => {

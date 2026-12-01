@@ -352,6 +352,7 @@ export function useVariables(
   const evalStateRef = useRef<EvalState | null>(null);
   const pinnedRef = useRef<PinnedExpression[]>([]);
   const pagesRef = useRef<Map<string, { start: number; pageSize: number }>>(new Map());
+  const nextNodeSeqRef = useRef(0);
   const nodeSeqRef = useRef<Map<string, number>>(new Map());
   const filteredPathsRef = useRef<Map<string, string[]>>(new Map());
   const collectionFilterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -417,9 +418,15 @@ export function useVariables(
     ) => {
       if (!kernel || !node.variablesReference) return;
       const pk = key(node.path);
+      const head = node.path[0];
       const snap = committedSnapRef.current;
-      const seq = (nodeSeqRef.current.get(pk) ?? 0) + 1;
+      const evalSeq = head === EVAL_PATH_ROOT ? evalSeqRef.current : null;
+      const seq = ++nextNodeSeqRef.current;
       nodeSeqRef.current.set(pk, seq);
+      const isStale = () =>
+        snap !== committedSnapRef.current ||
+        nodeSeqRef.current.get(pk) !== seq ||
+        (evalSeq !== null && evalSeqRef.current !== evalSeq);
       const queryOpts =
         explicitQueryOpts ??
         serverQueryOptionsFor(
@@ -433,7 +440,7 @@ export function useVariables(
       );
       try {
         const { children, page } = await fetchNodePage(kernel, node, start, pageSize, queryOpts);
-        if (snap !== committedSnapRef.current || nodeSeqRef.current.get(pk) !== seq) return;
+        if (isStale()) return;
         pagesRef.current.set(pk, { start: page.start, pageSize: page.pageSize });
         if (queryOpts) filteredPathsRef.current.set(pk, node.path);
         else filteredPathsRef.current.delete(pk);
@@ -443,7 +450,6 @@ export function useVariables(
           page,
           loading: false,
         });
-        const head = node.path[0];
         if (head === EVAL_PATH_ROOT && evalStateRef.current?.kind === 'result') {
           evalStateRef.current = {
             ...evalStateRef.current,
@@ -459,7 +465,7 @@ export function useVariables(
         }
         setState(s => (s.kind === 'ready' ? updateVariableTree(s, node.path, commitNode) : s));
       } catch (e) {
-        if (snap !== committedSnapRef.current || nodeSeqRef.current.get(pk) !== seq) return;
+        if (isStale()) return;
         setState({ kind: 'error', message: messageOf(e) });
       }
     },

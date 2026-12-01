@@ -505,9 +505,14 @@ function sortAtomOf(v: Variable): SortAtom {
   }
   if (t === 'number' || t === 'int' || t === 'float' || t === 'bigint') {
     const trimmed = v.value.trim();
-    if (trimmed === 'NaN') return { kind: 'missing' };
-    if (trimmed === 'Infinity' || trimmed === '+Infinity') return { kind: 'number', num: Infinity };
-    if (trimmed === '-Infinity') return { kind: 'number', num: -Infinity };
+    const lower = trimmed.toLowerCase();
+    if (lower === 'nan') return { kind: 'missing' };
+    if (lower === 'infinity' || lower === '+infinity' || lower === 'inf' || lower === '+inf') {
+      return { kind: 'number', num: Infinity };
+    }
+    if (lower === '-infinity' || lower === '-inf') {
+      return { kind: 'number', num: -Infinity };
+    }
     const n = Number(trimmed.endsWith('n') ? trimmed.slice(0, -1) : trimmed);
     if (Number.isNaN(n)) return { kind: 'missing' };
     return { kind: 'number', num: n };

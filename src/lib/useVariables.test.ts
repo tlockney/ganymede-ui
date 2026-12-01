@@ -1663,4 +1663,116 @@ describe('useVariables', () => {
     // Must stay at Globals ([]), NOT revert to ['routes']!
     expect(result.current.state).toMatchObject({ kind: 'ready', focusPath: [] });
   });
+
+  it('drops out-of-order EVAL_PATH_ROOT loadNodePage replies from a previous evaluation', async () => {
+    const pendingVars = new Map<number, (v: unknown) => void>();
+    const requestDebug = vi.fn(
+      (content: { command: string; arguments?: Record<string, unknown> }) => {
+        if (content.command === 'debugInfo') {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: { supportsVariablePaging: true, supportsPureEvaluate: true },
+              },
+            }),
+          };
+        }
+        if (content.command === 'inspectVariables') {
+          return { done: Promise.resolve({ content: { success: true, body: { variables: [] } } }) };
+        }
+        if (content.command === 'evaluate') {
+          const expr = String(content.arguments?.expression ?? '');
+          const ref = expr === 'firstExpr' ? 91 : 92;
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: {
+                  result: `${expr}(1)`,
+                  type: 'Array',
+                  variablesReference: ref,
+                  indexedVariables: 1,
+                },
+              },
+            }),
+          };
+        }
+        const ref = Number(content.arguments?.variablesReference);
+        return {
+          done: new Promise(resolve => {
+            pendingVars.set(ref, resolve);
+          }),
+        };
+      },
+    );
+    const kernel = {
+      requestDebug,
+      info: Promise.resolve({ debugger: true }),
+    } as unknown as DebugKernel;
+
+    const { result } = renderHook(() => useVariables(kernel, 'idle', true));
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+
+    // Evaluate firstExpr and start expanding it (leaves ref 91 in flight).
+    await act(async () => {
+      await result.current.evaluate('firstExpr');
+    });
+    const firstEval =
+      result.current.state.kind === 'ready' && result.current.state.evalState?.kind === 'result'
+        ? result.current.state.evalState.node
+        : undefined;
+    expect(firstEval?.variablesReference).toBe(91);
+    act(() => {
+      void result.current.toggle(firstEval!);
+    });
+    await waitFor(() => expect(pendingVars.has(91)).toBe(true));
+
+    // Re-evaluate secondExpr and expand it (ref 92) BEFORE ref 91 resolves.
+    await act(async () => {
+      await result.current.evaluate('secondExpr');
+    });
+    const secondEval =
+      result.current.state.kind === 'ready' && result.current.state.evalState?.kind === 'result'
+        ? result.current.state.evalState.node
+        : undefined;
+    expect(secondEval?.variablesReference).toBe(92);
+    act(() => {
+      void result.current.toggle(secondEval!);
+    });
+    await waitFor(() => expect(pendingVars.has(92)).toBe(true));
+
+    // Resolve secondExpr's children first, then let stale firstExpr reply arrive out of order.
+    await act(async () => {
+      pendingVars.get(92)!({
+        content: {
+          success: true,
+          body: {
+            variables: [{ name: '0', value: '"fresh"', type: 'string', variablesReference: 0 }],
+            total: 1,
+          },
+        },
+      });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      const ev = result.current.state.kind === 'ready' ? result.current.state.evalState : null;
+      expect(ev?.kind === 'result' && ev.node.children?.[0]?.value).toBe('"fresh"');
+    });
+
+    await act(async () => {
+      pendingVars.get(91)!({
+        content: {
+          success: true,
+          body: {
+            variables: [{ name: '0', value: '"stale"', type: 'string', variablesReference: 0 }],
+            total: 1,
+          },
+        },
+      });
+      await Promise.resolve();
+    });
+    const finalEval = result.current.state.kind === 'ready' ? result.current.state.evalState : null;
+    expect(finalEval?.kind === 'result' && finalEval.node.children?.[0]?.value).toBe('"fresh"');
+  });
 });
