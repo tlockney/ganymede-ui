@@ -349,10 +349,17 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
         // 3. Refresh live kernels + recent executions for discovered servers
         // and (when Ganymede.app is running) its foreground embedded server
-        // over the authenticated App Group bridge (#1093).
+        // over the authenticated App Group bridge (#1093). Also refresh if
+        // `controller.otherServers` still holds a stale embedded entry after
+        // `Ganymede.app` exits so it is always cleared.
         let mainRunning = isMainAppRunning()
         lastMainAppRunning = mainRunning
-        if !lastDiscovery.allServers.isEmpty || mainRunning || trigger.scansDiscovery || trigger == .appLifecycle {
+        if MenuBarRefreshPolicy.shouldRefreshLiveState(
+            hasDiscoveredServers: !lastDiscovery.allServers.isEmpty,
+            isMainAppRunning: mainRunning,
+            hasOtherServers: !controller.otherServers.isEmpty,
+            trigger: trigger
+        ) {
             await controller.refresh(discovery: lastDiscovery, includeEmbedded: mainRunning)
         }
 

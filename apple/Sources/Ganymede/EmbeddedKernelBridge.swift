@@ -181,13 +181,6 @@ enum EmbeddedKernelBridgePath {
 
 // MARK: - Peer Verification (#1093)
 
-/// Observed peer identity on an accepted Unix domain socket connection.
-struct EmbeddedBridgePeerCredentials: Equatable, Sendable {
-    var uid: uid_t
-    var bundleIdentifier: String?
-    var teamIdentifier: String?
-}
-
 /// Why an incoming connection to the embedded kernel bridge was rejected (#1093).
 enum EmbeddedBridgePeerRejection: Error, Equatable, LocalizedError, Sendable {
     case unsignedHost
@@ -195,8 +188,6 @@ enum EmbeddedBridgePeerRejection: Error, Equatable, LocalizedError, Sendable {
     case wrongUID(expected: uid_t, actual: uid_t)
     case invalidCodeRequirement
     case untrustedPeerSignature(OSStatus)
-    case wrongBundleIdentifier(expected: String, actual: String?)
-    case wrongTeamIdentifier(expected: String, actual: String?)
 
     var errorDescription: String? {
         switch self {
@@ -210,48 +201,13 @@ enum EmbeddedBridgePeerRejection: Error, Equatable, LocalizedError, Sendable {
             "Could not build macOS code requirement for bridge peer verification."
         case .untrustedPeerSignature(let status):
             "Rejected bridge peer whose code signature did not match (\(status))."
-        case .wrongBundleIdentifier(let expected, let actual):
-            "Rejected bridge peer bundle identifier \(actual ?? "<none>") (expected \(expected))."
-        case .wrongTeamIdentifier(let expected, let actual):
-            "Rejected bridge peer team identifier \(actual ?? "<none>") (expected \(expected))."
         }
-    }
-}
-
-/// Pure credential-matching policy shared by tests and diagnostics.
-enum EmbeddedBridgePeerPolicy {
-    static func evaluate(
-        peer: EmbeddedBridgePeerCredentials,
-        expectedUID: uid_t,
-        expectedBundleIdentifier: String,
-        expectedTeamIdentifier: String?
-    ) -> Result<Void, EmbeddedBridgePeerRejection> {
-        guard let expectedTeamIdentifier,
-              CodeSigningIdentity.isValidTeamIdentifier(expectedTeamIdentifier),
-              CodeSigningIdentity.isValidIdentifier(expectedBundleIdentifier)
-        else {
-            return .failure(.unsignedHost)
-        }
-        guard peer.uid == expectedUID else {
-            return .failure(.wrongUID(expected: expectedUID, actual: peer.uid))
-        }
-        guard peer.teamIdentifier == expectedTeamIdentifier else {
-            return .failure(.wrongTeamIdentifier(
-                expected: expectedTeamIdentifier, actual: peer.teamIdentifier
-            ))
-        }
-        guard peer.bundleIdentifier == expectedBundleIdentifier else {
-            return .failure(.wrongBundleIdentifier(
-                expected: expectedBundleIdentifier, actual: peer.bundleIdentifier
-            ))
-        }
-        return .success(())
     }
 }
 
 /// Verifies every accepted client on `EmbeddedKernelBridgeServer` before any
 /// protocol bytes are read or written (#1093). Behind a protocol so unit tests
-/// exercise wrong-UID, wrong-bundle, wrong-team, and unsigned rejections cleanly.
+/// exercise wrong-UID, signature failure, and unsigned rejections cleanly.
 protocol EmbeddedBridgePeerVerifier: Sendable {
     /// False on unsigned/ad-hoc builds where the bridge must stay disabled.
     var isEnabled: Bool { get }
@@ -815,14 +771,13 @@ final class EmbeddedKernelBridgeServer: @unchecked Sendable {
         guard Darwin.listen(fd, 8) == 0 else {
             throw EmbeddedBridgeError.ioFailed(String(cString: strerror(errno)))
         }
+        var st = stat()
+        let inode: (dev: dev_t, ino: ino_t)? = lstat(stagingSocket.path, &st) == 0
+            ? (st.st_dev, st.st_ino)
+            : nil
         guard rename(stagingSocket.path, socketURL.path) == 0 else {
             throw EmbeddedBridgeError.ioFailed(String(cString: strerror(errno)))
         }
-
-        var st = stat()
-        let inode: (dev: dev_t, ino: ino_t)? = lstat(socketURL.path, &st) == 0
-            ? (st.st_dev, st.st_ino)
-            : nil
 
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: acceptQueue)
         source.setEventHandler { [weak self] in
@@ -1006,19 +961,22 @@ struct UnixSocketEmbeddedBridgeClient: EmbeddedKernelBridgeClientProtocol {
     )
 
     let socketURLProvider: @Sendable () -> URL?
-    let timeoutSeconds: Int
+    let pollTimeoutSeconds: Int
+    let actionTimeoutSeconds: Int
 
     init(
         socketURLProvider: @escaping @Sendable () -> URL? = { EmbeddedKernelBridgePath.defaultSocketURL() },
-        timeoutSeconds: Int = 3
+        pollTimeoutSeconds: Int = 3,
+        actionTimeoutSeconds: Int = 9
     ) {
         self.socketURLProvider = socketURLProvider
-        self.timeoutSeconds = timeoutSeconds
+        self.pollTimeoutSeconds = pollTimeoutSeconds
+        self.actionTimeoutSeconds = actionTimeoutSeconds
     }
 
     func fetchEmbedded() async -> EmbeddedBridgeListPayload? {
         guard let url = socketURLProvider() else { return nil }
-        let timeout = timeoutSeconds
+        let timeout = pollTimeoutSeconds
         return await withCheckedContinuation { continuation in
             Self.ioQueue.async {
                 guard let response = try? Self.roundTrip(
@@ -1036,7 +994,7 @@ struct UnixSocketEmbeddedBridgeClient: EmbeddedKernelBridgeClientProtocol {
         guard let url = socketURLProvider() else {
             throw EmbeddedBridgeError.bridgeDisabled
         }
-        let timeout = timeoutSeconds
+        let timeout = actionTimeoutSeconds
         let response: EmbeddedBridgeResponse = try await withCheckedThrowingContinuation { continuation in
             Self.ioQueue.async {
                 do {

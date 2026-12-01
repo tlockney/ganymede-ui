@@ -262,11 +262,23 @@ enum MenuBarRefreshTrigger: Equatable, Sendable {
     var scansDiscovery: Bool {
         self != .timer && self != .appLifecycle
     }
+
+    /// Coalescing priority: full lifecycle/user triggers (2) preempt
+    /// `.appLifecycle` (1), which preempts `.timer` (0) so a `Ganymede.app`
+    /// launch/quit notification is never silently dropped behind a timer tick.
+    var coalescingPriority: Int {
+        switch self {
+        case .timer: 0
+        case .appLifecycle: 1
+        default: 2
+        }
+    }
 }
 
 /// Coalesces overlapping refresh requests while a refresh is already running
 /// so a periodic `.timer` tick never drops or downgrades a pending trigger
-/// that needs `--service-control status` or runtime-directory discovery (#1092).
+/// that needs `--service-control status`, runtime-directory discovery, or
+/// app-lifecycle state (#1092, #1093).
 struct MenuBarRefreshCoalescer: Equatable, Sendable {
     private(set) var isRefreshing = false
     private(set) var pending: MenuBarRefreshTrigger?
@@ -279,7 +291,7 @@ struct MenuBarRefreshCoalescer: Equatable, Sendable {
             return trigger
         }
         if let existing = pending {
-            if !existing.queriesServiceControl && trigger.queriesServiceControl {
+            if trigger.coalescingPriority > existing.coalescingPriority {
                 pending = trigger
             }
         } else {
@@ -312,6 +324,22 @@ enum MenuBarRefreshPolicy {
         if hasActiveKernels { return .seconds(5) }
         if hasRunningServers { return .seconds(15) }
         return .seconds(30)
+    }
+
+    /// Whether a refresh cycle should call `MenuBarController.refresh` to update
+    /// live kernel/execution state (including clearing stale embedded entries
+    /// after `Ganymede.app` exits) (#1093).
+    static func shouldRefreshLiveState(
+        hasDiscoveredServers: Bool,
+        isMainAppRunning: Bool,
+        hasOtherServers: Bool,
+        trigger: MenuBarRefreshTrigger
+    ) -> Bool {
+        hasDiscoveredServers
+            || isMainAppRunning
+            || hasOtherServers
+            || trigger.scansDiscovery
+            || trigger == .appLifecycle
     }
 }
 #endif

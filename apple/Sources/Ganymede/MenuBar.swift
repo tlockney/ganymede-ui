@@ -1070,17 +1070,17 @@ final class MenuBarController {
     private func refreshEmbeddedServerAfterAction(
         using bridge: any EmbeddedKernelBridgeClientProtocol
     ) async {
+        guard otherServers.contains(where: { $0.server.kind == .embeddedApp }) else { return }
         let payload = await bridge.fetchEmbedded()
         guard !Task.isCancelled else { return }
         let updated = payload.flatMap(Self.embeddedServerInstance(from:))
-        if let index = otherServers.firstIndex(where: { $0.server.kind == .embeddedApp }) {
-            if let updated {
-                otherServers[index] = updated
-            } else {
-                otherServers.remove(at: index)
-            }
-        } else if let updated {
-            otherServers.append(updated)
+        guard let index = otherServers.firstIndex(where: { $0.server.kind == .embeddedApp }) else {
+            return
+        }
+        if let updated {
+            otherServers[index] = updated
+        } else {
+            otherServers.remove(at: index)
         }
     }
 

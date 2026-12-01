@@ -68,7 +68,7 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         private var _fetchCalls = 0
         private var _actions: [(MenuBarKernelAction, String)] = []
         private var _actionError: Error?
-        var onPerform: ((MenuBarKernelAction, String) -> Void)?
+        var onPerform: (@Sendable (MenuBarKernelAction, String) async -> Void)?
 
         init(payload: EmbeddedBridgeListPayload? = nil) {
             self._payload = payload
@@ -98,7 +98,7 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
                 return _actionError
             }
             if let err { throw err }
-            onPerform?(action, kernelID)
+            await onPerform?(action, kernelID)
         }
     }
 
@@ -113,9 +113,17 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
 
     func testSocketPathSelectionRespectsSunPathLimitAndAppGroupContainer() {
         // Unsigned / missing / bare-bundle-ID App Group returns nil.
+        // Exercise `id != bundleIdentifier` and `!id.hasPrefix("com.")` independently:
+        // 1) Unsigned helper (`...MenuBar`) where `GanymedeAppGroup` starts with `com.` but != bundleIdentifier.
         XCTAssertNil(EmbeddedKernelBridgePath.appGroupContainerURL(
             infoDictionary: ["GanymedeAppGroup": "com.ganymede-server.Ganymede"],
-            bundleIdentifier: "com.ganymede-server.Ganymede",
+            bundleIdentifier: "com.ganymede-server.Ganymede.MenuBar",
+            containerLookup: { _ in URL(fileURLWithPath: "/tmp/unused") }
+        ))
+        // 2) Unprefixed non-`com.` identifier equal to `bundleIdentifier`.
+        XCTAssertNil(EmbeddedKernelBridgePath.appGroupContainerURL(
+            infoDictionary: ["GanymedeAppGroup": "org.example.Ganymede"],
+            bundleIdentifier: "org.example.Ganymede",
             containerLookup: { _ in URL(fileURLWithPath: "/tmp/unused") }
         ))
         XCTAssertNil(EmbeddedKernelBridgePath.appGroupContainerURL(
@@ -154,6 +162,27 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         XCTAssertEqual(mediumURL?.deletingLastPathComponent().path, mediumContainer.path)
         XCTAssertEqual(mediumURL?.lastPathComponent, EmbeddedKernelBridgePath.compactFileName)
         XCTAssertLessThanOrEqual(mediumURL?.path.utf8.count ?? 999, EmbeddedKernelBridgePath.maxSunPathBytes)
+
+        // 86-byte directory: `bridge.sock` final path is 98 bytes (<= 103),
+        // but atomic staging path (`dir + "/" + 18` = 105 > 103) exceeds sun_path,
+        // so `fittingURL` rejects it and falls back cleanly.
+        let stagingTightDir = URL(
+            fileURLWithPath: "/" + String(repeating: "d", count: 85),
+            isDirectory: true
+        )
+        XCTAssertEqual(stagingTightDir.path.utf8.count, 86)
+        XCTAssertNil(EmbeddedKernelBridgePath.socketURL(
+            containerURL: stagingTightDir,
+            fallbackDirectory: nil
+        ))
+        let shortFallback = URL(fileURLWithPath: "/tmp/rt", isDirectory: true)
+        XCTAssertEqual(
+            EmbeddedKernelBridgePath.socketURL(
+                containerURL: stagingTightDir,
+                fallbackDirectory: shortFallback
+            )?.deletingLastPathComponent().path,
+            shortFallback.path
+        )
 
         // Very long username where even compact container path exceeds 103 bytes -> falls back to runtime dir.
         let longContainer = URL(
@@ -206,7 +235,7 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
 
     // MARK: Peer verification (unsigned, wrong UID, wrong bundle ID, wrong Team ID)
 
-    func testPeerVerifierRejectsUnsignedWrongUIDWrongBundleWrongTeamAndAcceptsMatch() {
+    func testPeerVerifierRejectsUnsignedWrongUIDAndExercisesRealSocketPeerChecks() throws {
         // Unsigned / ad-hoc host -> disabled and fails closed.
         let unsignedVerifier = CodeSignatureBridgePeerVerifier(
             expectedUID: 501,
@@ -292,50 +321,31 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         )
         assertPeerResult(matchingVerifier.verifyPeer(fileDescriptor: 0), equals: nil)
 
-        // Pure credential policy checks wrong UID, wrong Team ID, wrong bundle ID, and match.
-        assertPeerResult(
-            EmbeddedBridgePeerPolicy.evaluate(
-                peer: EmbeddedBridgePeerCredentials(
-                    uid: 502, bundleIdentifier: MenuBarAgent.bundleIdentifier, teamIdentifier: "TEAM123456"
-                ),
-                expectedUID: 501,
-                expectedBundleIdentifier: MenuBarAgent.bundleIdentifier,
-                expectedTeamIdentifier: "TEAM123456"
-            ),
-            equals: .wrongUID(expected: 501, actual: 502)
+        // Real local Unix socketpair exercises `getpeereid` (`systemPeerUID`) and
+        // `LOCAL_PEERTOKEN` + `SecCodeCopyGuestWithAttributes` + `SecCodeCheckValidity`
+        // (`systemValidatePeerCode`) against the live test runner process.
+        var fds: [Int32] = [-1, -1]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
+        defer {
+            if fds[0] >= 0 { close(fds[0]) }
+            if fds[1] >= 0 { close(fds[1]) }
+        }
+        XCTAssertEqual(CodeSignatureBridgePeerVerifier.systemPeerUID(for: fds[0]), getuid())
+        let devIDReq = try XCTUnwrap(CodeSigningIdentity.developerIDRequirement(
+            bundleIdentifier: MenuBarAgent.bundleIdentifier,
+            teamIdentifier: "TEAM123456"
+        ))
+        XCTAssertNotEqual(
+            CodeSignatureBridgePeerVerifier.systemValidatePeerCode(fd: fds[0], requirementString: devIDReq),
+            errSecSuccess,
+            "ad-hoc test process must not satisfy Developer ID MenuBar requirement"
         )
-        assertPeerResult(
-            EmbeddedBridgePeerPolicy.evaluate(
-                peer: EmbeddedBridgePeerCredentials(
-                    uid: 501, bundleIdentifier: MenuBarAgent.bundleIdentifier, teamIdentifier: "OTHER99999"
-                ),
-                expectedUID: 501,
-                expectedBundleIdentifier: MenuBarAgent.bundleIdentifier,
-                expectedTeamIdentifier: "TEAM123456"
+        XCTAssertEqual(
+            CodeSignatureBridgePeerVerifier.systemValidatePeerCode(
+                fd: fds[0],
+                requirementString: "not valid requirement syntax !!!"
             ),
-            equals: .wrongTeamIdentifier(expected: "TEAM123456", actual: "OTHER99999")
-        )
-        assertPeerResult(
-            EmbeddedBridgePeerPolicy.evaluate(
-                peer: EmbeddedBridgePeerCredentials(
-                    uid: 501, bundleIdentifier: "com.other.Helper", teamIdentifier: "TEAM123456"
-                ),
-                expectedUID: 501,
-                expectedBundleIdentifier: MenuBarAgent.bundleIdentifier,
-                expectedTeamIdentifier: "TEAM123456"
-            ),
-            equals: .wrongBundleIdentifier(expected: MenuBarAgent.bundleIdentifier, actual: "com.other.Helper")
-        )
-        assertPeerResult(
-            EmbeddedBridgePeerPolicy.evaluate(
-                peer: EmbeddedBridgePeerCredentials(
-                    uid: 501, bundleIdentifier: MenuBarAgent.bundleIdentifier, teamIdentifier: "TEAM123456"
-                ),
-                expectedUID: 501,
-                expectedBundleIdentifier: MenuBarAgent.bundleIdentifier,
-                expectedTeamIdentifier: "TEAM123456"
-            ),
-            equals: nil
+            errSecCSReqInvalid
         )
     }
 
@@ -401,15 +411,23 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         final class ActionRecorder: @unchecked Sendable {
             private let lock = NSLock()
             var requests: [(method: String, path: String, auth: String?)] = []
-            func record(_ req: URLRequest) {
-                lock.withLock {
+            var nextError: Error?
+            func record(_ req: URLRequest) throws {
+                let err: Error? = lock.withLock {
+                    if let nextError {
+                        self.nextError = nil
+                        return nextError
+                    }
                     requests.append((
                         req.httpMethod ?? "",
                         req.url?.path ?? "",
                         req.value(forHTTPHeaderField: "Authorization")
                     ))
+                    return nil
                 }
+                if let err { throw err }
             }
+            func setNextError(_ err: Error?) { lock.withLock { nextError = err } }
         }
         let recorder = ActionRecorder()
 
@@ -435,6 +453,16 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
           }
         }
         """.utf8)
+        let sampleExecution = MenuBarExecution(
+            executionID: "exec-1",
+            kernelID: "k-py",
+            notebook: "notes/orbits.ipynb",
+            cellID: "cell-1",
+            runBy: "user",
+            startedAt: "2026-12-01T10:00:00Z",
+            finishedAt: "2026-12-01T10:00:01Z",
+            status: .ok
+        )
 
         let handler = EmbeddedLoopbackBridgeHandler(
             endpoint: endpoint,
@@ -450,9 +478,9 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
                     return (Data(), 404)
                 }
             },
-            loadExecutions: { _ in .unsupported },
+            loadExecutions: { _ in .loaded([sampleExecution]) },
             sendAction: { req in
-                recorder.record(req)
+                try recorder.record(req)
             }
         )
 
@@ -471,15 +499,17 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         let entries = try FileManager.default.contentsOfDirectory(atPath: shortTempDir.path)
         XCTAssertEqual(entries, ["bridge.sock"])
 
-        // Authorized client fetches kernels: cdp-browser is excluded, OS kernels remain,
-        // and the embedded session token NEVER appears in the encoded wire payload.
+        // Authorized client fetches kernels and executions: cdp-browser is excluded, OS kernels
+        // and recent executions round-trip, and the embedded session token NEVER appears on wire.
         let client = UnixSocketEmbeddedBridgeClient(socketURLProvider: { socketURL })
+        XCTAssertGreaterThan(client.actionTimeoutSeconds, client.pollTimeoutSeconds)
         let fetched = await client.fetchEmbedded()
         let payload = try XCTUnwrap(fetched)
         XCTAssertEqual(payload.pid, 4321)
         XCTAssertEqual(payload.rootDir, "/Users/me")
         XCTAssertEqual(payload.version, "0.20.0")
         XCTAssertEqual(payload.kernels.map(\.id), ["k-node", "k-py"])
+        XCTAssertEqual(payload.executions, [sampleExecution])
         let wireBytes = try EmbeddedBridgeCodec.encodeResponse(EmbeddedBridgeResponse(ok: true, list: payload))
         let wireText = String(decoding: wireBytes, as: UTF8.self)
         XCTAssertFalse(wireText.contains(embeddedSecret), "embedded token must never cross the bridge")
@@ -496,6 +526,28 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         XCTAssertEqual(recorder.requests[1].path, "/api/kernels/k-py/restart")
         XCTAssertEqual(recorder.requests[2].method, "DELETE")
         XCTAssertEqual(recorder.requests[2].path, "/api/kernels/k-node")
+
+        // Real-socket server error propagation: handler throws -> server returns ok: false
+        // -> client.perform throws EmbeddedBridgeError.serverError(...).
+        recorder.setNextError(FakeError(message: "kernel restart failed"))
+        do {
+            try await client.perform(.restart, kernelID: "k-py")
+            XCTFail("expected client.perform to throw serverError when handler throws")
+        } catch let err as EmbeddedBridgeError {
+            XCTAssertEqual(err, .serverError("kernel restart failed"))
+        }
+
+        // Real-socket malformed JSON and oversize (> 64 KiB) raw requests receive
+        // structured `{"ok":false,...}` responses without taking down the listener.
+        let malformedResp = try sendRawLine(Data("not-json\n".utf8), to: socketURL)
+        XCTAssertFalse(malformedResp.ok)
+        XCTAssertNotNil(malformedResp.error)
+
+        var oversizeLine = Data(repeating: UInt8(ascii: "x"), count: EmbeddedBridgeCodec.maxLineBytes + 16)
+        oversizeLine.append(UInt8(ascii: "\n"))
+        let oversizeResp = try sendRawLine(oversizeLine, to: socketURL)
+        XCTAssertFalse(oversizeResp.ok)
+        XCTAssertNotNil(oversizeResp.error)
 
         // Rejected peer (wrong UID or untrusted signature) gets closed with no data returned.
         verifier.result = .failure(.untrustedPeerSignature(errSecCSReqFailed))
@@ -514,9 +566,43 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: socketURL.path))
         let afterStop = await client.fetchEmbedded()
         XCTAssertNil(afterStop)
+
+        // Inode ownership guard on stop(): if another instance replaces socketURL with
+        // a different inode, stopping the older server must NOT unlink the newer file.
+        verifier.result = .success(())
+        let inodeSocketURL = shortTempDir.appendingPathComponent("inode.sock")
+        let olderServer = EmbeddedKernelBridgeServer(
+            socketURL: inodeSocketURL, peerVerifier: verifier, handler: handler
+        )
+        try olderServer.start()
+        let replacementURL = shortTempDir.appendingPathComponent("replacement.tmp")
+        try Data("newer".utf8).write(to: replacementURL)
+        XCTAssertEqual(rename(replacementURL.path, inodeSocketURL.path), 0)
+        olderServer.stop()
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: inodeSocketURL.path),
+            "stop() must not unlink a path whose inode no longer belongs to this server"
+        )
     }
 
-    func testClientRejectsInsecureSocketPermissionsAndSymlink() throws {
+    private func sendRawLine(_ bytes: Data, to socketURL: URL) throws -> EmbeddedBridgeResponse {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+        EmbeddedBridgeCodec.configureSocketTimeouts(fd, seconds: 3)
+        var addr = try EmbeddedBridgeCodec.makeSockAddrUn(path: socketURL.path)
+        let rc = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        XCTAssertEqual(rc, 0)
+        try? EmbeddedBridgeCodec.writeAll(bytes, to: fd)
+        let line = try EmbeddedBridgeCodec.readLine(from: fd)
+        return try EmbeddedBridgeCodec.decodeResponse(line)
+    }
+
+    func testClientAndServerRejectInsecureSocketPermissionsAndSymlink() throws {
         // Symlinked socket is rejected by client before connect().
         let target = shortTempDir.appendingPathComponent("real.sock")
         let link = shortTempDir.appendingPathComponent("link.sock")
@@ -526,12 +612,45 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
             XCTAssertEqual(err as? EmbeddedBridgeError, .insecureSocket)
         }
 
-        // World-writable parent directory is rejected.
+        // Real bound Unix domain socket owned by current UID with group/other bits (0644)
+        // is rejected by `isPrivateSocket` and `roundTrip`, then accepted once `0600`.
+        let looseSockURL = shortTempDir.appendingPathComponent("loose.sock")
+        let sfd = socket(AF_UNIX, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(sfd, 0)
+        defer {
+            close(sfd)
+            _ = unlink(looseSockURL.path)
+        }
+        var addr = try EmbeddedBridgeCodec.makeSockAddrUn(path: looseSockURL.path)
+        let bindRC = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.bind(sfd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        XCTAssertEqual(bindRC, 0)
+        XCTAssertEqual(chmod(looseSockURL.path, 0o644), 0)
+        XCTAssertFalse(EmbeddedKernelBridgePath.isPrivateSocket(looseSockURL))
+        XCTAssertThrowsError(try UnixSocketEmbeddedBridgeClient.roundTrip(.list, socketURL: looseSockURL)) { err in
+            XCTAssertEqual(err as? EmbeddedBridgeError, .insecureSocket)
+        }
+        XCTAssertEqual(chmod(looseSockURL.path, 0o600), 0)
+        XCTAssertTrue(EmbeddedKernelBridgePath.isPrivateSocket(looseSockURL))
+
+        // World-writable parent directory is rejected by both client AND server.start().
         let worldWritable = shortTempDir.appendingPathComponent("open", isDirectory: true)
         try FileManager.default.createDirectory(at: worldWritable, withIntermediateDirectories: true)
         XCTAssertEqual(chmod(worldWritable.path, 0o777), 0)
         let badSocket = worldWritable.appendingPathComponent("bridge.sock")
         XCTAssertThrowsError(try UnixSocketEmbeddedBridgeClient.roundTrip(.list, socketURL: badSocket)) { err in
+            XCTAssertEqual(err as? EmbeddedBridgeError, .insecureDirectory)
+        }
+        let dummyEndpoint = ServerEndpoint(base: URL(string: "http://127.0.0.1:41234/")!, token: "tok")
+        let insecureServer = EmbeddedKernelBridgeServer(
+            socketURL: badSocket,
+            peerVerifier: FakePeerVerifier(isEnabled: true, result: .success(())),
+            handler: EmbeddedLoopbackBridgeHandler(endpoint: dummyEndpoint, rootDir: "/", version: nil)
+        )
+        XCTAssertThrowsError(try insecureServer.start()) { err in
             XCTAssertEqual(err as? EmbeddedBridgeError, .insecureDirectory)
         }
     }
@@ -543,7 +662,7 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         let home = URL(fileURLWithPath: "/Users/me", isDirectory: true)
         let bridge = FakeBridgeClient(payload: EmbeddedBridgeListPayload(
             pid: 7777,
-            rootDir: home.path,
+            rootDir: "/",
             version: "0.20.0",
             kernels: [],
             executions: nil
@@ -570,18 +689,29 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         XCTAssertEqual(bridge.fetchCalls, 1)
         XCTAssertTrue(controller.otherServers.isEmpty)
 
-        // 3. Ganymede.app running with 1 OS kernel -> shown as "Ganymede App (Embedded)" with canStop == false.
+        // 3. Ganymede.app running with 1 OS kernel (macOS embedded server rootDir = "/") ->
+        // shown as "Ganymede App (Embedded)" with canStop == false and Open Notebook + kernel actions.
+        let sampleExec = MenuBarExecution(
+            executionID: "emb-e1",
+            kernelID: "emb-k1",
+            notebook: "Users/me/notes/work.ipynb",
+            cellID: nil,
+            runBy: nil,
+            startedAt: "2026-12-01T10:00:00Z",
+            finishedAt: nil,
+            status: .running
+        )
         bridge.payload = EmbeddedBridgeListPayload(
             pid: 7777,
-            rootDir: home.path,
+            rootDir: "/",
             version: "0.20.0",
             kernels: [
                 EmbeddedBridgeKernel(
                     id: "emb-k1", name: "python3", notebook: "work",
-                    sessionPath: "notes/work.ipynb", state: "busy"
+                    sessionPath: "Users/me/notes/work.ipynb", state: "busy"
                 ),
             ],
-            executions: nil
+            executions: [sampleExec]
         )
         await controller.refresh(discovery: MenuBarDiscoveryResult(), includeEmbedded: true)
         XCTAssertEqual(controller.otherServers.count, 1)
@@ -592,7 +722,8 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         XCTAssertEqual(embeddedInstance.summaryLabel(homeDirectory: home), "Ganymede App (Embedded) · 1 kernel")
         XCTAssertEqual(embeddedInstance.server.subtitle(homeDirectory: home), "Ganymede.app · v0.20.0")
 
-        // Menu tree includes Other Servers (1) -> Ganymede App (Embedded) -> kernel submenu,
+        // Menu tree includes Other Servers (1) -> Ganymede App (Embedded) -> kernel submenu
+        // with Open Notebook (/Users/me/notes/work.ipynb) + Interrupt/Restart/Shut Down,
         // and omits both Stop Server and Open in Browser.
         let snapshot = controller.snapshot(
             backgroundRunning: false,
@@ -626,6 +757,26 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
             }
             return false
         })
+        let kernelSubmenu = subItems.first {
+            if case .submenu(let title, _) = $0 { return title.contains("work") }
+            return false
+        }
+        guard case .submenu(_, let kernelActions) = kernelSubmenu else {
+            return XCTFail("expected embedded kernel submenu for 'work'")
+        }
+        let expectedNotebookURL = URL(string: "ganymede://open?path=/Users/me/notes/work.ipynb")!
+        XCTAssertTrue(kernelActions.contains {
+            if case .action(let title, .openNotebook(let url), _) = $0 {
+                return title == "Open Notebook" && url == expectedNotebookURL
+            }
+            return false
+        })
+        for expectedTitle in ["Interrupt", "Restart", "Shut Down"] {
+            XCTAssertTrue(kernelActions.contains {
+                if case .action(let title, .kernelAction, _) = $0 { return title == expectedTitle }
+                return false
+            }, "missing kernel action \(expectedTitle)")
+        }
 
         // 4. stopServer refuses .embeddedApp without signaling any PID.
         await controller.stopServer(embeddedInstance.server, homeDirectory: home)
@@ -648,10 +799,30 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         XCTAssertEqual(bridge.actions[0].1, "emb-k1")
         XCTAssertEqual(controller.otherServers.count, 1)
 
+        // 5b. Concurrent removal regression: if `Ganymede.app` quits and
+        // `refresh(includeEmbedded: false)` clears `.embeddedApp` while `perform`
+        // is in flight, `refreshEmbeddedServerAfterAction` must NOT re-append it.
+        bridge.onPerform = { _, _ in
+            await controller.refresh(discovery: MenuBarDiscoveryResult(), includeEmbedded: false)
+        }
+        await controller.perform(.interrupt, on: kernel)
+        XCTAssertTrue(
+            controller.otherServers.isEmpty,
+            "post-action embedded refresh must not re-append an embedded server removed mid-action"
+        )
+
+        // Re-populate for shutDown and error checks.
+        await controller.refresh(discovery: MenuBarDiscoveryResult(), includeEmbedded: true)
+        XCTAssertEqual(controller.otherServers.count, 1)
+        bridge.onPerform = { [weak bridge] action, _ in
+            if action == .shutDown {
+                bridge?.payload?.kernels = []
+            }
+        }
         await controller.perform(.shutDown, on: kernel)
         XCTAssertNil(controller.actionError)
-        XCTAssertEqual(bridge.actions.count, 2)
-        XCTAssertEqual(bridge.actions[1].0, .shutDown)
+        XCTAssertEqual(bridge.actions.count, 3)
+        XCTAssertEqual(bridge.actions[2].0, .shutDown)
         XCTAssertTrue(controller.otherServers.isEmpty, "embedded server should disappear once 0 kernels remain")
 
         // 6. Bridge action errors surface cleanly in actionError.
