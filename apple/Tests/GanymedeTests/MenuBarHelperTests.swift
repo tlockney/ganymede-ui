@@ -1174,10 +1174,22 @@ final class MenuBarHelperTests: XCTestCase {
             trigger: .appLifecycle
         ))
         XCTAssertTrue(MenuBarRefreshPolicy.shouldRefreshLiveState(
+            hasDiscoveredServers: true,
+            isMainAppRunning: false,
+            hasOtherServers: false,
+            trigger: .timer
+        ))
+        XCTAssertTrue(MenuBarRefreshPolicy.shouldRefreshLiveState(
             hasDiscoveredServers: false,
             isMainAppRunning: true,
             hasOtherServers: false,
             trigger: .timer
+        ))
+        XCTAssertTrue(MenuBarRefreshPolicy.shouldRefreshLiveState(
+            hasDiscoveredServers: false,
+            isMainAppRunning: false,
+            hasOtherServers: false,
+            trigger: .menuOpen
         ))
     }
 

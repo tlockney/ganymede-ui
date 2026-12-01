@@ -69,6 +69,7 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         private var _actions: [(MenuBarKernelAction, String)] = []
         private var _actionError: Error?
         var onPerform: (@Sendable (MenuBarKernelAction, String) async -> Void)?
+        var onFetch: (@Sendable () async -> Void)?
 
         init(payload: EmbeddedBridgeListPayload? = nil) {
             self._payload = payload
@@ -86,10 +87,9 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         }
 
         func fetchEmbedded() async -> EmbeddedBridgeListPayload? {
-            lock.withLock {
-                _fetchCalls += 1
-                return _payload
-            }
+            lock.withLock { _fetchCalls += 1 }
+            await onFetch?()
+            return lock.withLock { _payload }
         }
 
         func perform(_ action: MenuBarKernelAction, kernelID: String) async throws {
@@ -385,6 +385,46 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         XCTAssertThrowsError(try EmbeddedBridgeCodec.decodeResponse(oversized)) { err in
             XCTAssertEqual(err as? EmbeddedBridgeError, .frameTooLarge(maxBytes: EmbeddedBridgeCodec.maxLineBytes))
         }
+
+        // Streaming `readLine` enforces `maxBytes` BOTH when a newline is present
+        // in the chunk and when an unbounded stream arrives with NO newline.
+        var noNewlineFDs: [Int32] = [-1, -1]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &noNewlineFDs), 0)
+        defer {
+            if noNewlineFDs[0] >= 0 { close(noNewlineFDs[0]) }
+            if noNewlineFDs[1] >= 0 { close(noNewlineFDs[1]) }
+        }
+        EmbeddedBridgeCodec.configureSocketTimeouts(noNewlineFDs[0], seconds: 2)
+        try EmbeddedBridgeCodec.writeAll(Data(repeating: UInt8(ascii: "z"), count: 130), to: noNewlineFDs[1])
+        XCTAssertThrowsError(try EmbeddedBridgeCodec.readLine(from: noNewlineFDs[0], maxBytes: 128)) { err in
+            XCTAssertEqual(err as? EmbeddedBridgeError, .frameTooLarge(maxBytes: 128))
+        }
+
+        var withNewlineFDs: [Int32] = [-1, -1]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &withNewlineFDs), 0)
+        defer {
+            if withNewlineFDs[0] >= 0 { close(withNewlineFDs[0]) }
+            if withNewlineFDs[1] >= 0 { close(withNewlineFDs[1]) }
+        }
+        EmbeddedBridgeCodec.configureSocketTimeouts(withNewlineFDs[0], seconds: 2)
+        var overWithNL = Data(repeating: UInt8(ascii: "y"), count: 129)
+        overWithNL.append(UInt8(ascii: "\n"))
+        try EmbeddedBridgeCodec.writeAll(overWithNL, to: withNewlineFDs[1])
+        XCTAssertThrowsError(try EmbeddedBridgeCodec.readLine(from: withNewlineFDs[0], maxBytes: 128)) { err in
+            XCTAssertEqual(err as? EmbeddedBridgeError, .frameTooLarge(maxBytes: 128))
+        }
+
+        var exactFDs: [Int32] = [-1, -1]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &exactFDs), 0)
+        defer {
+            if exactFDs[0] >= 0 { close(exactFDs[0]) }
+            if exactFDs[1] >= 0 { close(exactFDs[1]) }
+        }
+        var exactLine = Data(repeating: UInt8(ascii: "w"), count: 128)
+        exactLine.append(UInt8(ascii: "\n"))
+        try EmbeddedBridgeCodec.writeAll(exactLine, to: exactFDs[1])
+        let exactRead = try EmbeddedBridgeCodec.readLine(from: exactFDs[0], maxBytes: 128)
+        XCTAssertEqual(exactRead.count, 128)
     }
 
     // MARK: Real Unix socket integration (server + client + loopback handler)
@@ -412,6 +452,14 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
             private let lock = NSLock()
             var requests: [(method: String, path: String, auth: String?)] = []
             var nextError: Error?
+            var nextDelayNs: UInt64 = 0
+            func takeDelayNs() -> UInt64 {
+                lock.withLock {
+                    let delay = nextDelayNs
+                    nextDelayNs = 0
+                    return delay
+                }
+            }
             func record(_ req: URLRequest) throws {
                 let err: Error? = lock.withLock {
                     if let nextError {
@@ -428,6 +476,7 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
                 if let err { throw err }
             }
             func setNextError(_ err: Error?) { lock.withLock { nextError = err } }
+            func setNextDelayNs(_ delay: UInt64) { lock.withLock { nextDelayNs = delay } }
         }
         let recorder = ActionRecorder()
 
@@ -480,6 +529,10 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
             },
             loadExecutions: { _ in .loaded([sampleExecution]) },
             sendAction: { req in
+                let delay = recorder.takeDelayNs()
+                if delay > 0 {
+                    try await Task.sleep(nanoseconds: delay)
+                }
                 try recorder.record(req)
             }
         )
@@ -502,7 +555,8 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         // Authorized client fetches kernels and executions: cdp-browser is excluded, OS kernels
         // and recent executions round-trip, and the embedded session token NEVER appears on wire.
         let client = UnixSocketEmbeddedBridgeClient(socketURLProvider: { socketURL })
-        XCTAssertGreaterThan(client.actionTimeoutSeconds, client.pollTimeoutSeconds)
+        XCTAssertEqual(client.pollTimeoutSeconds, 3)
+        XCTAssertGreaterThanOrEqual(client.actionTimeoutSeconds, 9)
         let fetched = await client.fetchEmbedded()
         let payload = try XCTUnwrap(fetched)
         XCTAssertEqual(payload.pid, 4321)
@@ -527,6 +581,17 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         XCTAssertEqual(recorder.requests[2].method, "DELETE")
         XCTAssertEqual(recorder.requests[2].path, "/api/kernels/k-node")
 
+        // `perform` uses `actionTimeoutSeconds` (not `pollTimeoutSeconds`): a 1.3s
+        // slow kernel action succeeds when `pollTimeoutSeconds == 1` and `actionTimeoutSeconds == 3`.
+        let slowActionClient = UnixSocketEmbeddedBridgeClient(
+            socketURLProvider: { socketURL },
+            pollTimeoutSeconds: 1,
+            actionTimeoutSeconds: 3
+        )
+        recorder.setNextDelayNs(1_300_000_000)
+        try await slowActionClient.perform(.restart, kernelID: "k-py")
+        XCTAssertEqual(recorder.requests.count, 4)
+
         // Real-socket server error propagation: handler throws -> server returns ok: false
         // -> client.perform throws EmbeddedBridgeError.serverError(...).
         recorder.setNextError(FakeError(message: "kernel restart failed"))
@@ -537,15 +602,15 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
             XCTAssertEqual(err, .serverError("kernel restart failed"))
         }
 
-        // Real-socket malformed JSON and oversize (> 64 KiB) raw requests receive
-        // structured `{"ok":false,...}` responses without taking down the listener.
+        // Real-socket malformed JSON and oversize (> 64 KiB, with NO trailing newline)
+        // raw requests receive structured `{"ok":false,...}` responses immediately
+        // from `readLine`'s streaming cap without taking down the listener.
         let malformedResp = try sendRawLine(Data("not-json\n".utf8), to: socketURL)
         XCTAssertFalse(malformedResp.ok)
         XCTAssertNotNil(malformedResp.error)
 
-        var oversizeLine = Data(repeating: UInt8(ascii: "x"), count: EmbeddedBridgeCodec.maxLineBytes + 16)
-        oversizeLine.append(UInt8(ascii: "\n"))
-        let oversizeResp = try sendRawLine(oversizeLine, to: socketURL)
+        let oversizeNoNewline = Data(repeating: UInt8(ascii: "x"), count: EmbeddedBridgeCodec.maxLineBytes + 16)
+        let oversizeResp = try sendRawLine(oversizeNoNewline, to: socketURL)
         XCTAssertFalse(oversizeResp.ok)
         XCTAssertNotNil(oversizeResp.error)
 
@@ -559,7 +624,7 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         } catch {
             // Expected I/O close without processing action.
         }
-        XCTAssertEqual(recorder.requests.count, 3, "rejected peer must not invoke handler")
+        XCTAssertEqual(recorder.requests.count, 4, "rejected peer must not invoke handler")
 
         // Socket cleanup on stop removes the file; subsequent fetch gracefully returns nil.
         server.stop()
@@ -799,16 +864,38 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         XCTAssertEqual(bridge.actions[0].1, "emb-k1")
         XCTAssertEqual(controller.otherServers.count, 1)
 
-        // 5b. Concurrent removal regression: if `Ganymede.app` quits and
-        // `refresh(includeEmbedded: false)` clears `.embeddedApp` while `perform`
-        // is in flight, `refreshEmbeddedServerAfterAction` must NOT re-append it.
+        // 5b. Pre-fetch concurrent removal guard: if `.embeddedApp` is cleared
+        // during `bridge.perform(...)`, `refreshEmbeddedServerAfterAction` skips
+        // `fetchEmbedded()` altogether (fetchCalls stays unchanged) and keeps
+        // `otherServers` empty.
+        let fetchCallsBefore5b = bridge.fetchCalls
         bridge.onPerform = { _, _ in
             await controller.refresh(discovery: MenuBarDiscoveryResult(), includeEmbedded: false)
         }
         await controller.perform(.interrupt, on: kernel)
+        XCTAssertEqual(
+            bridge.fetchCalls,
+            fetchCallsBefore5b,
+            "pre-fetch guard must skip fetchEmbedded() when .embeddedApp was already removed"
+        )
+        XCTAssertTrue(controller.otherServers.isEmpty)
+
+        // 5c. Post-fetch concurrent removal guard: if `.embeddedApp` is still
+        // present when `fetchEmbedded()` starts, then cleared while `fetchEmbedded()`
+        // is suspended, `refreshEmbeddedServerAfterAction` must NOT re-append it.
+        bridge.onPerform = nil
+        await controller.refresh(discovery: MenuBarDiscoveryResult(), includeEmbedded: true)
+        XCTAssertEqual(controller.otherServers.count, 1)
+        let fetchCallsBefore5c = bridge.fetchCalls
+        bridge.onFetch = { [weak bridge] in
+            bridge?.onFetch = nil
+            await controller.refresh(discovery: MenuBarDiscoveryResult(), includeEmbedded: false)
+        }
+        await controller.perform(.interrupt, on: kernel)
+        XCTAssertEqual(bridge.fetchCalls, fetchCallsBefore5c + 1)
         XCTAssertTrue(
             controller.otherServers.isEmpty,
-            "post-action embedded refresh must not re-append an embedded server removed mid-action"
+            "post-fetch guard must not re-append .embeddedApp removed while fetchEmbedded() was suspended"
         )
 
         // Re-populate for shutDown and error checks.
@@ -821,8 +908,8 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
         }
         await controller.perform(.shutDown, on: kernel)
         XCTAssertNil(controller.actionError)
-        XCTAssertEqual(bridge.actions.count, 3)
-        XCTAssertEqual(bridge.actions[2].0, .shutDown)
+        XCTAssertEqual(bridge.actions.count, 4)
+        XCTAssertEqual(bridge.actions[3].0, .shutDown)
         XCTAssertTrue(controller.otherServers.isEmpty, "embedded server should disappear once 0 kernels remain")
 
         // 6. Bridge action errors surface cleanly in actionError.
