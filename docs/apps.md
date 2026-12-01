@@ -347,8 +347,9 @@ The inspector on the window's right, shown with View > Show Inspector
 (⌥⌘0) or the toolbar button, shows **Variables**: what the open notebook's
 cells defined (compact single-line rows with syntax-tinted values, count
 badges, inline 50-item paging, context-menu copy actions, Focus drill-in
-breadcrumbs, filter and sort controls with a sticky `ƒ` hide-functions toggle,
-pinned watch expressions, and a capability-gated read-only expression bar),
+breadcrumbs, filter and sort controls with a sticky `ƒ` functions toggle
+(off by default), pinned watch expressions, and a capability-gated read-only
+expression bar),
 read again after each run from a kernel that speaks the debugger protocol.
 Drag its left edge to resize it. The window keeps whether it shows, its
 tab and its width. Command Palette's **Show or Hide Variables** and
@@ -1146,9 +1147,9 @@ Variables** / **Show or Hide Agent** (which toggle the native inspector
 on their tabs instead of opening a separate web panel), has two tabs:
 **Variables** (compact single-line rows with syntax-tinted values, count
 badges, inline 50-item paging, Focus drill-in breadcrumbs, filter/sort
-controls with a sticky `ƒ` hide-functions toggle, pinned watch
-expressions, and a capability-gated read-only expression bar from a
-kernel that speaks the debugger protocol) and **Agent** (the optional
+controls with a sticky `ƒ` functions toggle (off by default), pinned
+watch expressions, and a capability-gated read-only expression bar from
+a kernel that speaks the debugger protocol) and **Agent** (the optional
 built-in agent, off by default in Settings › Agent until turned on,
 letting you chat about the open notebook, inspect workspace files, review
 inline **Accept / Reject** proposals for cell edits, and approve kernel
