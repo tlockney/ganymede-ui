@@ -753,6 +753,7 @@ describe('App', () => {
       kernelName: 'python3',
       kernelVersionLine: 'cdp-kernel 0.14.0 · node 24.11.0',
       cellType: 'code',
+      isJournal: true,
       journal: true,
       locked: true,
       saveAttention: true,
@@ -792,6 +793,7 @@ describe('App', () => {
         cellType: 'code',
         // Which view shows, for the app's View as Journal (#724).
         journal: true,
+        isJournal: true,
         // Saving locked by a change on disk, for the status line (#812).
         locked: true,
         saveAttention: true,
@@ -1064,24 +1066,52 @@ describe('App', () => {
     expect(await window.ganymede!.command('rename-symbol', 'x')).toBe(false);
   });
 
-  it('switches the notebook to its journal view from the toolbar and the app (#184)', async () => {
+  it('switches the notebook to its journal view from the toolbar and the app (#184, #1083)', async () => {
+    const states: Record<string, unknown>[] = [];
+    vi.stubGlobal('webkit', {
+      messageHandlers: { state: { postMessage: (s: Record<string, unknown>) => states.push(s) } },
+    });
     const toggleJournal = vi.fn();
     mocks.controller = {
       dirty: false,
       save: vi.fn(async () => true),
+      isJournal: false,
       journal: false,
       toggleJournal,
     };
     const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
     mocks.connect.mockResolvedValue(fakeBackend(fake.services));
     history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
-    render(<App />);
+    const { unmount } = render(<App />);
     await screen.findByTestId('pane');
+    // Basic notebook: header switch hidden, More > View as Journal still works, native state gets isJournal: false.
+    expect(screen.queryByRole('group', { name: /^View/ })).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(states.at(-1)).toMatchObject({ path: 'Io.ipynb', journal: false, isJournal: false }),
+    );
     await userEvent.click(screen.getByTitle('More'));
     await userEvent.click(screen.getByRole('menuitem', { name: 'View as Journal' }));
     expect(toggleJournal).toHaveBeenCalledTimes(1);
     expect(await window.ganymede!.command('toggle-journal')).toBe(true);
     expect(toggleJournal).toHaveBeenCalledTimes(2);
+    unmount();
+
+    // Journal notebook in Notebook view: header switch shows and native state gets isJournal: true.
+    mocks.controller = {
+      dirty: false,
+      save: vi.fn(async () => true),
+      isJournal: true,
+      journal: false,
+      toggleJournal,
+    };
+    render(<App />);
+    await screen.findByTestId('pane');
+    const view = screen.getByRole('group', { name: 'View: Notebook' });
+    await userEvent.click(within(view).getByRole('button', { name: 'Journal' }));
+    expect(toggleJournal).toHaveBeenCalledTimes(3);
+    await waitFor(() =>
+      expect(states.at(-1)).toMatchObject({ path: 'Io.ipynb', journal: false, isJournal: true }),
+    );
   });
 
   it('does nothing for toggle-journal with no notebook open (#184)', async () => {
