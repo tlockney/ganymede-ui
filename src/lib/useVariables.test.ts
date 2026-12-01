@@ -346,30 +346,40 @@ describe('useVariables', () => {
   });
 
   it('resets expanded, focusPath, and page offsets on kernel switch and caches debugInfo per kernel', async () => {
-    const makeKernel = (prefix: string) =>
-      debugKernel({
+    const makeKernel = (prefix: string) => {
+      let inspectCount = 0;
+      return debugKernel({
         debugInfo: { supportsVariablePaging: true },
-        inspectVariables: {
-          variables: [
-            {
-              name: 'items',
-              value: 'Array(100)',
-              type: 'Array',
-              variablesReference: 4,
-              indexedVariables: 100,
-            },
-          ],
+        inspectVariables: () => {
+          inspectCount++;
+          return {
+            variables: [
+              {
+                name: 'items',
+                value: 'Array(100)',
+                type: 'Array',
+                variablesReference: 4,
+                indexedVariables: 100,
+              },
+            ],
+          };
         },
         variables: (args: Record<string, unknown>) => {
           const start = Number(args.start ?? 0);
           return {
             variables: [
-              { name: `${prefix}${start}`, value: '1', type: 'number', variablesReference: 0 },
+              {
+                name: `${prefix}${start}`,
+                value: String(inspectCount),
+                type: 'number',
+                variablesReference: 0,
+              },
             ],
             total: 100,
           };
         },
       });
+    };
 
     const first = makeKernel('a');
     const second = makeKernel('b');
@@ -391,11 +401,16 @@ describe('useVariables', () => {
     });
     expect(result.current.expanded(root())).toBe(true);
     expect(result.current.state).toMatchObject({ kind: 'ready', focusPath: ['items'] });
+    expect(root().children?.[0]?.value).toBe('1');
 
-    // Refresh on the same kernel reuses cached debugInfo (only called once for `first`).
+    // Refresh on the same kernel actually runs a second load() and reuses cached debugInfo.
     rerender({ kernel: first, status: 'busy' });
     rerender({ kernel: first, status: 'idle' });
-    await waitFor(() => expect(root().children?.[0]?.name).toBe('a50'));
+    await waitFor(() => expect(root().children?.[0]?.value).toBe('2'));
+    const inspectCalls = first.requestDebug.mock.calls.filter(
+      ([req]) => req.command === 'inspectVariables',
+    );
+    expect(inspectCalls).toHaveLength(2);
     const debugInfoCalls = first.requestDebug.mock.calls.filter(
       ([req]) => req.command === 'debugInfo',
     );
@@ -569,5 +584,363 @@ describe('useVariables', () => {
       await stalePagePromise;
     });
     expect(bag().children?.[0]?.value).toBe('"fresh0"');
+  });
+
+  it('pages standard DAP kernels that honor start/count without supportsVariablePaging or reply.total', async () => {
+    // Standard Jupyter DAP kernel (no custom supportsVariablePaging, no custom reply.total).
+    const standardKernel = debugKernel({
+      debugInfo: {},
+      inspectVariables: {
+        variables: [
+          {
+            name: 'rows',
+            value: 'list',
+            type: 'list',
+            variablesReference: 10,
+            indexedVariables: 120,
+          },
+        ],
+      },
+      variables: (args: Record<string, unknown>) => {
+        const start = Number(args.start ?? 0);
+        const count = Number(args.count ?? 120);
+        return {
+          variables: Array.from({ length: Math.max(0, Math.min(count, 120 - start)) }, (_, i) => ({
+            name: String(start + i),
+            value: String(start + i),
+            type: 'int',
+            variablesReference: 0,
+          })),
+        };
+      },
+    });
+
+    const first = renderHook(() => useVariables(standardKernel, 'idle', true));
+    await waitFor(() => expect(first.result.current.state.kind).toBe('ready'));
+    const rows = () => {
+      if (first.result.current.state.kind !== 'ready') throw new Error('expected ready');
+      return first.result.current.state.variables[0]!;
+    };
+    await act(async () => {
+      await first.result.current.toggle(rows());
+    });
+    expect(rows().page).toEqual({ start: 0, count: 50, total: 120, pageSize: 50 });
+    await act(async () => {
+      await first.result.current.setPage(rows(), 50);
+    });
+    expect(rows().page).toEqual({ start: 50, count: 50, total: 120, pageSize: 50 });
+    expect(rows().children?.[0]?.name).toBe('50');
+    expect(rows().children?.[49]?.name).toBe('99');
+
+    // Kernel honoring start/count with reply.total even when debugInfo transiently fails.
+    const requestDebug = vi.fn(
+      (content: { command: string; arguments?: Record<string, unknown> }) => {
+        if (content.command === 'debugInfo') {
+          return { done: Promise.reject(new Error('debugInfo unavailable')) };
+        }
+        if (content.command === 'inspectVariables') {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: {
+                  variables: [
+                    {
+                      name: 'items',
+                      value: 'Array(120)',
+                      type: 'Array',
+                      variablesReference: 11,
+                      indexedVariables: 120,
+                    },
+                  ],
+                },
+              },
+            }),
+          };
+        }
+        const start = Number(content.arguments?.start ?? 0);
+        const count = Number(content.arguments?.count ?? 120);
+        return {
+          done: Promise.resolve({
+            content: {
+              success: true,
+              body: {
+                variables: Array.from(
+                  { length: Math.max(0, Math.min(count, 120 - start)) },
+                  (_, i) => ({
+                    name: String(start + i),
+                    value: String(start + i),
+                    type: 'number',
+                    variablesReference: 0,
+                  }),
+                ),
+                total: 120,
+              },
+            },
+          }),
+        };
+      },
+    );
+    const failedDebugInfoKernel = {
+      requestDebug,
+      info: Promise.resolve({ debugger: true }),
+    } as unknown as DebugKernel;
+
+    const second = renderHook(() => useVariables(failedDebugInfoKernel, 'idle', true));
+    await waitFor(() => expect(second.result.current.state.kind).toBe('ready'));
+    const items = () => {
+      if (second.result.current.state.kind !== 'ready') throw new Error('expected ready');
+      return second.result.current.state.variables[0]!;
+    };
+    await act(async () => {
+      await second.result.current.toggle(items());
+      await second.result.current.setPage(items(), 50);
+    });
+    expect(items().page).toEqual({ start: 50, count: 50, total: 120, pageSize: 50 });
+    expect(items().children).toHaveLength(50);
+    expect(items().children?.[0]?.name).toBe('50');
+  });
+
+  it('fills newly focused containers across multiple concurrent focus switches during load()', async () => {
+    let inspectCount = 0;
+    const pendingByRef = new Map<number, (v: unknown) => void>();
+
+    const requestDebug = vi.fn(
+      (content: { command: string; arguments?: Record<string, unknown> }) => {
+        if (content.command === 'debugInfo') {
+          return {
+            done: Promise.resolve({
+              content: { success: true, body: { supportsVariablePaging: true } },
+            }),
+          };
+        }
+        if (content.command === 'inspectVariables') {
+          inspectCount++;
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: {
+                  variables: [
+                    { name: 'a', value: '{…}', type: 'object', variablesReference: 1 },
+                    { name: 'b', value: '{…}', type: 'object', variablesReference: 2 },
+                    { name: 'c', value: '{…}', type: 'object', variablesReference: 3 },
+                  ],
+                },
+              },
+            }),
+          };
+        }
+        const ref = Number(content.arguments?.variablesReference);
+        if (inspectCount === 1) {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: {
+                  variables: [
+                    { name: `k${ref}`, value: '"init"', type: 'string', variablesReference: 0 },
+                  ],
+                  total: 1,
+                },
+              },
+            }),
+          };
+        }
+        return {
+          done: new Promise(resolve => {
+            pendingByRef.set(ref, resolve);
+          }),
+        };
+      },
+    );
+    const kernel = {
+      requestDebug,
+      info: Promise.resolve({ debugger: true }),
+    } as unknown as DebugKernel;
+
+    const { result, rerender } = renderHook(({ status }) => useVariables(kernel, status, true), {
+      initialProps: { status: 'idle' },
+    });
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    const byName = (name: string) => {
+      if (result.current.state.kind !== 'ready') throw new Error('expected ready');
+      return result.current.state.variables.find(v => v.name === name)!;
+    };
+
+    // Start focused on `a`.
+    await act(async () => {
+      await result.current.focus(['a'], byName('a'));
+    });
+
+    // Trigger refresh #2: fill(nodes) starts awaiting ref=1 (`a`).
+    rerender({ status: 'busy' });
+    rerender({ status: 'idle' });
+    await waitFor(() => expect(pendingByRef.has(1)).toBe(true));
+
+    // Switch focus to `b` while `a` is awaiting.
+    await act(async () => {
+      await result.current.focus(['b']);
+    });
+    pendingByRef.get(1)!({
+      content: {
+        success: true,
+        body: {
+          variables: [{ name: 'ka', value: '"a2"', type: 'string', variablesReference: 0 }],
+          total: 1,
+        },
+      },
+    });
+    await waitFor(() => expect(pendingByRef.has(2)).toBe(true));
+
+    // Switch focus again to `c` while `b` is awaiting!
+    await act(async () => {
+      await result.current.focus(['c']);
+    });
+    pendingByRef.get(2)!({
+      content: {
+        success: true,
+        body: {
+          variables: [{ name: 'kb', value: '"b2"', type: 'string', variablesReference: 0 }],
+          total: 1,
+        },
+      },
+    });
+    await waitFor(() => expect(pendingByRef.has(3)).toBe(true));
+
+    pendingByRef.get(3)!({
+      content: {
+        success: true,
+        body: {
+          variables: [{ name: 'kc', value: '"c2"', type: 'string', variablesReference: 0 }],
+          total: 1,
+        },
+      },
+    });
+
+    await waitFor(() => expect(byName('c').children?.[0]?.value).toBe('"c2"'));
+    expect(result.current.state).toMatchObject({ kind: 'ready', focusPath: ['c'] });
+  });
+
+  it('pre-clamps start using fallbackTotal before RPC and resets start to 0 when paging kernels shrink to 0', async () => {
+    // Case A: Parent carries indexedVariables so fallbackTotal pre-clamps before sending `variables`.
+    let total = 120;
+    const withCountKernel = debugKernel({
+      debugInfo: { supportsVariablePaging: true },
+      inspectVariables: () => ({
+        variables: [
+          {
+            name: 'arr',
+            value: `Array(${total})`,
+            type: 'Array',
+            variablesReference: 20,
+            indexedVariables: total,
+          },
+        ],
+      }),
+      variables: (args: Record<string, unknown>) => {
+        const start = Number(args.start ?? 0);
+        const count = Number(args.count ?? 50);
+        return {
+          variables: Array.from(
+            { length: Math.max(0, Math.min(count, total - start)) },
+            (_, i) => ({
+              name: String(start + i),
+              value: String(start + i),
+              type: 'number',
+              variablesReference: 0,
+            }),
+          ),
+          total,
+        };
+      },
+    });
+
+    const first = renderHook(({ status }) => useVariables(withCountKernel, status, true), {
+      initialProps: { status: 'idle' },
+    });
+    await waitFor(() => expect(first.result.current.state.kind).toBe('ready'));
+    const arr = () => {
+      if (first.result.current.state.kind !== 'ready') throw new Error('expected ready');
+      return first.result.current.state.variables[0]!;
+    };
+    await act(async () => {
+      await first.result.current.toggle(arr());
+      await first.result.current.setPage(arr(), 50);
+    });
+    expect(arr().page).toEqual({ start: 50, count: 50, total: 120, pageSize: 50 });
+
+    // Shrink 120 -> 30: pre-clamp must send start=0 directly (no wasted start=50 RPC).
+    const beforeShrinkCalls = withCountKernel.requestDebug.mock.calls.length;
+    total = 30;
+    first.rerender({ status: 'busy' });
+    first.rerender({ status: 'idle' });
+    await waitFor(() =>
+      expect(arr().page).toEqual({ start: 0, count: 30, total: 30, pageSize: 50 }),
+    );
+    const shrinkVarCalls = withCountKernel.requestDebug.mock.calls
+      .slice(beforeShrinkCalls)
+      .filter(([req]) => req.command === 'variables');
+    expect(shrinkVarCalls).toHaveLength(1);
+    expect(shrinkVarCalls[0]![0].arguments).toMatchObject({ start: 0, count: 50 });
+
+    // Jump to start=10 (by paging with size 25 -> start=25) then shrink 30 -> 0: pre-clamps to start=0.
+    await act(async () => {
+      await first.result.current.setPage(arr(), 25, 25);
+    });
+    const beforeZeroCalls = withCountKernel.requestDebug.mock.calls.length;
+    total = 0;
+    first.rerender({ status: 'busy' });
+    first.rerender({ status: 'idle' });
+    await waitFor(() => expect(arr().page).toEqual({ start: 0, count: 0, total: 0, pageSize: 25 }));
+    const zeroVarCalls = withCountKernel.requestDebug.mock.calls
+      .slice(beforeZeroCalls)
+      .filter(([req]) => req.command === 'variables');
+    expect(zeroVarCalls).toHaveLength(1);
+    expect(zeroVarCalls[0]![0].arguments).toMatchObject({ start: 0, count: 25 });
+
+    // Case B: Paging kernel omits indexedVariables on parent; reply.total === 0 resets start from 50 to 0.
+    let dynamicTotal = 120;
+    const withoutCountKernel = debugKernel({
+      debugInfo: { supportsVariablePaging: true },
+      inspectVariables: () => ({
+        variables: [{ name: 'dyn', value: 'Map', type: 'Map', variablesReference: 21 }],
+      }),
+      variables: (args: Record<string, unknown>) => {
+        const start = Number(args.start ?? 0);
+        const count = Number(args.count ?? 50);
+        return {
+          variables: Array.from(
+            { length: Math.max(0, Math.min(count, dynamicTotal - start)) },
+            (_, i) => ({
+              name: String(start + i),
+              value: String(start + i),
+              type: 'number',
+              variablesReference: 0,
+            }),
+          ),
+          total: dynamicTotal,
+        };
+      },
+    });
+
+    const second = renderHook(({ status }) => useVariables(withoutCountKernel, status, true), {
+      initialProps: { status: 'idle' },
+    });
+    await waitFor(() => expect(second.result.current.state.kind).toBe('ready'));
+    const dyn = () => {
+      if (second.result.current.state.kind !== 'ready') throw new Error('expected ready');
+      return second.result.current.state.variables[0]!;
+    };
+    await act(async () => {
+      await second.result.current.toggle(dyn());
+      await second.result.current.setPage(dyn(), 50);
+    });
+    expect(dyn().page).toEqual({ start: 50, count: 50, total: 120, pageSize: 50 });
+
+    dynamicTotal = 0;
+    second.rerender({ status: 'busy' });
+    second.rerender({ status: 'idle' });
+    await waitFor(() => expect(dyn().page).toEqual({ start: 0, count: 0, total: 0, pageSize: 50 }));
   });
 });

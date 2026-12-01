@@ -10,5 +10,5 @@ Redesigned the Variables inspector across the web panel and the native Mac/iPad 
 
 ### What was verified
 
-- Contrast check caught `--ready` falling just below WCAG AA on `--window-bg` in Ganymede light (4.49) and Tahoe light (4.41), and `background: none` on `.inspector-crumb`; switched boolean/function tones to `--editor-number` and italic `--meta-color` and verified all 120 theme/scheme assertions pass in `src/styles/contrast.test.ts`.
+- Contrast check caught `--ready` falling just below WCAG AA on `--window-bg` in Ganymede light (4.49) and Tahoe light (4.41), and `background: none` on `.inspector-crumb`; switched boolean/function tones to `--editor-number` and italic `--meta-color` and verified all 128 theme/scheme assertions pass in `src/styles/contrast.test.ts`.
 - Added unit, hook, component, native-bridge, and Swift `PageState` / `InspectorController` tests covering paging, fallback slicing, stale-reply dropping, Focus drill-in, and legacy JSON decoding.

@@ -60,16 +60,15 @@ const nonPagingKernels = new WeakSet<DebugKernel>();
 
 /**
  * Reads one page `[start, start + pageSize)` of `node`'s children.
- * If a kernel does not advertise paging or ignores `count` and returns the
- * full collection, slices client-side so the UI and native bridge stay bounded
- * to `pageSize` rows and shrink-clamping works reliably.
+ * If a kernel is observed ignoring `count` and returning the full collection,
+ * slices client-side so the UI and native bridge stay bounded to `pageSize`
+ * rows and shrink-clamping works reliably.
  */
 async function fetchNodePage(
   kernel: DebugKernel,
   node: VariableNode,
   start: number,
   pageSize: number,
-  supportsPaging: boolean,
 ): Promise<{ children: VariableNode[]; page: VariablePageInfo }> {
   const safeSize = Math.max(1, Math.floor(pageSize));
   const fallbackTotal = variableTotal(node);
@@ -88,8 +87,7 @@ async function fetchNodePage(
   if (reply.variables.length > safeSize) nonPagingKernels.add(kernel);
   // Older kernels or non-paging adapters ignore `start`/`count` and return the
   // entire collection starting at 0, even once the collection shrinks to <= safeSize.
-  const clientSlice =
-    !supportsPaging || nonPagingKernels.has(kernel) || reply.variables.length > safeSize;
+  const clientSlice = nonPagingKernels.has(kernel) || reply.variables.length > safeSize;
 
   if (clientSlice) {
     const total = reply.totalMatched ?? reply.total ?? reply.variables.length;
@@ -136,7 +134,7 @@ async function fetchNodePage(
   if (safeStart >= total) {
     const clampedStart = Math.floor((total - 1) / safeSize) * safeSize;
     if (clampedStart !== safeStart) {
-      return fetchNodePage(kernel, node, clampedStart, safeSize, supportsPaging);
+      return fetchNodePage(kernel, node, clampedStart, safeSize);
     }
   }
 
@@ -168,7 +166,6 @@ export function useVariables(
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
   const focusPathRef = useRef<string[]>([]);
-  const capabilitiesRef = useRef<InspectorCapabilities>(NO_INSPECTOR_CAPABILITIES);
   const pagesRef = useRef<Map<string, { start: number; pageSize: number }>>(new Map());
   const nodeSeqRef = useRef<Map<string, number>>(new Map());
   const lastKernelRef = useRef<DebugKernel | undefined>(kernel);
@@ -186,7 +183,6 @@ export function useVariables(
       expandedRef.current = new Set();
       setExpanded(new Set());
       focusPathRef.current = [];
-      capabilitiesRef.current = NO_INSPECTOR_CAPABILITIES;
       pagesRef.current.clear();
       nodeSeqRef.current.clear();
     }
@@ -235,7 +231,6 @@ export function useVariables(
               node,
               stored?.start ?? 0,
               stored?.pageSize ?? DEFAULT_PAGE_SIZE,
-              capabilities.paging,
             );
             if (mine !== generation.current) return;
             pagesRef.current.set(pk, { start: page.start, pageSize: page.pageSize });
@@ -250,9 +245,13 @@ export function useVariables(
       if (mine !== generation.current) return;
 
       // Re-read focusPathRef after async fills so a user clicking Globals or
-      // focusing another container while `load()` was in flight is respected.
+      // focusing one or more different containers while `load()` was in flight is respected.
       let activeFocus = focusPathRef.current;
-      if (activeFocus.length > 0 && !loadedPaths.has(key(activeFocus))) {
+      const attemptedFocus = new Set<string>();
+      while (activeFocus.length > 0) {
+        const fk = key(activeFocus);
+        if (loadedPaths.has(fk) || attemptedFocus.has(fk)) break;
+        attemptedFocus.add(fk);
         await fill(nodes, prefixesOf(activeFocus));
         if (mine !== generation.current) return;
         activeFocus = focusPathRef.current;
@@ -265,7 +264,6 @@ export function useVariables(
 
       committedSnapRef.current++;
       nodeSeqRef.current.clear();
-      capabilitiesRef.current = capabilities;
       setState({
         kind: 'ready',
         variables: nodes,
@@ -314,13 +312,7 @@ export function useVariables(
           : s,
       );
       try {
-        const { children, page } = await fetchNodePage(
-          kernel,
-          node,
-          start,
-          pageSize,
-          capabilitiesRef.current.paging,
-        );
+        const { children, page } = await fetchNodePage(kernel, node, start, pageSize);
         if (snap !== committedSnapRef.current || nodeSeqRef.current.get(pk) !== seq) return;
         pagesRef.current.set(pk, { start: page.start, pageSize: page.pageSize });
         setState(s =>

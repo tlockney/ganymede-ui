@@ -871,11 +871,20 @@ describe('variables inspector (#1085)', () => {
           color(resolve(decl(app, '.inspector-breadcrumbs', 'background', scheme)!, vars)),
           page,
         );
+        const crumbHover = over(
+          color(resolve(decl(app, '.inspector-crumb:hover', 'background', scheme)!, vars)),
+          crumbBar,
+        );
         const crumbFg = color(resolve(decl(app, '.inspector-crumb', 'color', scheme)!, vars));
-        expect(
-          contrast(over(crumbFg, crumbBar), crumbBar),
-          `${theme.id} ${scheme} .inspector-crumb`,
-        ).toBeGreaterThanOrEqual(AA);
+        for (const [label, bg] of [
+          ['resting', crumbBar],
+          ['hover', crumbHover],
+        ] as const) {
+          expect(
+            contrast(over(crumbFg, bg), bg),
+            `${theme.id} ${scheme} .inspector-crumb (${label})`,
+          ).toBeGreaterThanOrEqual(AA);
+        }
       });
     }
   }
