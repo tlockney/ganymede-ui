@@ -61,18 +61,73 @@ enum AgentJSONValue: Codable, Equatable, Sendable {
     }
 }
 
-/// Pending approval request for `kernel_execute`, `shell_run`, or `file_write`.
+/// Tool risk class for per-session approval grants (#1121).
+enum AgentApprovalScope: String, Codable, Equatable, Sendable {
+    case kernel
+    case fileWrite = "file_write"
+    case shell
+
+    var shortLabel: String {
+        switch self {
+        case .kernel: return "kernel"
+        case .fileWrite: return "files"
+        case .shell: return "shell"
+        }
+    }
+}
+
+/// Safety-valve notice attached to a pending approval card (#1121).
+struct AgentSafetyValveNotice: Codable, Equatable, Sendable {
+    let reason: String
+    let message: String
+    let canContinueAuto: Bool
+}
+
+/// Pending approval request for `kernel_execute`, `notebook_run_cells`, `shell_run`, or `file_write`.
 struct AgentPendingApproval: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let toolName: String
     let summary: String
     let arguments: [String: AgentJSONValue]
+    let scope: AgentApprovalScope?
+    let safetyValve: AgentSafetyValveNotice?
+
+    init(
+        id: String,
+        toolName: String,
+        summary: String,
+        arguments: [String: AgentJSONValue],
+        scope: AgentApprovalScope? = nil,
+        safetyValve: AgentSafetyValveNotice? = nil
+    ) {
+        self.id = id
+        self.toolName = toolName
+        self.summary = summary
+        self.arguments = arguments
+        self.scope = scope
+        self.safetyValve = safetyValve
+    }
 
     var title: String {
         switch toolName {
+        case "notebook_run_cells": return "Run notebook cells?"
         case "shell_run": return "Run shell command?"
         case "file_write": return "Write workspace file?"
         default: return "Run code in kernel?"
+        }
+    }
+
+    /// Label for the secondary session/continue button, or `nil` when a hard safety valve
+    /// forbids session-wide bypass (untrusted notebook or destructive shell command).
+    var sessionButtonTitle: String? {
+        if let valve = safetyValve {
+            return valve.canContinueAuto ? "Continue auto-run" : nil
+        }
+        switch scope {
+        case .kernel: return "Allow kernel runs"
+        case .fileWrite: return "Allow file writes"
+        case .shell: return "Allow shell (safe)"
+        case nil: return "Allow for session"
         }
     }
 }
@@ -123,6 +178,7 @@ struct AgentToolCall: Codable, Equatable, Identifiable, Sendable {
         switch name {
         case "notebook_read": return "Read notebook"
         case "notebook_edit": return "Edit notebook"
+        case "notebook_run_cells": return "Run notebook cells"
         case "kernel_execute": return "Run in kernel"
         case "shell_run": return "Run shell command"
         case "file_list": return "List files"
@@ -135,6 +191,13 @@ struct AgentToolCall: Codable, Equatable, Identifiable, Sendable {
     var formattedArguments: String {
         if let code = arguments["code"]?.stringValue { return code }
         if let command = arguments["command"]?.stringValue { return command }
+        if case .array(let indices) = arguments["indices"], !indices.isEmpty {
+            let nums = indices.compactMap { item -> String? in
+                if case .number(let n) = item { return String(Int(n)) }
+                return nil
+            }
+            if !nums.isEmpty { return "Cells: \(nums.joined(separator: ", "))" }
+        }
         guard !arguments.isEmpty else { return "" }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -153,7 +216,7 @@ struct AgentMessage: Codable, Equatable, Identifiable, Sendable {
     let timestamp: Double?
 }
 
-/// Serializable built-in agent state posted by the page to `webkit.messageHandlers.agent` (#123).
+/// Serializable built-in agent state posted by the page to `webkit.messageHandlers.agent` (#123, #1121).
 struct AgentSnapshot: Codable, Equatable, Sendable {
     let enabled: Bool
     let status: String
@@ -161,10 +224,31 @@ struct AgentSnapshot: Codable, Equatable, Sendable {
     let pendingApproval: AgentPendingApproval?
     let pendingEdits: [AgentPendingEdit]
     let sessionAllowed: Bool
+    let approvalMode: AgentApprovalMode
+    let sessionScopes: [AgentApprovalScope]
+    let autoRunCount: Int
+    let maxAutoRuns: Int
+    let untrustedNotebook: Bool
     let modelLabel: String
     let error: String?
 
     var isRunning: Bool { status == "running" }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled
+        case status
+        case messages
+        case pendingApproval
+        case pendingEdits
+        case sessionAllowed
+        case approvalMode
+        case sessionScopes
+        case autoRunCount
+        case maxAutoRuns
+        case untrustedNotebook
+        case modelLabel
+        case error
+    }
 
     /// Decodes from a `WKScriptMessage.body`; returns nil for malformed payloads.
     init?(body: Any) {
@@ -175,6 +259,25 @@ struct AgentSnapshot: Codable, Equatable, Sendable {
         self = snapshot
     }
 
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        status = try c.decode(String.self, forKey: .status)
+        messages = try c.decode([AgentMessage].self, forKey: .messages)
+        pendingApproval = try c.decodeIfPresent(AgentPendingApproval.self, forKey: .pendingApproval)
+        pendingEdits = try c.decode([AgentPendingEdit].self, forKey: .pendingEdits)
+        sessionAllowed = try c.decode(Bool.self, forKey: .sessionAllowed)
+        let rawMode = try c.decodeIfPresent(String.self, forKey: .approvalMode)
+        approvalMode = rawMode.flatMap(AgentApprovalMode.init(rawValue:)) ?? .ask
+        let rawScopes = try c.decodeIfPresent([String].self, forKey: .sessionScopes) ?? []
+        sessionScopes = rawScopes.compactMap(AgentApprovalScope.init(rawValue:))
+        autoRunCount = try c.decodeIfPresent(Int.self, forKey: .autoRunCount) ?? 0
+        maxAutoRuns = try c.decodeIfPresent(Int.self, forKey: .maxAutoRuns) ?? AgentPanel.defaultMaxAutoRuns
+        untrustedNotebook = try c.decodeIfPresent(Bool.self, forKey: .untrustedNotebook) ?? false
+        modelLabel = try c.decode(String.self, forKey: .modelLabel)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+
     init(
         enabled: Bool = false,
         status: String = "idle",
@@ -182,6 +285,11 @@ struct AgentSnapshot: Codable, Equatable, Sendable {
         pendingApproval: AgentPendingApproval? = nil,
         pendingEdits: [AgentPendingEdit] = [],
         sessionAllowed: Bool = false,
+        approvalMode: AgentApprovalMode = .ask,
+        sessionScopes: [AgentApprovalScope] = [],
+        autoRunCount: Int = 0,
+        maxAutoRuns: Int = AgentPanel.defaultMaxAutoRuns,
+        untrustedNotebook: Bool = false,
         modelLabel: String = "",
         error: String? = nil
     ) {
@@ -191,6 +299,11 @@ struct AgentSnapshot: Codable, Equatable, Sendable {
         self.pendingApproval = pendingApproval
         self.pendingEdits = pendingEdits
         self.sessionAllowed = sessionAllowed
+        self.approvalMode = approvalMode
+        self.sessionScopes = sessionScopes
+        self.autoRunCount = autoRunCount
+        self.maxAutoRuns = maxAutoRuns
+        self.untrustedNotebook = untrustedNotebook
         self.modelLabel = modelLabel
         self.error = error
     }
@@ -203,6 +316,7 @@ enum AgentCommand: Equatable, Sendable {
     case stop
     case approve(id: String, decision: AgentApprovalDecision)
     case edit(id: String, decision: AgentEditDecision)
+    case setMode(AgentApprovalMode)
     case reset
 
     private struct DecisionPayload: Encodable {
@@ -217,6 +331,7 @@ enum AgentCommand: Equatable, Sendable {
         case .stop: return "agent-stop"
         case .approve: return "agent-approve"
         case .edit: return "agent-edit"
+        case .setMode: return "agent-mode"
         case .reset: return "agent-reset"
         }
     }
@@ -233,6 +348,8 @@ enum AgentCommand: Equatable, Sendable {
             return Self.encode(DecisionPayload(decision: decision.rawValue, id: id))
         case .edit(let id, let decision):
             return Self.encode(DecisionPayload(decision: decision.rawValue, id: id))
+        case .setMode(let mode):
+            return mode.rawValue
         }
     }
 
@@ -334,15 +451,7 @@ struct AgentInspectorView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 4)
-            if snapshot.sessionAllowed {
-                Text("Auto-run")
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(ThemeColor(.accentSoft), in: Capsule())
-                    .foregroundStyle(ThemeColor(.accentText))
-                    .help("Code, shell commands, and file writes run without asking for the rest of this conversation")
-            }
+            modeMenu(snapshot)
             Button("New") {
                 send(.reset)
             }
@@ -361,6 +470,81 @@ struct AgentInspectorView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
+    }
+
+    private func modeMenu(_ snapshot: AgentSnapshot) -> some View {
+        let paused = snapshot.untrustedNotebook && snapshot.sessionAllowed
+        let pillBackground: Color = paused
+            ? Color.orange.opacity(0.18)
+            : snapshot.sessionAllowed
+                ? appTheme.color(.accentSoft, for: colorScheme)
+                : Color.primary.opacity(0.06)
+        let pillForeground: Color = paused
+            ? Color.primary
+            : snapshot.sessionAllowed
+                ? appTheme.color(.accentText, for: colorScheme)
+                : Color.secondary
+        let scopesText = snapshot.sessionScopes.map(\.shortLabel).joined(separator: ", ")
+        let menu = Menu {
+            ForEach(AgentApprovalMode.allCases) { mode in
+                Button {
+                    send(.setMode(mode))
+                } label: {
+                    if snapshot.approvalMode == mode && snapshot.sessionScopes.isEmpty {
+                        Label(mode.displayName, systemImage: "checkmark")
+                    } else {
+                        Text(mode.displayName)
+                    }
+                }
+            }
+            if !snapshot.sessionScopes.isEmpty {
+                Divider()
+                Button("Clear session approvals (\(scopesText))") {
+                    send(.setMode(.ask))
+                }
+            }
+        } label: {
+            Text(modeMenuLabel(snapshot))
+                .font(.caption2.weight(snapshot.sessionAllowed ? .semibold : .medium))
+                .lineLimit(1)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(pillBackground, in: Capsule())
+                .foregroundStyle(pillForeground)
+        }
+        .fixedSize()
+        .help(modeMenuHelp(snapshot))
+        .accessibilityLabel("Approval mode")
+        #if os(macOS)
+        return menu.menuStyle(.borderlessButton)
+        #else
+        return menu
+        #endif
+    }
+
+    private func modeMenuLabel(_ snapshot: AgentSnapshot) -> String {
+        if snapshot.untrustedNotebook && snapshot.sessionAllowed {
+            return "\(snapshot.approvalMode.shortName) (paused)"
+        }
+        if snapshot.approvalMode == .ask && !snapshot.sessionScopes.isEmpty {
+            let scopes = snapshot.sessionScopes.map(\.shortLabel).joined(separator: ", ")
+            return "Auto: \(scopes)"
+        }
+        return snapshot.approvalMode.shortName
+    }
+
+    private func modeMenuHelp(_ snapshot: AgentSnapshot) -> String {
+        if snapshot.untrustedNotebook && snapshot.sessionAllowed {
+            return "\(snapshot.approvalMode.displayName) — paused because this notebook is untrusted"
+        }
+        if snapshot.approvalMode == .ask {
+            if !snapshot.sessionScopes.isEmpty {
+                let scopes = snapshot.sessionScopes.map(\.shortLabel).joined(separator: ", ")
+                return "Session auto-run active for: \(scopes). Choose Ask every time to clear."
+            }
+            return snapshot.approvalMode.summary
+        }
+        return "\(snapshot.approvalMode.summary) (\(snapshot.autoRunCount)/\(snapshot.maxAutoRuns) auto-runs used on this request)"
     }
 
     private func transcript(_ snapshot: AgentSnapshot) -> some View {
@@ -423,28 +607,47 @@ struct AgentInspectorView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(approval.title)
                 .font(.caption.weight(.semibold))
+            if let valve = approval.safetyValve {
+                Text(valve.message)
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(6)
+                    .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5)
+                            .stroke(Color.orange.opacity(0.45), lineWidth: 0.5)
+                    )
+            }
             Text(approval.summary)
                 .font(.system(.caption, design: .monospaced))
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(6)
                 .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) {
-                    allowOnceButton(approval)
-                    allowSessionButton(approval)
-                    declineButton(approval)
-                }
-                VStack(alignment: .leading, spacing: 6) {
+            if let sessionTitle = approval.sessionButtonTitle {
+                ViewThatFits(in: .horizontal) {
                     HStack(spacing: 6) {
                         allowOnceButton(approval)
+                        allowSessionButton(approval, title: sessionTitle)
                         declineButton(approval)
                     }
-                    allowSessionButton(approval)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            allowOnceButton(approval)
+                            declineButton(approval)
+                        }
+                        allowSessionButton(approval, title: sessionTitle)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        allowOnceButton(approval)
+                        allowSessionButton(approval, title: sessionTitle)
+                        declineButton(approval)
+                    }
                 }
-                VStack(alignment: .leading, spacing: 6) {
+            } else {
+                HStack(spacing: 6) {
                     allowOnceButton(approval)
-                    allowSessionButton(approval)
                     declineButton(approval)
                 }
             }
@@ -471,8 +674,8 @@ struct AgentInspectorView: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 
-    private func allowSessionButton(_ approval: AgentPendingApproval) -> some View {
-        Button("Allow for session") {
+    private func allowSessionButton(_ approval: AgentPendingApproval, title: String) -> some View {
+        Button(title) {
             send(.approve(id: approval.id, decision: .allowSession))
         }
         .buttonStyle(.bordered)

@@ -15,7 +15,7 @@ import {
   type KernelMessage,
 } from '@jupyterlab/services';
 import type { ISharedNotebook } from '@jupyter/ydoc';
-import { int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { arr, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import {
   defineExtension,
   defineTool,
@@ -24,8 +24,19 @@ import {
   ToolTask,
   type Extension,
 } from '@earendil-works/pi-durable';
+import { ApprovalPolicy } from './policy';
 import { AGENT_CELL_METADATA_KEY } from './settings';
-import type { ApprovalDecision, CellEditOp, EditDecision } from './types';
+import type {
+  ApprovalDecision,
+  ApprovalScope,
+  CellEditOp,
+  CellRunResult,
+  EditDecision,
+  RunCellsResult,
+  SafetyValveNotice,
+} from './types';
+
+export type { CellRunResult, RunCellsResult } from './types';
 
 /** Proposal passed to `NotebookTarget.proposeEdit` before mutating a cell. */
 export interface ProposedEditRequest {
@@ -67,6 +78,18 @@ export interface NotebookTarget {
   /** Whether the open notebook is read-only (#839): refuses cell edits and kernel execution. */
   readOnly?(): boolean;
   /**
+   * Whether the open notebook is trusted (#1121). Defaults to `true` when omitted.
+   * When `false`, safety valves disable auto-approval until the notebook is trusted.
+   */
+  trusted?(): boolean;
+  /**
+   * Optional batched cell runner (#1121). When supplied, `notebook_run_cells`
+   * runs existing notebook cells through the UI's `NotebookActions.runCells` so
+   * outputs and execution counts update directly on the cells. When omitted,
+   * falls back to executing each code cell's source against `kernel()`.
+   */
+  runCells?(indices: number[], signal?: AbortSignal): Promise<RunCellsResult>;
+  /**
    * Optional proposal gate for `notebook_edit` (#249). When supplied, edits
    * wait for user Accept / Reject before mutating the notebook; when omitted,
    * edits apply immediately.
@@ -89,25 +112,33 @@ export type Approve = (
   call: {
     name: string;
     arguments: Record<string, unknown>;
+    scope?: ApprovalScope;
+    safetyValve?: SafetyValveNotice;
   },
   signal?: AbortSignal,
 ) => Promise<ApproveResult>;
 
-/** Shared per-session approval state, owned by the session controller when present. */
+/** Legacy blanket per-session approval state; prefer `approvalPolicy` (#1121). */
 export interface SessionApprovalPolicy {
   isAllowed(): boolean;
   allowSession(): void;
 }
 
 export interface NotebookExtensionOptions {
+  /** Preferred scoped approval mode and safety-valve state (#1121). */
+  approvalPolicy?: ApprovalPolicy;
+  /** Optional callback whenever `approvalPolicy` state changes (e.g., auto-run count). */
+  onPolicyChange?(): void;
+  /** Legacy blanket per-session approval state (kept for compatibility). */
   sessionPolicy?: SessionApprovalPolicy;
   /** Default shell timeout in ms (override in tests). */
   shellTimeoutMs?: number;
 }
 
-/** Tools that execute code, run shell commands, or write workspace files and so need approval. */
+/** Tools that execute code, run cells, run shell commands, or write workspace files and so need approval. */
 export const RUNS_CODE: ReadonlySet<string> = new Set([
   'kernel_execute',
+  'notebook_run_cells',
   'shell_run',
   'file_write',
 ]);
@@ -115,6 +146,7 @@ export const RUNS_CODE: ReadonlySet<string> = new Set([
 const MAX_TEXT = 4000;
 const MAX_FILE_CHARS = 64 * 1024;
 const MAX_LIST_ENTRIES = 200;
+const MAX_RUN_CELLS = 200;
 const DEFAULT_SHELL_TIMEOUT_MS = 30_000;
 const MAX_SHELL_TIMEOUT_MS = 120_000;
 
@@ -283,10 +315,17 @@ function describeNotebook(notebook: ISharedNotebook): string {
   if (notebook.cells.length === 0) return 'The notebook has no cells.';
   return notebook.cells
     .map((cell, index) => {
-      const head = `--- cell ${index} (${cell.cell_type}) ---`;
+      const json = cell.toJSON();
+      const execMeta =
+        cell.cell_type === 'code'
+          ? typeof json.execution_count === 'number'
+            ? `, [${json.execution_count}]`
+            : ', unrun'
+          : '';
+      const head = `--- cell ${index} (${cell.cell_type}${execMeta}) ---`;
       const outputs =
         cell.cell_type === 'code'
-          ? (cell.toJSON().outputs as Record<string, unknown>[] | undefined)
+          ? (json.outputs as Record<string, unknown>[] | undefined)
               ?.map(outputText)
               .filter(Boolean)
               .join('')
@@ -296,6 +335,55 @@ function describeNotebook(notebook: ISharedNotebook): string {
         .join('\n');
     })
     .join('\n');
+}
+
+/** Validates requested cell indices for `notebook_run_cells`. */
+export function validateCellIndices(
+  raw: unknown,
+  cellCount: number,
+): { ok: true; indices: number[] } | { ok: false; error: string } {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return { ok: false, error: 'Specify at least one cell index to run.' };
+  }
+  if (raw.length > MAX_RUN_CELLS) {
+    return { ok: false, error: `Cannot run more than ${MAX_RUN_CELLS} cells in a single call.` };
+  }
+  const indices: number[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'number' || !Number.isInteger(item) || item < 0) {
+      return { ok: false, error: `Invalid cell index: ${String(item)}.` };
+    }
+    if (item >= cellCount) {
+      return { ok: false, error: `No cell ${item} (${cellCount} cells).` };
+    }
+    indices.push(item);
+  }
+  return { ok: true, indices };
+}
+
+/** Formats a concise preview of the cells `notebook_run_cells` will run for approval cards. */
+export function formatRunCellsSummary(
+  notebook: ISharedNotebook | undefined,
+  indices: readonly number[],
+): string {
+  const header = indices.length === 1 ? `Cell ${indices[0]}` : `Cells ${indices.join(', ')}`;
+  if (!notebook) return header;
+  const blocks = indices.map(idx => {
+    const cell = notebook.cells[idx];
+    if (!cell) return `--- cell ${idx} ---`;
+    return `--- cell ${idx} (${cell.cell_type}) ---\n${cell.getSource()}`;
+  });
+  return clip(`${header}:\n${blocks.join('\n')}`, 2000);
+}
+
+function formatRunCellsOutput(result: RunCellsResult): string {
+  const sections = result.results.map(item => {
+    const status = item.ok ? 'ok' : 'error';
+    const body = item.output.trim() ? item.output : '(no output)';
+    return `--- cell ${item.index} (${status}) ---\n${body}`;
+  });
+  if (result.error) sections.push(result.error);
+  return clip(sections.join('\n')) || (result.ok ? '(no output)' : 'Cell execution failed.');
 }
 
 function markAgentCell(cell: unknown): void {
@@ -702,18 +790,16 @@ export function createNotebookExtension(
   approve: Approve,
   options: NotebookExtensionOptions = {},
 ): Extension {
-  let localSessionAllowed = false;
-  const sessionPolicy: SessionApprovalPolicy = options.sessionPolicy ?? {
-    isAllowed: () => localSessionAllowed,
-    allowSession: () => {
-      localSessionAllowed = true;
-    },
+  const policy = options.approvalPolicy ?? new ApprovalPolicy();
+  const legacySessionPolicy = options.sessionPolicy;
+  const recordResult = (ok: boolean) => {
+    policy.recordExecutionResult(ok);
   };
 
   const read = defineTool({
     name: 'notebook_read',
     description:
-      'Read the open notebook: every cell with its index, type, source and text outputs.',
+      'Read the open notebook: every cell with its index, type, execution status, source and text outputs.',
     parameters: obj({}),
     replay: 'safe',
     execute: async () => {
@@ -822,10 +908,100 @@ export function createNotebookExtension(
     },
   });
 
+  const runCells = defineTool({
+    name: 'notebook_run_cells',
+    description:
+      'Run one or more existing cells of the open notebook in order, updating their outputs and ' +
+      'execution counts in the notebook, and return their text outputs. Stops on the first error. ' +
+      'Prefer this over kernel_execute whenever running cells that already exist in the notebook.',
+    parameters: obj({
+      indices: arr(int({ minimum: 0 })),
+    }),
+    executionMode: 'sequential',
+    execute: async (args, _api, context) => {
+      const notebook = target.notebook();
+      if (!notebook) return fail('No notebook is open.');
+      if (target.readOnly?.()) {
+        return fail('This notebook is read-only; running cells is disabled.');
+      }
+      const valid = validateCellIndices(args.indices, notebook.cells.length);
+      if (!valid.ok) return fail(valid.error);
+
+      if (target.runCells) {
+        try {
+          const result = await target.runCells(valid.indices, context.abortSignal);
+          recordResult(result.ok);
+          const summary = formatRunCellsOutput(result);
+          return result.ok ? text(summary) : fail(summary);
+        } catch (err) {
+          recordResult(false);
+          return fail(`Cell execution failed: ${errorMessage(err)}`);
+        }
+      }
+
+      const needsKernel = valid.indices.some(idx => notebook.cells[idx]?.cell_type === 'code');
+      const kernel = target.kernel();
+      if (needsKernel && !kernel) {
+        recordResult(false);
+        return fail('The notebook has no running kernel.');
+      }
+
+      const results: CellRunResult[] = [];
+      let allOk = true;
+      let runError: string | undefined;
+
+      for (const idx of valid.indices) {
+        if (context.abortSignal?.aborted) {
+          allOk = false;
+          runError = 'Execution aborted.';
+          break;
+        }
+        const currentNotebook = target.notebook();
+        if (!currentNotebook || currentNotebook !== notebook) {
+          allOk = false;
+          runError = 'The notebook changed or was closed during execution.';
+          break;
+        }
+        if (target.readOnly?.()) {
+          allOk = false;
+          runError = 'This notebook became read-only; running cells stopped.';
+          break;
+        }
+        const cell = currentNotebook.cells[idx];
+        if (!cell) {
+          allOk = false;
+          runError = `No cell ${idx} (${currentNotebook.cells.length} cells).`;
+          break;
+        }
+        const cellType =
+          cell.cell_type === 'markdown' || cell.cell_type === 'raw' ? cell.cell_type : 'code';
+        if (cellType !== 'code') {
+          results.push({ index: idx, cellType, ok: true, output: `(${cellType} cell)` });
+          continue;
+        }
+        const exec = await execute(kernel!, cell.getSource(), context.abortSignal);
+        results.push({ index: idx, cellType: 'code', ok: exec.ok, output: exec.text });
+        if (!exec.ok) {
+          allOk = false;
+          break;
+        }
+      }
+
+      recordResult(allOk);
+      const summary = formatRunCellsOutput({
+        ok: allOk,
+        results,
+        ...(runError ? { error: runError } : {}),
+      });
+      return allOk ? text(summary) : fail(summary);
+    },
+  });
+
   const run = defineTool({
     name: 'kernel_execute',
     description:
-      "Run code in the open notebook's kernel and return what it printed. " +
+      "Run ad-hoc code in the open notebook's kernel and return what it printed (without creating " +
+      'or updating notebook cell outputs). Prefer notebook_run_cells when running existing cells. ' +
       'State persists between calls, as in the notebook.',
     parameters: obj({ code: str() }),
     executionMode: 'sequential',
@@ -834,8 +1010,12 @@ export function createNotebookExtension(
         return fail('This notebook is read-only; kernel execution is disabled.');
       }
       const kernel = target.kernel();
-      if (!kernel) return fail('The notebook has no running kernel.');
+      if (!kernel) {
+        recordResult(false);
+        return fail('The notebook has no running kernel.');
+      }
       const result = await execute(kernel, args.code, context.abortSignal);
+      recordResult(result.ok);
       return result.ok ? text(clip(result.text) || '(no output)') : fail(clip(result.text));
     },
   });
@@ -926,11 +1106,18 @@ export function createNotebookExtension(
     executionMode: 'sequential',
     execute: async args => {
       const contents = target.contents?.();
-      if (!contents) return fail('Workspace file access is not available.');
+      if (!contents) {
+        recordResult(false);
+        return fail('Workspace file access is not available.');
+      }
       const root = target.workspaceRoot?.();
       const resolved = resolveWorkspacePath(args.path, { root });
-      if (!resolved.ok) return fail(resolved.error);
+      if (!resolved.ok) {
+        recordResult(false);
+        return fail(resolved.error);
+      }
       if (isOpenNotebookPath(resolved.path, target.notebookPath?.())) {
+        recordResult(false);
         return fail(
           'Cannot overwrite the currently open notebook with file_write. Use notebook_edit instead.',
         );
@@ -942,6 +1129,7 @@ export function createNotebookExtension(
           try {
             parsed = JSON.parse(args.content);
           } catch (err) {
+            recordResult(false);
             return fail(`Invalid notebook JSON for "${shown}": ${errorMessage(err)}`);
           }
           await contents.save(resolved.path, {
@@ -956,8 +1144,10 @@ export function createNotebookExtension(
             content: args.content,
           });
         }
+        recordResult(true);
         return text(`Wrote ${args.content.length} characters to ${shown}.`);
       } catch (err) {
+        recordResult(false);
         return fail(`Could not write "${shown}": ${errorMessage(err)}`);
       }
     },
@@ -975,10 +1165,12 @@ export function createNotebookExtension(
     executionMode: 'sequential',
     execute: async (args, _api, context) => {
       if (!args.command.trim()) {
+        recordResult(false);
         return fail('Shell command cannot be empty.');
       }
       const settings = target.serverSettings?.();
       if (!settings || !(await probeTerminalsAvailable(settings))) {
+        recordResult(false);
         return fail('Shell execution is not available on this backend (no server terminal).');
       }
       try {
@@ -987,6 +1179,7 @@ export function createNotebookExtension(
           timeoutMs: args.timeout_ms ?? options.shellTimeoutMs,
           signal: context.abortSignal,
         });
+        recordResult(result.ok);
         const clipped = clip(result.text);
         if (result.ok) return text(clipped || '(no output)');
         const exitNote =
@@ -995,6 +1188,7 @@ export function createNotebookExtension(
             : '';
         return fail([clipped, exitNote].filter(Boolean).join('\n') || 'Shell command failed.');
       } catch (err) {
+        recordResult(false);
         return fail(`Shell execution failed: ${errorMessage(err)}`);
       }
     },
@@ -1002,7 +1196,7 @@ export function createNotebookExtension(
 
   return defineExtension({
     name: 'ganymede-notebook',
-    tools: [read, edit, run, fileList, fileRead, fileWrite, shellRun],
+    tools: [read, edit, runCells, run, fileList, fileRead, fileWrite, shellRun],
     sections: [
       section(
         'preamble',
@@ -1018,7 +1212,7 @@ export function createNotebookExtension(
             'You help with the Jupyter notebook the person has open in Ganymede.',
             readOnly
               ? 'This notebook is currently read-only: you can read and discuss it, but cannot edit cells or execute code in its kernel.'
-              : 'Read the notebook before changing it, keep edits small, and explain what you changed.',
+              : 'Read the notebook before changing it, keep edits small, and explain what you changed. Prefer notebook_run_cells (in a single batched call when running multiple cells) over kernel_execute whenever running existing cells so outputs update in the notebook.',
             cwd ? `The open notebook is in folder "${cwd}".` : undefined,
             hasWorkspace
               ? hasTerminals
@@ -1042,6 +1236,26 @@ export function createNotebookExtension(
             return {
               block: 'This notebook is read-only; kernel execution is disabled.',
             };
+          }
+          if (call.name === 'notebook_run_cells') {
+            const notebook = target.notebook();
+            if (!notebook) {
+              return { block: 'No notebook is open.' };
+            }
+            if (target.readOnly?.()) {
+              return { block: 'This notebook is read-only; running cells is disabled.' };
+            }
+            const valid = validateCellIndices(args.indices, notebook.cells.length);
+            if (!valid.ok) {
+              return { block: valid.error };
+            }
+            if (
+              !target.runCells &&
+              valid.indices.some(idx => notebook.cells[idx]?.cell_type === 'code') &&
+              !target.kernel()
+            ) {
+              return { block: 'The notebook has no running kernel.' };
+            }
           }
           if (call.name === 'shell_run') {
             if (typeof args.command !== 'string' || !args.command.trim()) {
@@ -1072,11 +1286,39 @@ export function createNotebookExtension(
               };
             }
           }
-          if (sessionPolicy.isAllowed()) return undefined;
-          const decision = await approve({ name: call.name, arguments: args }, context.abortSignal);
+
+          const trusted = target.trusted ? target.trusted() : true;
+          const evaluation = policy.evaluateTool(call.name, args, { trusted });
+          if (evaluation.autoApprove) {
+            policy.recordAutoRun();
+            options.onPolicyChange?.();
+            return undefined;
+          }
+          if (legacySessionPolicy?.isAllowed() && !evaluation.safetyValve) {
+            return undefined;
+          }
+
+          const decision = await approve(
+            {
+              name: call.name,
+              arguments: args,
+              ...(evaluation.scope ? { scope: evaluation.scope } : {}),
+              ...(evaluation.safetyValve ? { safetyValve: evaluation.safetyValve } : {}),
+            },
+            context.abortSignal,
+          );
           if (decision === true || decision === 'allow_once') return undefined;
           if (decision === 'allow_session') {
-            sessionPolicy.allowSession();
+            if (evaluation.safetyValve) {
+              if (evaluation.safetyValve.canContinueAuto) {
+                policy.continueAutoRun();
+                options.onPolicyChange?.();
+              }
+            } else if (evaluation.scope) {
+              policy.grantSessionScope(evaluation.scope);
+              legacySessionPolicy?.allowSession();
+              options.onPolicyChange?.();
+            }
             return undefined;
           }
           return {
@@ -1085,7 +1327,9 @@ export function createNotebookExtension(
                 ? 'The person declined to run this shell command.'
                 : call.name === 'file_write'
                   ? 'The person declined to write this file.'
-                  : 'The person declined to run this code.',
+                  : call.name === 'notebook_run_cells'
+                    ? 'The person declined to run these notebook cells.'
+                    : 'The person declined to run this code.',
           };
         },
       }),
