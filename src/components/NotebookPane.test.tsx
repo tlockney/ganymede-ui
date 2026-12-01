@@ -468,10 +468,12 @@ describe('NotebookPane', () => {
     const { latest } = setup(vi.fn(async () => ({ path: 'moons/Io.ipynb', content: marked })));
     await waitFor(() => expect(latest()?.journal).toBe(true));
     expect(latest()?.isJournal).toBe(true);
+    expect(latest()?.eyebrow).toBe('python');
 
     act(() => latest()!.toggleJournal());
     await waitFor(() => expect(latest()!.journal).toBe(false));
     expect(latest()?.isJournal).toBe(true);
+    expect(latest()?.eyebrow).toBe('python');
   });
 
   it('reports isJournal=false for a basic notebook and updates live when marked or an agent writes', async () => {
@@ -497,26 +499,31 @@ describe('NotebookPane', () => {
       await waitFor(() => expect(latest()).toBeDefined());
       expect(latest()?.isJournal).toBe(false);
       expect(latest()?.journal).toBe(false);
+      expect(latest()?.eyebrow).toBeUndefined();
 
-      // Marking the notebook's metadata updates isJournal live without flipping the view.
+      // Marking the notebook's metadata updates isJournal and eyebrow immediately
+      // (via model.sharedModel.metadataChanged -> now) without flipping the view.
       act(() => {
         shared.setMetadata('ganymede', { journal: true });
       });
-      await waitFor(() => expect(latest()?.isJournal).toBe(true));
+      expect(latest()?.isJournal).toBe(true);
+      expect(latest()?.eyebrow).toBe('python');
       expect(latest()?.journal).toBe(false);
 
-      // Removing the flag returns to false; updating an existing cell's metadata
-      // in place (e.g. an agent editing a person's cell) flips it back to true live.
+      // Removing the flag clears both immediately; updating an existing cell's
+      // metadata in place (e.g. an agent editing a person's cell) flips them back live.
       act(() => {
         shared.deleteMetadata('ganymede');
       });
-      await waitFor(() => expect(latest()?.isJournal).toBe(false));
+      expect(latest()?.isJournal).toBe(false);
+      expect(latest()?.eyebrow).toBeUndefined();
       act(() => {
         shared.getCell(0).setMetadata('ganymede', {
           agent: { by: 'claude-code', mode: 'executed', at: '2026-11-30T08:00:00Z' },
         });
       });
       await waitFor(() => expect(latest()?.isJournal).toBe(true));
+      expect(latest()?.eyebrow).toContain('python');
       expect(latest()?.journal).toBe(false);
 
       // Clearing cell 0's metadata returns to false; inserting a new agent cell flips it back.
@@ -524,6 +531,7 @@ describe('NotebookPane', () => {
         shared.getCell(0).deleteMetadata('ganymede');
       });
       await waitFor(() => expect(latest()?.isJournal).toBe(false));
+      expect(latest()?.eyebrow).toBeUndefined();
       act(() => {
         shared.insertCell(1, {
           cell_type: 'markdown',
@@ -534,6 +542,7 @@ describe('NotebookPane', () => {
         });
       });
       await waitFor(() => expect(latest()?.isJournal).toBe(true));
+      expect(latest()?.eyebrow).toContain('python');
       expect(latest()?.journal).toBe(false);
     } finally {
       serverSettings = undefined;

@@ -94,7 +94,7 @@ export function classifyProvenance(cell: JournalCellData): Provenance {
   return { kind, label: LABELS[kind], by: text(agent.by), at: text(agent.at), count };
 }
 
-/** Whether any cell was written by an agent: the view's default (#184). */
+/** Whether any cell was written by an agent (#184); combined with `hasJournalFlag` in `isJournalNotebook`. */
 export function hasAgentCells(cells: readonly Pick<JournalCellData, 'metadata'>[]): boolean {
   return cells.some(c => agentMetadata(c) !== undefined);
 }

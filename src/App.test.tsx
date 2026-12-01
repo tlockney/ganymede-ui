@@ -1073,6 +1073,7 @@ describe('App', () => {
     });
     const toggleJournal = vi.fn();
     mocks.controller = {
+      status: 'idle',
       dirty: false,
       save: vi.fn(async () => true),
       isJournal: false,
@@ -1084,11 +1085,18 @@ describe('App', () => {
     history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
     const { unmount } = render(<App />);
     await screen.findByTestId('pane');
-    // Basic notebook: header switch hidden, More > View as Journal still works, native state gets isJournal: false.
-    expect(screen.queryByRole('group', { name: /^View/ })).not.toBeInTheDocument();
+    // Wait until NotebookPane's onController effect has reached Toolbar and postState.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Run Cell' })).toBeEnabled());
     await waitFor(() =>
-      expect(states.at(-1)).toMatchObject({ path: 'Io.ipynb', journal: false, isJournal: false }),
+      expect(states.at(-1)).toMatchObject({
+        path: 'Io.ipynb',
+        status: 'idle',
+        journal: false,
+        isJournal: false,
+      }),
     );
+    // Basic notebook: header switch hidden, More > View as Journal still works.
+    expect(screen.queryByRole('group', { name: /^View/ })).not.toBeInTheDocument();
     await userEvent.click(screen.getByTitle('More'));
     await userEvent.click(screen.getByRole('menuitem', { name: 'View as Journal' }));
     expect(toggleJournal).toHaveBeenCalledTimes(1);
@@ -1098,6 +1106,7 @@ describe('App', () => {
 
     // Journal notebook in Notebook view: header switch shows and native state gets isJournal: true.
     mocks.controller = {
+      status: 'idle',
       dirty: false,
       save: vi.fn(async () => true),
       isJournal: true,
@@ -1106,11 +1115,16 @@ describe('App', () => {
     };
     render(<App />);
     await screen.findByTestId('pane');
-    const view = screen.getByRole('group', { name: 'View: Notebook' });
+    const view = await screen.findByRole('group', { name: 'View: Notebook' });
     await userEvent.click(within(view).getByRole('button', { name: 'Journal' }));
     expect(toggleJournal).toHaveBeenCalledTimes(3);
     await waitFor(() =>
-      expect(states.at(-1)).toMatchObject({ path: 'Io.ipynb', journal: false, isJournal: true }),
+      expect(states.at(-1)).toMatchObject({
+        path: 'Io.ipynb',
+        status: 'idle',
+        journal: false,
+        isJournal: true,
+      }),
     );
   });
 

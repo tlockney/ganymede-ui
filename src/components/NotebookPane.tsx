@@ -299,9 +299,10 @@ export type NotebookController = {
    */
   notebookFind: NotebookFind | null;
   /**
-   * The journal's eyebrow over the title, for a notebook an agent keeps
-   * (#852): its language and the day it was started, "TYPESCRIPT · 9 NOV
-   * 2026". Undefined for a notebook no agent wrote, which needs none.
+   * The journal's eyebrow over the title, for a journal notebook (#852):
+   * its language, and when agent cells exist, the day it was started and who
+   * kept it. Undefined for a basic notebook without journal metadata or agent
+   * cells, which needs none.
    */
   eyebrow?: string;
   /**

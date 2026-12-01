@@ -1073,8 +1073,9 @@ test('recognizes metadata.ganymede.journal even with no agent cells yet', async 
       .getByRole('button', { name: 'Notebook' })
       .click();
     await expect(journal).toBeHidden();
-    // Keeps the header switch in Notebook view because metadata.ganymede.journal is true.
+    // Keeps the header switch and eyebrow in Notebook view because metadata.ganymede.journal is true.
     await expect(page.getByRole('group', { name: 'View: Notebook' })).toBeVisible();
+    await expect(page.locator('.toolbar .title-eyebrow')).toHaveText(/^typescript$/i);
   } finally {
     await removeFromServer(flagged);
   }
