@@ -8,6 +8,7 @@ import {
   PYODIDE_INSPECTOR_BOOTSTRAP,
   PYODIDE_INSPECTOR_PYTHON,
 } from './pyodide-inspector';
+import { readVariables } from './variables';
 
 /**
  * Runs a Python test harness under real `python3` with the exact
@@ -85,6 +86,7 @@ user_ns = {
     "open": open,
     "__name__": "__main__",
     "__builtins__": __builtins__,
+    "__custom__": 123,
     "np": types.ModuleType("fake_mod"),
     "hidden_untouched": hidden_sentinel,
     "hidden_shadowed": "user value",
@@ -133,7 +135,7 @@ print(json.dumps({
     expect(result.inMain).toBe(false);
     expect(result.inUserNs).toBe(false);
 
-    // Internals, modules, and untouched user_ns_hidden are filtered out; user `_user_private` and shadowed hidden stay.
+    // Internals, modules, custom dunders, and untouched user_ns_hidden are filtered out; user `_user_private` and shadowed hidden stay.
     for (const filtered of [
       '_',
       '__',
@@ -158,6 +160,7 @@ print(json.dumps({
       'open',
       '__name__',
       '__builtins__',
+      '__custom__',
       'np',
       'hidden_untouched',
     ]) {
@@ -215,20 +218,32 @@ print(json.dumps({
     expect(result.byName.async_fn.value).toBe('async ƒ async_fn(url)');
   });
 
-  it('triggers zero side effects on @property, custom descriptors, __getattr__, __repr__, and overridden containers', () => {
+  it('triggers zero side effects on @property, custom descriptors, __getattr__, __repr__, functions/partials, class objects, and overridden containers', () => {
     const result = runPythonHarness<{
       sideEffects: string[];
+      fnDefaultPreview: string;
+      partialTrickyPreview: string;
       objMembers: Array<Record<string, unknown>>;
+      classMembers: Array<Record<string, unknown>>;
       dictMembers: Array<Record<string, unknown>>;
+      emptyKeyMembers: Array<Record<string, unknown>>;
+      tupleMembers: Array<Record<string, unknown>>;
+      frozensetMembers: Array<Record<string, unknown>>;
       slotRich: Record<string, unknown>;
       propRich: Record<string, unknown>;
       descRich: Record<string, unknown>;
+      classDescRich: Record<string, unknown>;
+      classConstRich: Record<string, unknown>;
+      dunderInstRich: Record<string, unknown>;
+      dunderClsRich: Record<string, unknown>;
+      emptyKeyRich: Record<string, unknown>;
+      tupleRich: Record<string, unknown>;
       badSubscriptRich: Record<string, unknown>;
       callExprRich: Record<string, unknown>;
       trailingTokenRich: Record<string, unknown>;
       customDictJson: Record<string, unknown>;
     }>(`
-import json, sys, types
+import functools, json, sys, types
 
 handler = eval(sys.stdin.read(), globals())
 side_effects = []
@@ -248,6 +263,7 @@ class SlottedBox:
         return "boom"
 
 class TrickyObj:
+    CLASS_VAL = 99
     desc = EvilDescriptor()
     def __init__(self):
         object.__setattr__(self, "plain", 10)
@@ -270,6 +286,9 @@ class TrickyObj:
     def __getitem__(self, key):
         side_effects.append(f"getitem:{key}")
         return 0
+    def __call__(self, *a, **kw):
+        side_effects.append("call")
+        return 0
 
 class SideEffectDict(dict):
     def __len__(self):
@@ -291,20 +310,35 @@ class SideEffectList(list):
         return super().__getitem__(i)
 
 d = SideEffectDict([("a", 1), (2, "two"), ((3, 4), "tuple_key")])
+empty_key = {"": 42, "ok": 1}
 lst = SideEffectList([10, 20])
+tup = (11, 22, 33)
 tricky = TrickyObj()
+TrickyObj.tricky_cls_attr = tricky
 slotted = SlottedBox()
 dict_with_tricky = {"x": tricky}
+
+def fn_with_tricky_default(x=tricky, *, kw=tricky):
+    return x
+
+partial_tricky = functools.partial(tricky)
+partial_kw_tricky = functools.partial(fn_with_tricky_default, x=tricky)
 
 class Shell:
     user_ns = {
         "tricky": tricky,
+        "TrickyObj": TrickyObj,
         "slotted": slotted,
         "d": d,
+        "empty_key": empty_key,
         "lst": lst,
+        "tup": tup,
         "dict_with_tricky": dict_with_tricky,
         "s": {1, 2, 3},
-        "fs": frozenset(["a", "b"]),
+        "fs": frozenset(["only"]),
+        "fn_with_tricky_default": fn_with_tricky_default,
+        "partial_tricky": partial_tricky,
+        "partial_kw_tricky": partial_kw_tricky,
     }
     user_ns_hidden = {}
     display_formatter = None
@@ -320,19 +354,29 @@ def call(cmd, args=None):
 
 top = {v["name"]: v for v in call("inspectVariables")["variables"]}
 obj_members = call("variables", {"variablesReference": top["tricky"]["variablesReference"]})["variables"]
+class_members = call("variables", {"variablesReference": top["TrickyObj"]["variablesReference"]})["variables"]
 slotted_members = call("variables", {"variablesReference": top["slotted"]["variablesReference"]})["variables"]
 assert any(m["name"] == "slot_a" and m["value"] == "123" for m in slotted_members)
 assert any(m["name"] == "computed" and m["entryKind"] == "getter" for m in slotted_members)
 
 dict_members = call("variables", {"variablesReference": top["d"]["variablesReference"]})["variables"]
+empty_key_members = call("variables", {"variablesReference": top["empty_key"]["variablesReference"]})["variables"]
 list_members = call("variables", {"variablesReference": top["lst"]["variablesReference"]})["variables"]
 assert len(list_members) == 2
+tuple_members = call("variables", {"variablesReference": top["tup"]["variablesReference"]})["variables"]
 set_members = call("variables", {"variablesReference": top["s"]["variablesReference"]})["variables"]
 assert all("evaluateName" not in m for m in set_members)
+frozenset_members = call("variables", {"variablesReference": top["fs"]["variablesReference"]})["variables"]
 
 slot_rich = call("richInspectVariables", {"variableName": "slotted.slot_a"})
 prop_rich = call("richInspectVariables", {"variableName": "tricky.dangerous"})
 desc_rich = call("richInspectVariables", {"variableName": "tricky.desc"})
+class_desc_rich = call("richInspectVariables", {"variableName": "TrickyObj.desc"})
+class_const_rich = call("richInspectVariables", {"variableName": "TrickyObj.CLASS_VAL"})
+dunder_inst_rich = call("richInspectVariables", {"variableName": "tricky.__dict__"})
+dunder_cls_rich = call("richInspectVariables", {"variableName": "TrickyObj.__dict__"})
+empty_key_rich = call("richInspectVariables", {"variableName": "empty_key['']"})
+tuple_rich = call("richInspectVariables", {"variableName": "tup[1]"})
 bad_sub_rich = call("richInspectVariables", {"variableName": "tricky[0]"})
 call_expr_rich = call("richInspectVariables", {"variableName": "tricky.plain()"})
 trailing_rich = call("richInspectVariables", {"variableName": "lst[0] + 1"})
@@ -340,11 +384,23 @@ custom_dict_json = call("richInspectVariables", {"variableName": "dict_with_tric
 
 print(json.dumps({
     "sideEffects": side_effects,
+    "fnDefaultPreview": top["fn_with_tricky_default"]["value"],
+    "partialTrickyPreview": top["partial_tricky"]["value"],
     "objMembers": obj_members,
+    "classMembers": class_members,
     "dictMembers": dict_members,
+    "emptyKeyMembers": empty_key_members,
+    "tupleMembers": tuple_members,
+    "frozensetMembers": frozenset_members,
     "slotRich": slot_rich,
     "propRich": prop_rich,
     "descRich": desc_rich,
+    "classDescRich": class_desc_rich,
+    "classConstRich": class_const_rich,
+    "dunderInstRich": dunder_inst_rich,
+    "dunderClsRich": dunder_cls_rich,
+    "emptyKeyRich": empty_key_rich,
+    "tupleRich": tuple_rich,
     "badSubscriptRich": bad_sub_rich,
     "callExprRich": call_expr_rich,
     "trailingTokenRich": trailing_rich,
@@ -353,6 +409,11 @@ print(json.dumps({
 `);
 
     expect(result.sideEffects).toEqual([]);
+    expect(result.fnDefaultPreview).toBe(
+      'ƒ fn_with_tricky_default(x=<TrickyObj>, *, kw=<TrickyObj>)',
+    );
+    expect(result.partialTrickyPreview).toBe('ƒ partial(TrickyObj)(…)');
+
     expect(result.objMembers).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -373,32 +434,89 @@ print(json.dumps({
         }),
       ]),
     );
-    // Getters omit evaluateName so Copy/richInspect never trigger them.
     for (const g of result.objMembers.filter(m => m.entryKind === 'getter')) {
       expect(g.evaluateName).toBeUndefined();
     }
-    // Dict preserves string, primitive, and tuple keys cleanly.
+
+    // Class-object expansion treats custom descriptors as getters without evaluateName and exposes plain class attrs.
+    expect(result.classMembers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: 'CLASS_VAL',
+          value: '99',
+          entryKind: 'property',
+          evaluateName: 'TrickyObj.CLASS_VAL',
+        }),
+        expect.objectContaining({
+          name: 'desc',
+          entryKind: 'getter',
+          variablesReference: 0,
+        }),
+        expect.objectContaining({
+          name: 'dangerous',
+          entryKind: 'getter',
+          variablesReference: 0,
+        }),
+      ]),
+    );
+    for (const g of result.classMembers.filter(m => m.entryKind === 'getter')) {
+      expect(g.evaluateName).toBeUndefined();
+    }
+
+    // Dict preserves string, primitive, tuple, and empty-string keys cleanly.
     expect(result.dictMembers).toEqual([
       expect.objectContaining({ name: 'a', entryKind: 'property', evaluateName: "d['a']" }),
       expect.objectContaining({ name: '2', entryKind: 'map-entry', evaluateName: 'd[2]' }),
       expect.objectContaining({ name: '(3, 4)', entryKind: 'map-entry-object-key' }),
     ]);
     expect(result.dictMembers[2]!.evaluateName).toBeUndefined();
+    expect(result.emptyKeyMembers).toEqual([
+      expect.objectContaining({
+        name: "''",
+        value: '42',
+        entryKind: 'property',
+        evaluateName: "empty_key['']",
+      }),
+      expect.objectContaining({
+        name: 'ok',
+        value: '1',
+        entryKind: 'property',
+        evaluateName: "empty_key['ok']",
+      }),
+    ]);
+    expect(readVariables({ variables: result.emptyKeyMembers })).toHaveLength(2);
 
-    // Static slot lookup resolves without side effects; property/descriptor/arbitrary subscript/expressions return empty.
+    // Tuple and frozenset slicing work cleanly.
+    expect(result.tupleMembers).toEqual([
+      expect.objectContaining({ name: '0', value: '11', evaluateName: 'tup[0]' }),
+      expect.objectContaining({ name: '1', value: '22', evaluateName: 'tup[1]' }),
+      expect.objectContaining({ name: '2', value: '33', evaluateName: 'tup[2]' }),
+    ]);
+    expect(result.frozensetMembers).toEqual([
+      expect.objectContaining({ name: '0', value: "'only'", entryKind: 'index' }),
+    ]);
+    expect(result.frozensetMembers[0]!.evaluateName).toBeUndefined();
+
+    // Static slot/class/empty-key/tuple lookups resolve without side effects; properties, descriptors, dunders, and expressions return empty.
     expect(result.slotRich).toEqual({ data: { 'text/plain': '123' }, metadata: {} });
+    expect(result.classConstRich).toEqual({ data: { 'text/plain': '99' }, metadata: {} });
+    expect(result.emptyKeyRich).toEqual({ data: { 'text/plain': '42' }, metadata: {} });
+    expect(result.tupleRich).toEqual({ data: { 'text/plain': '22' }, metadata: {} });
     expect(result.propRich).toEqual({ data: {}, metadata: {} });
     expect(result.descRich).toEqual({ data: {}, metadata: {} });
+    expect(result.classDescRich).toEqual({ data: {}, metadata: {} });
+    expect(result.dunderInstRich).toEqual({ data: {}, metadata: {} });
+    expect(result.dunderClsRich).toEqual({ data: {}, metadata: {} });
     expect(result.badSubscriptRich).toEqual({ data: {}, metadata: {} });
     expect(result.callExprRich).toEqual({ data: {}, metadata: {} });
     expect(result.trailingTokenRich).toEqual({ data: {}, metadata: {} });
-    // Dict containing custom object skips application/json without invoking __str__.
     expect(result.customDictJson.data).not.toHaveProperty('application/json');
   });
 
-  it('supports paging, filter (indexed/named), query, key/value sorting (missing last), MAX_SCAN truncation, and 4-snapshot ref ring', () => {
+  it('enforces paging/MAX_PAGE_SIZE, filter, query, key/value sorting (missing last), MAX_SCAN cap, JSON bounds/cycles, and 4-snapshot ref ring', () => {
     const result = runPythonHarness<{
       page1: Record<string, unknown>;
+      clampedPageLen: number;
       wrongFilterList: Record<string, unknown>;
       wrongFilterDict: Record<string, unknown>;
       filtered: Record<string, unknown>;
@@ -406,9 +524,14 @@ print(json.dumps({
       valAsc: string[];
       valDesc: string[];
       bigTruncated: Record<string, unknown>;
+      pastScanCap: Record<string, unknown>;
       survives3: number;
       evictedOn4th: Record<string, unknown>;
       childSurvivesInActiveSnap: number;
+      overNodesJson: Record<string, unknown>;
+      overBytesJson: Record<string, unknown>;
+      cyclicDictJson: Record<string, unknown>;
+      cyclicListJson: Record<string, unknown>;
     }>(`
 import json, sys, types
 
@@ -426,6 +549,11 @@ class WithProp:
     def g(self):
         return 999
 
+cyc_dict = {}
+cyc_dict["self"] = cyc_dict
+cyc_list = []
+cyc_list.append(cyc_list)
+
 class Shell:
     user_ns = {
         "nums": list(range(120)),
@@ -433,6 +561,10 @@ class Shell:
         "mixed": WithProp(),
         "big": list(range(10050)),
         "nested": {"inner": [1, 2, 3]},
+        "many_nodes": list(range(2500)),
+        "big_bytes": {"blob": "a" * 105000},
+        "cyc_dict": cyc_dict,
+        "cyc_list": cyc_list,
     }
     user_ns_hidden = {}
     display_formatter = None
@@ -454,6 +586,7 @@ big_ref = top["big"]["variablesReference"]
 nested_ref = top["nested"]["variablesReference"]
 
 page1 = call("variables", {"variablesReference": nums_ref, "start": 50, "count": 25})
+clamped_page_len = len(call("variables", {"variablesReference": big_ref, "start": 0, "count": 1500})["variables"])
 wrong_filter_list = call("variables", {"variablesReference": nums_ref, "filter": "named"})
 wrong_filter_dict = call("variables", {"variablesReference": keys_ref, "filter": "indexed"})
 filtered = call("variables", {"variablesReference": keys_ref, "query": "K1"})
@@ -461,6 +594,8 @@ key_asc = [v["name"] for v in call("variables", {"variablesReference": keys_ref,
 val_asc = [v["name"] for v in call("variables", {"variablesReference": mixed_ref, "sortBy": "value", "sortDir": "asc"})["variables"]]
 val_desc = [v["name"] for v in call("variables", {"variablesReference": mixed_ref, "sortBy": "value", "sortDir": "desc"})["variables"]]
 big_truncated = call("variables", {"variablesReference": big_ref, "query": "999", "start": 0, "count": 5})
+# Item 10025 is strictly beyond MAX_SCAN (10000), proving scanning actually stops at MAX_SCAN.
+past_scan_cap = call("variables", {"variablesReference": big_ref, "query": "10025", "start": 0, "count": 5})
 
 # Ref ring: 3 refreshes keep snapshot #1 alive; expanding child during snap #4 registers child in snap #4;
 # 4th refresh evicts snapshot #1 while the child from snap #4 stays alive!
@@ -475,6 +610,7 @@ child_survives = len(call("variables", {"variablesReference": inner_ref})["varia
 
 print(json.dumps({
     "page1": page1,
+    "clampedPageLen": clamped_page_len,
     "wrongFilterList": wrong_filter_list,
     "wrongFilterDict": wrong_filter_dict,
     "filtered": filtered,
@@ -482,9 +618,14 @@ print(json.dumps({
     "valAsc": val_asc,
     "valDesc": val_desc,
     "bigTruncated": big_truncated,
+    "pastScanCap": past_scan_cap,
     "survives3": survives_3,
     "evictedOn4th": evicted_on_4th,
     "childSurvivesInActiveSnap": child_survives,
+    "overNodesJson": call("richInspectVariables", {"variableName": "many_nodes"}),
+    "overBytesJson": call("richInspectVariables", {"variableName": "big_bytes"}),
+    "cyclicDictJson": call("richInspectVariables", {"variableName": "cyc_dict"}),
+    "cyclicListJson": call("richInspectVariables", {"variableName": "cyc_list"}),
 }))
 `);
 
@@ -492,6 +633,7 @@ print(json.dumps({
     expect(result.page1.totalMatched).toBe(120);
     expect((result.page1.variables as Array<{ name: string }>)[0]!.name).toBe('50');
     expect(result.page1.variables as unknown[]).toHaveLength(25);
+    expect(result.clampedPageLen).toBe(1000);
 
     expect(result.wrongFilterList).toEqual({ variables: [], total: 0, totalMatched: 0 });
     expect(result.wrongFilterDict).toEqual({ variables: [], total: 0, totalMatched: 0 });
@@ -504,32 +646,47 @@ print(json.dumps({
     ]);
 
     expect(result.keyAsc).toEqual(['k1', 'k2', 'k10']);
-    // Numbers before text in asc; None, NaN, and property getter always last in BOTH asc and desc!
     expect(result.valAsc).toEqual(['c', 'a', 'e', 'f', 'b', 'd', 'g']);
     expect(result.valDesc).toEqual(['f', 'e', 'a', 'c', 'b', 'd', 'g']);
 
     expect(result.bigTruncated.total).toBe(10050);
     expect(result.bigTruncated.truncated).toBe(true);
     expect((result.bigTruncated.variables as unknown[]).length).toBe(5);
+    expect(result.pastScanCap).toEqual({
+      variables: [],
+      total: 10050,
+      totalMatched: 0,
+      truncated: true,
+    });
 
     expect(result.survives3).toBe(5);
-    // Evicted ref returns `{ variables: [] }` with no `total`/`totalMatched` so modal recovery detects it.
     expect(result.evictedOn4th).toEqual({ variables: [] });
     expect(result.childSurvivesInActiveSnap).toBe(3);
+
+    expect(result.overNodesJson.data).not.toHaveProperty('application/json');
+    expect(result.overBytesJson.data).not.toHaveProperty('application/json');
+    expect(result.cyclicDictJson.data).not.toHaveProperty('application/json');
+    expect(result.cyclicListJson.data).not.toHaveProperty('application/json');
   });
 
-  it('inspects numpy ndarrays, pandas DataFrames/Series, DataResource synthesis, and richInspectVariables path + formatter', () => {
+  it('inspects numpy ndarrays, pandas DataFrames/Series, DataResource row/col caps, deep metadata safety, and richInspectVariables path + formatter', () => {
     const result = runPythonHarness<{
       dfVar: Record<string, unknown>;
       dfCols: Array<Record<string, unknown>>;
       serVar: Record<string, unknown>;
       serEntries: Array<Record<string, unknown>>;
       arr1d: Record<string, unknown>;
+      arr1dEntries: Array<Record<string, unknown>>;
       arr0d: Record<string, unknown>;
       dfRich: Record<string, unknown>;
+      wideDfFieldCount: number;
+      wideDfRowKeyCount: number;
+      dfColRich: Record<string, unknown>;
+      arr1dItemRich: Record<string, unknown>;
       serItemRich: Record<string, unknown>;
       escapedKeyRich: Record<string, unknown>;
       pngRich: Record<string, unknown>;
+      deepMetaRich: Record<string, unknown>;
       jsonRich: Record<string, unknown>;
       unsupported: Record<string, unknown>;
     }>(`
@@ -608,6 +765,11 @@ df = FakeDataFrame(
     ],
     ["int64", "float64", "object"],
 )
+wide_df = FakeDataFrame(
+    [f"c{i}" for i in range(55)],
+    [[i] for i in range(55)],
+    ["int64"] * 55,
+)
 ser = FakeSeries([10, 20, 30], dtype="int64", index=["x", "y", "z"])
 arr1d = FakeNdArray([FakeGeneric(1), FakeGeneric(2)], (2,), "int64")
 arr0d = FakeNdArray(42, (), "int64")
@@ -616,21 +778,41 @@ class Img:
     pass
 img = Img()
 
+class BadStr:
+    def __str__(self):
+        raise RuntimeError("boom")
+
+deep_meta = BadStr()
+for _ in range(20):
+    deep_meta = [deep_meta]
+
+class DeepObj:
+    pass
+deep_obj = DeepObj()
+
 class FakeFormatter:
     def format(self, obj):
         if obj is df:
             return ({"text/html": ["<table>", "df", "</table>"], "text/plain": "df_plain"}, {"text/html": {"isolated": False}})
         if obj is img:
             return ({"image/png": b"\\x89PNG\\r\\n", "text/plain": "<Img>"}, {})
+        if obj is deep_obj:
+            return ({"text/plain": "deep"}, {"nested": deep_meta})
+        if isinstance(obj, FakeGeneric):
+            return ({"text/plain": f"np:{obj.item()}"}, {})
+        if isinstance(obj, FakeSeries):
+            return ({"text/plain": f"series:{len(obj)}"}, {})
         return ({"text/plain": f"fmt:{obj!r}"}, {})
 
 class Shell:
     user_ns = {
         "df": df,
+        "wide_df": wide_df,
         "ser": ser,
         "arr1d": arr1d,
         "arr0d": arr0d,
         "img": img,
+        "deep_obj": deep_obj,
         "nested": {"a.b[0]": {"o'k": [100, 200]}},
         "payload": {"ok": True, "vals": [1, 2, 3]},
     }
@@ -647,6 +829,8 @@ def call(cmd, args=None):
 top = {v["name"]: v for v in call("inspectVariables")["body"]["variables"]}
 df_cols = call("variables", {"variablesReference": top["df"]["variablesReference"]})["body"]["variables"]
 ser_entries = call("variables", {"variablesReference": top["ser"]["variablesReference"]})["body"]["variables"]
+arr1d_entries = call("variables", {"variablesReference": top["arr1d"]["variablesReference"]})["body"]["variables"]
+wide_rich = call("richInspectVariables", {"variableName": "wide_df"})["body"]["data"]["application/vnd.dataresource+json"]
 
 print(json.dumps({
     "dfVar": top["df"],
@@ -654,11 +838,17 @@ print(json.dumps({
     "serVar": top["ser"],
     "serEntries": ser_entries,
     "arr1d": top["arr1d"],
+    "arr1dEntries": arr1d_entries,
     "arr0d": top["arr0d"],
     "dfRich": call("richInspectVariables", {"variableName": "df"})["body"],
+    "wideDfFieldCount": len(wide_rich["schema"]["fields"]),
+    "wideDfRowKeyCount": len(wide_rich["data"][0]),
+    "dfColRich": call("richInspectVariables", {"variableName": "df['id']"})["body"],
+    "arr1dItemRich": call("richInspectVariables", {"variableName": "arr1d[1]"})["body"],
     "serItemRich": call("richInspectVariables", {"variableName": "ser.iloc[1]"})["body"],
     "escapedKeyRich": call("richInspectVariables", {"variableName": "nested[\\"a.b[0]\\"]['o\\\\'k'][-1]"})["body"],
     "pngRich": call("richInspectVariables", {"variableName": "img"})["body"],
+    "deepMetaRich": call("richInspectVariables", {"variableName": "deep_obj"})["body"],
     "jsonRich": call("richInspectVariables", {"variableName": "payload"})["body"],
     "unsupported": call("setBreakpoints", {}),
 }))
@@ -677,7 +867,6 @@ print(json.dumps({
         entryKind: 'column',
         evaluateName: "df['id']",
       }),
-      // Duplicate column names omit evaluateName to avoid ambiguous indexing.
       expect.objectContaining({ name: 'score', type: 'float64', entryKind: 'column' }),
       expect.objectContaining({ name: 'score', type: 'object', entryKind: 'column' }),
     ]);
@@ -700,13 +889,17 @@ print(json.dumps({
       collectionKind: 'typedarray',
       indexedVariables: 2,
     });
+    expect(result.arr1dEntries).toEqual([
+      expect.objectContaining({ name: '0', value: '1', evaluateName: 'arr1d[0]' }),
+      expect.objectContaining({ name: '1', value: '2', evaluateName: 'arr1d[1]' }),
+    ]);
     expect(result.arr0d).toMatchObject({
       type: 'ndarray',
       collectionKind: 'primitive',
       variablesReference: 0,
     });
 
-    // DataFrame richInspect synthesizes bounded DataResource with disambiguated duplicate columns & NaN -> null.
+    // DataFrame richInspect synthesizes bounded DataResource with disambiguated duplicate columns, NaN -> null, and MAX_DF_COLS = 50 cap.
     const dfData = result.dfRich.data as Record<string, unknown>;
     expect(dfData['text/html']).toBe('<table>df</table>');
     const tableRes = dfData['application/vnd.dataresource+json'] as {
@@ -722,12 +915,17 @@ print(json.dumps({
     expect(tableRes.ganymede).toEqual({ rows: 250, shown: 200 });
     expect(tableRes.data).toHaveLength(200);
     expect(tableRes.data[1]).toEqual({ id: 1, score: null, 'score (2)': 'r1' });
+    expect(result.wideDfFieldCount).toBe(50);
+    expect(result.wideDfRowKeyCount).toBe(50);
 
+    expect(result.dfColRich).toEqual({ data: { 'text/plain': 'series:250' }, metadata: {} });
+    expect(result.arr1dItemRich).toEqual({ data: { 'text/plain': 'np:2' }, metadata: {} });
     expect(result.serItemRich).toEqual({ data: { 'text/plain': 'fmt:20' }, metadata: {} });
     expect(result.escapedKeyRich).toEqual({ data: { 'text/plain': 'fmt:200' }, metadata: {} });
     expect((result.pngRich.data as Record<string, unknown>)['image/png']).toBe(
       Buffer.from('\x89PNG\r\n', 'latin1').toString('base64'),
     );
+    expect(result.deepMetaRich.data).toEqual({ 'text/plain': 'deep' });
     expect((result.jsonRich.data as Record<string, unknown>)['application/json']).toEqual({
       ok: true,
       vals: [1, 2, 3],

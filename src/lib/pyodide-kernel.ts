@@ -714,9 +714,11 @@ export class GanymedePyodideKernel extends PyodideKernel {
     if (!this._executing && msg.header.msg_type !== 'input_reply') {
       this._clearInterrupt();
     }
-    // Intercept `debug_request` before `BaseKernel.handleMessage` so variable
-    // inspection replies on `control` without emitting `busy`/`idle` status
-    // transitions (which would otherwise trigger an infinite refresh loop, #1119).
+    // Intercept `debug_request` before `BaseKernel.handleMessage` so
+    // `this._parent`/`this._parentHeader` stay intact, while still emitting
+    // `iopub` `status: busy`/`idle` required by `@jupyterlab/services`'s
+    // `KernelControlFutureHandler.done` (`untrackRequestStatuses()` keeps
+    // `debug_request` out of `kernel.statusChanged`, #1119).
     if (msg.header.msg_type === 'debug_request') {
       await this._handleDebugRequest(msg);
       return;
@@ -858,7 +860,20 @@ export class GanymedePyodideKernel extends PyodideKernel {
       !Array.isArray(content.arguments)
         ? (content.arguments as Record<string, unknown>)
         : {};
-    const replyChannel: 'control' | 'shell' = msg.channel === 'shell' ? 'shell' : 'control';
+    const session = msg.header.session ?? '';
+
+    const sendStatus = (executionState: 'busy' | 'idle') => {
+      if (this.isDisposed) return;
+      this._send(
+        KernelMessage.createMessage({
+          channel: 'iopub',
+          msgType: 'status',
+          session,
+          parentHeader: msg.header,
+          content: { execution_state: executionState },
+        }),
+      );
+    };
 
     const sendReply = (payload: {
       success: boolean;
@@ -866,88 +881,90 @@ export class GanymedePyodideKernel extends PyodideKernel {
       message?: string;
     }) => {
       if (this.isDisposed) return;
-      const replyMsg = KernelMessage.createMessage({
-        channel: 'control',
-        msgType: 'debug_reply',
-        session: msg.header.session ?? '',
-        parentHeader: msg.header,
-        content: {
-          type: 'response',
-          request_seq: requestSeq,
-          seq: ++this._debugSeq,
-          command,
-          success: payload.success,
-          ...(payload.body !== undefined ? { body: payload.body } : {}),
-          ...(payload.message !== undefined ? { message: payload.message } : {}),
-        } as KernelMessage.IDebugReplyMsg['content'],
-      });
       this._send(
-        replyChannel === 'shell'
-          ? ({ ...replyMsg, channel: 'shell' } as unknown as KernelMessage.IMessage)
-          : replyMsg,
+        KernelMessage.createMessage({
+          channel: 'control',
+          msgType: 'debug_reply',
+          session,
+          parentHeader: msg.header,
+          content: {
+            type: 'response',
+            request_seq: requestSeq,
+            seq: ++this._debugSeq,
+            command,
+            success: payload.success,
+            ...(payload.body !== undefined ? { body: payload.body } : {}),
+            ...(payload.message !== undefined ? { message: payload.message } : {}),
+          } as KernelMessage.IDebugReplyMsg['content'],
+        }),
       );
     };
 
-    if (command === 'debugInfo') {
-      sendReply({ success: true, body: { ...PYODIDE_DEBUG_INFO } });
-      return;
-    }
-
-    if (
-      command !== 'inspectVariables' &&
-      command !== 'variables' &&
-      command !== 'richInspectVariables'
-    ) {
-      sendReply({
-        success: false,
-        message: command ? `Unsupported debug command: ${command}` : 'Missing debug command',
-      });
-      return;
-    }
-
+    sendStatus('busy');
     try {
-      await this.ready;
-    } catch (err) {
-      sendReply({
-        success: false,
-        message: err instanceof Error ? err.message : String(err),
-      });
-      return;
-    }
-    if (this.isDisposed) return;
-    if (!this._executing) {
-      this._clearInterrupt();
-    }
+      if (command === 'debugInfo') {
+        sendReply({ success: true, body: { ...PYODIDE_DEBUG_INFO } });
+        return;
+      }
 
-    const worker = kernelWorkers.get(this);
-    if (!worker) {
-      sendReply({ success: false, message: 'Python worker is not available.' });
-      return;
-    }
+      if (
+        command !== 'inspectVariables' &&
+        command !== 'variables' &&
+        command !== 'richInspectVariables'
+      ) {
+        sendReply({
+          success: false,
+          message: command ? `Unsupported debug command: ${command}` : 'Missing debug command',
+        });
+        return;
+      }
 
-    const id = ++this._debugReqId;
-    const reply = await new Promise<PyodideDebugReply>(resolve => {
-      this._pendingDebug.set(id, resolve);
-      const envelope: PyodideDebugRequestEnvelope = {
-        [PYODIDE_DEBUG_REQUEST_KEY]: { id, command, arguments: args },
-      };
       try {
-        worker.postMessage(envelope);
+        await this.ready;
       } catch (err) {
-        this._pendingDebug.delete(id);
-        resolve({
-          id,
+        sendReply({
           success: false,
           message: err instanceof Error ? err.message : String(err),
         });
+        return;
       }
-    });
-    if (this.isDisposed) return;
-    sendReply({
-      success: reply.success,
-      ...(reply.body !== undefined ? { body: reply.body } : {}),
-      ...(reply.message !== undefined ? { message: reply.message } : {}),
-    });
+      if (this.isDisposed) return;
+      if (!this._executing) {
+        this._clearInterrupt();
+      }
+
+      const worker = kernelWorkers.get(this);
+      if (!worker) {
+        sendReply({ success: false, message: 'Python worker is not available.' });
+        return;
+      }
+
+      const id = ++this._debugReqId;
+      const reply = await new Promise<PyodideDebugReply>(resolve => {
+        this._pendingDebug.set(id, resolve);
+        const envelope: PyodideDebugRequestEnvelope = {
+          [PYODIDE_DEBUG_REQUEST_KEY]: { id, command, arguments: args },
+        };
+        try {
+          worker.postMessage(envelope);
+        } catch (err) {
+          this._pendingDebug.delete(id);
+          resolve({
+            id,
+            success: false,
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      });
+      if (this.isDisposed) return;
+      sendReply({
+        success: reply.success,
+        ...(reply.body !== undefined ? { body: reply.body } : {}),
+        ...(reply.message !== undefined ? { message: reply.message } : {}),
+      });
+    } finally {
+      sendStatus('idle');
+    }
   }
 
   private _clearInterrupt(): void {

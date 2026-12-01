@@ -997,7 +997,7 @@ describe('startPyodideHostKernel', () => {
     errHost.stop();
   });
 
-  it('relays debug_request on control with zero busy/idle transitions and never blocks interrupt_request (#1119)', async () => {
+  it('relays debug_request busy/reply/idle on control+iopub and never blocks interrupt_request (#1119)', async () => {
     const { createKernel, created } = makeFakeFactory({ canInterrupt: true });
     const events: SentEvent[] = [];
 
@@ -1010,8 +1010,17 @@ describe('startPyodideHostKernel', () => {
     host.onMessage((c, m) => events.push({ channel: c, msg: m as KernelMessage.IMessage }));
     created[0]!.resolveReady();
 
-    // Simulate GanymedePyodideKernel replying on control with no iopub status messages.
+    // Simulate GanymedePyodideKernel emitting busy -> control debug_reply -> idle.
     created[0]!.handleMessage.mockImplementationOnce(async (msg: KernelMessage.IMessage) => {
+      created[0]!.sendMessage(
+        KernelMessage.createMessage({
+          channel: 'iopub',
+          msgType: 'status',
+          session: msg.header.session,
+          parentHeader: msg.header,
+          content: { execution_state: 'busy' },
+        }),
+      );
       created[0]!.sendMessage(
         KernelMessage.createMessage({
           channel: 'control',
@@ -1028,6 +1037,15 @@ describe('startPyodideHostKernel', () => {
           } as never,
         }),
       );
+      created[0]!.sendMessage(
+        KernelMessage.createMessage({
+          channel: 'iopub',
+          msgType: 'status',
+          session: msg.header.session,
+          parentHeader: msg.header,
+          content: { execution_state: 'idle' },
+        }),
+      );
     });
 
     events.length = 0;
@@ -1041,9 +1059,22 @@ describe('startPyodideHostKernel', () => {
       ),
     );
     await vi.waitFor(() =>
-      expect(events.some(e => e.msg.header.msg_type === 'debug_reply')).toBe(true),
+      expect(
+        events.some(
+          e =>
+            e.channel === 'iopub' &&
+            e.msg.header.msg_type === 'status' &&
+            (e.msg.content as { execution_state?: string }).execution_state === 'idle',
+        ),
+      ).toBe(true),
     );
-    expect(events.filter(e => e.channel === 'iopub')).toHaveLength(0);
+    expect(
+      events.map(e =>
+        e.msg.header.msg_type === 'status'
+          ? `${e.channel}:${(e.msg.content as { execution_state: string }).execution_state}`
+          : `${e.channel}:${e.msg.header.msg_type}`,
+      ),
+    ).toEqual(['iopub:busy', 'control:debug_reply', 'iopub:idle']);
     expect(events.find(e => e.msg.header.msg_type === 'debug_reply')).toMatchObject({
       channel: 'control',
       msg: {

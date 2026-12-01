@@ -358,8 +358,9 @@ expression bar, and **Open in Modal** (`⤢` on hover/header or via context menu
 to inspect any variable, pinned watch, or expression result in the full-window
 Table/Tree/Raw modal viewer),
 read again after each run from a kernel that speaks the debugger protocol or
-advertises `variable_inspector` (including `cdp-kernel`, `ipykernel`, and in-app
-Python via Pyodide).
+advertises `variable_inspector` (such as `cdp-kernel`'s Node, Deno, and
+`variable_inspector`-enabled targets, `ipykernel`, and in-app Python via
+Pyodide).
 Drag its left edge to resize it. The window keeps whether it shows, its
 tab and its width. Command Palette's **Show or Hide Variables** and
 **Show or Hide Agent** toggle the native inspector on their tabs instead

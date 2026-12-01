@@ -246,9 +246,10 @@ full-window modal viewer with adaptive **Table** (sortable columns, or
 interactive DataResource grid for tables and pandas DataFrames), **Tree**, and
 **Raw** (sandboxed rich HTML, sanitized untrusted HTML, images, and wrapped
 JSON/text) views, wider `50`/`100`/`250` paging, and internal drill-in
-breadcrumbs. It works with kernels that speak the Jupyter debugger protocol or
-advertise `variable_inspector` (cdp-kernel, ipykernel, and in-app Python via
-Pyodide); others say they can't list variables.
+breadcrumbs. It works with kernels that speak the Jupyter debugger protocol or advertise
+`variable_inspector` (cdp-kernel's Node, Deno, and `variable_inspector`-enabled
+targets, ipykernel, and in-app Python via Pyodide); others say they can't list
+variables.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in

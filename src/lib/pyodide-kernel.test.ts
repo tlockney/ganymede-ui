@@ -1422,7 +1422,7 @@ describe('pyodide-kernel', () => {
     }
   });
 
-  it('advertises variable_inspector (debugger: false), uses pyodide-comlink.worker when non-isolated, and answers debug_request without busy/idle transitions (#1119)', async () => {
+  it('advertises variable_inspector (debugger: false), uses pyodide-comlink.worker when non-isolated, and wraps debug_request in iopub busy/idle (#1119)', async () => {
     const { PYODIDE_DEBUG_INFO, PYODIDE_DEBUG_REPLY_KEY, PYODIDE_DEBUG_REQUEST_KEY } =
       await import('./pyodide-inspector');
     const { canListVariables } = await import('./variables');
@@ -1535,38 +1535,43 @@ describe('pyodide-kernel', () => {
       await sendDebug('richInspectVariables', { variableName: 'x' }, 4);
       await sendDebug('setBreakpoints', {}, 5);
 
-      // Zero busy/idle status emissions so useVariables never enters a refresh loop.
-      expect(sentMessages.filter(m => m.channel === 'iopub')).toHaveLength(0);
-      expect(sentMessages).toHaveLength(5);
-      expect(
-        sentMessages.every(m => m.channel === 'control' && m.header.msg_type === 'debug_reply'),
-      ).toBe(true);
+      // Each debug_request emits busy -> debug_reply -> idle so KernelControlFutureHandler resolves.
+      const replies = sentMessages.filter(
+        m => m.channel === 'control' && m.header.msg_type === 'debug_reply',
+      );
+      const statuses = sentMessages.filter(
+        m => m.channel === 'iopub' && m.header.msg_type === 'status',
+      );
+      expect(replies).toHaveLength(5);
+      expect(statuses.map(m => (m.content as { execution_state: string }).execution_state)).toEqual(
+        ['busy', 'idle', 'busy', 'idle', 'busy', 'idle', 'busy', 'idle', 'busy', 'idle'],
+      );
 
-      expect(sentMessages[0]!.content).toMatchObject({
+      expect(replies[0]!.content).toMatchObject({
         command: 'debugInfo',
         request_seq: 1,
         success: true,
         body: PYODIDE_DEBUG_INFO,
       });
-      expect(sentMessages[1]!.content).toMatchObject({
+      expect(replies[1]!.content).toMatchObject({
         command: 'inspectVariables',
         request_seq: 2,
         success: true,
         body: { variables: [{ name: 'x', value: '42', type: 'int', variablesReference: 0 }] },
       });
-      expect(sentMessages[2]!.content).toMatchObject({
+      expect(replies[2]!.content).toMatchObject({
         command: 'variables',
         request_seq: 3,
         success: true,
         body: { variables: [], total: 0, totalMatched: 0 },
       });
-      expect(sentMessages[3]!.content).toMatchObject({
+      expect(replies[3]!.content).toMatchObject({
         command: 'richInspectVariables',
         request_seq: 4,
         success: true,
         body: { data: { 'text/plain': '42' }, metadata: {} },
       });
-      expect(sentMessages[4]!.content).toMatchObject({
+      expect(replies[4]!.content).toMatchObject({
         command: 'setBreakpoints',
         request_seq: 5,
         success: false,
@@ -1584,7 +1589,141 @@ describe('pyodide-kernel', () => {
     }
   });
 
-  it('answers debug_request in isolated (coincident) mode and settles pending debug requests cleanly on terminateWorker/dispose (#1119)', async () => {
+  it('answers DefaultKernelConnection.requestDebug() end to end via createLiteServices without flapping kernel.statusChanged (#1119)', async () => {
+    const { PageConfig } = await import('@jupyterlab/coreutils');
+    const { untrackRequestStatuses } = await import('./kernel-status');
+    const { createLiteServices } = await import('./lite');
+    const { PYODIDE_DEBUG_REPLY_KEY, PYODIDE_DEBUG_REQUEST_KEY } =
+      await import('./pyodide-inspector');
+    const {
+      canListVariables,
+      childVariablesPage,
+      inspectVariables,
+      inspectorCapabilities,
+      richInspectVariable,
+    } = await import('./variables');
+
+    const prevUntracked = PageConfig.getOption('untracked_message_types');
+    untrackRequestStatuses();
+
+    class E2eComlinkWorker extends EventTarget {
+      postMessage(data: unknown) {
+        const msg = data as ComlinkApplyMsg & {
+          [PYODIDE_DEBUG_REQUEST_KEY]?: {
+            id: number;
+            command: string;
+            arguments: Record<string, unknown>;
+          };
+        };
+        if (msg.type === 'APPLY' && msg.id && msg.path?.[0] === 'initialize') {
+          queueMicrotask(() =>
+            this.dispatchEvent(
+              new MessageEvent('message', { data: { id: msg.id, type: 'RAW', value: undefined } }),
+            ),
+          );
+          return;
+        }
+        if (msg.type === 'APPLY' && msg.id && msg.path?.[0] === 'execute') {
+          queueMicrotask(() =>
+            this.dispatchEvent(
+              new MessageEvent('message', {
+                data: { id: msg.id, type: 'RAW', value: { status: 'ok', execution_count: 1 } },
+              }),
+            ),
+          );
+          return;
+        }
+        const dbg = msg[PYODIDE_DEBUG_REQUEST_KEY];
+        if (dbg) {
+          const body =
+            dbg.command === 'inspectVariables'
+              ? {
+                  variables: [
+                    {
+                      name: 'items',
+                      value: '[10, 20]',
+                      type: 'list',
+                      variablesReference: 1,
+                      indexedVariables: 2,
+                      collectionKind: 'array',
+                      evaluateName: 'items',
+                    },
+                  ],
+                }
+              : dbg.command === 'variables'
+                ? {
+                    variables: [
+                      {
+                        name: '0',
+                        value: '10',
+                        type: 'int',
+                        variablesReference: 0,
+                        entryKind: 'index',
+                      },
+                    ],
+                    total: 2,
+                    totalMatched: 2,
+                  }
+                : { data: { 'text/plain': '[10, 20]' }, metadata: {} };
+          queueMicrotask(() =>
+            this.dispatchEvent(
+              new MessageEvent('message', {
+                data: { [PYODIDE_DEBUG_REPLY_KEY]: { id: dbg.id, success: true, body } },
+              }),
+            ),
+          );
+        }
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', E2eComlinkWorker);
+    vi.stubGlobal('crossOriginIsolated', false);
+
+    const services = await createLiteServices();
+    try {
+      const conn = await services.kernels.startNew({ name: 'python' });
+      expect(await canListVariables(conn)).toBe(true);
+      await vi.waitFor(() => expect(conn.status).toBe('idle'));
+
+      // Track kernel.statusChanged across all debug requests: must stay strictly empty!
+      const statusFlaps: string[] = [];
+      conn.statusChanged.connect((_, status) => statusFlaps.push(status));
+
+      expect(await inspectorCapabilities(conn)).toEqual({
+        paging: true,
+        filter: true,
+        sort: true,
+        pureEvaluate: false,
+      });
+      const vars = await inspectVariables(conn);
+      expect(vars).toHaveLength(1);
+      expect(vars[0]!.name).toBe('items');
+
+      const page = await childVariablesPage(conn, 1, { start: 0, count: 1 });
+      expect(page.total).toBe(2);
+      expect(page.variables[0]!.value).toBe('10');
+
+      const rich = await richInspectVariable(conn, 'items');
+      expect(rich).toEqual({ data: { 'text/plain': '[10, 20]' }, metadata: {} });
+
+      // Unsupported DAP command also resolves (with success: false) instead of hanging.
+      const unsupported = await conn.requestDebug({
+        type: 'request',
+        seq: 99,
+        command: 'setBreakpoints',
+        arguments: {},
+      }).done;
+      expect(unsupported.content.success).toBe(false);
+
+      expect(statusFlaps).toEqual([]);
+    } finally {
+      services.dispose();
+      PageConfig.setOption('untracked_message_types', prevUntracked);
+    }
+  });
+
+  it('answers debug_request in isolated (coincident) mode and settles pending debug requests cleanly on terminateWorker() and direct dispose() (#1119)', async () => {
     const { PYODIDE_DEBUG_REPLY_KEY, PYODIDE_DEBUG_REQUEST_KEY } =
       await import('./pyodide-inspector');
     const pendingResults = new Map<number, string>();
@@ -1674,8 +1813,10 @@ describe('pyodide-kernel', () => {
         }),
       );
       expect(Atomics.load(kernel.interruptBuffer!, 0)).toBe(0);
-      expect(sentMessages.filter(m => m.channel === 'iopub')).toHaveLength(0);
-      expect(sentMessages[0]!.content).toMatchObject({
+      expect(
+        sentMessages.find(m => m.channel === 'control' && m.header.msg_type === 'debug_reply')!
+          .content,
+      ).toMatchObject({
         command: 'inspectVariables',
         success: true,
         body: { variables: [{ name: 'iso', value: '1', type: 'int', variablesReference: 0 }] },
@@ -1696,7 +1837,10 @@ describe('pyodide-kernel', () => {
       await vi.waitFor(() => expect(postedDebug).toBe(true));
       kernel.terminateWorker();
       await inFlight;
-      expect(sentMessages[0]!.content).toMatchObject({
+      expect(
+        sentMessages.find(m => m.channel === 'control' && m.header.msg_type === 'debug_reply')!
+          .content,
+      ).toMatchObject({
         command: 'inspectVariables',
         success: false,
         message: 'Python worker was terminated.',
@@ -1704,5 +1848,32 @@ describe('pyodide-kernel', () => {
     } finally {
       kernel.dispose();
     }
+
+    // Calling dispose() directly (without terminateWorker()) while a debug request is pending settles cleanly with no post-dispose messages.
+    holdNextDebug = true;
+    postedDebug = false;
+    sentMessages.length = 0;
+    const kernel2 = createPyodideKernel({
+      id: 'k-py-dbg-dispose',
+      name: 'python',
+      location: '',
+      sendMessage: msg => sentMessages.push(msg),
+      contentsManager: {} as Contents.IManager,
+      mountDrive: true,
+    });
+    await kernel2.ready;
+    const pendingOnDispose = kernel2.handleMessage(
+      KernelMessage.createMessage({
+        channel: 'control',
+        msgType: 'debug_request',
+        session: 's-dispose',
+        content: { type: 'request', seq: 1, command: 'inspectVariables', arguments: {} } as never,
+      }),
+    );
+    await vi.waitFor(() => expect(postedDebug).toBe(true));
+    const countBeforeDispose = sentMessages.length;
+    kernel2.dispose();
+    await pendingOnDispose;
+    expect(sentMessages.length).toBe(countBeforeDispose);
   });
 });

@@ -273,26 +273,117 @@ def _short_scalar(val, depth=0):
     return f"<{t.__name__}>"
 
 
-def _format_function(val):
-    is_async = inspect.iscoroutinefunction(val) or inspect.isasyncgenfunction(val)
-    prefix = "async \u0192 " if is_async else "\u0192 "
+_CO_COROUTINE = 0x80
+_CO_ASYNC_GENERATOR = 0x200
+_CO_VARARGS = 0x04
+_CO_VARKEYWORDS = 0x08
+
+
+def _function_meta(val):
+    """Extract (name, fn_obj, is_bound_method, is_partial) without invoking user descriptors."""
+    t = type(val)
+    if t is functools.partial:
+        inner = val.func
+        inner_name, inner_fn, inner_bound, _ = _function_meta(inner)
+        return (f"partial({inner_name})", inner_fn, inner_bound, True)
+    if t is types.FunctionType:
+        try:
+            name = object.__getattribute__(val, "__name__")
+        except Exception:
+            name = "function"
+        return (name if type(name) is str and name else "function", val, False, False)
+    if t is types.MethodType:
+        func = val.__func__
+        name, fn_obj, _, _ = _function_meta(func)
+        return (name, fn_obj, True, False)
+    if t in (
+        types.BuiltinFunctionType,
+        types.BuiltinMethodType,
+        types.MethodDescriptorType,
+        types.WrapperDescriptorType,
+    ):
+        try:
+            name = object.__getattribute__(val, "__name__")
+        except Exception:
+            name = t.__name__
+        return (name if type(name) is str and name else t.__name__, None, False, False)
+    return (t.__name__, None, False, False)
+
+
+def _format_code_signature(fn_obj, is_bound_method):
     try:
-        fn_name = object.__getattribute__(val, "__name__")
-        if not isinstance(fn_name, str) or not fn_name:
-            fn_name = type(val).__name__
+        code = object.__getattribute__(fn_obj, "__code__")
     except Exception:
-        if isinstance(val, functools.partial):
-            try:
-                inner = object.__getattribute__(val.func, "__name__")
-                fn_name = f"partial({inner})" if isinstance(inner, str) else "partial"
-            except Exception:
-                fn_name = "partial"
+        return "(\u2026)"
+    if type(code) is not types.CodeType:
+        return "(\u2026)"
+    flags = code.co_flags
+    varnames = code.co_varnames
+    argcount = code.co_argcount
+    posonly = getattr(code, "co_posonlyargcount", 0)
+    kwonly = code.co_kwonlyargcount
+    try:
+        defaults = object.__getattribute__(fn_obj, "__defaults__")
+    except Exception:
+        defaults = None
+    if type(defaults) is not tuple:
+        defaults = ()
+    try:
+        kwdefaults = object.__getattribute__(fn_obj, "__kwdefaults__")
+    except Exception:
+        kwdefaults = None
+    if type(kwdefaults) is not dict:
+        kwdefaults = {}
+
+    parts = []
+    start_idx = 1 if (is_bound_method and argcount > 0) else 0
+    default_start = argcount - len(defaults)
+    for i in range(start_idx, argcount):
+        pname = varnames[i] if i < len(varnames) else f"arg{i}"
+        if i >= default_start:
+            dval = defaults[i - default_start]
+            parts.append(f"{pname}={_short_scalar(dval, depth=1)}")
         else:
-            fn_name = type(val).__name__
-    try:
-        sig = str(inspect.signature(val))
-    except Exception:
-        sig = "(\u2026)"
+            parts.append(pname)
+        if posonly > start_idx and i + 1 == posonly:
+            parts.append("/")
+
+    idx = argcount
+    has_varargs = bool(flags & _CO_VARARGS)
+    if has_varargs:
+        vname = varnames[idx] if idx < len(varnames) else "args"
+        parts.append(f"*{vname}")
+        idx += 1
+    elif kwonly > 0:
+        parts.append("*")
+
+    for k in range(kwonly):
+        pname = varnames[idx + k] if (idx + k) < len(varnames) else f"kw{k}"
+        if dict.__contains__(kwdefaults, pname):
+            parts.append(f"{pname}={_short_scalar(dict.__getitem__(kwdefaults, pname), depth=1)}")
+        else:
+            parts.append(pname)
+    idx += kwonly
+
+    if flags & _CO_VARKEYWORDS:
+        kwname = varnames[idx] if idx < len(varnames) else "kwargs"
+        parts.append(f"**{kwname}")
+
+    return f"({', '.join(parts)})"
+
+
+def _format_function(val):
+    fn_name, fn_obj, is_bound, is_partial = _function_meta(val)
+    is_async = False
+    if fn_obj is not None:
+        try:
+            code = object.__getattribute__(fn_obj, "__code__")
+            if type(code) is types.CodeType:
+                is_async = bool(code.co_flags & (_CO_COROUTINE | _CO_ASYNC_GENERATOR))
+        except Exception:
+            pass
+    prefix = "async \u0192 " if is_async else "\u0192 "
+    sig = "(\u2026)" if (is_partial or fn_obj is None) else _format_code_signature(fn_obj, is_bound)
     return _truncate(f"{prefix}{fn_name}{sig}")
 
 
@@ -334,6 +425,25 @@ def _preview_set(val, len_fn, iter_fn, empty_text):
     return _truncate("{" + ", ".join(parts) + "}")
 
 
+_INST_SKIP_DESCRIPTOR_TYPES = (
+    types.FunctionType,
+    classmethod,
+    staticmethod,
+    types.BuiltinFunctionType,
+    types.MethodDescriptorType,
+    types.WrapperDescriptorType,
+    types.GetSetDescriptorType,
+)
+
+
+def _any_in_mro(val, classes):
+    mro = type(val).__mro__
+    for cls in classes:
+        if cls in mro:
+            return True
+    return False
+
+
 def _object_members(val):
     t = type(val)
     seen = set()
@@ -343,9 +453,9 @@ def _object_members(val):
             inst_dict = object.__getattribute__(val, "__dict__")
         except Exception:
             inst_dict = None
-        if isinstance(inst_dict, dict):
+        if type(inst_dict) is dict:
             for k, v in dict.items(inst_dict):
-                if not isinstance(k, str) or (k.startswith("__") and k.endswith("__")):
+                if type(k) is not str or (k.startswith("__") and k.endswith("__")):
                     continue
                 seen.add(k)
                 members.append((k, "value", v))
@@ -353,43 +463,32 @@ def _object_members(val):
             if cls is object:
                 continue
             for k, desc in cls.__dict__.items():
-                if not isinstance(k, str) or k in seen or (k.startswith("__") and k.endswith("__")):
+                if type(k) is not str or k in seen or (k.startswith("__") and k.endswith("__")):
                     continue
-                if isinstance(desc, types.MemberDescriptorType):
+                if _in_mro(desc, types.MemberDescriptorType):
                     seen.add(k)
                     try:
                         slot_val = desc.__get__(val, t)
                     except AttributeError:
                         continue
                     members.append((k, "value", slot_val))
-                elif isinstance(desc, property):
+                elif _in_mro(desc, property):
                     seen.add(k)
                     members.append((k, "getter", None))
-                elif inspect.getattr_static(type(desc), "__get__", None) is not None and not isinstance(desc, (
-                    types.FunctionType,
-                    classmethod,
-                    staticmethod,
-                    types.BuiltinFunctionType,
-                    types.MethodDescriptorType,
-                    types.WrapperDescriptorType,
-                    types.GetSetDescriptorType,
-                )):
+                elif (
+                    not _any_in_mro(desc, _INST_SKIP_DESCRIPTOR_TYPES)
+                    and inspect.getattr_static(type(desc), "__get__", None) is not None
+                ):
                     seen.add(k)
                     members.append((k, "getter", None))
     else:
         for k, v in val.__dict__.items():
-            if not isinstance(k, str) or (k.startswith("__") and k.endswith("__")):
+            if type(k) is not str or (k.startswith("__") and k.endswith("__")):
                 continue
-            if isinstance(v, (
-                types.FunctionType,
-                classmethod,
-                staticmethod,
-                property,
-                types.MemberDescriptorType,
-                types.GetSetDescriptorType,
-                types.WrapperDescriptorType,
-                types.MethodDescriptorType,
-            )):
+            if _in_mro(v, types.MemberDescriptorType) or _any_in_mro(v, _INST_SKIP_DESCRIPTOR_TYPES):
+                continue
+            if _in_mro(v, property) or inspect.getattr_static(type(v), "__get__", None) is not None:
+                members.append((k, "getter", None))
                 continue
             members.append((k, "value", v))
     return members
@@ -799,7 +898,7 @@ def _iter_records(val, kind, parent_eval, snap, start, stop):
     if kind == "dict":
         for k, v in itertools.islice(dict.items(val), start, stop):
             if type(k) is str:
-                k_name = k
+                k_name = k if k else "''"
                 ek = "property"
             elif k is None or type(k) in (int, float, bool):
                 k_name = _short_scalar(k, depth=0)
@@ -952,25 +1051,25 @@ def _resolve_attr_static(obj, attr):
             inst_dict = object.__getattribute__(obj, "__dict__")
         except Exception:
             inst_dict = None
-        if isinstance(inst_dict, dict) and dict.__contains__(inst_dict, attr):
+        if type(inst_dict) is dict and dict.__contains__(inst_dict, attr):
             return True, dict.__getitem__(inst_dict, attr)
         for cls in t.__mro__:
             if cls is object:
                 continue
             if attr in cls.__dict__:
                 desc = cls.__dict__[attr]
-                if isinstance(desc, types.MemberDescriptorType):
+                if _in_mro(desc, types.MemberDescriptorType):
                     try:
                         return True, desc.__get__(obj, t)
                     except AttributeError:
                         return False, None
-                if isinstance(desc, property) or inspect.getattr_static(type(desc), "__get__", None) is not None:
+                if _in_mro(desc, property) or inspect.getattr_static(type(desc), "__get__", None) is not None:
                     return False, None
                 return True, desc
         return False, None
     if attr in obj.__dict__:
         val = obj.__dict__[attr]
-        if isinstance(val, property) or inspect.getattr_static(type(val), "__get__", None) is not None:
+        if _in_mro(val, property) or inspect.getattr_static(type(val), "__get__", None) is not None:
             return False, None
         return True, val
     return False, None
@@ -1082,7 +1181,10 @@ def _dtype_to_table_field_type(dtype_str):
 
 def _sanitize_json(val, depth=0):
     if depth > 16:
-        return str(val)
+        try:
+            return str(val)
+        except Exception:
+            return f"<{type(val).__name__}>"
     if val is None:
         return None
     t = type(val)
