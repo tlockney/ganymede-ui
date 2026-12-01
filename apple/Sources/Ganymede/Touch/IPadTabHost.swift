@@ -34,21 +34,32 @@ struct IPadTabHost: View {
         switch session.payload {
         case .page(let tab):
             if tab.isHydrated {
+                let sessionID = session.id
+                let openFile = onOpenFile
+                let openTabRequest = onOpenTabRequest
+                let inspectorAction = onInspector
                 IPadPageTabContentView(
                     tab: tab,
                     isSelected: isSelected,
-                    onOpenFile: { path in onOpenFile(path, tab.place) },
-                    onOpenTabRequest: { request in onOpenTabRequest(request, tab.place) },
-                    onInspector: { inspectorTab in
-                        guard tabStore.selectedID == session.id else { return }
-                        onInspector(inspectorTab)
+                    onOpenFile: { [weak tab] path in
+                        guard let tab else { return }
+                        openFile(path, tab.place)
                     },
-                    onBackgroundProcessTerminated: {
-                        if tabStore.selectedID != session.id && !tab.page.state.dirty {
-                            tabStore.noteWebContentProcessTerminated(tabID: session.id)
+                    onOpenTabRequest: { [weak tab] request in
+                        guard let tab else { return }
+                        openTabRequest(request, tab.place)
+                    },
+                    onInspector: { [weak tabStore] inspectorTab in
+                        guard tabStore?.selectedID == sessionID else { return }
+                        inspectorAction(inspectorTab)
+                    },
+                    onBackgroundProcessTerminated: { [weak tabStore, weak tab] in
+                        guard let tabStore, let tab else { return false }
+                        if tabStore.selectedID != sessionID && !tab.page.state.dirty {
+                            tabStore.noteWebContentProcessTerminated(tabID: sessionID)
                             return true
                         }
-                        tabStore.prepareTabForReload(tabID: session.id)
+                        tabStore.prepareTabForReload(tabID: sessionID)
                         return false
                     }
                 )
@@ -79,7 +90,13 @@ private struct IPadPageTabContentView: View {
     }
 
     private var pageURL: URL? {
+        Self.makePageURL(for: tab, model: model)
+    }
+
+    private static func makePageURL(for tab: IPadPageTabState, model: AppModel) -> URL? {
         guard let server = model.serverURL else { return nil }
+        let place = tab.place
+        let machineName = place.machineID.flatMap(model.machineName(_:))
         let native = place.drawsNativeChrome(onMac: false, iosDraws: drawsNativeChrome)
         return tab.loadedTarget.pageURL(
             server: server,
@@ -129,7 +146,10 @@ private struct IPadPageTabContentView: View {
                     onOpenTab: onOpenTabRequest,
                     onInspector: onInspector,
                     onProcessTerminated: onBackgroundProcessTerminated,
-                    reloadURL: { pageURL },
+                    reloadURL: { [weak tab, weak model] in
+                        guard let tab, let model else { return nil }
+                        return Self.makePageURL(for: tab, model: model)
+                    },
                     tabStore: webViewStore,
                     place: place,
                     sharesName: model.sharesName(for: place),

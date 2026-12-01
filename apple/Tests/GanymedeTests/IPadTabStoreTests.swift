@@ -554,6 +554,17 @@ final class IPadTabStoreTests: XCTestCase {
         )
         XCTAssertTrue(webViewSource.contains("IPadTabStore.shouldRegisterOpenTabHandler("))
         XCTAssertTrue(webViewSource.contains("handlers.add(OpenTabHandler(self), name: \"openTab\")"))
+        XCTAssertTrue(
+            webViewSource.contains("if coordinator.hostedCount == 0 {\n                coordinator.onOpenFile = nil"),
+            "WebView.dismantleUIView must clear SwiftUI closures when ownedByTabStore && hostedCount == 0"
+        )
+
+        let tabHostSource = try String(
+            contentsOf: sourcesDir.appendingPathComponent("Touch/IPadTabHost.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(tabHostSource.contains("[weak tabStore, weak tab]"))
+        XCTAssertTrue(tabHostSource.contains("[weak tab, weak model]"))
 
         let contentViewSource = try String(
             contentsOf: sourcesDir.appendingPathComponent("ContentView.swift"),
@@ -567,6 +578,36 @@ final class IPadTabStoreTests: XCTestCase {
             contentViewSource.contains("guard tabPlace.isThisDevice else { return }"),
             "handleIPadOpenTabRequest must restrict DuckDB consoles to thisDevice"
         )
+        XCTAssertTrue(
+            contentViewSource.contains("iPadTabStore.pruneRemovedPlaces(valid: Set(model.places.map(\\.place)))"),
+            "Initial restore must prune tabs for remotes deleted while the scene was closed"
+        )
+        XCTAssertTrue(
+            contentViewSource.contains("let clean = IPadTabTarget.cleanPath(path)\n            guard !clean.isEmpty else { return }"),
+            "handleIPadOpenTabRequest must ignore malformed/traversal paths"
+        )
+        XCTAssertTrue(
+            contentViewSource.contains("Self.afterPresentationEnds {\n                continueCloseOtherIPadTabs("),
+            "Close Other Tabs must defer next prompt until dismissing dialog animation finishes"
+        )
+    }
+
+    func testPruneRemovedPlacesAfterRestoreRemovesDeletedRemotesOnly() {
+        let store = makeStore()
+        _ = store.openNotebook(path: "Ganymede/local.ipynb", place: .thisDevice)
+        _ = store.openNotebook(path: "work.ipynb", place: .machine("kept-mac"), machineName: "Kept")
+        _ = store.openNotebook(path: "gone.ipynb", place: .machine("deleted-mac"), machineName: "Gone")
+        _ = store.openEditor(request: EditorRequest(path: "notes.md", place: .machine("deleted-mac")))
+
+        let encoded = store.restorableTabSet.encoded()
+        let decoded = IPadRestorableTabSet(saved: encoded)!
+
+        let restored = makeStore()
+        restored.restore(from: decoded)
+        restored.pruneRemovedPlaces(valid: [.thisDevice, .machine("kept-mac")])
+
+        XCTAssertEqual(restored.sessions.count, 2)
+        XCTAssertTrue(restored.sessions.allSatisfy { $0.place == .thisDevice || $0.place == .machine("kept-mac") })
     }
 
     // MARK: - URL Building, Restoration & Narrow Folding

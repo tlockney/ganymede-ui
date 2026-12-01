@@ -826,11 +826,7 @@ struct ContentView: View {
             deliverParkedLinkIfReady()
         }
         .onChange(of: model.places.map(\.place)) { _, currentPlaces in
-            let valid = Set(currentPlaces)
-            let removed = Set(iPadTabStore.sessions.map(\.place).filter { $0.isMachine && !valid.contains($0) })
-            for place in removed {
-                iPadTabStore.handlePlaceRemoved(place)
-            }
+            iPadTabStore.pruneRemovedPlaces(valid: Set(currentPlaces))
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             iPadTabStore.hibernateBackgroundTabs(preservingDirty: true)
@@ -909,6 +905,7 @@ struct ContentView: View {
                     } else if !UITestHarness.shouldSkipTabRestore,
                               let restored = IPadRestorableTabSet(saved: savedIPadTabs) {
                         iPadTabStore.restore(from: restored)
+                        iPadTabStore.pruneRemovedPlaces(valid: Set(model.places.map(\.place)))
                     }
                     syncMachineFolderForCurrentPlace()
                     savedIPadTabs = iPadRestorableSnapshot
@@ -2280,8 +2277,10 @@ struct ContentView: View {
         let name = tabPlace.machineID.flatMap(model.machineName(_:))
         switch request {
         case .file(let path):
+            let clean = IPadTabTarget.cleanPath(path)
+            guard !clean.isEmpty else { return }
             workspaceLayout.noteContentOpened()
-            iPadTabStore.openNotebook(path: path, place: tabPlace, machineName: name)
+            iPadTabStore.openNotebook(path: clean, place: tabPlace, machineName: name)
         case .duckdbConsole(let folder, let session):
             // DuckDB consoles are local-only (matching `canCreateConsole: currentPlace.isThisDevice`).
             guard tabPlace.isThisDevice else { return }
@@ -2341,12 +2340,14 @@ struct ContentView: View {
         }), let tab = nextDirtyPage.pageTab {
             let tabID = nextDirtyPage.id
             Task { @MainActor in
+                var presentedAlert = false
                 await tabCloseGuard.guardSwitch(
                     targets: [SwitchSaveTarget(
                         name: { tab.page.notebookDisplayName },
                         save: {
                             let outcome = await tab.page.save()
                             if outcome != .saved {
+                                presentedAlert = true
                                 iPadTabStore.select(tabID)
                             }
                             return outcome
@@ -2357,7 +2358,13 @@ struct ContentView: View {
                     commit: {
                         var nextApproved = approvedIDs
                         nextApproved.insert(tabID)
-                        continueCloseOtherIPadTabs(keeping: keptID, approvedIDs: nextApproved)
+                        if presentedAlert {
+                            Self.afterPresentationEnds {
+                                continueCloseOtherIPadTabs(keeping: keptID, approvedIDs: nextApproved)
+                            }
+                        } else {
+                            continueCloseOtherIPadTabs(keeping: keptID, approvedIDs: nextApproved)
+                        }
                     }
                 )
             }
@@ -2388,7 +2395,9 @@ struct ContentView: View {
         if let closeOthers = pending.closeOthers {
             var nextApproved = closeOthers.approvedIDs
             nextApproved.insert(pending.tabID)
-            continueCloseOtherIPadTabs(keeping: closeOthers.keptID, approvedIDs: nextApproved)
+            Self.afterPresentationEnds {
+                continueCloseOtherIPadTabs(keeping: closeOthers.keptID, approvedIDs: nextApproved)
+            }
         } else {
             iPadTabStore.closeTab(pending.tabID)
         }

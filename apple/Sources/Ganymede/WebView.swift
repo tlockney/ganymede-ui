@@ -178,7 +178,17 @@ struct WebView: UIViewRepresentable {
         coordinator.hostedCount = max(0, coordinator.hostedCount - 1)
         // An iPad tab's store owns its own retirement (hibernation / close),
         // so transient SwiftUI view updates don't tear down live tabs.
+        // Clear SwiftUI view closures once no representable is mounted so no
+        // retain cycle keeps `IPadTabStore` / `IPadPageWebViewStore` alive on
+        // scene destruction (`updateUIView` rebinds them if re-mounted).
         if coordinator.ownedByTabStore {
+            if coordinator.hostedCount == 0 {
+                coordinator.onOpenFile = nil
+                coordinator.onOpenTab = nil
+                coordinator.onInspector = nil
+                coordinator.onProcessTerminated = nil
+                coordinator.reloadURL = nil
+            }
             return
         }
         // A page the scene dropped (another place, #758) must not write into

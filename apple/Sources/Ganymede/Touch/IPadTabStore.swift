@@ -1073,6 +1073,15 @@ final class IPadTabStore {
         }
     }
 
+    /// Closes tabs belonging to any machine place not present in `valid` (e.g.
+    /// remotes deleted while the scene was closed or while running).
+    func pruneRemovedPlaces(valid: Set<Place>) {
+        let removed = Set(sessions.map(\.place).filter { $0.isMachine && !valid.contains($0) })
+        for place in removed {
+            handlePlaceRemoved(place)
+        }
+    }
+
     // MARK: - Descriptors & Scene Restoration
 
     /// Builds the ordered strip descriptors for `IPadTabStrip`.
