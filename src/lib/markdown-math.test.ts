@@ -494,6 +494,68 @@ describe('markdown-math', () => {
       expect(scan(quoted)).toEqual([inline(quoted, '$y$')]);
     });
 
+    it('recognises headings inside list items, with or without a blockquote', () => {
+      for (const src of [
+        '- ## Price $10\n  Normal cost$',
+        '1. ## Price $10\n   Normal cost$',
+        '> - ## Price $10\n>   Normal cost$',
+      ]) {
+        expect(scan(src), src).toEqual([]);
+      }
+      for (const src of [
+        '- ## Stray ` tick\n  Formula $y$ and `code`',
+        '1. ## Stray ` tick\n   Formula $y$ and `code`',
+        '> - ## Stray ` tick\n>   Formula $y$ and `code`',
+      ]) {
+        const code = src.indexOf('`code`');
+        expect(collectMarkdownCodeSkips(src), src).toEqual([{ from: code, to: code + 6 }]);
+        expect(scan(src), src).toEqual([inline(src, '$y$')]);
+      }
+      // A list item that is not a heading still lets math and code spans cross its soft break.
+      const item = '- Sum $a +\n  b$ done';
+      expect(scan(item)).toEqual([inline(item, '$a +\n  b$')]);
+      expect(collectMarkdownCodeSkips('- Use `a\n  b` here')).toEqual([{ from: 6, to: 13 }]);
+    });
+
+    it('ends every kind of math opened on a heading line at the heading end', () => {
+      for (const src of [
+        '## Price $$10\nNormal cost$$ x',
+        '## a \\\\(x\nb\\\\) c',
+        '## a \\\\[x\nb\\\\] c',
+        '## a \\begin{aligned}x\ny\\end{aligned}',
+      ]) {
+        expect(scan(src), src).toEqual([]);
+      }
+      const display = '## Energy $$E=mc^2$$ here\nNormal';
+      expect(scan(display)).toEqual([inline(display, '$$E=mc^2$$')]);
+      const paren = '## Energy \\\\(x\\\\) here';
+      expect(scan(paren).map(m => paren.slice(m.from, m.to))).toEqual(['\\\\(x\\\\)']);
+      // Outside a heading the same spans still cross a soft break.
+      const para = 'Price $$a\nb$$ x';
+      expect(scan(para)).toEqual([inline(para, '$$a\nb$$')]);
+    });
+
+    it('treats a setext `=` underline as a block boundary', () => {
+      expect(scan('Price $10\n===\nNormal cost$')).toEqual([]);
+      expect(scan('Price $10\n  ===  \nNormal cost$')).toEqual([]);
+      const tick = 'Stray ` tick\n===\nUse `d` here';
+      const d = tick.indexOf('`d`');
+      expect(collectMarkdownCodeSkips(tick)).toEqual([{ from: d, to: d + 3 }]);
+      // Lines that merely contain `=` are not underlines.
+      for (const src of ['Price $a\n= b$ done', 'Solve $x =\n y$ now', 'Price $a\n4 === b$']) {
+        const from = src.indexOf('$');
+        expect(scan(src), src).toEqual([
+          {
+            from,
+            to: src.indexOf('$', from + 1) + 1,
+            raw: src.slice(from, src.indexOf('$', from + 1) + 1),
+          },
+        ]);
+      }
+      const code = 'Use `a\n= b` here';
+      expect(collectMarkdownCodeSkips(code)).toEqual([{ from: 4, to: 11 }]);
+    });
+
     it('still renders math that closes on the heading line, and math across a paragraph soft break', () => {
       const heading = '## Energy $E=mc^2$ and `c`\nNormal text';
       expect(scan(heading)).toEqual([inline(heading, '$E=mc^2$')]);

@@ -152,14 +152,6 @@ function lineQuotePrefix(
   return { depth, contentStart: j };
 }
 
-function quoteDepthAtPos(text: string, pos: number, scanTo: number): number {
-  let lineStart = pos;
-  while (lineStart > 0 && text.charCodeAt(lineStart - 1) !== 10) {
-    lineStart--;
-  }
-  return lineQuotePrefix(text, lineStart, scanTo).depth;
-}
-
 function isAtxHeadingStart(text: string, contentStart: number, scanTo: number): boolean {
   let j = contentStart;
   let spaces = 0;
@@ -173,14 +165,31 @@ function isAtxHeadingStart(text: string, contentStart: number, scanTo: number): 
   return k >= scanTo || isAsciiSpace(text.charCodeAt(k));
 }
 
-/** Whether the line containing `pos` is a single-line ATX heading (after any blockquote prefix). */
-function isInAtxHeadingLine(text: string, pos: number, scanTo: number): boolean {
+/**
+ * The blockquote depth of the line containing `pos`, and whether that line is a
+ * single-line ATX heading (after the quote prefix and any list markers, so
+ * `- ## Title` and `> 1. ## Title` count). An inline span opened on a heading
+ * line cannot continue past the line's end.
+ */
+function lineContextAt(
+  text: string,
+  pos: number,
+  scanTo: number,
+): { depth: number; inHeading: boolean } {
   let lineStart = pos;
   while (lineStart > 0 && text.charCodeAt(lineStart - 1) !== 10) {
     lineStart--;
   }
-  const { contentStart } = lineQuotePrefix(text, lineStart, scanTo);
-  return isAtxHeadingStart(text, contentStart, scanTo);
+  const { depth, contentStart } = lineQuotePrefix(text, lineStart, scanTo);
+  let at = contentStart;
+  for (
+    let end = listMarkerEnd(text, at, scanTo);
+    end !== -1;
+    end = listMarkerEnd(text, at, scanTo)
+  ) {
+    at = end;
+  }
+  return { depth, inHeading: isAtxHeadingStart(text, at, scanTo) };
 }
 
 function isThematicBreakStart(text: string, contentStart: number, scanTo: number): boolean {
@@ -205,31 +214,52 @@ function isThematicBreakStart(text: string, contentStart: number, scanTo: number
   return count >= 3;
 }
 
-function startsWithListMarker(text: string, contentStart: number, scanTo: number): boolean {
+/** Index just past a list marker and the spaces after it at `contentStart`, or `-1`. */
+function listMarkerEnd(text: string, contentStart: number, scanTo: number): number {
   let j = contentStart;
   let spaces = 0;
   while (j < scanTo && spaces < 3 && text.charCodeAt(j) === 32) {
     spaces++;
     j++;
   }
-  if (j >= scanTo) return false;
+  if (j >= scanTo) return -1;
   const ch = text.charCodeAt(j);
+  let after = -1;
   if (ch === 45 /* '-' */ || ch === 42 /* '*' */ || ch === 43 /* '+' */) {
-    const next = j + 1 < scanTo ? text.charCodeAt(j + 1) : 10;
-    return isAsciiSpace(next);
-  }
-  if (isAsciiDigit(ch)) {
+    after = j + 1;
+  } else if (isAsciiDigit(ch)) {
     let k = j;
     while (k < scanTo && k - j < 9 && isAsciiDigit(text.charCodeAt(k))) k++;
     if (
       k < scanTo &&
       (text.charCodeAt(k) === 46 /* '.' */ || text.charCodeAt(k) === 41) /* ')' */
     ) {
-      const after = k + 1 < scanTo ? text.charCodeAt(k + 1) : 10;
-      return isAsciiSpace(after);
+      after = k + 1;
     }
   }
-  return false;
+  if (after === -1) return -1;
+  if (after < scanTo && !isAsciiSpace(text.charCodeAt(after))) return -1;
+  while (after < scanTo && (text.charCodeAt(after) === 32 || text.charCodeAt(after) === 9)) after++;
+  return after;
+}
+
+function startsWithListMarker(text: string, contentStart: number, scanTo: number): boolean {
+  return listMarkerEnd(text, contentStart, scanTo) !== -1;
+}
+
+/** A setext `===` underline: up to 3 leading spaces, only `=`, optional trailing blanks. */
+function isSetextUnderlineStart(text: string, contentStart: number, scanTo: number): boolean {
+  let j = contentStart;
+  let spaces = 0;
+  while (j < scanTo && spaces < 3 && text.charCodeAt(j) === 32) {
+    spaces++;
+    j++;
+  }
+  const first = j;
+  while (j < scanTo && text.charCodeAt(j) === 61 /* '=' */) j++;
+  if (j === first) return false;
+  while (j < scanTo && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9)) j++;
+  return j >= scanTo || text.charCodeAt(j) === 10 || text.charCodeAt(j) === 13;
 }
 
 /**
@@ -262,6 +292,7 @@ function isInlineMathLineBreakBoundary(
   return (
     isAtxHeadingStart(text, contentStart, scanTo) ||
     isThematicBreakStart(text, contentStart, scanTo) ||
+    isSetextUnderlineStart(text, contentStart, scanTo) ||
     startsWithListMarker(text, contentStart, scanTo)
   );
 }
@@ -747,9 +778,8 @@ export function collectMarkdownCodeSkips(text: string): TextSpan[] {
         continue;
       }
       // Search for an exact `tickLen` run of backticks before a block boundary.
-      const tickQuoteDepth = quoteDepthAtPos(text, i, len);
       // An ATX heading is a single line: a backtick run opened on it cannot close past its end.
-      const tickInHeading = isInAtxHeadingLine(text, i, len);
+      const { depth: tickQuoteDepth, inHeading: tickInHeading } = lineContextAt(text, i, len);
       let j = runEnd;
       let matchedEnd = -1;
       let stopPos = len;
@@ -815,6 +845,7 @@ export function findMathRanges(
   let openDelimLen = 0;
   let openQuoteDepth = 0;
   let openInHeading = false;
+  // Recorded by `noteOpen` at every open site, so `reset` need not clear it.
   let envName = '';
   let envDepth = 0;
   let braces = 0;
@@ -826,12 +857,17 @@ export function findMathRanges(
     openKind = null;
     openDelimLen = 0;
     openQuoteDepth = 0;
-    openInHeading = false;
     envName = '';
     envDepth = 0;
     braces = 0;
     lastValidClose = -1;
     lastValidCloseDelimLen = 0;
+  };
+
+  const noteOpen = (pos: number) => {
+    const context = lineContextAt(text, pos, scanTo);
+    openQuoteDepth = context.depth;
+    openInHeading = context.inHeading;
   };
 
   const emit = (from: number, to: number, kind: OpenKind, startLen: number, endLen: number) => {
@@ -891,26 +927,24 @@ export function findMathRanges(
 
       if (openPos !== -1 && openKind !== null) {
         if (ch === 10 /* '\n' */) {
-          if (openKind === '$') {
-            // An ATX heading ends at its own line end, so a `$` opened on it cannot close past it.
-            if (
-              openInHeading ||
-              isInlineMathLineBreakBoundary(text, i + 1, scanTo, openQuoteDepth)
-            ) {
-              const resumed = flushFallback();
-              if (resumed !== null) rewindTo(resumed);
-              else i = i + 1;
-              continue;
-            }
-          } else {
+          let endsHere = openInHeading;
+          let resumeAfter = i + 1;
+          if (!endsHere && openKind === '$') {
+            endsHere = isInlineMathLineBreakBoundary(text, i + 1, scanTo, openQuoteDepth);
+          } else if (!endsHere) {
             let j = i + 1;
             while (j < scanTo && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9)) j++;
             if (j < scanTo && text.charCodeAt(j) === 10) {
-              const resumed = flushFallback();
-              if (resumed !== null) rewindTo(resumed);
-              else i = j + 1;
-              continue;
+              endsHere = true;
+              resumeAfter = j + 1;
             }
+          }
+          // An ATX heading ends at its own line end, so math opened on it cannot close past it.
+          if (endsHere) {
+            const resumed = flushFallback();
+            if (resumed !== null) rewindTo(resumed);
+            else i = resumeAfter;
+            continue;
           }
         }
 
@@ -986,8 +1020,7 @@ export function findMathRanges(
                 openPos = i;
                 openKind = '$';
                 openDelimLen = 1;
-                openQuoteDepth = quoteDepthAtPos(text, i, scanTo);
-                openInHeading = isInAtxHeadingLine(text, i, scanTo);
+                noteOpen(i);
               }
             }
             i = runEnd;
@@ -1079,14 +1112,14 @@ export function findMathRanges(
           openPos = i;
           openKind = '$$';
           openDelimLen = 2;
+          noteOpen(i);
           braces = 0;
           lastValidClose = -1;
         } else if (runLen === 1 && canOpenInlineDollar(text, i, scanTo)) {
           openPos = i;
           openKind = '$';
           openDelimLen = 1;
-          openQuoteDepth = quoteDepthAtPos(text, i, scanTo);
-          openInHeading = isInAtxHeadingLine(text, i, scanTo);
+          noteOpen(i);
           braces = 0;
           lastValidClose = -1;
         }
@@ -1103,6 +1136,7 @@ export function findMathRanges(
           openPos = i;
           openKind = text.charCodeAt(i + 2) === 40 ? '\\(' : '\\[';
           openDelimLen = 3;
+          noteOpen(i);
           braces = 0;
           lastValidClose = -1;
           i += 3;
@@ -1116,6 +1150,7 @@ export function findMathRanges(
             openDelimLen = m[0].length;
             envName = m[1]!.toLowerCase();
             envDepth = 1;
+            noteOpen(i);
             braces = 0;
             lastValidClose = -1;
             i += m[0].length;

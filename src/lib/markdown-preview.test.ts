@@ -687,7 +687,7 @@ describe('follow-up enhancements and review coverage (#673)', () => {
     v.destroy();
   });
 
-  it('ends an unclosed `$` at the end of an ATX heading line in live preview (#1104)', async () => {
+  it('keeps an unclosed `$` in a heading block from reaching the next paragraph in live preview (#1104)', async () => {
     setLiveMarkdownEnabled(true);
     const { typesetter, calls } = fakeTypesetter();
     const doc = [
