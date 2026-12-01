@@ -1225,6 +1225,49 @@ final class MenuBarTests: XCTestCase {
         signals.nextError = FakeError(message: "Operation not permitted")
         await controller.stopServer(otherHealthy, homeDirectory: home)
         XCTAssertEqual(controller.actionError, "Couldn’t stop fremont (:8891): Operation not permitted")
+
+        // Invalid targets (pid <= 0, missing port, non-loopback or wildcard host)
+        // are rejected before socket verification or signaling.
+        signals.nextError = nil
+        listeningBox.isListening = true
+        let invalidTargets: [MenuBarDiscoveredServer] = [
+            MenuBarDiscoveredServer(
+                pid: 0, url: otherHealthy.url, token: "t", root: otherHealthy.root,
+                version: "0.18.0", role: nil, kind: .otherLocal,
+                isVerifiedBundled: false, isVersionMismatched: false, openHTMLURL: nil
+            ),
+            MenuBarDiscoveredServer(
+                pid: -5, url: otherHealthy.url, token: "t", root: otherHealthy.root,
+                version: "0.18.0", role: nil, kind: .otherLocal,
+                isVerifiedBundled: false, isVersionMismatched: false, openHTMLURL: nil
+            ),
+            MenuBarDiscoveredServer(
+                pid: 2002, url: URL(string: "http://127.0.0.1/")!, token: "t", root: otherHealthy.root,
+                version: "0.18.0", role: nil, kind: .otherLocal,
+                isVerifiedBundled: false, isVersionMismatched: false, openHTMLURL: nil
+            ),
+            MenuBarDiscoveredServer(
+                pid: 2002, url: URL(string: "http://localhost:8891/")!, token: "t", root: otherHealthy.root,
+                version: "0.18.0", role: nil, kind: .otherLocal,
+                isVerifiedBundled: false, isVersionMismatched: false, openHTMLURL: nil
+            ),
+            MenuBarDiscoveredServer(
+                pid: 2002, url: URL(string: "http://0.0.0.0:8891/")!, token: "t", root: otherHealthy.root,
+                version: "0.18.0", role: nil, kind: .otherLocal,
+                isVerifiedBundled: false, isVersionMismatched: false, openHTMLURL: nil
+            ),
+        ]
+        for invalid in invalidTargets {
+            listeningBox.clearLastChecked()
+            let signalCountBefore = signals.pids.count
+            await controller.stopServer(invalid, homeDirectory: home)
+            XCTAssertTrue(
+                controller.actionError?.hasSuffix(": invalid server target.") == true,
+                "expected invalid server target error for \(invalid.pid) \(invalid.url), got \(String(describing: controller.actionError))"
+            )
+            XCTAssertNil(listeningBox.lastChecked)
+            XCTAssertEqual(signals.pids.count, signalCountBefore)
+        }
     }
 
     private final class ListenerState: @unchecked Sendable {
@@ -1233,26 +1276,32 @@ final class MenuBarTests: XCTestCase {
         private var _lastChecked: (pid: Int32, port: Int, host: String)?
 
         var isListening: Bool {
-            get { lock.lock(); defer { lock.unlock() }; return _isListening }
-            set { lock.lock(); defer { lock.unlock() }; _isListening = newValue }
+            get { lock.withLock { _isListening } }
+            set { lock.withLock { _isListening = newValue } }
         }
 
         var lastChecked: (pid: Int32, port: Int, host: String)? {
-            lock.lock(); defer { lock.unlock() }; return _lastChecked
+            lock.withLock { _lastChecked }
+        }
+
+        func clearLastChecked() {
+            lock.withLock { _lastChecked = nil }
         }
 
         func record(pid: Int32, port: Int, host: String) {
-            lock.lock(); defer { lock.unlock() }
-            _lastChecked = (pid, port, host)
+            lock.withLock { _lastChecked = (pid, port, host) }
         }
     }
 
     private final class EndpointRecorder: @unchecked Sendable {
         private let lock = NSLock()
         private var _calls: [[ServerEndpoint]] = []
-        var calls: [[ServerEndpoint]] { lock.lock(); defer { lock.unlock() }; return _calls }
+        var calls: [[ServerEndpoint]] { lock.withLock { _calls } }
         func record(_ endpoints: [ServerEndpoint]) {
-            lock.lock(); defer { lock.unlock() }; _calls.append(endpoints)
+            lock.withLock { _calls.append(endpoints) }
+        }
+        func reset() {
+            lock.withLock { _calls = [] }
         }
     }
 
@@ -1261,13 +1310,191 @@ final class MenuBarTests: XCTestCase {
         private var _current: [MenuBarKernel]
         init(kernels: [MenuBarKernel]) { _current = kernels }
         var current: [MenuBarKernel] {
-            get { lock.lock(); defer { lock.unlock() }; return _current }
-            set { lock.lock(); defer { lock.unlock() }; _current = newValue }
+            get { lock.withLock { _current } }
+            set { lock.withLock { _current = newValue } }
+        }
+    }
+
+    private final class ActionGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entered = false
+        private var released = false
+        private var enteredContinuation: CheckedContinuation<Void, Never>?
+        private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+        func waitUntilEntered() async {
+            await withCheckedContinuation { cont in
+                let ready = lock.withLock { () -> Bool in
+                    if entered { return true }
+                    enteredContinuation = cont
+                    return false
+                }
+                if ready { cont.resume() }
+            }
+        }
+
+        func pauseUntilReleased() async {
+            let enterCont = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                entered = true
+                let pending = enteredContinuation
+                enteredContinuation = nil
+                return pending
+            }
+            enterCont?.resume()
+            await withCheckedContinuation { cont in
+                let ready = lock.withLock { () -> Bool in
+                    if released { return true }
+                    releaseContinuation = cont
+                    return false
+                }
+                if ready { cont.resume() }
+            }
+        }
+
+        func release() {
+            let cont = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                released = true
+                let pending = releaseContinuation
+                releaseContinuation = nil
+                return pending
+            }
+            cont?.resume()
         }
     }
 
     @MainActor
-    func testRefreshDiscoveryCancellationDoesNotTruncateOtherServers() async {
+    func testPerformOnOtherServerRemovedInFlightDoesNotClobberPrimaryState() async throws {
+        let service = FakeService()
+        let other = MenuBarDiscoveredServer(
+            pid: 2002,
+            url: URL(string: "http://127.0.0.1:8891/")!,
+            token: "other-tok",
+            root: URL(fileURLWithPath: "/Users/me/src/fremont", isDirectory: true),
+            version: "0.18.0",
+            role: nil,
+            kind: .otherLocal,
+            isVerifiedBundled: false,
+            isVersionMismatched: false,
+            openHTMLURL: nil
+        )
+        let otherKernel = MenuBarKernel(
+            id: "ok1", name: "cdp-node", notebook: "bridge", state: "busy",
+            endpoint: other.endpoint
+        )
+        let actionGate = ActionGate()
+        let kernelFetches = EndpointRecorder()
+        let executionFetches = EndpointRecorder()
+
+        let controller = MenuBarController(
+            service: service,
+            fetchKernels: { endpoints in
+                kernelFetches.record(endpoints)
+                return [otherKernel]
+            },
+            fetchExecutions: { endpoints in
+                executionFetches.record(endpoints)
+                return .loaded([])
+            },
+            performAction: { _ in
+                await actionGate.pauseUntilReleased()
+            }
+        )
+
+        // Primary server is stopped; only `other` is discovered.
+        await controller.refresh(discovery: MenuBarDiscoveryResult(primaryBackground: nil, otherServers: [other]))
+        XCTAssertNil(controller.primaryServer)
+        XCTAssertEqual(controller.kernels, [])
+        XCTAssertEqual(controller.otherServers.count, 1)
+        kernelFetches.reset()
+        executionFetches.reset()
+
+        // Start a kernel action on `other`, then remove `other` in a concurrent
+        // discovery refresh while `performAction` is suspended.
+        let actionTask = Task { await controller.perform(.shutDown, on: otherKernel) }
+        await actionGate.waitUntilEntered()
+        await controller.refresh(discovery: MenuBarDiscoveryResult(primaryBackground: nil, otherServers: []))
+        XCTAssertEqual(controller.otherServers, [])
+        actionGate.release()
+        await actionTask.value
+
+        // Must NOT fall through to primary refresh using `other.endpoint`.
+        XCTAssertNil(controller.actionError)
+        XCTAssertEqual(controller.kernels, [])
+        XCTAssertNil(controller.kernelsError)
+        XCTAssertNil(controller.executions)
+        XCTAssertEqual(kernelFetches.calls, [])
+        XCTAssertEqual(executionFetches.calls, [])
+    }
+
+    @MainActor
+    func testPerformFallsBackToPrimaryServerEndpointAndFollowsRotatedPrimary() async throws {
+        let service = FakeService()
+        service.status = .enabled
+
+        let primary1 = MenuBarDiscoveredServer(
+            pid: 1001, url: URL(string: "http://127.0.0.1:8888/")!, token: "bg-1",
+            root: URL(fileURLWithPath: "/Users/me", isDirectory: true),
+            version: "0.18.0", role: "background", kind: .primaryBackground,
+            isVerifiedBundled: true, isVersionMismatched: false, openHTMLURL: nil
+        )
+        let primary2 = MenuBarDiscoveredServer(
+            pid: 1002, url: URL(string: "http://127.0.0.1:8899/")!, token: "bg-2",
+            root: URL(fileURLWithPath: "/Users/me", isDirectory: true),
+            version: "0.18.0", role: "background", kind: .primaryBackground,
+            isVerifiedBundled: true, isVersionMismatched: false, openHTMLURL: nil
+        )
+        let pk1 = MenuBarKernel(id: "pk1", name: "python3", notebook: "one", state: "idle", endpoint: primary1.endpoint)
+        let pk2 = MenuBarKernel(id: "pk2", name: "python3", notebook: "two", state: "idle", endpoint: primary2.endpoint)
+        let actionGate = ActionGate()
+        let pauseAction = KernelState(kernels: []) // empty = don't pause, non-empty = pause
+        let recordedRequests = ActionRecorder()
+        let kernelFetches = EndpointRecorder()
+
+        let controller = MenuBarController(
+            service: service,
+            fetchKernels: { endpoints in
+                kernelFetches.record(endpoints)
+                if endpoints.first == primary2.endpoint { return [pk2] }
+                return [pk1]
+            },
+            fetchExecutions: { _ in .unsupported },
+            performAction: { request in
+                try recordedRequests.record(request)
+                if !pauseAction.current.isEmpty {
+                    await actionGate.pauseUntilReleased()
+                }
+            }
+        )
+
+        await controller.refresh(discovery: MenuBarDiscoveryResult(primaryBackground: primary1, otherServers: []))
+
+        // Kernel with `endpoint == nil` falls back to `primaryServer?.endpoint`.
+        let endpointlessPrimaryKernel = MenuBarKernel(id: "pk1", name: "python3", notebook: "one", state: "idle", endpoint: nil)
+        await controller.perform(.interrupt, on: endpointlessPrimaryKernel)
+        XCTAssertNil(controller.actionError)
+        XCTAssertEqual(
+            recordedRequests.requests.last?.url?.absoluteString,
+            "http://127.0.0.1:8888/api/kernels/pk1/interrupt"
+        )
+
+        // When `primaryServer` rotates to a new port while `performAction` is in
+        // flight, the post-action refresh uses the updated `primaryServer.endpoint`.
+        pauseAction.current = [pk1]
+        kernelFetches.reset()
+        let task = Task { await controller.perform(.restart, on: pk1) }
+        await actionGate.waitUntilEntered()
+        await controller.refresh(discovery: MenuBarDiscoveryResult(primaryBackground: primary2, otherServers: []))
+        kernelFetches.reset()
+        actionGate.release()
+        await task.value
+
+        XCTAssertNil(controller.actionError)
+        XCTAssertEqual(kernelFetches.calls, [[primary2.endpoint]])
+        XCTAssertEqual(controller.kernels.map(\.id), ["pk2"])
+    }
+
+    @MainActor
+    func testRefreshDiscoveryCancellationDoesNotTruncateOrOverwriteOtherServers() async {
         let service = FakeService()
         let server1 = MenuBarDiscoveredServer(
             pid: 2001, url: URL(string: "http://127.0.0.1:8891/")!, token: "t1",
@@ -1281,42 +1508,93 @@ final class MenuBarTests: XCTestCase {
             version: "0.18.0", role: nil, kind: .otherLocal,
             isVerifiedBundled: false, isVersionMismatched: false, openHTMLURL: nil
         )
-        let discovery = MenuBarDiscoveryResult(primaryBackground: nil, otherServers: [server1, server2])
+        let server3 = MenuBarDiscoveredServer(
+            pid: 2003, url: URL(string: "http://127.0.0.1:8893/")!, token: "t3",
+            root: URL(fileURLWithPath: "/Users/me/src/three", isDirectory: true),
+            version: "0.18.0", role: nil, kind: .otherLocal,
+            isVerifiedBundled: false, isVersionMismatched: false, openHTMLURL: nil
+        )
+        let k1 = MenuBarKernel(id: "k1", name: "python3", notebook: "one", state: "idle", endpoint: server1.endpoint)
+        let k2 = MenuBarKernel(id: "k2", name: "python3", notebook: "two", state: "busy", endpoint: server2.endpoint)
+        let k3 = MenuBarKernel(id: "k3", name: "python3", notebook: "three", state: "idle", endpoint: server3.endpoint)
+        let discovery = MenuBarDiscoveryResult(primaryBackground: nil, otherServers: [server1, server2, server3])
 
         let gate = CancelGate()
+        let fetched = EndpointRecorder()
         let controller = MenuBarController(
             service: service,
             fetchKernels: { endpoints in
-                if gate.shouldPause, endpoints.first?.base == server2.url {
+                fetched.record(endpoints)
+                let base = endpoints.first?.base
+                if gate.mode != .disabled, base == server2.url {
                     await gate.waitForCancel()
+                    if gate.mode == .throwOnCancel {
+                        throw CancellationError()
+                    }
+                    return []
                 }
-                return []
+                switch base {
+                case server1.url: return [k1]
+                case server2.url: return [k2]
+                case server3.url: return [k3]
+                default: return []
+                }
             },
             fetchExecutions: { _ in .unsupported }
         )
 
-        // Initial refresh populates both other servers.
+        // Initial refresh populates all three other servers with non-empty kernels.
         await controller.refresh(discovery: discovery)
-        XCTAssertEqual(controller.otherServers.map(\.server.pid), [2001, 2002])
+        XCTAssertEqual(controller.otherServers.map(\.server.pid), [2001, 2002, 2003])
+        XCTAssertEqual(controller.otherServers.map { $0.kernels.map(\.id) }, [["k1"], ["k2"], ["k3"]])
 
-        // Cancelling mid-refresh must preserve the existing list instead of truncating to [2001].
-        gate.shouldPause = true
-        let task = Task { await controller.refresh(discovery: discovery) }
+        // Case 1: Throwing `CancellationError()` mid-loop (matching URLSession)
+        // must neither truncate `otherServers` to [2001] nor continue to `server3`.
+        fetched.reset()
+        gate.arm(.throwOnCancel)
+        let throwingTask = Task { await controller.refresh(discovery: discovery) }
         await gate.waitUntilEntered()
-        task.cancel()
-        await task.value
-        XCTAssertEqual(controller.otherServers.map(\.server.pid), [2001, 2002])
+        throwingTask.cancel()
+        await throwingTask.value
+        XCTAssertEqual(controller.otherServers.map(\.server.pid), [2001, 2002, 2003])
+        XCTAssertEqual(controller.otherServers.map { $0.kernels.map(\.id) }, [["k1"], ["k2"], ["k3"]])
+        XCTAssertFalse(fetched.calls.contains([server3.endpoint]))
+
+        // Case 2: Non-throwing cancellation returning `[]` for `server2` must
+        // neither overwrite `server2`'s kernels with `[]` nor continue to `server3`.
+        fetched.reset()
+        gate.arm(.returnEmptyOnCancel)
+        let nonThrowingTask = Task { await controller.refresh(discovery: discovery) }
+        await gate.waitUntilEntered()
+        nonThrowingTask.cancel()
+        await nonThrowingTask.value
+        XCTAssertEqual(controller.otherServers.map(\.server.pid), [2001, 2002, 2003])
+        XCTAssertEqual(controller.otherServers.map { $0.kernels.map(\.id) }, [["k1"], ["k2"], ["k3"]])
+        XCTAssertFalse(fetched.calls.contains([server3.endpoint]))
     }
 
     private final class CancelGate: @unchecked Sendable {
+        enum Mode: Equatable, Sendable {
+            case disabled
+            case throwOnCancel
+            case returnEmptyOnCancel
+        }
+
         private let lock = NSLock()
-        private var _shouldPause = false
+        private var _mode: Mode = .disabled
         private var entered = false
         private var enteredContinuation: CheckedContinuation<Void, Never>?
 
-        var shouldPause: Bool {
-            get { lock.lock(); defer { lock.unlock() }; return _shouldPause }
-            set { lock.lock(); defer { lock.unlock() }; _shouldPause = newValue }
+        var mode: Mode {
+            lock.withLock { _mode }
+        }
+
+        func arm(_ newMode: Mode) {
+            lock.withLock {
+                _mode = newMode
+                entered = false
+                enteredContinuation = nil
+            }
         }
 
         func waitUntilEntered() async {

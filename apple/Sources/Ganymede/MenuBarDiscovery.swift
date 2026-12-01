@@ -364,7 +364,7 @@ struct MenuBarServerDiscovery: Sendable {
               let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return .failure(.invalidJSON) }
 
-        if MenuBarKernelFilter.strictBool(fields[AppMCP.appMarker]) == true {
+        if ThisMacVerifier.strictBool(fields[AppMCP.appMarker]) == true {
             return .failure(.appEmbeddedServer)
         }
 
@@ -381,7 +381,7 @@ struct MenuBarServerDiscovery: Sendable {
               components.password == nil,
               components.query == nil,
               components.fragment == nil,
-              let pidInt = Self.strictInt(fields["pid"]),
+              let pidInt = ThisMacVerifier.strictInt(fields["pid"]),
               let pid = Int32(exactly: pidInt), pid > 0,
               let rootPath = fields["root_dir"] as? String, !rootPath.isEmpty
         else { return .failure(.incompleteServerInfo) }
@@ -390,7 +390,7 @@ struct MenuBarServerDiscovery: Sendable {
             return .failure(.incompleteServerInfo)
         }
         if let rawDeclaredPort = fields["port"] {
-            guard let declaredPort = Self.strictInt(rawDeclaredPort), declaredPort == port else {
+            guard let declaredPort = ThisMacVerifier.strictInt(rawDeclaredPort), declaredPort == port else {
                 return .failure(.incompleteServerInfo)
             }
         }
@@ -490,16 +490,6 @@ struct MenuBarServerDiscovery: Sendable {
         // a terminal shell): keep them in Other Servers rather than falsely
         // claiming the persistent LaunchAgent background server is running.
         return nil
-    }
-
-    private static func strictInt(_ value: Any?) -> Int? {
-        guard let number = value as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID(),
-              !CFNumberIsFloatType(number)
-        else { return nil }
-        let int64 = number.int64Value
-        guard number.doubleValue == Double(int64) else { return nil }
-        return Int(exactly: int64)
     }
 
     private func companionOpenHTML(for infoFile: URL, pid: Int32) -> URL? {

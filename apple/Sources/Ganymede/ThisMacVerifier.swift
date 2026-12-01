@@ -282,14 +282,16 @@ struct ThisMacVerifier {
             kernelProvidersSocket: kernelProvidersSocket, role: role)
     }
 
-    private static func strictBool(_ value: Any?) -> Bool? {
+    /// Reads a strict JSON boolean (avoiding Foundation's numeric `0`/`1` coercion).
+    static func strictBool(_ value: Any?) -> Bool? {
         guard let number = value as? NSNumber,
               CFGetTypeID(number) == CFBooleanGetTypeID()
         else { return nil }
         return number.boolValue
     }
 
-    private static func strictInt(_ value: Any?) -> Int? {
+    /// Reads a strict JSON integer (rejecting `CFBoolean` and floating-point values).
+    static func strictInt(_ value: Any?) -> Int? {
         guard let number = value as? NSNumber,
               CFGetTypeID(number) != CFBooleanGetTypeID(),
               !CFNumberIsFloatType(number)

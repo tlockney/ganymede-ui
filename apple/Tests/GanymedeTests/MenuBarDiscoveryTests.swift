@@ -186,9 +186,19 @@ final class MenuBarDiscoveryTests: XCTestCase {
         let localhostNonWildcard = try writeInfo(pid: 2010, port: 8890, url: "http://localhost:8890/", hostname: "localhost")
         // JSON boolean `pid: true` must not coerce to pid 1 -> .incompleteServerInfo.
         let booleanPID = try writeInfo(pid: 2011, port: 8891, extra: ["pid": true], name: "jpserver-2011.json")
+        // Declared `port` mismatching URL port -> .incompleteServerInfo.
+        let portMismatch = try writeInfo(
+            pid: 2012, port: 8892, url: "http://127.0.0.1:8892/",
+            extra: ["port": 9999], name: "jpserver-2012.json"
+        )
+        // JSON boolean `port: true` must not coerce to integer port -> .incompleteServerInfo.
+        let booleanPort = try writeInfo(
+            pid: 2013, port: 8893, url: "http://127.0.0.1:8893/",
+            extra: ["port": true], name: "jpserver-2013.json"
+        )
 
         var probe = FakeProbe()
-        probe.running = [1, 2001, 2002, 2004, 2005, 2006, 2007, 2008, 2009, 2010]
+        probe.running = [1, 2001, 2002, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2012, 2013]
         probe.listeners = [
             1: [("127.0.0.1", 8891)],
             2001: [("127.0.0.1", 8881)],
@@ -200,6 +210,8 @@ final class MenuBarDiscoveryTests: XCTestCase {
             2008: [("127.0.0.1", 8888)],
             2009: [("127.0.0.1", 8889)],
             2010: [("127.0.0.1", 8890)],
+            2012: [("127.0.0.1", 8892)],
+            2013: [("127.0.0.1", 8893)],
         ]
 
         let result = MenuBarServerDiscovery(probe: probe).scan(in: directory, homeDirectory: home)
@@ -220,6 +232,8 @@ final class MenuBarDiscoveryTests: XCTestCase {
         XCTAssertEqual(reasons[missingURLPort.lastPathComponent], .incompleteServerInfo)
         XCTAssertEqual(reasons[localhostNonWildcard.lastPathComponent], .nonLoopbackAddress)
         XCTAssertEqual(reasons[booleanPID.lastPathComponent], .incompleteServerInfo)
+        XCTAssertEqual(reasons[portMismatch.lastPathComponent], .incompleteServerInfo)
+        XCTAssertEqual(reasons[booleanPort.lastPathComponent], .incompleteServerInfo)
     }
 
     // MARK: Primary LaunchAgent vs Other Servers disambiguation
@@ -413,6 +427,43 @@ final class MenuBarDiscoveryTests: XCTestCase {
         XCTAssertEqual(scan.verified.first?.role, "background")
     }
 
+    func testThisMacVerifierRejectsBooleanPIDAndNonIntPort() throws {
+        // JSON `"pid": true` must not coerce to PID 1 in `ThisMacVerifier.read` or `scan`.
+        let boolPIDFile = try writeInfo(
+            pid: 7501, port: 8896, url: "http://127.0.0.1:8896/",
+            extra: ["pid": true], name: "jpserver-7501.json"
+        )
+        XCTAssertNil(ThisMacVerifier.read(boolPIDFile))
+
+        // JSON `"port": true` (and float `"port": 8897.5`) when the URL omits a port
+        // must not coerce to integer port 1 or 8897.
+        try writeInfo(
+            pid: 7502, port: 1, url: "http://127.0.0.1/",
+            extra: ["port": true], name: "jpserver-7502.json"
+        )
+        try writeInfo(
+            pid: 7503, port: 8897, url: "http://127.0.0.1/",
+            extra: ["port": 8897.5], name: "jpserver-7503.json"
+        )
+
+        var probe = FakeProbe()
+        probe.running = [1, 7502, 7503]
+        probe.paths = [1: helperPath, 7502: helperPath, 7503: helperPath]
+        probe.signatures = [1: (team, helper), 7502: (team, helper), 7503: (team, helper)]
+        probe.listeners = [
+            1: [("127.0.0.1", 8896)],
+            7502: [("127.0.0.1", 1)],
+            7503: [("127.0.0.1", 8897)],
+        ]
+
+        let scan = ThisMacVerifier(probe: probe).scan(in: directory)
+        XCTAssertEqual(scan.verified, [])
+        // boolPIDFile was skipped completely; 7502 and 7503 failed with port == 0 (.notListening).
+        XCTAssertEqual(scan.entries.count, 2)
+        XCTAssertEqual(scan.entries.map(\.port), [0, 0])
+        XCTAssertTrue(scan.entries.allSatisfy { $0.failure == .notListening })
+    }
+
     private struct InMemoryFileSystem: MenuBarFileSystem {
         var files: [URL: Result<Data, MenuBarInfoFileRejection>]
         var companions: [URL: URL] = [:]
@@ -426,11 +477,22 @@ final class MenuBarDiscoveryTests: XCTestCase {
         }
     }
 
+    private final class CallCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _count = 0
+        var count: Int { lock.withLock { _count } }
+        func increment() { lock.withLock { _count += 1 } }
+    }
+
     private struct VirtualFilesProbe: ThisMacProbe {
         var listedFiles: [URL]
         var base: FakeProbe
+        var infoFilesCounter = CallCounter()
 
-        func infoFiles(in directory: URL) -> [URL] { listedFiles }
+        func infoFiles(in directory: URL) -> [URL] {
+            infoFilesCounter.increment()
+            return listedFiles
+        }
         var teamIdentifier: String? { base.teamIdentifier }
         var helperIdentifier: String? { base.helperIdentifier }
         var helperPath: String? { base.helperPath }
@@ -451,10 +513,10 @@ final class MenuBarDiscoveryTests: XCTestCase {
 
     /// Proves `MenuBarServerDiscovery` passes already-validated bytes into
     /// `ThisMacVerifier.scan(in:readFile:)` (never re-reading from disk) and
-    /// never forwards rejected files to `ThisMacVerifier`.
+    /// reuses `FilteredInfoFilesProbe` so `probe.infoFiles(in:)` is scanned once.
     func testDiscoveryWithInMemoryFileSystemVerifiesPrimaryWithoutDiskReadsAndFiltersRejectedFiles() throws {
         // Real 0644 file on disk that MUST be rejected by hygiene and never
-        // reach `ThisMacVerifier.scan` (proving `FilteredInfoFilesProbe`).
+        // reach `ThisMacVerifier.scan`.
         let rejectedDiskFile = try writeInfo(pid: 8002, port: 8899, rootDir: "/Users/me", permissions: 0o644)
 
         // Purely virtual URL (does not exist on disk) served by InMemoryFileSystem.
@@ -486,13 +548,20 @@ final class MenuBarDiscoveryTests: XCTestCase {
         ]
         base.parentPIDs = [8001: 1, 8002: 1]
 
-        let probe = VirtualFilesProbe(listedFiles: [virtualPrimaryFile, rejectedDiskFile], base: base)
+        let counter = CallCounter()
+        let probe = VirtualFilesProbe(
+            listedFiles: [virtualPrimaryFile, rejectedDiskFile],
+            base: base,
+            infoFilesCounter: counter
+        )
         let result = MenuBarServerDiscovery(probe: probe, fileSystem: fakeFS)
             .scan(in: virtualDir, homeDirectory: home)
 
         XCTAssertEqual(result.primaryBackground?.pid, 8001)
         XCTAssertEqual(result.primaryBackground?.isVerifiedBundled, true)
         XCTAssertEqual(result.otherServers, [])
+        // `FilteredInfoFilesProbe` avoids re-scanning `probe.infoFiles(in:)`.
+        XCTAssertEqual(counter.count, 1)
         // Only the hygiene-passing file was evaluated by ThisMacVerifier.
         XCTAssertEqual(result.thisMacScan.entries.count, 1)
         XCTAssertEqual(result.thisMacScan.verified.map(\.pid), [8001])

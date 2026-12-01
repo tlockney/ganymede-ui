@@ -35,7 +35,7 @@ enum MenuBarKernelFilter {
             // Remote gateway kernelspecs (`"gateway": true` from `ganymede serve --gateway`
             // or Jupyter Kernel/Enterprise Gateway) can carry empty `argv`; never classify
             // them as in-app WKWebView kernels (#1091).
-            if strictBool(entry["gateway"]) == true { continue }
+            if ThisMacVerifier.strictBool(entry["gateway"]) == true { continue }
             guard let spec = entry["spec"] as? [String: Any] else { continue }
             let rawName = (entry["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? key
             let lowered = rawName.lowercased()
@@ -66,14 +66,6 @@ enum MenuBarKernelFilter {
         let lowered = name.lowercased()
         if lowered == inAppTypeScriptKernelName { return true }
         return inAppSpecNames.contains(lowered)
-    }
-
-    /// Reads a strict JSON boolean (avoiding numeric `0`/`1` coercion).
-    static func strictBool(_ value: Any?) -> Bool? {
-        guard let number = value as? NSNumber,
-              CFGetTypeID(number) == CFBooleanGetTypeID()
-        else { return nil }
-        return number.boolValue
     }
 }
 
@@ -717,7 +709,7 @@ struct MenuBarSnapshot: Equatable {
                       let id = kernel["id"] as? String, !id.isEmpty,
                       let name = kernel["name"] as? String, !name.isEmpty
                 else { continue }
-                let isProvider = MenuBarKernelFilter.strictBool(kernel["provider"])
+                let isProvider = ThisMacVerifier.strictBool(kernel["provider"])
                 if !includeInAppKernels,
                    MenuBarKernelFilter.isInAppKernel(
                        name: name, isProvider: isProvider, inAppSpecNames: inAppSpecs
@@ -750,7 +742,7 @@ struct MenuBarSnapshot: Equatable {
                       !excludedIDs.contains(id),
                       let name = kernel["name"] as? String, !name.isEmpty
                 else { continue }
-                let isProvider = MenuBarKernelFilter.strictBool(kernel["provider"])
+                let isProvider = ThisMacVerifier.strictBool(kernel["provider"])
                 if !includeInAppKernels,
                    MenuBarKernelFilter.isInAppKernel(
                        name: name, isProvider: isProvider, inAppSpecNames: inAppSpecs
@@ -1024,31 +1016,35 @@ final class MenuBarController {
             actionError = "\(action.failurePrefix) \(kernel.displayTitle): no active server."
             return
         }
+        // Capture whether this action targeted an Other Server before awaiting
+        // `performAction` so a concurrent discovery poll removing that server
+        // cannot cause the post-action refresh to clobber primary state.
+        let targetOtherID = otherServers.first(where: { $0.server.endpoint == endpoint })?.id
         do {
             let request = try MenuBarKernelAction.request(
                 for: action, kernelID: kernel.id, on: endpoint
             )
             try await performAction(request)
             actionError = nil
-            await refreshAfterKernelAction(for: endpoint)
+            await refreshAfterKernelAction(for: endpoint, targetOtherID: targetOtherID)
         } catch {
             actionError = "\(action.failurePrefix) \(kernel.displayTitle): \(error.localizedDescription)"
         }
     }
 
-    private func refreshAfterKernelAction(for endpoint: ServerEndpoint) async {
-        if let index = otherServers.firstIndex(where: { $0.server.endpoint == endpoint }) {
-            let instance = otherServers[index]
+    private func refreshAfterKernelAction(for endpoint: ServerEndpoint, targetOtherID: String?) async {
+        if let targetOtherID {
+            guard otherServers.contains(where: { $0.id == targetOtherID }) else { return }
             do {
                 let updatedKernels = try await fetchKernels([endpoint])
                 guard !Task.isCancelled else { return }
-                if let currentIndex = otherServers.firstIndex(where: { $0.id == instance.id }) {
+                if let currentIndex = otherServers.firstIndex(where: { $0.id == targetOtherID }) {
                     otherServers[currentIndex].kernels = updatedKernels
                     otherServers[currentIndex].kernelsError = nil
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                if let currentIndex = otherServers.firstIndex(where: { $0.id == instance.id }) {
+                if let currentIndex = otherServers.firstIndex(where: { $0.id == targetOtherID }) {
                     otherServers[currentIndex].kernels = []
                     otherServers[currentIndex].kernelsError = error.localizedDescription
                 }
