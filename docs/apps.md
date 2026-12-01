@@ -111,7 +111,8 @@ hidden, its tab and its expanded folders across launches.
 
 - **Find** (`⌥⌘2`, and `⌥⌘4`, which was Outline's key) searches the open
   notebook and the window's folder from one field. With the field empty
-  it shows the notebook's outline; type a query and it lists the
+  it shows the notebook's outline (highlighting the current section as
+  you move through cells); type a query and it lists the
   notebook's cells whose source holds it, each under the nearest heading
   above it and with the line that matched. Click one to go to its cell;
   "and N more" says how many matched beyond the fifty listed. Below them
@@ -119,6 +120,10 @@ hidden, its tab and its expanded folders across launches.
   whose notebooks' text does, with the matching line. ⌘⇧F opens Find and
   puts the cursor in its field; Escape clears it. The page searches the
   notebook a moment after typing stops.
+
+  > [!NOTE]
+  > **Unreleased.** Current-section highlighting in Mac Find's outline is
+  > available only from a build of `main` (HEAD), not in the latest release.
 
 - **Running** lists running kernels, each with its memory when the server
   reports it (a Ganymede server does), and the terminals open in any
@@ -181,7 +186,7 @@ Settings > Remotes.
 - The toolbar's controls stay in one order, so none moves under the
   pointer: the title and the kernel's button; Trust and Notebook Access, which
   are there only while they apply; Notebook | Journal, the notebook's two
-  views, there while a notebook is open; **Run**, which fills the leading
+  views, there for journals or while the journal view is showing; **Run**, which fills the leading
   segment of one capsule with its menu's arrow and **Interrupt** — the
   toolbar's only filled control — its menu holding Run All, Run with
   Parameters…, Clear All Outputs, Restart Kernel and Restart & Run All,
@@ -208,8 +213,15 @@ Settings > Remotes.
 - View > Command Palette… (⇧⌘P) finds and runs the notebook, cell and
   kernel commands by name. [Keyboard shortcuts](shortcuts.md) lists the
   rest.
-- Help > Ganymede Website, Ganymede Documentation and Apps Guide open
-  ganymede-server.com, its docs and this page in the browser.
+- Help > API Reference opens the bundled cell API reference (for `device`, and
+  for `jupyter` and widgets once their packages include the generated docs) in
+  a dedicated window, completely offline and synced with your chosen theme and
+  appearance. Help > Ganymede Website, Ganymede Documentation and Apps Guide
+  open ganymede-server.com, its docs and this page in the browser.
+
+  > [!NOTE]
+  > **Unreleased.** Help > API Reference (bundled offline cell API reference)
+  > is available only from a build of `main` (HEAD), not in the latest release.
 
 ### Kernels
 
@@ -231,6 +243,25 @@ Settings > Remotes.
   running inside the app, as on the iPad. Its cells get the
   [device API](device.md); kernels in their own process can't reach the
   app.
+
+  > [!NOTE]
+  > **Unreleased.** The in-app Python (Pyodide) kernel is available only from
+  > a build of `main` (HEAD), not in the latest release.
+
+  On Mac, iPad, and iPhone, the kernel menu also lists **"Python (Pyodide,
+  in app)"** (`python`), running Pyodide inside the app's hidden kernel web
+  view with `numpy`, `pandas`, `matplotlib`, and `ipywidgets` bundled
+  offline. On a Mac with a real Python kernel (`python3`) installed, the
+  installed `python3` stays the default; a notebook naming `python3` on a
+  device with no server Python opens the missing-kernelspec picker offering
+  "Python (Pyodide, in app)" rather than switching silently. Python's
+  `open()` reads and writes files in the notebook's folder (including
+  mounted folders on iPad and iPhone), and Interrupt stops running Python in
+  place via `SharedArrayBuffer` while preserving variables. The toolbar
+  shows **Starting** while Pyodide loads. Control whether `%pip` and
+  `micropip` may install unbundled packages from the internet in **Settings
+  › Kernels › Python (Pyodide)** on Mac or **Settings › Python (Pyodide)**
+  on iPad and iPhone.
 
   The Mac's kernel popover and Kernel > Change Kernel, Settings > Kernels,
   the iPad's kernel menu, and the browser's kernel pickers and Command
@@ -313,9 +344,11 @@ Settings > Remotes.
 ### Inspector
 
 The inspector on the window's right, shown with View > Show Inspector
-(⌥⌘0) or the toolbar button, has two tabs: Outline, the open notebook's
-headings (highlighting the current section), and Variables, what its cells
-defined (name, type and a short value; objects expand a level at a time),
+(⌥⌘0) or the toolbar button, shows **Variables**: what the open notebook's
+cells defined (compact single-line rows with syntax-tinted values, count
+badges, inline 50-item paging, context-menu copy actions, Focus drill-in
+breadcrumbs, filter and sort controls with a sticky `ƒ` hide-functions toggle,
+pinned watch expressions, and a capability-gated read-only expression bar),
 read again after each run from a kernel that speaks the debugger protocol.
 Drag its left edge to resize it. The window keeps whether it shows, its
 tab and its width. Command Palette's **Show or Hide Variables** and
@@ -326,8 +359,8 @@ panel.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not the
-> latest release. A third **Agent** tab joins Outline and Variables in the
-> Mac and iPad inspectors. When the optional built-in agent is turned on in
+> latest release. An **Agent** tab joins **Variables** in the Mac and iPad
+> inspectors. When the optional built-in agent is turned on in
 > Settings > Agent (off by default, with zero agent runtime code loaded
 > until enabled), the Agent tab lets you chat about the open notebook,
 > inspect workspace files, review inline **Accept / Reject** proposals for
@@ -337,17 +370,20 @@ panel.
 > subtle attribution mark in the cell gutter.
 
 On the Mac the inspector is only for a tab that shows a notebook. A DuckDB
-console, a data file and the start screen have no Outline or Variables, so
-they show no inspector, no toolbar button, and a disabled View > Show
-Inspector. Your choice to show it is kept: it comes back when the tab shows
-a notebook.
+console, a data file and the start screen have no Variables, so they show
+no inspector, no toolbar button, and a disabled View > Show Inspector.
+Your choice to show it is kept: it comes back when the tab shows a
+notebook.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. Current-section highlighting in Mac Outline,
-> routing Command Palette's **Show or Hide Variables** and **Show or Hide
-> Agent** to the native inspector, and pausing variable and agent updates
-> while the inspector is folded are not in the latest release.
+> the latest release. Removing the duplicate Outline tab from the inspector
+> (keeping the notebook outline in the sidebar's Find tab), routing
+> Command Palette's **Show or Hide Variables** and **Show or Hide Agent**
+> to the native inspector, pausing variable and agent updates while the
+> inspector is folded, and compact Variables rows with paging, Focus
+> drill-in, filter/sort controls, sticky function hiding, pinned watches,
+> and the read-only expression bar are not in the latest release.
 
 ### Status bar
 
@@ -476,19 +512,20 @@ file, so it needs the cell ids of a nbformat 4.5 notebook.
 
 The actions use the app's own server, and start it if no window has.
 Runs go through the server, as an agent's do: a window showing the
-notebook sees the outputs arrive, and they are saved with it. They use
-the notebook's kernel from its kernelspec — an installed kernel on this
-Mac, a kernel on the remote server kernels run on, or the in-app
-TypeScript kernel, which the app registers with its server (kept alive
-via an offscreen host window on the Mac, or in the foreground on iPad
-and iPhone). Run Notebook with Parameters runs the notebook in a new
-kernel of its own, so a window shows nothing of it and nothing is saved,
-and its cells read the parameters as `jupyter.params`.
+notebook sees the outputs arrive, and they are saved with it. They use the notebook's kernel from its kernelspec — an installed kernel
+on this Mac, a kernel on the remote server kernels run on, or an in-app
+kernel (TypeScript or Python), which the app registers with its server
+(kept alive via an offscreen host window on the Mac, or in the foreground
+on iPad and iPhone). Run Notebook with Parameters runs the notebook in a
+new kernel of its own, so a window shows nothing of it and nothing is
+saved, and its cells read the parameters as `jupyter.params`.
 
 > [!NOTE]
 > **Unreleased.** On `main` (HEAD), the same notebook actions also work
 > on iPad and iPhone (with kept permissions listed under Settings ›
-> Shortcuts Permissions); the latest release ships them on the Mac only.
+> Shortcuts Permissions), and in-app Python (Pyodide) notebooks are
+> supported on Mac, iPad, and iPhone; the latest release ships Shortcuts
+> actions on the Mac with only the in-app TypeScript kernel.
 
 Run Notebook, Run Notebook with Parameters and Run Cell ask the first
 time they run a notebook, as [links](#links) do, with "Always allow"
@@ -678,15 +715,21 @@ so `launchd` restarts it on the updated binary. When a verified background
 server advertises `kernel_providers_socket` in its `jpserver-<pid>.json`
 (`[kernel_providers] enabled = true` in `ganymede.toml`), the Mac app
 connects over that Unix domain socket, authenticates with the server's
-token, and registers its in-app TypeScript kernel (`cdp-browser`) with
+token, and registers its in-app kernels (`cdp-browser` for TypeScript and
+`python` for Pyodide, each on its own provider connection) with
 display-only kernelspec fields so notebooks on the background server can
 run cells in the app's WebView host. Signed builds build a macOS code
 requirement (`csreq`) matching the app's bundle identifier and team ID so
 `[kernel_providers] reserve` blocks other local processes from claiming
-the name; unsigned debug builds omit the reservation. Connections tear
+the names; unsigned debug builds omit the reservation. Connections tear
 down cleanly on quit and reconnect automatically when the background
 server restarts, while the embedded server's in-process registration
 continues unchanged when the background server is off.
+
+> [!NOTE]
+> **Unreleased.** Registering the in-app Python (Pyodide, `python`) kernel
+> with the Mac background server is available only from a build of `main`
+> (HEAD); the latest release registers `cdp-browser` alone.
 
 When the background server is enabled and verified as a This Mac server,
 local folders and notebooks under its root open through the background
@@ -978,41 +1021,55 @@ keys are kept in the keychain too.
   or times out). The app's own **Ganymede**
   folder stays in the sidebar and cannot be removed.
 - iOS does not let an app start kernel processes, so the app runs its
-  own kernel: cdp-kernel's TypeScript kernel, inside the app. Its cells
-  get the [device API](device.md). For other kernels, add a remote in
-  Settings with the URL and token of another Jupyter or Ganymede server
-  (for example `ganymede serve --ip 0.0.0.0` on your Mac; see its
+  own kernels inside the app: cdp-kernel's TypeScript kernel (whose cells
+  get the [device API](device.md)) and Pyodide's Python kernel (with
+  `numpy`, `pandas`, `matplotlib`, and `ipywidgets` bundled offline). For
+  other kernels, add a remote in Settings with the URL and token of
+  another Jupyter or Ganymede server (for example
+  `ganymede serve --ip 0.0.0.0` on your Mac; see its
   [Security](https://ganymede-server.com/docs/security) page for reaching
   it safely). Either way, notebooks stay on the device.
+
+  > [!NOTE]
+  > **Unreleased.** The in-app Python (Pyodide) kernel on iPad and iPhone
+  > is available only from a build of `main` (HEAD); the latest release runs
+  > cdp-kernel's TypeScript kernel alone.
 
 ### iPad
 
 - The sidebar, toolbar and key commands are the app's own, as on the
   Mac; the page shows just the notebook. The sidebar is tinted warm cream
   in light mode and navy in dark mode, with the Ganymede mark and wordmark
-  at the top and a touch-sized capsule for its navigator tabs (⌘1 to ⌘6
-  with a keyboard): Files, Search, Running (kernels and the panel's
-  terminals, with an orange count badge), Outline, Recents and Journals
+  at the top and a touch-sized capsule for its five navigator tabs (`⌘1` to
+  `⌘6` with a keyboard, with `⌘4` also opening Find): **Files**, **Find**,
+  **Running** (kernels and the panel's terminals, with an orange count
+  badge), **Recents** and **Journals**
   ([Connected machines](#connected-machines)). It hides in portrait and
   narrow Split View (under 600 points wide) and comes back with the
   sidebar button or a swipe from the edge, reflowing the page to full
   width.
 
-- When a notebook with headings is open, a pinned **IN THIS JOURNAL** or
-  **IN THIS NOTEBOOK** card sits at the foot of the sidebar, highlighting
-  the current section in orange; tap any heading to jump straight to its
-  cell.
+  > [!NOTE]
+  > **Unreleased.** Replacing the iPad sidebar's separate Search and
+  > Outline tabs (and its bottom outline card) with one Find tab matching
+  > the Mac is available only from a build of `main` (HEAD), not in the
+  > latest release.
 
-- Files lists **Ganymede** and each folder you added as its own section tree;
+- **Files** lists **Ganymede** and each folder you added as its own section tree;
   tap a folder to expand or collapse it, use a section's `⋯` menu (or
   long-press) to make a notebook or folder there or remove an added folder,
   and tap **Add Folder…** at the bottom of the list (or in the `+` and `⋯`
   menus) to add another folder. Long-press any item to rename, duplicate or
   delete it, or make a notebook or folder in it. A dot marks notebooks whose
   kernel is running, and the open row carries a quiet neutral highlight.
-  Search finds files by name across all mounted folders (and, switched on,
-  in what notebooks say). In Running, swipe or long-press a kernel to shut it
-  down.
+- **Find** (`⌘2`, `⌘4`, or `⌘⇧F` to focus the field) combines the notebook
+  outline and search in one tab, matching the Mac. While the field is empty
+  it lists the open notebook's headings, indented by level with the current
+  section highlighted; tap one to jump to its cell (in portrait the sidebar
+  then gets out of the way). Type a query to list matching cells in the
+  open notebook and matching files across your mounted folders (or, switched
+  on, in what notebooks say). In **Running**, swipe or long-press a kernel
+  to shut it down.
 
   With a hardware keyboard, the Files tab takes the Mac's keys: ↑ and ↓
   move the selection, → and ← expand and collapse the selected folder,
@@ -1020,12 +1077,20 @@ keys are kept in the keychain too.
   the top level it does nothing), and Return opens the selected file or toggles the selected folder. Tapping
   a notebook or data file gives the keyboard to the page.
 
-- Above the notebook sits a compact touch tab strip: the open notebook or
-  connected machine joins the page with a 1.5pt colored top edge (orange
-  for notebooks, blue for connected machines), beside quieter recent
-  notebook chips and outlined machine capsules. Under 600 points wide in
-  Split View, extra tabs fold into a **+N tabs ⌄** menu right beside the
-  active tab.
+- Above the workspace sits a touch tab strip for open notebooks, DuckDB
+  consoles, text files and connected machines: tapping an item in the
+  sidebar opens it as a tab (or focuses it if already open), keeping up to
+  four live pages warm so switching preserves scroll position, cell focus,
+  undo history, unsaved edits and outputs while older clean background tabs
+  hibernate automatically under pool limits or memory warnings. The active
+  tab joins the page with a 1.5pt colored top edge (orange for notebooks,
+  consoles and text files, blue for connected machines) and shows a close
+  (`×`) button; with a trackpad or mouse, `×` also appears on hover, and
+  long-pressing any tab offers **Close Tab** and **Close Other Tabs**
+  (prompting before discarding unsaved edits). A trailing **+** menu opens
+  a new notebook, DuckDB console, blank tab or connected machine. Under 600
+  points wide in Split View, extra tabs fold into a **+N tabs ⌄** menu right
+  beside the active tab.
 
 - The navigation bar matches the page surface and shows the notebook's
   display title (`metadata.title`, first level-1 heading, or file name
@@ -1038,36 +1103,36 @@ keys are kept in the keychain too.
   details (with **Retry Save** or **Review Recovery Copies…** where
   applicable), kernel version, kernel switcher and Where Kernels Run. At full
   width the trailing controls stay in a fixed order: Trust and Notebook
-  Access while they apply, **Notebook | Journal**, the orange **Run**
+  Access while they apply, **Notebook | Journal** (for journals or while
+  the journal view is showing), the orange **Run**
   capsule (Run, Run menu and Interrupt), Share, **⋯** (journal toggle,
   cell insertion and type, Save, Rename…, Shut Down Other Kernels,
-  Terminals, Terminal Panel, Fill the Screen, Add Folder…, Keyboard
-  Shortcuts and Settings), and the inspector button while a notebook is
-  open. In narrow Split View under 600 points wide,
+  Close Tab, Terminals, Terminal Panel, Fill the Screen, Add Folder…,
+  Keyboard Shortcuts and Settings), and the inspector button while a
+  notebook is open. In narrow Split View under 600 points wide,
   the kernel chip shrinks to its status dot (VoiceOver still reads the
   full status) with Run inside its menu, while **Notebook | Journal**
-  and the inspector button stay visible and Share moves into **⋯**. With
-  a keyboard, hold ⌘ to see the commands: New Notebook ⌘N, Save ⌘S, Run
+  (when applicable) and the inspector button stay visible and Share moves into **⋯**. With
+  a keyboard, hold ⌘ to see the commands: New Notebook ⌘N, New Tab ⌘T,
+  Close Tab ⌘W, Select Next/Previous Tab ⌃Tab / ⌃⇧Tab, Save ⌘S, Run
   All ⇧⌘↩, Interrupt ⌘., Find ⌘F, Show/Hide Inspector ⌥⌘0, Settings ⌘,.
 
   > [!NOTE]
   > **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
   > states, red warning emphasis for non-locked save warnings under the
-  > title, and the save state, warning details, **Retry Save**, and
-  > **Review Recovery Copies…** items in the iPad kernel chip menu are
-  > available only from a build of `main` (HEAD), not in the latest
-  > release.
+  > title, the save state, warning details, **Retry Save**, and
+  > **Review Recovery Copies…** items in the iPad kernel chip menu, and the
+  > multi-WebView iPad tab strip (with close buttons, **+** menu, text file
+  > tabs, and tab shortcuts) are available only from a build of `main`
+  > (HEAD), not in the latest release.
 
-- A text file opens over the notebook, one at a time; Close (which asks to
-  save) or opening a notebook from the sidebar goes back to it, saving
-  edits on the way.
+- Text files open as sibling tabs alongside notebooks (showing **Save** in
+  the toolbar and prompting to save if closed with unsaved edits).
 - Terminals open in a bottom panel under the notebook, as tabs: drag its
   handle to resize it, use its arrows to have it fill the screen and
   back, and hide it with its chevron, the toolbar's panel button or
   `` ⌃` ``; hidden, its shells keep running. The toolbar's Fill the
   Screen hides the sidebar, panel and inspector until it is tapped again.
-- Outline lists the open notebook's headings, indented by level; tap one
-  to go to its cell. In portrait the sidebar then gets out of the way.
 
 #### Inspector
 
@@ -1078,15 +1143,16 @@ keys are kept in the keychain too.
 The iPad inspector, toggled from the trailing toolbar button, View ›
 Show/Hide Inspector (`⌥⌘0`), or Command Palette's **Show or Hide
 Variables** / **Show or Hide Agent** (which toggle the native inspector
-on their tabs instead of opening a separate web panel), has three tabs:
-**Outline** (the open notebook's headings, highlighting the current
-section and jumping to its cell on tap), **Variables** (name, type and
-value from a kernel that speaks the debugger protocol, expanding objects
-a level at a time), and **Agent** (the optional built-in agent, off by
-default in Settings › Agent until turned on, letting you chat about the
-open notebook, inspect workspace files, review inline **Accept / Reject**
-proposals for cell edits, and approve kernel execution, server shell
-commands, or workspace file writes).
+on their tabs instead of opening a separate web panel), has two tabs:
+**Variables** (compact single-line rows with syntax-tinted values, count
+badges, inline 50-item paging, Focus drill-in breadcrumbs, filter/sort
+controls with a sticky `ƒ` hide-functions toggle, pinned watch
+expressions, and a capability-gated read-only expression bar from a
+kernel that speaks the debugger protocol) and **Agent** (the optional
+built-in agent, off by default in Settings › Agent until turned on,
+letting you chat about the open notebook, inspect workspace files, review
+inline **Accept / Reject** proposals for cell edits, and approve kernel
+execution, server shell commands, or workspace file writes).
 
 - **Landscape (wide):** opens as a trailing column beside the notebook
   whenever the scene is regular width, wider than tall, and has room for
@@ -1126,7 +1192,7 @@ to return to the list.
   save state, warning details and any recovery or retry action,
   kernel version, kernel switcher and Where Kernels Run, with VoiceOver
   reading the full status line) beside the **Notebook | Journal**
-  switcher.
+  switcher (shown for journals or while the journal view is showing).
 
   > [!NOTE]
   > **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
@@ -1181,22 +1247,27 @@ Terminals and text files cover the screen.
   Ganymede in the foreground (opening directly when the notebook is in
   any mounted folder, asking to add a Link Folder to your sidebar
   without restarting if it isn't mounted yet, and triggering downloads
-  for evicted iCloud Drive files). All server-backed actions — `New
-Notebook`, `Run Notebook`, `Run Notebook with Parameters`, `Run Cell`,
+  for evicted iCloud Drive files). All server-backed actions —
+  `New Notebook`, `Run Notebook`, `Run Notebook with Parameters`, `Run Cell`,
   `Get Notebook Outputs`, `Control Notebook Kernel` and `List Notebooks`
   — operate on files inside any folder mounted in your sidebar.
   Because iOS stops an in-app kernel shortly after suspending the app,
   `Run Notebook`, `Run Notebook with Parameters`, `Run Cell` and
   `Control Notebook Kernel` bring Ganymede to the foreground when
-  running on this device (or targeting the in-app TypeScript kernel),
-  and run in the background without switching apps when kernels run on
-  a configured remote server (Settings › Remotes). First-run
+  running on this device (or targeting an in-app kernel, TypeScript or
+  Python), and run in the background without switching apps when kernels
+  run on a configured remote server (Settings › Remotes). First-run
   confirmations use a native Shortcuts choice prompt (**Run Once**,
   **Always Allow**, **Cancel**), and kept permissions can be reviewed or
   revoked under Settings › Shortcuts Permissions.
 
+  > [!NOTE]
+  > **Unreleased.** Running in-app Python (Pyodide) notebooks through iPad
+  > and iPhone Shortcuts is available only from a build of `main` (HEAD),
+  > not in the latest release.
+
 - **Links**: other apps can open a notebook with a `ganymede://open`
-  link, in the folder Ganymede has open or one you granted in
+  link, in any folder in your sidebar or one you granted in
   Settings › Link Folders; see [Links](#links).
 
 - **Themes and appearance**: Settings > Appearance, with the same curated
@@ -1212,8 +1283,17 @@ Notebook`, `Run Notebook`, `Run Notebook with Parameters`, `Run Cell`,
   as on the Mac. With a keyboard, ⌘+, ⌘− and ⌘0 change the size. On a touch
   screen a cell being edited stays at 16 points or more, so iOS doesn't
   zoom the page.
-- **Help**: Settings > Help, and the iPad menu bar's Help menu,
-  open ganymede-server.com, its docs and this page in Safari.
+- **Help**: Settings > Help > API Reference, and Help > API Reference in the
+  iPad menu bar, open the bundled cell API reference in-app, offline and synced
+  with your chosen theme and appearance. The other links under Settings > Help
+  and the iPad Help menu open ganymede-server.com, its docs and this page in
+  Safari.
+
+  > [!NOTE]
+  > **Unreleased.** Settings > Help > API Reference and the iPad menu bar's
+  > Help > API Reference are available only from a build of `main` (HEAD), not
+  > in the latest release.
+
 - **Terminals**: the terminal button opens a shell on a remote, over SSH
   or on its server's terminals. SSH signs in with an ed25519 key the app
   generates or imports (Settings > SSH key; copy the public key into
@@ -1483,13 +1563,18 @@ A connected machine can also run a standard `jupyter_server` instead of
   is upgraded to This Mac.
 
 - **A machine's window** (the app's native sidebar and toolbar on the
-  Mac, iPad and iPhone alike) has Files, Running and Journals, and the
-  Mac's Find or the iPad's Search and Outline: the iPad's tabs for a
-  machine are Files, Search, Running, Outline and Journals. Its tab
+  Mac, iPad and iPhone alike) has Files, Find, Running and Journals on
+  both Mac and iPad. Its tab
   and title carry the machine's name ("Orbits · m4mini"). A notebook
   opens live in the machine's room, on the machine's kernels, and saves
   there; Running lists the machine's kernels. Recents are the machine's
   own: the same path on this device and on a machine stay apart.
+
+  > [!NOTE]
+  > **Unreleased.** On iPad, the combined Find tab for connected machines
+  > (replacing separate Search and Outline tabs) is available only from a
+  > build of `main` (HEAD), not in the latest release.
+
 - **Journals** lists the notebooks an agent is in on that machine now, or
   last changed: the agent's name, "running" while it is there, otherwise
   when it last wrote. Picking one opens the notebook. It needs a Ganymede
@@ -1596,7 +1681,7 @@ The iPad and iPhone show a machine the same way: the app's own sidebar,
 toolbar and notebook screen in place of the machine page's, listing the
 machine's files, with the same offline line, dimmed file operations,
 error words and Delete that always asks. The iPad's sidebar has the
-Files, Search, Running, Outline and Journals tabs (Journals for this
+Files, Find, Running and Journals tabs (Journals for this
 device too), and the iPhone's list a Journals section when there are
 journals. The scene shows one place at a time: the place menu (the iPad) or
 the Places section (the iPhone) switches to this device or another
@@ -1759,10 +1844,12 @@ way: the toolbar in the browser, View › View as Journal in the Mac app,
 the notebook's More menu on the iPad and iPhone, or the Command Palette.
 **Open as Notebook** goes back to full editing, in the same live room and on the same kernel.
 
-A notebook with cells an agent wrote opens as a journal; any other opens as
-a notebook. Your choice for a file holds until you close the app or page,
-including when the file is reopened after a Reload or a server restart,
-and it goes with the file when you rename or move it.
+A notebook marked as a journal (`metadata.ganymede.journal: true`) or
+containing cells an agent wrote (`metadata.ganymede.agent`) opens as a
+journal; any other opens as a notebook. Your choice for a file holds until
+you close the app or page, including when the file is reopened after a
+Reload or a server restart, and it goes with the file when you rename or
+move it.
 While the journal shows, the notebook's run, insert, cell-type and edit
 commands (toolbar, Command Palette and keys) are off, because they would act
 on cells you can't see. It works in the browser and in the Mac, iPad and iPhone apps,
@@ -1770,10 +1857,17 @@ on a Ganymede server, and there is no setting for it.
 
 The header names which view shows: a **Notebook | Journal** control beside
 the title in the browser, in the Mac and iPad apps' toolbars, and in the
-iPhone's header strip, there while a notebook is open. On a phone-width
-browser it shows only in the journal view, on a row under the status line.
-Picking the other part switches, keeping your place by cell, and the ways
-above still work.
+iPhone's header strip, shown for journals or while the journal view is
+showing (basic notebooks keep **View as Journal** in View, **⋯** and the
+Command Palette). On a phone-width browser it shows only in the journal view,
+on a row under the status line. Picking the other part switches, keeping your
+place by cell, and the ways above still work.
+
+> [!NOTE]
+> **Unreleased.** Detecting journals via `metadata.ganymede.journal: true`
+> and hiding the header **Notebook | Journal** control on basic notebooks
+> are available only from a build of `main` (HEAD), not in the latest
+> release.
 
 - **The header** comes first: the notebook's title (its metadata title, else
   the file name), then its kernel, who started it and when (the first agent

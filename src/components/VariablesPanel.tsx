@@ -1,5 +1,26 @@
-import type { DebugKernel } from '../lib/variables';
-import { type VariableNode, useVariables } from '../lib/useVariables';
+import { Fragment, useEffect, useRef, useState } from 'react';
+import {
+  type CollectionSortBy,
+  DEFAULT_PAGE_SIZE,
+  PAGE_SIZES,
+  type RootSort,
+  type SortDir,
+  compactValueText,
+  filterAndSortCollectionClient,
+  filterAndSortRootVariables,
+  isSyntheticVariablePath,
+  pageRangeLabel,
+  valueTone,
+  variableBadge,
+  type DebugKernel,
+} from '../lib/variables';
+import {
+  defaultVariablesQuery,
+  nodeAt,
+  type VariableNode,
+  type VariablePageInfo,
+  useVariables,
+} from '../lib/useVariables';
 
 type Props = {
   /** The notebook's running kernel; none before the first run. */
@@ -11,44 +32,365 @@ type Props = {
   embedded?: boolean;
 };
 
+function PagerControls({
+  label,
+  page,
+  disabled,
+  showPageSize,
+  onPage,
+}: {
+  label: string;
+  page: VariablePageInfo;
+  disabled?: boolean;
+  showPageSize?: boolean;
+  onPage(start: number, pageSize?: number): void;
+}) {
+  const totalPages = Math.max(1, Math.ceil(page.total / page.pageSize));
+  const currentPage = Math.min(totalPages - 1, Math.floor(page.start / page.pageSize));
+  const hasPrev = currentPage > 0;
+  const hasNext = currentPage + 1 < totalPages;
+  return (
+    <div className="variable-pager-inner">
+      <span className="variable-pager-range">{pageRangeLabel(page)}</span>
+      <div className="variable-pager-nav">
+        {showPageSize && (
+          <select
+            className="variable-pager-size"
+            aria-label={`Items per page for ${label}`}
+            value={page.pageSize}
+            disabled={disabled}
+            onChange={e => onPage(0, Number(e.target.value))}
+          >
+            {PAGE_SIZES.map(size => (
+              <option key={size} value={size}>
+                {size}/pg
+              </option>
+            ))}
+          </select>
+        )}
+        <button
+          type="button"
+          className="variable-pager-btn"
+          aria-label={`Previous page of ${label}`}
+          disabled={disabled || !hasPrev}
+          onClick={() => onPage((currentPage - 1) * page.pageSize, page.pageSize)}
+        >
+          ‹
+        </button>
+        <span className="variable-pager-index">
+          {currentPage + 1}/{totalPages}
+        </span>
+        <button
+          type="button"
+          className="variable-pager-btn"
+          aria-label={`Next page of ${label}`}
+          disabled={disabled || !hasNext}
+          onClick={() => onPage((currentPage + 1) * page.pageSize, page.pageSize)}
+        >
+          ›
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function encodeCollectionSort(sortBy: CollectionSortBy, sortDir: SortDir): string {
+  return sortBy === 'natural' ? 'natural' : `${sortBy}:${sortDir}`;
+}
+
+function decodeCollectionSort(raw: string): [CollectionSortBy, SortDir] {
+  if (raw === 'key:asc') return ['key', 'asc'];
+  if (raw === 'key:desc') return ['key', 'desc'];
+  if (raw === 'value:asc') return ['value', 'asc'];
+  if (raw === 'value:desc') return ['value', 'desc'];
+  return ['natural', 'asc'];
+}
+
 /**
- * The Variables view (#242): name, type and a short value for each
- * variable the cells defined, read again after each run. Objects expand
- * one level at a time.
+ * The Variables view (#242, #1085, #1087): compact single-line data rows for
+ * each variable the cells defined, read again after each run. Supports inline
+ * 50-item paging, Focus drill-in breadcrumbs, root and collection filtering &
+ * sorting, sticky function hiding, and a capability-gated read-only expression
+ * bar with pinned watch expressions.
  */
 export function VariablesPanel({ kernel, status, onClose, embedded = false }: Props) {
-  const { state, expanded, toggle } = useVariables(kernel, status, true);
+  const {
+    state,
+    expanded,
+    history,
+    toggle,
+    setPage,
+    focus,
+    setRootFilter,
+    setRootSort,
+    setHideFunctions,
+    setCollectionFilter,
+    setCollectionSort,
+    evaluate,
+    dismissEval,
+    pinExpression,
+    unpinExpression,
+  } = useVariables(kernel, status, true);
 
-  const rows = (nodes: VariableNode[], depth: number): React.ReactNode[] =>
-    nodes.flatMap(node => {
-      const open = expanded(node);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | undefined>(undefined);
+  const [exprInput, setExprInput] = useState('');
+  const [historyCursor, setHistoryCursor] = useState<number | null>(null);
+  const draftBeforeHistoryRef = useRef('');
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
+
+  const copyText = (text: string, key: string) => {
+    const clipboard = navigator.clipboard;
+    if (!clipboard?.writeText) return;
+    void clipboard
+      .writeText(text)
+      .then(() => {
+        setCopiedKey(key);
+        if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopiedKey(cur => (cur === key ? null : cur));
+        }, 1400);
+      })
+      .catch(() => {});
+  };
+
+  const renderRows = (
+    nodes: VariableNode[],
+    depth: number,
+    options: { allowFocus?: boolean; rootExtraAction?: React.ReactNode } = {},
+  ): React.ReactElement[] =>
+    nodes.flatMap((node): React.ReactElement[] => {
+      const pathKey = node.path.join('\u0000');
+      const valCopyKey = `val\u0000${pathKey}`;
+      const exprCopyKey = `expr\u0000${pathKey}`;
+      const open = !!node.variablesReference && expanded(node);
+      const badge = variableBadge(node);
+      const displayValue = compactValueText(node);
+      const tone = valueTone(node);
+      const isIndex = node.entryKind === 'index';
+      const isMapEntry = node.entryKind === 'map-entry';
+      const canFocus =
+        options.allowFocus !== false &&
+        node.variablesReference > 0 &&
+        !isSyntheticVariablePath(node.path);
+      const tooltip = node.type
+        ? `${node.name}: ${node.type} = ${node.value}`
+        : `${node.name} = ${node.value}`;
+
       const row = (
-        <tr key={node.path.join('\u0000')} className="variable-row">
-          <td className="variable-name" style={{ paddingLeft: `${8 + depth * 14}px` }}>
+        <div
+          key={pathKey}
+          role="row"
+          aria-level={depth + 1}
+          aria-expanded={node.variablesReference ? open : undefined}
+          className="variable-row"
+          style={{ paddingLeft: `${6 + depth * 14}px` }}
+          title={tooltip}
+          onDoubleClick={() => {
+            if (canFocus) void focus(node.path, node);
+          }}
+        >
+          <span role="gridcell" className="variable-cell">
             {node.variablesReference ? (
               <button
+                type="button"
                 className="variable-toggle"
                 aria-expanded={open}
                 aria-label={`${open ? 'Collapse' : 'Expand'} ${node.name}`}
                 onClick={() => void toggle(node)}
               >
-                {open ? '▾' : '▸'}
+                {node.loading ? '…' : open ? '▾' : '▸'}
               </button>
             ) : (
-              <span className="variable-toggle" />
+              <span className="variable-toggle" aria-hidden="true" />
             )}
-            <span title={node.name}>{node.name}</span>
-          </td>
-          <td className="variable-type" title={node.type}>
-            {node.type}
-          </td>
-          <td className="variable-value" title={node.value}>
-            {node.value}
-          </td>
-        </tr>
+            <span className={`variable-name${isIndex ? ' variable-index' : ''}`} title={node.name}>
+              {node.name}
+            </span>
+            {isMapEntry && (
+              <span className="variable-arrow" aria-hidden="true">
+                →
+              </span>
+            )}
+            <span className={`variable-value variable-tone-${tone}`} title={node.value}>
+              {displayValue}
+            </span>
+            {badge && (
+              <span className="variable-badge" title={node.type || badge}>
+                {badge}
+              </span>
+            )}
+            <span className="variable-actions">
+              <button
+                type="button"
+                className="variable-action"
+                title={copiedKey === valCopyKey ? 'Copied' : 'Copy value'}
+                aria-label={`Copy value of ${node.name}`}
+                onClick={e => {
+                  e.stopPropagation();
+                  copyText(node.value, valCopyKey);
+                }}
+              >
+                {copiedKey === valCopyKey ? '✓' : '⧉'}
+              </button>
+              {node.evaluateName && (
+                <button
+                  type="button"
+                  className="variable-action"
+                  title={
+                    copiedKey === exprCopyKey
+                      ? 'Copied expression'
+                      : `Copy expression: ${node.evaluateName}`
+                  }
+                  aria-label={`Copy expression for ${node.name}`}
+                  onClick={e => {
+                    e.stopPropagation();
+                    copyText(node.evaluateName!, exprCopyKey);
+                  }}
+                >
+                  {copiedKey === exprCopyKey ? '✓' : '</>'}
+                </button>
+              )}
+              {canFocus && (
+                <button
+                  type="button"
+                  className="variable-action"
+                  title={`Focus ${node.name}`}
+                  aria-label={`Focus ${node.name}`}
+                  onClick={e => {
+                    e.stopPropagation();
+                    void focus(node.path, node);
+                  }}
+                >
+                  ⌖
+                </button>
+              )}
+              {depth === 0 ? options.rootExtraAction : null}
+            </span>
+          </span>
+        </div>
       );
-      return open && node.children ? [row, ...rows(node.children, depth + 1)] : [row];
+
+      if (!open || !node.children) return [row];
+      const out: React.ReactElement[] = [
+        row,
+        ...renderRows(node.children, depth + 1, { allowFocus: options.allowFocus }),
+      ];
+      if (node.page && node.page.total > node.page.pageSize) {
+        out.push(
+          <div
+            key={`pager\u0000${pathKey}`}
+            className="variable-pager"
+            style={{ paddingLeft: `${20 + (depth + 1) * 14}px` }}
+          >
+            <PagerControls
+              label={node.name}
+              page={node.page}
+              disabled={node.loading}
+              onPage={(start, size) => void setPage(node, start, size)}
+            />
+          </div>,
+        );
+      }
+      return out;
     });
+
+  const focused =
+    state.kind === 'ready' && state.focusPath.length > 0
+      ? nodeAt(state.variables, state.focusPath)
+      : undefined;
+
+  const query =
+    state.kind === 'ready' ? (state.query ?? defaultVariablesQuery()) : defaultVariablesQuery();
+  const pinned = state.kind === 'ready' ? (state.pinned ?? []) : [];
+  const evalState = state.kind === 'ready' ? (state.evalState ?? null) : null;
+
+  let hiddenFunctionCount = 0;
+  let visibleList: VariableNode[] = [];
+  let fallbackMode: 'filter' | 'sort' | 'both' | null = null;
+
+  if (state.kind === 'ready') {
+    if (focused) {
+      const clientFilter = !state.capabilities.filter && query.collectionFilter.trim().length > 0;
+      const clientSort = !state.capabilities.sort && query.collectionSortBy !== 'natural';
+      const rawChildren = focused.children ?? [];
+      visibleList =
+        clientFilter || clientSort
+          ? filterAndSortCollectionClient(rawChildren, {
+              query: clientFilter ? query.collectionFilter : '',
+              sortBy: clientSort ? query.collectionSortBy : 'natural',
+              sortDir: query.collectionSortDir,
+            })
+          : rawChildren;
+      if ((clientFilter || clientSort) && focused.page && focused.page.total > focused.page.count) {
+        fallbackMode = clientFilter && clientSort ? 'both' : clientFilter ? 'filter' : 'sort';
+      }
+    } else {
+      const filtered = filterAndSortRootVariables(state.variables, {
+        query: query.rootFilter,
+        sort: query.rootSort,
+        hideFunctions: query.hideFunctions,
+      });
+      visibleList = filtered.items;
+      hiddenFunctionCount = filtered.hiddenFunctionCount;
+    }
+  }
+
+  const showFocusPager =
+    !!focused?.page &&
+    (focused.page.total > PAGE_SIZES[0] ||
+      focused.page.pageSize !== DEFAULT_PAGE_SIZE ||
+      (focused.page.unfilteredTotal !== undefined && focused.page.unfilteredTotal > PAGE_SIZES[0]));
+
+  const onEvalSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = exprInput.trim();
+    if (!trimmed) return;
+    setHistoryCursor(null);
+    draftBeforeHistoryRef.current = '';
+    void evaluate(trimmed);
+  };
+
+  const onEvalKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (evalState) dismissEval();
+      else setExprInput('');
+      setHistoryCursor(null);
+      return;
+    }
+    if (e.key === 'ArrowUp' && history.length > 0) {
+      e.preventDefault();
+      if (historyCursor === null) {
+        draftBeforeHistoryRef.current = exprInput;
+        const idx = history.length - 1;
+        setHistoryCursor(idx);
+        setExprInput(history[idx]!);
+      } else if (historyCursor > 0) {
+        const idx = historyCursor - 1;
+        setHistoryCursor(idx);
+        setExprInput(history[idx]!);
+      }
+      return;
+    }
+    if (e.key === 'ArrowDown' && historyCursor !== null) {
+      e.preventDefault();
+      if (historyCursor < history.length - 1) {
+        const idx = historyCursor + 1;
+        setHistoryCursor(idx);
+        setExprInput(history[idx]!);
+      } else {
+        setHistoryCursor(null);
+        setExprInput(draftBeforeHistoryRef.current);
+      }
+    }
+  };
 
   let body: React.ReactNode;
   switch (state.kind) {
@@ -68,26 +410,329 @@ export function VariablesPanel({ kernel, status, onClose, embedded = false }: Pr
         </p>
       );
       break;
-    case 'ready':
-      body = state.variables.length ? (
-        <table className="variables-table">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Type</th>
-              <th>Value</th>
-            </tr>
-          </thead>
-          <tbody>{rows(state.variables, 0)}</tbody>
-        </table>
-      ) : (
-        <p className="inspector-empty">No variables yet.</p>
+    case 'ready': {
+      let mainTree: React.ReactNode;
+      if (focused?.loading && !visibleList.length) {
+        mainTree = <p className="inspector-empty">Reading {focused.name}…</p>;
+      } else if (visibleList.length) {
+        mainTree = (
+          <div className="variables-tree" role="treegrid" aria-label="Variables">
+            {renderRows(visibleList, 0)}
+          </div>
+        );
+      } else if (focused && query.collectionFilter.trim()) {
+        mainTree = (
+          <p className="inspector-empty">
+            No matches for “{query.collectionFilter.trim()}” in {focused.name}.
+          </p>
+        );
+      } else if (!focused && query.rootFilter.trim()) {
+        mainTree = (
+          <p className="inspector-empty">No variables matching “{query.rootFilter.trim()}”.</p>
+        );
+      } else if (!focused && state.variables.length > 0 && hiddenFunctionCount > 0) {
+        mainTree = (
+          <div className="inspector-empty">
+            <p>
+              {hiddenFunctionCount === 1
+                ? '1 function hidden.'
+                : `${hiddenFunctionCount} functions hidden.`}
+            </p>
+            <button
+              type="button"
+              className="inspector-link-btn"
+              onClick={() => setHideFunctions(false)}
+            >
+              Show functions
+            </button>
+          </div>
+        );
+      } else {
+        mainTree = (
+          <p className="inspector-empty">
+            {focused ? `No entries in ${focused.name}.` : 'No variables yet.'}
+          </p>
+        );
+      }
+
+      body = (
+        <>
+          {pinned.length > 0 && (
+            <section className="inspector-pinned" aria-label="Pinned expressions">
+              <div className="inspector-section-label">
+                <span>Pinned</span>
+                <span className="inspector-section-count">{pinned.length}</span>
+              </div>
+              <div className="variables-tree" role="treegrid" aria-label="Pinned variables">
+                {pinned.map(entry => {
+                  const unpinBtn = (
+                    <button
+                      type="button"
+                      className="variable-action"
+                      title={`Unpin ${entry.expression}`}
+                      aria-label={`Unpin ${entry.expression}`}
+                      onClick={e => {
+                        e.stopPropagation();
+                        unpinExpression(entry.id);
+                      }}
+                    >
+                      ×
+                    </button>
+                  );
+                  if (entry.node) {
+                    return (
+                      <Fragment key={entry.id}>
+                        {renderRows([entry.node], 0, {
+                          allowFocus: false,
+                          rootExtraAction: unpinBtn,
+                        })}
+                      </Fragment>
+                    );
+                  }
+                  if (entry.error) {
+                    return (
+                      <div key={entry.id} className="inspector-pinned-error" role="alert">
+                        <div className="inspector-pinned-error-head">
+                          <span className="inspector-pinned-expr">{entry.expression}</span>
+                          {unpinBtn}
+                        </div>
+                        <div className="inspector-eval-error-msg">{entry.error}</div>
+                        {entry.hint && <div className="inspector-eval-hint">{entry.hint}</div>}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={entry.id} className="variable-row" role="row" aria-level={1}>
+                      <span role="gridcell" className="variable-cell">
+                        <span className="variable-toggle" aria-hidden="true">
+                          …
+                        </span>
+                        <span className="variable-name">{entry.expression}</span>
+                        <span className="variable-value variable-tone-null">Evaluating…</span>
+                        <span className="variable-actions">{unpinBtn}</span>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+          {mainTree}
+        </>
       );
+      break;
+    }
   }
 
-  if (embedded) {
-    return <div className="inspector-body">{body}</div>;
-  }
+  const fnToggleLabel = query.hideFunctions
+    ? hiddenFunctionCount > 0
+      ? `Show functions (${hiddenFunctionCount} hidden)`
+      : 'Show functions'
+    : 'Hide functions';
+
+  const alreadyPinned =
+    !!evalState && pinned.some(p => p.expression === evalState.expression.trim());
+
+  const content = (
+    <>
+      {focused && (
+        <nav className="inspector-breadcrumbs" aria-label="Focused variable path">
+          <button type="button" className="inspector-crumb" onClick={() => void focus([])}>
+            Globals
+          </button>
+          {focused.path.map((segment, index) => {
+            const subPath = focused.path.slice(0, index + 1);
+            const isLast = index === focused.path.length - 1;
+            const ancestor =
+              state.kind === 'ready' && !isLast ? nodeAt(state.variables, subPath) : undefined;
+            return (
+              <span key={subPath.join('\u0000')} className="inspector-crumb-item">
+                <span className="inspector-crumb-sep" aria-hidden="true">
+                  ›
+                </span>
+                {isLast ? (
+                  <span className="inspector-crumb-current" aria-current="location">
+                    {segment}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    className="inspector-crumb"
+                    onClick={() => void focus(subPath, ancestor)}
+                  >
+                    {segment}
+                  </button>
+                )}
+              </span>
+            );
+          })}
+        </nav>
+      )}
+      {state.kind === 'ready' && (
+        <div className="inspector-controls">
+          <input
+            type="search"
+            className="inspector-filter-input"
+            placeholder={focused ? `Filter ${focused.name}…` : 'Filter variables…'}
+            aria-label={focused ? `Filter ${focused.name}` : 'Filter variables'}
+            value={focused ? query.collectionFilter : query.rootFilter}
+            onChange={e =>
+              focused ? setCollectionFilter(e.target.value) : setRootFilter(e.target.value)
+            }
+          />
+          {focused ? (
+            <select
+              className="inspector-sort-select"
+              aria-label={`Sort ${focused.name}`}
+              value={encodeCollectionSort(query.collectionSortBy, query.collectionSortDir)}
+              onChange={e => {
+                const [by, dir] = decodeCollectionSort(e.target.value);
+                setCollectionSort(by, dir);
+              }}
+            >
+              <option value="natural">Natural</option>
+              <option value="key:asc">Key A–Z</option>
+              <option value="key:desc">Key Z–A</option>
+              <option value="value:asc">Value ↑</option>
+              <option value="value:desc">Value ↓</option>
+            </select>
+          ) : (
+            <>
+              <select
+                className="inspector-sort-select"
+                aria-label="Sort variables"
+                value={query.rootSort}
+                onChange={e => setRootSort(e.target.value as RootSort)}
+              >
+                <option value="name-asc">Name A–Z</option>
+                <option value="name-desc">Name Z–A</option>
+                <option value="type">Type</option>
+                <option value="size">Size</option>
+              </select>
+              <button
+                type="button"
+                className={`inspector-fn-toggle${query.hideFunctions ? ' is-active' : ''}`}
+                aria-pressed={query.hideFunctions}
+                aria-label={fnToggleLabel}
+                title={fnToggleLabel}
+                onClick={() => setHideFunctions(!query.hideFunctions)}
+              >
+                ƒ
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {fallbackMode && focused?.page && (
+        <div className="inspector-fallback-note" role="status">
+          {fallbackMode === 'both'
+            ? 'Filtering and sorting'
+            : fallbackMode === 'filter'
+              ? 'Filtering'
+              : 'Sorting'}{' '}
+          current page only ({focused.page.count} of {focused.page.total.toLocaleString('en-US')})
+        </div>
+      )}
+      <div className="inspector-body">{body}</div>
+      {showFocusPager && focused?.page && (
+        <footer className="inspector-footer-pager">
+          <PagerControls
+            label={focused.name}
+            page={focused.page}
+            disabled={focused.loading}
+            showPageSize
+            onPage={(start, size) => void setPage(focused, start, size)}
+          />
+        </footer>
+      )}
+      {state.kind === 'ready' &&
+        (state.capabilities.pureEvaluate ? (
+          <section className="inspector-eval" aria-label="Read-only expression inspector">
+            {evalState && (
+              <div className="inspector-eval-drawer">
+                <div className="inspector-eval-drawer-head">
+                  <span className="inspector-eval-drawer-title">
+                    {evalState.kind === 'loading'
+                      ? 'Evaluating…'
+                      : evalState.kind === 'error'
+                        ? evalState.sideEffect
+                          ? 'Read-only blocked'
+                          : 'Error'
+                        : 'Result'}
+                  </span>
+                  <div className="inspector-eval-drawer-actions">
+                    {evalState.kind === 'result' && (
+                      <button
+                        type="button"
+                        className="inspector-eval-btn"
+                        disabled={alreadyPinned}
+                        aria-label={`Pin ${evalState.expression}`}
+                        onClick={() => void pinExpression(evalState.expression)}
+                      >
+                        {alreadyPinned ? 'Pinned' : 'Pin'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="inspector-eval-btn"
+                      aria-label="Dismiss result"
+                      title="Dismiss (Esc)"
+                      onClick={dismissEval}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+                {evalState.kind === 'loading' && (
+                  <p className="inspector-eval-status">Evaluating {evalState.expression}…</p>
+                )}
+                {evalState.kind === 'result' && (
+                  <div className="variables-tree" role="treegrid" aria-label="Expression result">
+                    {renderRows([evalState.node], 0, { allowFocus: false })}
+                  </div>
+                )}
+                {evalState.kind === 'error' && (
+                  <div className="inspector-eval-error" role="alert">
+                    <div className="inspector-eval-error-msg">{evalState.message}</div>
+                    {evalState.hint && <div className="inspector-eval-hint">{evalState.hint}</div>}
+                  </div>
+                )}
+              </div>
+            )}
+            <form className="inspector-eval-form" onSubmit={onEvalSubmit}>
+              <span className="inspector-eval-prompt" aria-hidden="true">
+                ❯
+              </span>
+              <input
+                type="text"
+                className="inspector-eval-input"
+                placeholder="Inspect expression (read-only)…"
+                aria-label="Read-only expression"
+                value={exprInput}
+                onChange={e => {
+                  setExprInput(e.target.value);
+                  setHistoryCursor(null);
+                }}
+                onKeyDown={onEvalKeyDown}
+              />
+              <button
+                type="submit"
+                className="inspector-eval-run"
+                disabled={!exprInput.trim() || evalState?.kind === 'loading'}
+              >
+                Run
+              </button>
+            </form>
+          </section>
+        ) : (
+          <div className="inspector-eval-unsupported">
+            Read-only expression bar is unavailable for this kernel.
+          </div>
+        ))}
+    </>
+  );
+
+  if (embedded) return content;
 
   return (
     <aside className="inspector" aria-label="Variables">
@@ -97,7 +742,7 @@ export function VariablesPanel({ kernel, status, onClose, embedded = false }: Pr
           ×
         </button>
       </header>
-      <div className="inspector-body">{body}</div>
+      {content}
     </aside>
   );
 }

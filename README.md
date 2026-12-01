@@ -229,10 +229,26 @@ palette: type to find any command, kernel or recent notebook, and press
 `↩` to run it.
 
 Show Variables in the toolbar's ⋯ menu shows what the cells defined, beside the
-notebook: name, type and a short value, read again after each run, with
-objects that expand a level at a time. It needs a kernel that speaks the
-Jupyter debugger protocol (cdp-kernel's Node and Deno kernels, ipykernel);
-others say they can't list variables.
+notebook: compact single-line rows with syntax-tinted values and container count
+badges, read again after each run. Large collections page 50 items at a time
+inline, and double-clicking (or using Focus) drills into a container with a
+breadcrumb bar and pinned footer pager (`25`/`50`/`100` per page). A top filter
+and sort toolbar narrows and orders root variables (with a sticky `ƒ` toggle
+hiding top-level functions by default) or focused collections (kernel-side on
+cdp-kernel, or over the loaded page with a clear fallback indicator on other
+kernels). On kernels that advertise read-only evaluation (cdp-kernel), a bottom
+expression bar inspects derived expressions without mutating runtime state
+(with `↑`/`↓` history, V8 rewrite hints when a side effect is blocked, and
+one-click pinning to a top **Pinned** watch section that refreshes after cell
+runs). It needs a kernel that speaks the Jupyter debugger protocol (cdp-kernel's
+Node and Deno kernels, ipykernel); others say they can't list variables.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. Compact single-line rows, inline paging, Focus drill-in
+> breadcrumbs, filter/sort controls, sticky function hiding, and the read-only
+> expression bar with pinned watches in the Variables inspector are not in the
+> latest release.
 
 > [!NOTE]
 > Memory needs a Ganymede with the metrics endpoint
@@ -254,9 +270,14 @@ doesn't open yet.
 
 Below the folder, Outline lists the open notebook's Markdown headings,
 indented by level; click one to select its cell and scroll to it. It
-updates as you edit. The Mac app shows the same list in its sidebar's
-Find tab, whose field shows the outline while it is empty and otherwise
-searches the open notebook and the folder.
+updates as you edit. The Mac and iPad apps show the same list in their
+sidebar's Find tab, whose field shows the outline while it is empty and
+otherwise searches the open notebook and the folder.
+
+> [!NOTE]
+> **Unreleased.** The iPad app's combined Find tab (replacing its separate
+> Search and Outline tabs and bottom outline card) is available only from a
+> build of `main` (HEAD), not in the latest release.
 
 A notebook with unsaved edits saves itself every two minutes, when the
 page is hidden, and when you open another file, and the browser asks before a tab with unsaved edits

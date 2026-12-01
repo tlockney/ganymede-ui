@@ -7,7 +7,7 @@ final class InspectorControllerTests: XCTestCase {
         XCTAssertFalse(inspector.isShown)
         inspector.toggle()
         XCTAssertTrue(inspector.isShown)
-        XCTAssertEqual(inspector.tab, .outline)
+        XCTAssertEqual(inspector.tab, .variables)
         inspector.toggle()
         XCTAssertFalse(inspector.isShown)
     }
@@ -21,12 +21,11 @@ final class InspectorControllerTests: XCTestCase {
 
     func testAsksForVariablesOnlyWhileShowingThem() {
         let inspector = InspectorController()
-        inspector.tab = .variables
         XCTAssertFalse(inspector.wantsVariables, "hidden")
         inspector.isShown = true
         XCTAssertTrue(inspector.wantsVariables)
-        inspector.tab = .outline
-        XCTAssertFalse(inspector.wantsVariables, "on the Outline")
+        inspector.isShown = false
+        XCTAssertFalse(inspector.wantsVariables, "hidden again")
     }
 
     func testAsksForAgentOnlyWhileShowingIt() {
@@ -60,11 +59,16 @@ final class InspectorControllerTests: XCTestCase {
     }
 
     func testTabsKeepTheirStoredNames() {
-        // `@SceneStorage("inspector.tab")` keeps the raw value.
+        // `@SceneStorage("inspector.tab")` keeps the raw value; legacy "outline"
+        // no longer exists and falls back to `.variables` on restore.
         XCTAssertEqual(InspectorTab(rawValue: "variables"), .variables)
-        XCTAssertEqual(InspectorTab(rawValue: "outline"), .outline)
         XCTAssertEqual(InspectorTab(rawValue: "agent"), .agent)
+        XCTAssertNil(InspectorTab(rawValue: "outline"))
         XCTAssertNil(InspectorTab(rawValue: "unknown"))
+        XCTAssertEqual(InspectorTab.restored(from: "variables"), .variables)
+        XCTAssertEqual(InspectorTab.restored(from: "agent"), .agent)
+        XCTAssertEqual(InspectorTab.restored(from: "outline"), .variables)
+        XCTAssertEqual(InspectorTab.restored(from: ""), .variables)
     }
 
     // MARK: Only on a notebook tab (#729)
@@ -128,15 +132,15 @@ final class InspectorControllerTests: XCTestCase {
     // MARK: Native Command Palette routing & fill-aware variable polling (#249, #276)
 
     func testInspectorTabParsesMessageBody() {
-        XCTAssertEqual(InspectorTab(message: "outline"), .outline)
         XCTAssertEqual(InspectorTab(message: "variables"), .variables)
         XCTAssertEqual(InspectorTab(message: "agent"), .agent)
+        XCTAssertNil(InspectorTab(message: "outline"))
         XCTAssertNil(InspectorTab(message: "unknown"))
         XCTAssertNil(InspectorTab(message: ""))
         XCTAssertNil(InspectorTab(message: 42))
     }
 
-    func testToggleTabShowsSwitchesHidesAndRestoresFoldedLayout() {
+    func testToggleTabShowsHidesAndRestoresFoldedLayout() {
         let inspector = InspectorController()
         var layout = WindowLayout()
 
@@ -150,19 +154,16 @@ final class InspectorControllerTests: XCTestCase {
         inspector.toggle(.variables, in: &layout)
         XCTAssertFalse(inspector.isShown)
 
-        // Shown on .outline -> switches to .variables without hiding.
-        inspector.show(.outline)
+        // Shown on .variables -> switches to .agent without hiding, and back.
+        inspector.show(.variables)
+        inspector.toggle(.agent, in: &layout)
+        XCTAssertTrue(inspector.isShown)
+        XCTAssertEqual(inspector.tab, .agent)
         inspector.toggle(.variables, in: &layout)
         XCTAssertTrue(inspector.isShown)
         XCTAssertEqual(inspector.tab, .variables)
 
-        // Shown on .variables -> switches to .agent without hiding.
-        inspector.toggle(.agent, in: &layout)
-        XCTAssertTrue(inspector.isShown)
-        XCTAssertEqual(inspector.tab, .agent)
-
         // Folded behind a filled notebook -> restores layout and keeps .variables visible.
-        inspector.toggle(.variables, in: &layout)
         layout.toggle(.notebook)
         XCTAssertTrue(layout.folds(.inspector))
         inspector.toggle(.variables, in: &layout)
@@ -182,7 +183,7 @@ final class InspectorControllerTests: XCTestCase {
         XCTAssertFalse(inspector.isShown)
     }
 
-    func testToggleTabOnIPadShowsSwitchesHidesAndClearsConflictingFill() {
+    func testToggleTabOnIPadShowsHidesAndClearsConflictingFill() {
         let inspector = InspectorController()
         var layout = IPadWorkspaceLayout()
 
@@ -196,19 +197,16 @@ final class InspectorControllerTests: XCTestCase {
         inspector.toggle(.variables, in: &layout, onScreen: true)
         XCTAssertFalse(inspector.isShown)
 
-        // Shown on .outline and on screen -> switches to .variables without hiding.
-        inspector.show(.outline)
+        // Shown on .variables and on screen -> switches to .agent without hiding, and back.
+        inspector.show(.variables)
+        inspector.toggle(.agent, in: &layout, onScreen: true)
+        XCTAssertTrue(inspector.isShown)
+        XCTAssertEqual(inspector.tab, .agent)
         inspector.toggle(.variables, in: &layout, onScreen: true)
         XCTAssertTrue(inspector.isShown)
         XCTAssertEqual(inspector.tab, .variables)
 
-        // Shown on .variables and on screen -> switches to .agent without hiding.
-        inspector.toggle(.agent, in: &layout, onScreen: true)
-        XCTAssertTrue(inspector.isShown)
-        XCTAssertEqual(inspector.tab, .agent)
-
         // Hidden behind a filled notebook -> clears fill and keeps .variables shown.
-        inspector.toggle(.variables, in: &layout, onScreen: true)
         layout.toggleMainFill()
         XCTAssertFalse(layout.isInspectorOnScreen(inspectorVisible: inspector.isVisible, mode: .column))
         inspector.toggle(.variables, in: &layout, onScreen: false)
@@ -248,8 +246,8 @@ final class InspectorControllerTests: XCTestCase {
         layout.toggle(.inspector)
         XCTAssertTrue(inspector.wantsVariables(showsNotebook: true, in: layout))
 
-        // Switching to Outline stops polling even while filling.
-        inspector.tab = .outline
+        // Switching to Agent stops polling even while filling.
+        inspector.tab = .agent
         XCTAssertFalse(inspector.wantsVariables(showsNotebook: true, in: layout))
 
         // Restoring with Variables selected resumes polling.
@@ -277,8 +275,8 @@ final class InspectorControllerTests: XCTestCase {
         layout.toggle(.inspector)
         XCTAssertTrue(inspector.wantsAgent(showsNotebook: true, in: layout))
 
-        // Switching to Outline pauses snapshots even while filling.
-        inspector.tab = .outline
+        // Switching to Variables pauses snapshots even while filling.
+        inspector.tab = .variables
         XCTAssertFalse(inspector.wantsAgent(showsNotebook: true, in: layout))
 
         // Restoring with Agent selected resumes snapshots.
@@ -369,6 +367,79 @@ final class InspectorControllerTests: XCTestCase {
             InspectorController.variablesMessage(for: PageState.Variables(state: "ready", message: nil, rows: [])),
             "No variables yet."
         )
+        XCTAssertEqual(
+            InspectorController.variablesMessage(
+                for: PageState.Variables(state: "ready", message: nil, rows: [], focusPath: ["flights"])
+            ),
+            "No entries in flights."
+        )
+        XCTAssertEqual(
+            InspectorController.variablesMessage(
+                for: PageState.Variables(
+                    state: "ready", message: nil, rows: [], focusPath: ["flights"], focusLoading: true
+                )
+            ),
+            "Reading flights…"
+        )
+        XCTAssertEqual(
+            InspectorController.variablesMessage(
+                for: PageState.Variables(
+                    state: "ready",
+                    message: nil,
+                    rows: [],
+                    focusPath: ["flights"],
+                    query: PageState.Variables.Query(
+                        rootFilter: "", rootSort: "name-asc", hideFunctions: true,
+                        collectionFilter: "SEA", collectionSortBy: "natural", collectionSortDir: "asc"
+                    )
+                )
+            ),
+            "No matches for “SEA” in flights."
+        )
+        XCTAssertEqual(
+            InspectorController.variablesMessage(
+                for: PageState.Variables(
+                    state: "ready",
+                    message: nil,
+                    rows: [],
+                    query: PageState.Variables.Query(
+                        rootFilter: "moon", rootSort: "name-asc", hideFunctions: true,
+                        collectionFilter: "", collectionSortBy: "natural", collectionSortDir: "asc"
+                    )
+                )
+            ),
+            "No variables matching “moon”."
+        )
+        XCTAssertEqual(
+            InspectorController.variablesMessage(
+                for: PageState.Variables(
+                    state: "ready",
+                    message: nil,
+                    rows: [],
+                    query: PageState.Variables.Query(
+                        rootFilter: "", rootSort: "name-asc", hideFunctions: true,
+                        collectionFilter: "", collectionSortBy: "natural", collectionSortDir: "asc",
+                        hiddenFunctionCount: 1
+                    )
+                )
+            ),
+            "1 function hidden."
+        )
+        XCTAssertEqual(
+            InspectorController.variablesMessage(
+                for: PageState.Variables(
+                    state: "ready",
+                    message: nil,
+                    rows: [],
+                    query: PageState.Variables.Query(
+                        rootFilter: "", rootSort: "name-asc", hideFunctions: true,
+                        collectionFilter: "", collectionSortBy: "natural", collectionSortDir: "asc",
+                        hiddenFunctionCount: 3
+                    )
+                )
+            ),
+            "3 functions hidden."
+        )
     }
 
     func testVariablesInspectionSyncTracksInspectorLifecycleAndReloads() {
@@ -379,26 +450,24 @@ final class InspectorControllerTests: XCTestCase {
         let onScript = PageCommand.script("inspect-variables", arg: "on")
         let offScript = PageCommand.script("inspect-variables", arg: "off")
 
-        // Hidden or on Outline: no commands sent.
-        XCTAssertNil(sync.sync(wantsVariables: inspector.wantsVariables, page: page))
-        inspector.toggle()
+        // Hidden: no commands sent.
         XCTAssertNil(sync.sync(wantsVariables: inspector.wantsVariables, page: page))
         XCTAssertEqual(page.pendingCommands, [])
 
-        // Switching to Variables sends `inspect-variables on` once.
-        inspector.tab = .variables
+        // Opening the inspector sends `inspect-variables on` once.
+        inspector.toggle()
         XCTAssertEqual(sync.sync(wantsVariables: inspector.wantsVariables, page: page), "on")
         XCTAssertNil(sync.sync(wantsVariables: inspector.wantsVariables, page: page))
         XCTAssertEqual(page.pendingCommands, [onScript])
 
-        // Switching back to Outline sends `inspect-variables off`.
-        inspector.tab = .outline
+        // Hiding the inspector sends `inspect-variables off`.
+        inspector.toggle()
         XCTAssertEqual(sync.sync(wantsVariables: inspector.wantsVariables, page: page), "off")
         XCTAssertEqual(page.pendingCommands, [onScript, offScript])
 
-        // Back to Variables, then notebook closes (`available = false`): sends `off`
-        // while keeping the tab and shown choice; reopening sends `on`.
-        inspector.tab = .variables
+        // Reopening, then notebook closes (`available = false`): sends `off`
+        // while keeping the shown choice; reopening notebook sends `on`.
+        inspector.toggle()
         XCTAssertEqual(sync.sync(wantsVariables: inspector.wantsVariables, page: page), "on")
         inspector.available = false
         XCTAssertEqual(sync.sync(wantsVariables: inspector.wantsVariables, page: page), "off")
@@ -546,7 +615,7 @@ final class InspectorControllerTests: XCTestCase {
         let onScript = PageCommand.script("agent-open", arg: "on")
         let offScript = PageCommand.script("agent-open", arg: "off")
 
-        // Hidden or on Outline: no commands sent.
+        // Hidden or on Variables: no commands sent.
         XCTAssertNil(sync.sync(wantsAgent: inspector.wantsAgent, page: page))
         inspector.toggle()
         XCTAssertNil(sync.sync(wantsAgent: inspector.wantsAgent, page: page))
@@ -646,5 +715,34 @@ final class InspectorControllerTests: XCTestCase {
             XCTAssertFalse(sync.notePageReady(true, wantsAgent: true, page: page))
             XCTAssertEqual(page.pendingCommands, [onScript, onScript])
         }
+    }
+
+    func testAgentInspectionSyncSwitchTabHandsOffBetweenPages() {
+        let onScript = PageCommand.script("agent-open", arg: "on")
+        let offScript = PageCommand.script("agent-open", arg: "off")
+
+        let pageA = PageModel()
+        let pageB = PageModel()
+        var sync = AgentInspectionSync()
+
+        // Start on pageA with Agent open.
+        XCTAssertEqual(sync.sync(wantsAgent: true, page: pageA), "on")
+        XCTAssertEqual(pageA.pendingCommands, [onScript])
+
+        // Switch to pageB while Agent remains wanted: turns pageA off and pageB on.
+        XCTAssertEqual(sync.switchTab(from: pageA, to: pageB, wantsAgent: true), "on")
+        XCTAssertEqual(pageA.pendingCommands, [onScript, offScript])
+        XCTAssertEqual(pageB.pendingCommands, [onScript])
+        XCTAssertTrue(sync.active)
+
+        // Switch to a non-page (e.g. editor) tab: turns pageB off and clears active.
+        XCTAssertNil(sync.switchTab(from: pageB, to: nil, wantsAgent: false))
+        XCTAssertEqual(pageB.pendingCommands, [onScript, offScript])
+        XCTAssertFalse(sync.active)
+
+        // Switch back to pageA while Agent is closed: sends nothing.
+        XCTAssertNil(sync.switchTab(from: nil, to: pageA, wantsAgent: false))
+        XCTAssertEqual(pageA.pendingCommands, [onScript, offScript])
+        XCTAssertFalse(sync.active)
     }
 }

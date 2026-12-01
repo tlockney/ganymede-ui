@@ -86,7 +86,9 @@ export function agentStorageName(storageKey: string): string {
 
 function formatModelLabel(settings: AgentSettings): string {
   if (!settings.enabled) return '';
-  return `${providerInfo(settings.provider).name} · ${settings.model}`;
+  const name = providerInfo(settings.provider).name;
+  const model = settings.model.trim();
+  return model ? `${name} · ${model}` : name;
 }
 
 function userText(msg: UserMessage): string {
@@ -433,7 +435,7 @@ export class AgentSessionController {
 
   private resolveModelRef(settings: AgentSettings): { provider: string; modelId: string } {
     if (this.options.modelRef) return this.options.modelRef(settings);
-    return { provider: settings.provider, modelId: settings.model };
+    return { provider: settings.provider, modelId: settings.model.trim() };
   }
 
   private buildModels(settings: AgentSettings): Models {

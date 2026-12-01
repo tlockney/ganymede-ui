@@ -3,13 +3,12 @@ import Observation
 
 /// What the Mac and iPad right inspector shows (#249, #276, #123).
 enum InspectorTab: String, CaseIterable, Identifiable {
-    case outline, variables, agent
+    case variables, agent
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .outline: "Outline"
         case .variables: "Variables"
         case .agent: "Agent"
         }
@@ -17,7 +16,6 @@ enum InspectorTab: String, CaseIterable, Identifiable {
 
     var systemImage: String {
         switch self {
-        case .outline: "list.bullet.indent"
         case .variables: "x.squareroot"
         case .agent: "sparkles"
         }
@@ -30,6 +28,12 @@ enum InspectorTab: String, CaseIterable, Identifiable {
             return nil
         }
         self = tab
+    }
+
+    /// Restores a persisted `@SceneStorage("inspector.tab")` value, migrating
+    /// removed tabs (such as legacy `"outline"`) to `.variables`.
+    static func restored(from rawValue: String) -> InspectorTab {
+        InspectorTab(rawValue: rawValue) ?? .variables
     }
 }
 
@@ -51,7 +55,7 @@ final class InspectorController {
     /// so a console, a data file or the start screen has none. The window
     /// sets it as the page changes.
     var available = true
-    var tab = InspectorTab.outline
+    var tab = InspectorTab.variables
     private(set) var width = InspectorController.defaultWidth
 
     /// Whether it is on screen: chosen, and the tab has a notebook.
@@ -166,11 +170,33 @@ final class InspectorController {
     /// Empty/status copy shown in `VariablesInspector` when no rows are ready.
     nonisolated static func variablesMessage(for variables: PageState.Variables?) -> String {
         switch variables?.state {
-        case "no-kernel": "Run a cell to see its variables."
-        case "unsupported": "This kernel can’t list variables."
-        case "error": "Couldn’t read the variables: \(variables?.message ?? "")"
-        case "ready": "No variables yet."
-        default: "Reading variables…"
+        case "no-kernel":
+            return "Run a cell to see its variables."
+        case "unsupported":
+            return "This kernel can’t list variables."
+        case "error":
+            return "Couldn’t read the variables: \(variables?.message ?? "")"
+        case "ready":
+            if let focused = variables?.focusPath?.last, !focused.isEmpty {
+                if variables?.focusLoading == true {
+                    return "Reading \(focused)…"
+                }
+                if let query = variables?.query?.collectionFilter.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !query.isEmpty {
+                    return "No matches for “\(query)” in \(focused)."
+                }
+                return "No entries in \(focused)."
+            }
+            if let query = variables?.query?.rootFilter.trimmingCharacters(in: .whitespacesAndNewlines),
+               !query.isEmpty {
+                return "No variables matching “\(query)”."
+            }
+            if let hidden = variables?.query?.hiddenFunctionCount, hidden > 0 {
+                return hidden == 1 ? "1 function hidden." : "\(hidden) functions hidden."
+            }
+            return "No variables yet."
+        default:
+            return "Reading variables…"
         }
     }
 }
@@ -236,6 +262,23 @@ struct VariablesInspectionSync {
     mutating func reset() {
         self = VariablesInspectionSync()
     }
+
+    /// Disables variable inspection on `oldPage` when active, resets tracked
+    /// reload state, and syncs `newPage` for the newly focused tab (#1082).
+    @MainActor
+    @discardableResult
+    mutating func switchTab(
+        from oldPage: PageModel?,
+        to newPage: PageModel?,
+        wantsVariables: Bool
+    ) -> String? {
+        if active, let oldPage, oldPage !== newPage {
+            oldPage.run("inspect-variables", arg: "off")
+        }
+        reset()
+        guard let newPage else { return nil }
+        return sync(wantsVariables: wantsVariables, page: newPage)
+    }
 }
 
 /// Synchronizes a single-page scene (iPad) with `agent-open on`/`off` commands
@@ -298,5 +341,22 @@ struct AgentInspectionSync {
     /// Resets tracked state when the scene drops its page (e.g. place switch).
     mutating func reset() {
         self = AgentInspectionSync()
+    }
+
+    /// Disables agent snapshot posting on `oldPage` when active, resets tracked
+    /// reload state, and syncs `newPage` for the newly focused tab (#123, #1082).
+    @MainActor
+    @discardableResult
+    mutating func switchTab(
+        from oldPage: PageModel?,
+        to newPage: PageModel?,
+        wantsAgent: Bool
+    ) -> String? {
+        if active, let oldPage, oldPage !== newPage {
+            oldPage.run("agent-open", arg: "off")
+        }
+        reset()
+        guard let newPage else { return nil }
+        return sync(wantsAgent: wantsAgent, page: newPage)
     }
 }

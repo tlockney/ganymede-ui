@@ -181,8 +181,8 @@ struct PageState: Decodable, Equatable {
         }
     }
 
-    /// The open notebook's matches for the Mac app's Find tab (#879): what
-    /// `find-in-notebook` found, posted while its field has a query.
+    /// The open notebook's matches for the Mac and iPad apps' Find tab (#879):
+    /// what `find-in-notebook` found, posted while its field has a query.
     struct NotebookFind: Decodable, Equatable {
         /// A cell whose source holds the query.
         struct Match: Decodable, Equatable, Identifiable {
@@ -204,8 +204,92 @@ struct PageState: Decodable, Equatable {
     }
 
     /// The kernel's variables, as the inspector's Variables view shows
-    /// them (#249): rows in order, members under their object.
+    /// them (#249, #1085, #1087): rows in order, members under their object, with
+    /// optional inline paging, Focus drill-in breadcrumbs, filter/sort query state,
+    /// read-only expression results, pinned watches, and capabilities.
     struct Variables: Decodable, Equatable {
+        struct Pager: Decodable, Equatable {
+            /// The container's path from the top: `page-variable` takes this with `start`.
+            var path: [String]
+            var start: Int
+            var count: Int
+            var total: Int
+            var pageSize: Int
+            var unfilteredTotal: Int? = nil
+            var truncated: Bool? = nil
+
+            var totalPages: Int {
+                let size = max(1, pageSize)
+                return max(1, (total + size - 1) / size)
+            }
+
+            var currentPage: Int {
+                let size = max(1, pageSize)
+                return min(totalPages - 1, max(0, start) / size)
+            }
+
+            var hasPrev: Bool { currentPage > 0 }
+            var hasNext: Bool { currentPage + 1 < totalPages }
+
+            var rangeLabel: String {
+                let filteredSuffix: String
+                if let unfilteredTotal, unfilteredTotal != total {
+                    filteredSuffix = " (\(unfilteredTotal.formatted()) total)"
+                } else {
+                    filteredSuffix = ""
+                }
+                if total == 0 {
+                    if let unfilteredTotal, unfilteredTotal > 0 {
+                        return "0 of \(unfilteredTotal.formatted()) matched"
+                    }
+                    return "0 items"
+                }
+                let suffix = truncated == true ? "+" : ""
+                if count <= 0 { return "0 of \(total.formatted())\(suffix)\(filteredSuffix)" }
+                let from = start + 1
+                let to = min(start + count, total)
+                return "\(from.formatted())–\(to.formatted()) of \(total.formatted())\(suffix)\(filteredSuffix)"
+            }
+        }
+
+        struct Capabilities: Decodable, Equatable {
+            var paging: Bool
+            var filter: Bool
+            var sort: Bool
+            var pureEvaluate: Bool
+        }
+
+        struct Query: Decodable, Equatable {
+            var rootFilter: String
+            var rootSort: String
+            var hideFunctions: Bool
+            var collectionFilter: String
+            var collectionSortBy: String
+            var collectionSortDir: String
+            var hiddenFunctionCount: Int? = nil
+            var collectionClientFallback: Bool? = nil
+        }
+
+        struct EvalResult: Decodable, Equatable {
+            /// `"loading"`, `"result"`, or `"error"`.
+            var kind: String
+            var expression: String
+            var rows: [Row]? = nil
+            var message: String? = nil
+            var hint: String? = nil
+            var sideEffect: Bool? = nil
+        }
+
+        struct Pinned: Decodable, Equatable, Identifiable {
+            var id: String
+            var expression: String
+            var loading: Bool? = nil
+            var rows: [Row]? = nil
+            var error: String? = nil
+            var hint: String? = nil
+            var sideEffect: Bool? = nil
+        }
+
         struct Row: Decodable, Equatable, Identifiable {
             var name: String
             var type: String
@@ -215,19 +299,90 @@ struct PageState: Decodable, Equatable {
             var depth: Int
             var expandable: Bool
             var expanded: Bool
+            /// `"variable"` (default when absent) or `"pager"` for an inline pager row (#1085).
+            var rowKind: String? = nil
+            /// Compact container count badge (`[5]`, `Map(5,000)`, `{6}`, `DF`).
+            var badge: String? = nil
+            /// Compact preview text omitting redundant type/size wrappers.
+            var displayValue: String? = nil
+            /// Semantic value tone (`string`, `number`, `boolean`, `null`, `function`, `container`, `plain`).
+            var tone: String? = nil
+            var collectionKind: String? = nil
+            var entryKind: String? = nil
+            var evaluateName: String? = nil
+            var loading: Bool? = nil
+            var pager: Pager? = nil
 
-            var id: String { path.joined(separator: "\u{0}") }
+            var isPager: Bool { rowKind == "pager" }
+            var shownValue: String { displayValue ?? value }
+
+            var id: String {
+                "\(isPager ? "p" : "v")\u{0}\(path.joined(separator: "\u{0}"))"
+            }
         }
 
         /// `no-kernel`, `unsupported`, `loading`, `error` or `ready`.
         var state: String
         var message: String?
         var rows: [Row]
+        /// Focused container's breadcrumb path from the top; absent or empty at Globals (#1085).
+        var focusPath: [String]? = nil
+        /// Pager pinned to the footer when focused on a multi-page collection (#1085).
+        var focusPager: Pager? = nil
+        /// True while the focused container's current page is loading (#1085).
+        var focusLoading: Bool? = nil
+        /// Optional inspector capabilities advertised by the kernel (#1085).
+        var capabilities: Capabilities? = nil
+        /// Active filter, sort, and function-visibility state (#1087).
+        var query: Query? = nil
+        /// Ephemeral read-only expression bar result (#1087).
+        var evalResult: EvalResult? = nil
+        /// Pinned watch expressions (#1087).
+        var pinned: [Pinned]? = nil
+    }
+
+    /// Encodes a variable path as JSON, for `toggle-variable` and `focus-variable` (#1085).
+    static func variablePath(_ path: [String]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: path) else { return "[]" }
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// The `toggle-variable` command's argument: `row`'s path as JSON.
     static func variablePath(_ row: Variables.Row) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: row.path) else { return "[]" }
+        variablePath(row.path)
+    }
+
+    /// The `page-variable` command's argument: `{ path, start, count? }` as JSON (#1085).
+    static func variablePageRequest(path: [String], start: Int, count: Int? = nil) -> String {
+        var request: [String: Any] = ["path": path, "start": max(0, start)]
+        if let count, count > 0 {
+            request["count"] = count
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: request, options: [.sortedKeys]) else {
+            return "{}"
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The `query-variables` command's argument: partial filter/sort/hide-functions update as JSON (#1087).
+    static func variableQueryRequest(
+        rootFilter: String? = nil,
+        rootSort: String? = nil,
+        hideFunctions: Bool? = nil,
+        collectionFilter: String? = nil,
+        collectionSortBy: String? = nil,
+        collectionSortDir: String? = nil
+    ) -> String {
+        var request: [String: Any] = [:]
+        if let rootFilter { request["rootFilter"] = rootFilter }
+        if let rootSort { request["rootSort"] = rootSort }
+        if let hideFunctions { request["hideFunctions"] = hideFunctions }
+        if let collectionFilter { request["collectionFilter"] = collectionFilter }
+        if let collectionSortBy { request["collectionSortBy"] = collectionSortBy }
+        if let collectionSortDir { request["collectionSortDir"] = collectionSortDir }
+        guard let data = try? JSONSerialization.data(withJSONObject: request, options: [.sortedKeys]) else {
+            return "{}"
+        }
         return String(decoding: data, as: UTF8.self)
     }
 
@@ -314,6 +469,9 @@ struct PageState: Decodable, Equatable {
     /// Whether the open notebook shows as a journal (#184); absent from a
     /// page older than #724.
     var journal: Bool?
+    /// Whether the open notebook is a journal (`metadata.ganymede.journal`
+    /// or any cell with `metadata.ganymede.agent`); absent from older pages.
+    var isJournal: Bool?
     /// Whether Live Markdown preview is enabled (#672, #673); absent from
     /// pages older than #673.
     var liveMarkdown: Bool?
@@ -383,6 +541,12 @@ struct PageState: Decodable, Equatable {
     /// Whether the notebook's cells can be edited or run: not while the
     /// journal shows (#184, #724) or another server owns the notebook (#839).
     var editsCells: Bool { hasNotebook && journal != true && readOnly != true }
+
+    /// Whether the toolbar or header shows the `Notebook | Journal` switch:
+    /// shown for journals (`metadata.ganymede.journal` or agent cells), or
+    /// while Journal view is active (for instance after View › View as Journal
+    /// or the Command Palette on a basic notebook).
+    var showsJournalPicker: Bool { hasNotebook && (isJournal == true || journal == true) }
 
     /// What the journal toggle offers: back to the notebook while the
     /// journal shows, otherwise the journal (#724).

@@ -19,6 +19,7 @@ final class PageStateTests: XCTestCase {
             "accessWanted": ["notebooks.run"],
             "cellType": "markdown",
             "journal": true,
+            "isJournal": true,
             "liveMarkdown": true,
             "kernels": [["name": "cdp", "displayName": "TypeScript", "device": true]],
             "backend": ["label": "Ganymede", "detail": "local server"],
@@ -36,6 +37,8 @@ final class PageStateTests: XCTestCase {
         XCTAssertEqual(state?.hasKernel, true)
         XCTAssertEqual(state?.cellType, "markdown")
         XCTAssertEqual(state?.journal, true)
+        XCTAssertEqual(state?.isJournal, true)
+        XCTAssertEqual(state?.showsJournalPicker, true)
         XCTAssertEqual(state?.journalToggleTitle, "Open as Notebook")
         XCTAssertEqual(state?.journalToggleSymbol, "square.grid.2x2")
         XCTAssertEqual(state?.liveMarkdown, true)
@@ -50,26 +53,37 @@ final class PageStateTests: XCTestCase {
     func testJournalToggleAndEditsCellsDefaultsAndStates() {
         var state = PageState()
         XCTAssertNil(state.journal)
+        XCTAssertNil(state.isJournal)
+        XCTAssertFalse(state.showsJournalPicker, "no notebook open")
         XCTAssertEqual(state.journalToggleTitle, "View as Journal")
         XCTAssertEqual(state.journalToggleSymbol, "text.page")
         XCTAssertFalse(state.editsCells, "no notebook open")
 
         state.path = "moons/Io.ipynb"
         XCTAssertTrue(state.editsCells, "absent journal means notebook cells show")
+        XCTAssertFalse(state.showsJournalPicker, "basic notebook hides the toolbar switch")
 
+        state.isJournal = false
         state.journal = false
+        XCTAssertFalse(state.showsJournalPicker, "basic notebook in Notebook view hides the switch")
         XCTAssertEqual(state.journalToggleTitle, "View as Journal")
         XCTAssertEqual(state.journalToggleSymbol, "text.page")
         XCTAssertTrue(state.editsCells)
 
         state.journal = true
+        XCTAssertTrue(state.showsJournalPicker, "basic notebook opened in Journal view shows the switch")
         XCTAssertEqual(state.journalToggleTitle, "Open as Notebook")
         XCTAssertEqual(state.journalToggleSymbol, "square.grid.2x2")
         XCTAssertFalse(state.editsCells)
 
+        state.isJournal = true
+        state.journal = false
+        XCTAssertTrue(state.showsJournalPicker, "journal notebook keeps the switch in Notebook view")
+
         state.journal = false
         state.path = "moons/Io.csv"
         XCTAssertFalse(state.editsCells, "a data file has no cells to edit")
+        XCTAssertFalse(state.showsJournalPicker, "a data file has no journal switch")
     }
 
     func testReadsTheNotebookTitle() {
@@ -321,6 +335,190 @@ final class PageStateTests: XCTestCase {
         XCTAssertNil(PageState(body: body)?.variables)
         body["variables"] = nil
         XCTAssertNil(PageState(body: body)?.variables)
+    }
+
+    func testReadsPagedAndFocusedVariables() throws {
+        let body: [String: Any] = [
+            "path": "Io.ipynb", "dirty": false, "status": "idle", "kernel": "cdp",
+            "kernelDisplayName": "TypeScript", "kernelMissing": false, "trusted": true,
+            "cellType": "code", "kernels": [Any](), "backend": NSNull(),
+            "variables": [
+                "state": "ready",
+                "message": NSNull(),
+                "focusPath": ["flights"],
+                "focusLoading": false,
+                "focusPager": [
+                    "path": ["flights"], "start": 50, "count": 50, "total": 120, "pageSize": 50,
+                ],
+                "capabilities": [
+                    "paging": true, "filter": true, "sort": true, "pureEvaluate": true,
+                ],
+                "rows": [
+                    [
+                        "name": "\"JFK\"", "type": "number", "value": "12",
+                        "path": ["flights", "\"JFK\""], "depth": 0,
+                        "expandable": false, "expanded": false,
+                        "tone": "number", "entryKind": "map-entry",
+                        "evaluateName": "flights.get(\"JFK\")",
+                    ],
+                    [
+                        "name": "pager", "type": "object", "value": "{…}",
+                        "path": ["flights"], "depth": 0,
+                        "expandable": true, "expanded": true,
+                        "badge": "Map(120)", "displayValue": "", "tone": "container",
+                    ],
+                    [
+                        "rowKind": "pager", "name": "", "type": "", "value": "",
+                        "path": ["flights"], "depth": 1,
+                        "expandable": false, "expanded": false,
+                        "loading": true,
+                        "pager": [
+                            "path": ["flights"], "start": 50, "count": 50, "total": 120,
+                            "pageSize": 50, "truncated": true,
+                        ],
+                    ],
+                ],
+            ],
+        ]
+        let variables = try XCTUnwrap(PageState(body: body)?.variables)
+        XCTAssertEqual(variables.focusPath, ["flights"])
+        XCTAssertEqual(variables.focusLoading, false)
+        XCTAssertEqual(
+            variables.capabilities,
+            PageState.Variables.Capabilities(paging: true, filter: true, sort: true, pureEvaluate: true)
+        )
+        let focusPager = try XCTUnwrap(variables.focusPager)
+        XCTAssertEqual(focusPager.totalPages, 3)
+        XCTAssertEqual(focusPager.currentPage, 1)
+        XCTAssertTrue(focusPager.hasPrev)
+        XCTAssertTrue(focusPager.hasNext)
+        XCTAssertEqual(focusPager.rangeLabel, "51–100 of 120")
+
+        XCTAssertEqual(variables.rows[0].entryKind, "map-entry")
+        XCTAssertEqual(variables.rows[0].evaluateName, "flights.get(\"JFK\")")
+        XCTAssertEqual(variables.rows[1].badge, "Map(120)")
+        XCTAssertEqual(variables.rows[1].shownValue, "")
+        XCTAssertTrue(variables.rows[2].isPager)
+        XCTAssertEqual(variables.rows[2].loading, true)
+        XCTAssertEqual(variables.rows[2].pager?.rangeLabel, "51–100 of 120+")
+        // Pager row id never collides with the variable row that shares its path.
+        XCTAssertNotEqual(variables.rows[1].id, variables.rows[2].id)
+
+        // Encoders for focus-variable and page-variable.
+        XCTAssertEqual(PageState.variablePath(["flights", "a"]), #"["flights","a"]"#)
+        XCTAssertEqual(PageState.variablePath([]), "[]")
+        let req = PageState.variablePageRequest(path: ["flights"], start: 50, count: 25)
+        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(req.utf8)) as? [String: Any])
+        XCTAssertEqual(parsed["path"] as? [String], ["flights"])
+        XCTAssertEqual(parsed["start"] as? Int, 50)
+        XCTAssertEqual(parsed["count"] as? Int, 25)
+
+        // Guard zero-total and zero-count pages against backwards ranges.
+        XCTAssertEqual(
+            PageState.Variables.Pager(path: ["a"], start: 0, count: 0, total: 0, pageSize: 50).rangeLabel,
+            "0 items"
+        )
+        XCTAssertEqual(
+            PageState.Variables.Pager(path: ["a"], start: 50, count: 0, total: 120, pageSize: 50).rangeLabel,
+            "0 of 120"
+        )
+        XCTAssertEqual(
+            PageState.Variables.Pager(path: ["a"], start: 50, count: 0, total: 120, pageSize: 50, truncated: true).rangeLabel,
+            "0 of 120+"
+        )
+        // Filtered rangeLabel summaries with unfilteredTotal (#1087).
+        XCTAssertEqual(
+            PageState.Variables.Pager(path: ["a"], start: 0, count: 12, total: 12, pageSize: 50, unfilteredTotal: 5000).rangeLabel,
+            "1–12 of 12 (5,000 total)"
+        )
+        XCTAssertEqual(
+            PageState.Variables.Pager(path: ["a"], start: 0, count: 0, total: 0, pageSize: 50, unfilteredTotal: 5000).rangeLabel,
+            "0 of 5,000 matched"
+        )
+    }
+
+    func testReadsVariablesQueryEvalAndPinnedState() throws {
+        let body: [String: Any] = [
+            "path": "Io.ipynb", "dirty": false, "status": "idle", "kernel": "cdp",
+            "kernelDisplayName": "TypeScript", "kernelMissing": false, "trusted": true,
+            "cellType": "code", "kernels": [Any](), "backend": NSNull(),
+            "variables": [
+                "state": "ready",
+                "message": NSNull(),
+                "rows": [
+                    [
+                        "name": "flights", "type": "Map", "value": "Map(5000)",
+                        "path": ["flights"], "depth": 0, "expandable": true, "expanded": false,
+                    ],
+                ],
+                "query": [
+                    "rootFilter": "fl",
+                    "rootSort": "size",
+                    "hideFunctions": true,
+                    "collectionFilter": "SEA",
+                    "collectionSortBy": "key",
+                    "collectionSortDir": "desc",
+                    "hiddenFunctionCount": 2,
+                    "collectionClientFallback": true,
+                ],
+                "evalResult": [
+                    "kind": "error",
+                    "expression": "arr.sort()",
+                    "message": "Blocked: .sort() mutates the array in place.",
+                    "hint": "Try non-mutating .toSorted(…) instead.",
+                    "sideEffect": true,
+                ],
+                "pinned": [
+                    [
+                        "id": "1",
+                        "expression": "flights.size",
+                        "rows": [
+                            [
+                                "name": "flights.size", "type": "number", "value": "5000",
+                                "path": ["\u{1}pin:1"], "depth": 0,
+                                "expandable": false, "expanded": false, "tone": "number",
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]
+        let variables = try XCTUnwrap(PageState(body: body)?.variables)
+        XCTAssertEqual(variables.query?.rootFilter, "fl")
+        XCTAssertEqual(variables.query?.rootSort, "size")
+        XCTAssertEqual(variables.query?.hideFunctions, true)
+        XCTAssertEqual(variables.query?.collectionFilter, "SEA")
+        XCTAssertEqual(variables.query?.collectionSortBy, "key")
+        XCTAssertEqual(variables.query?.collectionSortDir, "desc")
+        XCTAssertEqual(variables.query?.hiddenFunctionCount, 2)
+        XCTAssertEqual(variables.query?.collectionClientFallback, true)
+
+        XCTAssertEqual(variables.evalResult?.kind, "error")
+        XCTAssertEqual(variables.evalResult?.sideEffect, true)
+        XCTAssertEqual(variables.evalResult?.hint, "Try non-mutating .toSorted(…) instead.")
+
+        let pin = try XCTUnwrap(variables.pinned?.first)
+        XCTAssertEqual(pin.id, "1")
+        XCTAssertEqual(pin.expression, "flights.size")
+        let pinRow = try XCTUnwrap(pin.rows?.first)
+        XCTAssertEqual(pinRow.value, "5000")
+        XCTAssertNotEqual(pinRow.id, variables.rows[0].id)
+
+        let queryArg = PageState.variableQueryRequest(
+            rootFilter: "moon",
+            rootSort: "type",
+            hideFunctions: false,
+            collectionFilter: "SEA",
+            collectionSortBy: "value",
+            collectionSortDir: "desc"
+        )
+        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(queryArg.utf8)) as? [String: Any])
+        XCTAssertEqual(parsed["rootFilter"] as? String, "moon")
+        XCTAssertEqual(parsed["rootSort"] as? String, "type")
+        XCTAssertEqual(parsed["hideFunctions"] as? Bool, false)
+        XCTAssertEqual(parsed["collectionFilter"] as? String, "SEA")
+        XCTAssertEqual(parsed["collectionSortBy"] as? String, "value")
+        XCTAssertEqual(parsed["collectionSortDir"] as? String, "desc")
     }
 
     func testReadsTheConsoleAndRecentConsoles() throws {
@@ -725,5 +923,63 @@ final class PageStateTests: XCTestCase {
         ]))
         XCTAssertNil(older.liveMarkdown)
         XCTAssertEqual(older.liveMarkdownToggleTitle, "Show Live Markdown Preview")
+    }
+
+    /// Verifies that every Apple toolbar/header `JournalViewPicker` call site
+    /// (`NativeChrome`, `IPadToolbar`, `IPadChrome`, `PhoneHeader`) gates on
+    /// `page.state.showsJournalPicker` rather than `page.state.hasNotebook`,
+    /// while menu toggles remain available for all notebooks (#1083).
+    func testJournalViewPickerCallSitesGateOnShowsJournalPicker() throws {
+        let sourcesDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // GanymedeTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // apple
+            .appendingPathComponent("Sources/Ganymede", isDirectory: true)
+
+        func read(_ relativePath: String) throws -> String {
+            try String(
+                contentsOf: sourcesDir.appendingPathComponent(relativePath),
+                encoding: .utf8
+            )
+        }
+
+        for file in [
+            "NativeChrome.swift",
+            "Touch/IPadToolbar.swift",
+            "IPadChrome.swift",
+            "Touch/PhoneHeader.swift",
+        ] {
+            let source = try read(file)
+            let pickerRange = try XCTUnwrap(
+                source.range(of: "JournalViewPicker(page: page)"),
+                "\(file) must still host JournalViewPicker"
+            )
+            // Look at the immediately preceding guard lines around the picker.
+            let prefixStart = source.index(
+                pickerRange.lowerBound,
+                offsetBy: -240,
+                limitedBy: source.startIndex
+            ) ?? source.startIndex
+            let guardWindow = String(source[prefixStart..<pickerRange.lowerBound])
+            XCTAssertTrue(
+                guardWindow.contains("if page.state.showsJournalPicker"),
+                "\(file) must gate JournalViewPicker on page.state.showsJournalPicker"
+            )
+        }
+
+        // View menu and More menu toggles stay available for basic notebooks.
+        let macSource = try read("NativeChrome.swift")
+        XCTAssertTrue(macSource.contains("page.run(\"toggle-journal\")"))
+        XCTAssertTrue(macSource.contains("page?.run(\"toggle-journal\")"))
+        let ipadToolbarSource = try read("Touch/IPadToolbar.swift")
+        XCTAssertTrue(ipadToolbarSource.contains("page.run(\"toggle-journal\")"))
+        let ipadChromeSource = try read("IPadChrome.swift")
+        XCTAssertTrue(ipadChromeSource.contains("page.run(\"toggle-journal\")"))
+        XCTAssertTrue(ipadChromeSource.contains("page?.run(\"toggle-journal\")"))
+
+        // iPhone header strip still renders the kernel chip for basic notebooks.
+        let phoneHeaderSource = try read("Touch/PhoneHeader.swift")
+        XCTAssertTrue(phoneHeaderSource.contains("if page.state.hasNotebook"))
+        XCTAssertTrue(phoneHeaderSource.contains("PhoneKernelChip("))
     }
 }

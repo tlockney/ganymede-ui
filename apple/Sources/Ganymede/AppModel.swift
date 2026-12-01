@@ -88,8 +88,8 @@ final class AppModel {
     /// Drives the Mac menu bar extra (#924): background server status and
     /// running kernels.
     let menuBar = MenuBarController()
-    /// Registers the in-app TypeScript kernel (`AppKernels`) with any verified
-    /// background server that advertises `kernel_providers_socket` (#941).
+    /// Registers the in-app kernels (`AppKernels`) with any verified
+    /// background server that advertises `kernel_providers_socket` (#941, #292).
     @ObservationIgnored private let kernelProviders = KernelProviderManager()
     /// All verified bundled servers found on this Mac (#924), whether or not
     /// added as a remote.
@@ -274,11 +274,14 @@ final class AppModel {
         }
         let modelBox = WeakModelBox()
         let hostKeysStore = HostKeyStore(defaults: defaults)
+        // Start paused on iOS so a cold background App Intent launch never opens
+        // SSH tunnels before an actual foreground scene becomes active (#1035).
         sshTunnels = SSHTunnelManager(
             connector: IOSSSHTunnelConnector(
                 keyProvider: { modelBox.model?.sshKey },
                 hostKeys: hostKeysStore
-            )
+            ),
+            initiallyPaused: true
         )
         #endif
         #if os(macOS)
@@ -374,6 +377,7 @@ final class AppModel {
             "static_dir": web.path,
             "quiet": true,
         ]
+        AppKernels.mergeStaticHeaders(into: &config)
         if let remote = kernelRemote {
             config.merge(Remote.gatewayServerConfig(for: remote, token: token(for: remote.id))) { $1 }
         }
@@ -949,9 +953,10 @@ final class AppModel {
     func readyServer(timeout: Duration = .seconds(30)) async throws -> ServerEndpoint {
         #if os(iOS)
         // iOS may close the loopback socket while suspended: probe and
-        // restart if the existing server no longer answers (#1002).
+        // restart if the existing server no longer answers (#1002), without
+        // activating foreground scenes or resuming SSH tunnels (#1035).
         if server != nil && error == nil && queued == 0 {
-            await resume()
+            await resumeServerIfNeeded()
         }
         #endif
         // A failed start is tried again: nothing else would, until a
@@ -1348,6 +1353,7 @@ final class AppModel {
                     page.close()
                 }
                 IPadOpenFiles.evictAllThisDevice(under: mountName)
+                IPadTabStore.evictAllThisDevice(under: mountName)
                 // Release security-scoped access ONLY after `remove_mount` finished draining.
                 activeScopes.removeValue(forKey: id)?.stopAccessingSecurityScopedResource()
                 mountedFolders.removeAll { $0.id == id }
@@ -1749,14 +1755,13 @@ final class AppModel {
     #endif
 
     #if os(iOS)
-    @ObservationIgnored private lazy var backgroundSuspendCoordinator = BackgroundTunnelSuspendCoordinator(
+    @ObservationIgnored private lazy var tunnelLifecycle = IOSTunnelLifecycle(
+        tunnels: sshTunnels,
+        resumeGate: resumeGate,
         hasActiveScene: {
             UIApplication.shared.connectedScenes.contains {
                 $0.activationState == .foregroundActive
             }
-        },
-        suspendTunnels: { [weak self] in
-            self?.suspendSSHTunnels()
         },
         scheduleDrain: { work in
             var taskID: UIBackgroundTaskIdentifier = .invalid
@@ -1782,36 +1787,75 @@ final class AppModel {
     /// Marks the start of a scene's background save before tearing down shared
     /// SSH tunnels (#707). Pair with `endBackgroundSave()`.
     func beginBackgroundSave() {
-        backgroundSuspendCoordinator.beginBackgroundSave()
+        tunnelLifecycle.beginBackgroundSave()
     }
 
     /// Marks completion of a scene's background save; tears down shared SSH
     /// tunnels once every scene has finished saving and none is active (#707).
     func endBackgroundSave() {
-        backgroundSuspendCoordinator.endBackgroundSave()
+        tunnelLifecycle.endBackgroundSave()
     }
 
-    /// Cancels any pending background tunnel teardown when a scene becomes active.
+    /// Foreground scene activation (`scenePhase == .active`): cancels any
+    /// pending background tunnel teardown and resumes paused SSH tunnels
+    /// (#707, #1035).
     func sceneBecameActive() {
-        backgroundSuspendCoordinator.sceneBecameActive()
+        tunnelLifecycle.sceneBecameActive()
     }
 
-    /// Tears down active SSH tunnels when the iOS app moves to the background
-    /// so forwards live only while the app is active (#707).
-    func suspendSSHTunnels() {
-        sshTunnels.pauseAll()
+    /// Foreground activation for auxiliary iPad scenes (`TerminalScene`,
+    /// `EditorScene`): cancels pending background tunnel teardown, resumes
+    /// paused SSH tunnels, ensures the local server is started if cold-launched
+    /// directly into an auxiliary scene, and probes/restarts the local server if
+    /// iOS closed its socket while suspended (#707, #1002, #1035, #1066).
+    func auxiliarySceneBecameActive() {
+        tunnelLifecycle.auxiliarySceneBecameActive(
+            startServerIfNeeded: { [self] in startIfNeeded() },
+            resumeServerIfNeeded: { [self] in await resumeServerIfNeeded() }
+        )
+    }
+
+    /// Requests pausing shared SSH tunnels when a scene without a notebook save
+    /// pass (such as an iPad auxiliary `TerminalScene` or `EditorScene`) enters
+    /// `.background` (#1066).
+    func sceneEnteredBackground() {
+        tunnelLifecycle.sceneEnteredBackground()
+    }
+
+    /// Runs an asynchronous background save (such as a dirty `EditorWindow`
+    /// document) while holding off shared SSH tunnel suspension until it
+    /// completes, times out, or iOS expires the background task (#707, #1066).
+    func runBackgroundSave(
+        name: String,
+        timeout: Duration = .seconds(4),
+        save: @escaping @MainActor () async -> Void
+    ) {
+        tunnelLifecycle.runBackgroundSave(
+            timeout: timeout,
+            beginTask: { onExpire in
+                var taskID: UIBackgroundTaskIdentifier = .invalid
+                taskID = UIApplication.shared.beginBackgroundTask(withName: name) {
+                    Task { @MainActor in onExpire() }
+                }
+                return {
+                    if taskID != .invalid {
+                        UIApplication.shared.endBackgroundTask(taskID)
+                        taskID = .invalid
+                    }
+                }
+            },
+            save: save
+        )
     }
 
     /// iOS may close the server's socket while the app is suspended.
-    /// Back in the foreground, restart the server if it no longer answers;
-    /// the port stays the same when it is free, so the page reconnects.
-    /// Also resumes any SSH tunnels paused for the background (#707).
-    /// Coalesces concurrent calls and ignores stale probes if another start
-    /// ran meanwhile (#1002).
-    func resume() async {
-        backgroundSuspendCoordinator.sceneBecameActive()
-        sshTunnels.resumeAll()
-        await resumeGate.resumeIfNeeded(
+    /// Probes the running embedded server and restarts it if it no longer
+    /// answers, without activating foreground scenes or resuming SSH tunnels
+    /// (shared by headless `readyServer()` and foreground scene activation,
+    /// #1002, #1035). Coalesces concurrent calls and ignores stale probes if
+    /// another start ran meanwhile.
+    func resumeServerIfNeeded() async {
+        await tunnelLifecycle.resumeServerIfNeeded(
             serverURL: { [self] in server?.url },
             startsRequested: { [self] in startsRequested },
             isIdle: { [self] in error == nil && queued == 0 },

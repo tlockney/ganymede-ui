@@ -821,3 +821,221 @@ describe('device dialogs (#568, #856)', () => {
     }
   }
 });
+
+describe('variables inspector (#1085)', () => {
+  const toneSelectors = [
+    '.variable-tone-string',
+    '.variable-tone-number',
+    '.variable-tone-boolean',
+    '.variable-tone-null',
+    '.variable-tone-function',
+    '.variable-tone-container',
+    '.variable-tone-plain',
+  ];
+
+  for (const theme of THEMES) {
+    for (const scheme of schemes) {
+      it(`value tones, badges, and breadcrumbs read at ${AA}:1 in ${theme.id} ${scheme}`, () => {
+        const vars = variables(scheme, theme);
+        const page = color(resolve('var(--window-bg)', vars));
+        const rowHover = over(
+          color(resolve(decl(app, '.variable-row:hover', 'background', scheme)!, vars)),
+          page,
+        );
+
+        for (const selector of toneSelectors) {
+          const fg = color(resolve(decl(app, selector, 'color', scheme)!, vars));
+          for (const [label, bg] of [
+            ['resting', page],
+            ['hover', rowHover],
+          ] as const) {
+            const ratio = contrast(over(fg, bg), bg);
+            expect(
+              ratio,
+              `${theme.id} ${scheme} ${selector} (${label}) ${ratio.toFixed(2)}`,
+            ).toBeGreaterThanOrEqual(AA);
+          }
+        }
+
+        const badgeBg = over(
+          color(resolve(decl(app, '.variable-badge', 'background', scheme)!, vars)),
+          page,
+        );
+        const badgeFg = color(resolve(decl(app, '.variable-badge', 'color', scheme)!, vars));
+        expect(
+          contrast(over(badgeFg, badgeBg), badgeBg),
+          `${theme.id} ${scheme} .variable-badge`,
+        ).toBeGreaterThanOrEqual(AA);
+
+        const crumbBar = over(
+          color(resolve(decl(app, '.inspector-breadcrumbs', 'background', scheme)!, vars)),
+          page,
+        );
+        const crumbHover = over(
+          color(resolve(decl(app, '.inspector-crumb:hover', 'background', scheme)!, vars)),
+          crumbBar,
+        );
+        const crumbFg = color(resolve(decl(app, '.inspector-crumb', 'color', scheme)!, vars));
+        for (const [label, bg] of [
+          ['resting', crumbBar],
+          ['hover', crumbHover],
+        ] as const) {
+          expect(
+            contrast(over(crumbFg, bg), bg),
+            `${theme.id} ${scheme} .inspector-crumb (${label})`,
+          ).toBeGreaterThanOrEqual(AA);
+        }
+
+        const controlBg = over(color(resolve('var(--control-bg)', vars)), page);
+        const evalRunBg = over(
+          color(resolve(decl(app, '.inspector-eval-run', 'background', scheme)!, vars)),
+          page,
+        );
+        const evalRunFg = color(resolve(decl(app, '.inspector-eval-run', 'color', scheme)!, vars));
+        expect(
+          contrast(over(evalRunFg, evalRunBg), evalRunBg),
+          `${theme.id} ${scheme} .inspector-eval-run`,
+        ).toBeGreaterThanOrEqual(AA);
+
+        const fnActiveBg = over(
+          color(resolve(decl(app, '.inspector-fn-toggle.is-active', 'background', scheme)!, vars)),
+          page,
+        );
+        const fnActiveFg = color(
+          resolve(decl(app, '.inspector-fn-toggle.is-active', 'color', scheme)!, vars),
+        );
+        expect(
+          contrast(over(fnActiveFg, fnActiveBg), fnActiveBg),
+          `${theme.id} ${scheme} .inspector-fn-toggle.is-active`,
+        ).toBeGreaterThanOrEqual(AA);
+
+        const linkHover = over(
+          color(resolve(decl(app, '.inspector-link-btn:hover', 'background', scheme)!, vars)),
+          page,
+        );
+        const linkFg = color(resolve(decl(app, '.inspector-link-btn', 'color', scheme)!, vars));
+        for (const [label, bg] of [
+          ['resting', page],
+          ['hover', linkHover],
+        ] as const) {
+          expect(
+            contrast(over(linkFg, bg), bg),
+            `${theme.id} ${scheme} .inspector-link-btn (${label})`,
+          ).toBeGreaterThanOrEqual(AA);
+        }
+
+        for (const [selector, bg] of [
+          ['.inspector-filter-input', controlBg],
+          ['.inspector-sort-select', controlBg],
+          ['.inspector-fn-toggle', page],
+          ['.inspector-fallback-note', controlBg],
+          ['.inspector-section-label', page],
+          ['.inspector-eval-error', page],
+          ['.inspector-eval-hint', page],
+          ['.inspector-eval-unsupported', controlBg],
+        ] as const) {
+          const fg = color(resolve(decl(app, selector, 'color', scheme)!, vars));
+          expect(
+            contrast(over(fg, bg), bg),
+            `${theme.id} ${scheme} ${selector}`,
+          ).toBeGreaterThanOrEqual(AA);
+        }
+
+        // Eval drawer tree sits on its own declared surface; every value tone (resting + hover) must pass AA.
+        const drawerBg = over(
+          color(resolve(decl(app, '.inspector-eval-drawer', 'background', scheme)!, vars)),
+          page,
+        );
+        const drawerTreeBg = over(
+          color(
+            resolve(
+              decl(app, '.inspector-eval-drawer .variables-tree', 'background', scheme)!,
+              vars,
+            ),
+          ),
+          drawerBg,
+        );
+        const drawerRowHover = over(
+          color(resolve(decl(app, '.variable-row:hover', 'background', scheme)!, vars)),
+          drawerTreeBg,
+        );
+        for (const selector of toneSelectors) {
+          const fg = color(resolve(decl(app, selector, 'color', scheme)!, vars));
+          for (const [label, bg] of [
+            ['drawer resting', drawerTreeBg],
+            ['drawer hover', drawerRowHover],
+          ] as const) {
+            expect(
+              contrast(over(fg, bg), bg),
+              `${theme.id} ${scheme} ${selector} (${label})`,
+            ).toBeGreaterThanOrEqual(AA);
+          }
+        }
+
+        // Eval drawer buttons, header/status text, and eval input must pass AA.
+        const evalBtnBg = over(
+          color(resolve(decl(app, '.inspector-eval-btn', 'background', scheme)!, vars)),
+          drawerBg,
+        );
+        const evalBtnHover = over(
+          color(
+            resolve(
+              decl(app, '.inspector-eval-btn:hover:not(:disabled)', 'background', scheme)!,
+              vars,
+            ),
+          ),
+          drawerBg,
+        );
+        const evalBtnFg = color(resolve(decl(app, '.inspector-eval-btn', 'color', scheme)!, vars));
+        for (const [label, bg] of [
+          ['resting', evalBtnBg],
+          ['hover', evalBtnHover],
+        ] as const) {
+          expect(
+            contrast(over(evalBtnFg, bg), bg),
+            `${theme.id} ${scheme} .inspector-eval-btn (${label})`,
+          ).toBeGreaterThanOrEqual(AA);
+        }
+        const evalInputBg = over(
+          color(resolve(decl(app, '.inspector-eval-input', 'background', scheme)!, vars)),
+          page,
+        );
+        const evalInputFg = color(
+          resolve(decl(app, '.inspector-eval-input', 'color', scheme)!, vars),
+        );
+        expect(
+          contrast(over(evalInputFg, evalInputBg), evalInputBg),
+          `${theme.id} ${scheme} .inspector-eval-input`,
+        ).toBeGreaterThanOrEqual(AA);
+        for (const selector of [
+          '.inspector-eval-drawer-title',
+          '.inspector-eval-status',
+        ] as const) {
+          const fg = color(resolve(decl(app, selector, 'color', scheme)!, vars));
+          expect(
+            contrast(over(fg, drawerBg), drawerBg),
+            `${theme.id} ${scheme} ${selector}`,
+          ).toBeGreaterThanOrEqual(AA);
+        }
+
+        // Pinned and eval error cards: text >= 4.5:1 AA and 2px var(--red) left stripe >= 3:1 UI contrast.
+        const redStripe = color(resolve('var(--red)', vars));
+        for (const selector of ['.inspector-pinned-error', '.inspector-eval-error'] as const) {
+          const cardBg = over(
+            color(resolve(decl(app, selector, 'background', scheme)!, vars)),
+            page,
+          );
+          const cardFg = color(resolve(decl(app, selector, 'color', scheme)!, vars));
+          expect(
+            contrast(over(cardFg, cardBg), cardBg),
+            `${theme.id} ${scheme} ${selector} text`,
+          ).toBeGreaterThanOrEqual(AA);
+          expect(
+            contrast(over(redStripe, cardBg), cardBg),
+            `${theme.id} ${scheme} ${selector} border-left red`,
+          ).toBeGreaterThanOrEqual(3);
+        }
+      });
+    }
+  }
+});

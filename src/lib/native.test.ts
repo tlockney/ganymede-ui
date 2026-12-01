@@ -21,9 +21,13 @@ import {
   searchRequest,
   showAppSettings,
   showNativeInspector,
+  variableFocusPath,
+  variablePageRequest,
   variablePath,
+  variableQueryUpdate,
 } from './native';
 import { nodeAt, type VariableNode } from './useVariables';
+import { EVAL_PATH_ROOT, PIN_PATH_PREFIX } from './variables';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -50,11 +54,10 @@ describe('native', () => {
     const postMessage = vi.fn();
     vi.stubGlobal('webkit', { messageHandlers: { inspector: { postMessage } } });
     expect(showNativeInspector('variables')).toBe(true);
-    expect(showNativeInspector('outline')).toBe(true);
     expect(showNativeInspector('agent')).toBe(true);
+    expect(postMessage).toHaveBeenCalledTimes(2);
     expect(postMessage).toHaveBeenNthCalledWith(1, 'variables');
-    expect(postMessage).toHaveBeenNthCalledWith(2, 'outline');
-    expect(postMessage).toHaveBeenNthCalledWith(3, 'agent');
+    expect(postMessage).toHaveBeenNthCalledWith(2, 'agent');
   });
 
   it('opens files in the app’s editor only when the app has one', () => {
@@ -113,6 +116,7 @@ describe('native', () => {
       cellCount: 14,
       ranCellCount: 12,
       journal: false,
+      isJournal: false,
       liveMarkdown: false,
       kernels: [{ name: 'cdp', displayName: 'TypeScript', device: false }],
       kernelsRemote: null,
@@ -313,8 +317,12 @@ describe('native', () => {
       { name: 'b', value: '[…]', type: 'Array', variablesReference: 5, path: ['b'] },
       { name: 'c', value: '2', type: 'number', variablesReference: 0, path: ['c'] },
     ];
+    const caps = { paging: false, filter: false, sort: false, pureEvaluate: false };
     const open = new Set(['a']);
-    const shown = pageVariables({ kind: 'ready', variables }, n => open.has(n.path.join('.')));
+    const shown = pageVariables(
+      { kind: 'ready', variables, capabilities: caps, focusPath: [] },
+      n => open.has(n.path.join('.')),
+    );
     expect(shown.state).toBe('ready');
     expect(shown.message).toBeNull();
     expect(shown.rows.map(r => [r.path.join('.'), r.depth, r.expandable, r.expanded])).toEqual([
@@ -325,7 +333,10 @@ describe('native', () => {
     ]);
     // Collapsed, its members stay hidden even when they were read.
     open.clear();
-    expect(pageVariables({ kind: 'ready', variables }, () => false).rows).toHaveLength(3);
+    expect(
+      pageVariables({ kind: 'ready', variables, capabilities: caps, focusPath: [] }, () => false)
+        .rows,
+    ).toHaveLength(3);
     expect(pageVariables({ kind: 'error', message: 'gone' }, () => false)).toEqual({
       state: 'error',
       message: 'gone',
@@ -388,5 +399,326 @@ describe('native', () => {
     };
     postAgent(snapshot);
     expect(postMessage).toHaveBeenCalledWith(snapshot);
+  });
+
+  it('emits inline pager rows and Focus drill-in metadata in pageVariables', () => {
+    const variables: VariableNode[] = [
+      {
+        name: 'flights',
+        value: 'Map(120)',
+        type: 'Map',
+        variablesReference: 10,
+        indexedVariables: 120,
+        collectionKind: 'map',
+        path: ['flights'],
+        loading: true,
+        page: { start: 0, count: 50, total: 120, pageSize: 50 },
+        children: [
+          {
+            name: '"JFK"',
+            value: '12',
+            type: 'number',
+            variablesReference: 0,
+            entryKind: 'map-entry',
+            path: ['flights', '"JFK"'],
+          },
+        ],
+      },
+    ];
+    const open = new Set(['flights']);
+    const inline = pageVariables(
+      {
+        kind: 'ready',
+        variables,
+        focusPath: [],
+        capabilities: { paging: true, filter: true, sort: true, pureEvaluate: true },
+      },
+      n => open.has(n.path.join('.')),
+    );
+    expect(inline.rows).toHaveLength(3);
+    expect(inline.rows[0]).toMatchObject({
+      name: 'flights',
+      badge: 'Map(120)',
+      displayValue: '',
+      tone: 'container',
+      loading: true,
+    });
+    expect(inline.rows[1]).toMatchObject({
+      name: '"JFK"',
+      entryKind: 'map-entry',
+      tone: 'number',
+      depth: 1,
+    });
+    expect(inline.rows[2]).toMatchObject({
+      rowKind: 'pager',
+      path: ['flights'],
+      depth: 1,
+      loading: true,
+      pager: { path: ['flights'], start: 0, count: 50, total: 120, pageSize: 50 },
+    });
+    expect(inline.capabilities).toEqual({
+      paging: true,
+      filter: true,
+      sort: true,
+      pureEvaluate: true,
+    });
+
+    const focused = pageVariables(
+      {
+        kind: 'ready',
+        variables,
+        focusPath: ['flights'],
+        capabilities: { paging: true, filter: false, sort: false, pureEvaluate: false },
+      },
+      () => false,
+    );
+    expect(focused.focusPath).toEqual(['flights']);
+    expect(focused.focusPager).toEqual({
+      path: ['flights'],
+      start: 0,
+      count: 50,
+      total: 120,
+      pageSize: 50,
+    });
+    expect(focused.focusLoading).toBe(true);
+    expect(focused.rows.map(r => [r.name, r.depth])).toEqual([['"JFK"', 0]]);
+
+    // Raising pageSize to 100 on an 80-item collection must keep focusPager present so the user can change page size back.
+    const enlarged: VariableNode[] = [
+      {
+        ...variables[0],
+        indexedVariables: 80,
+        page: { start: 0, count: 80, total: 80, pageSize: 100 },
+      },
+    ];
+    expect(
+      pageVariables(
+        {
+          kind: 'ready',
+          variables: enlarged,
+          focusPath: ['flights'],
+          capabilities: { paging: true, filter: false, sort: false, pureEvaluate: false },
+        },
+        () => false,
+      ).focusPager,
+    ).toEqual({
+      path: ['flights'],
+      start: 0,
+      count: 80,
+      total: 80,
+      pageSize: 100,
+    });
+
+    // Small collections at the default page size omit focusPager.
+    const small: VariableNode[] = [
+      {
+        ...variables[0],
+        indexedVariables: 10,
+        page: { start: 0, count: 10, total: 10, pageSize: 50 },
+      },
+    ];
+    expect(
+      pageVariables(
+        {
+          kind: 'ready',
+          variables: small,
+          focusPath: ['flights'],
+          capabilities: { paging: true, filter: false, sort: false, pureEvaluate: false },
+        },
+        () => false,
+      ).focusPager,
+    ).toBeUndefined();
+  });
+
+  it('parses focus-variable and page-variable arguments', () => {
+    expect(variableFocusPath('[]')).toEqual([]);
+    expect(variableFocusPath(JSON.stringify(['flights', '"JFK"']))).toEqual(['flights', '"JFK"']);
+    expect(variableFocusPath('[1]')).toBeNull();
+    expect(variableFocusPath('bad')).toBeNull();
+    expect(variableFocusPath(undefined)).toBeNull();
+
+    expect(variablePageRequest(JSON.stringify({ path: ['flights'], start: 50 }))).toEqual({
+      path: ['flights'],
+      start: 50,
+    });
+    expect(variablePageRequest(JSON.stringify({ path: ['flights'], start: 0, count: 25 }))).toEqual(
+      {
+        path: ['flights'],
+        start: 0,
+        count: 25,
+      },
+    );
+    expect(variablePageRequest(JSON.stringify({ path: [], start: 0 }))).toBeNull();
+    expect(variablePageRequest(JSON.stringify({ path: ['a'], start: -1 }))).toBeNull();
+    expect(variablePageRequest(JSON.stringify({ path: ['a'], start: 0, count: 0 }))).toBeNull();
+    expect(variablePageRequest(undefined)).toBeNull();
+  });
+
+  it('emits Phase 3 filtered/sorted rows, client fallback flag, evalResult, and pinned trees in pageVariables', () => {
+    const variables: VariableNode[] = [
+      {
+        name: 'fn',
+        value: 'ƒ fn()',
+        type: 'function',
+        variablesReference: 0,
+        collectionKind: 'function',
+        path: ['fn'],
+      },
+      {
+        name: 'zeta',
+        value: '"z"',
+        type: 'string',
+        variablesReference: 0,
+        path: ['zeta'],
+      },
+      {
+        name: 'alpha',
+        value: 'Array(80)',
+        type: 'Array',
+        variablesReference: 5,
+        indexedVariables: 80,
+        collectionKind: 'array',
+        path: ['alpha'],
+        page: { start: 0, count: 2, total: 80, pageSize: 50 },
+        children: [
+          {
+            name: '0',
+            value: '"pear"',
+            type: 'string',
+            variablesReference: 0,
+            path: ['alpha', '0'],
+          },
+          {
+            name: '1',
+            value: '"apple"',
+            type: 'string',
+            variablesReference: 0,
+            path: ['alpha', '1'],
+          },
+        ],
+      },
+    ];
+
+    const rootView = pageVariables(
+      {
+        kind: 'ready',
+        variables,
+        focusPath: [],
+        capabilities: { paging: true, filter: false, sort: false, pureEvaluate: true },
+        query: {
+          rootFilter: '',
+          rootSort: 'name-desc',
+          hideFunctions: true,
+          collectionFilter: '',
+          collectionSortBy: 'natural',
+          collectionSortDir: 'asc',
+        },
+        evalState: {
+          kind: 'result',
+          expression: 'alpha.slice(0, 1)',
+          node: {
+            name: 'alpha.slice(0, 1)',
+            value: 'Array(1)',
+            type: 'Array',
+            variablesReference: 9,
+            indexedVariables: 1,
+            collectionKind: 'array',
+            path: [EVAL_PATH_ROOT],
+            children: [
+              {
+                name: '0',
+                value: '"pear"',
+                type: 'string',
+                variablesReference: 0,
+                path: [EVAL_PATH_ROOT, '0'],
+              },
+            ],
+          },
+        },
+        pinned: [
+          {
+            id: '1',
+            expression: 'alpha.length',
+            node: {
+              name: 'alpha.length',
+              value: '80',
+              type: 'number',
+              variablesReference: 0,
+              path: [`${PIN_PATH_PREFIX}1`],
+            },
+          },
+        ],
+      },
+      n => n.path[0] === EVAL_PATH_ROOT,
+    );
+
+    expect(rootView.rows.map(r => r.name)).toEqual(['zeta', 'alpha']);
+    expect(rootView.query?.hiddenFunctionCount).toBe(1);
+    expect(rootView.evalResult).toMatchObject({
+      kind: 'result',
+      expression: 'alpha.slice(0, 1)',
+      rows: [
+        { path: [EVAL_PATH_ROOT], expanded: true },
+        { path: [EVAL_PATH_ROOT, '0'], name: '0', depth: 1 },
+      ],
+    });
+    expect(rootView.pinned).toMatchObject([
+      {
+        id: '1',
+        expression: 'alpha.length',
+        rows: [{ path: [`${PIN_PATH_PREFIX}1`], value: '80' }],
+      },
+    ]);
+
+    // Focused collection on a kernel without filter/sort applies client fallback & flags collectionClientFallback.
+    const focusedFallback = pageVariables(
+      {
+        kind: 'ready',
+        variables,
+        focusPath: ['alpha'],
+        capabilities: { paging: true, filter: false, sort: false, pureEvaluate: false },
+        query: {
+          rootFilter: '',
+          rootSort: 'name-asc',
+          hideFunctions: true,
+          collectionFilter: 'app',
+          collectionSortBy: 'value',
+          collectionSortDir: 'asc',
+        },
+      },
+      () => false,
+    );
+    expect(focusedFallback.rows.map(r => r.value)).toEqual(['"apple"']);
+    expect(focusedFallback.query?.collectionClientFallback).toBe(true);
+  });
+
+  it('parses query-variables arguments and rejects invalid payloads', () => {
+    expect(
+      variableQueryUpdate(
+        JSON.stringify({
+          rootFilter: 'moon',
+          rootSort: 'size',
+          hideFunctions: false,
+          collectionFilter: 'SEA',
+          collectionSortBy: 'value',
+          collectionSortDir: 'desc',
+        }),
+      ),
+    ).toEqual({
+      rootFilter: 'moon',
+      rootSort: 'size',
+      hideFunctions: false,
+      collectionFilter: 'SEA',
+      collectionSortBy: 'value',
+      collectionSortDir: 'desc',
+    });
+    expect(variableQueryUpdate('{}')).toBeNull();
+    expect(variableQueryUpdate('[]')).toBeNull();
+    expect(variableQueryUpdate(JSON.stringify({ rootSort: 'bogus' }))).toBeNull();
+    expect(variableQueryUpdate(JSON.stringify({ collectionSortBy: 'bogus' }))).toBeNull();
+    expect(variableQueryUpdate(JSON.stringify({ collectionSortDir: 'sideways' }))).toBeNull();
+    expect(variableQueryUpdate(JSON.stringify({ hideFunctions: 'yes' }))).toBeNull();
+    expect(variableQueryUpdate('not-json')).toBeNull();
+    expect(variableQueryUpdate(undefined)).toBeNull();
   });
 });

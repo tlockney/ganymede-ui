@@ -640,6 +640,8 @@ targets:
       - path: Sources/Ganymede/ServerHost.swift
       - path: Sources/Ganymede/KernelHost.swift
       - path: Sources/Ganymede/AppKernels.swift
+      - path: Sources/Ganymede/PyodideSettings.swift
+      - path: Sources/Ganymede/PageScripts.swift
       - path: Sources/Ganymede/LedgerPrompter.swift
       - path: Sources/Ganymede/DeviceSettings.swift
       - path: Sources/Ganymede/Terminal/TerminalTransport.swift
@@ -648,6 +650,7 @@ targets:
       - path: Sources/Ganymede/InspectorController.swift
       - path: Sources/Ganymede/AgentInspector.swift
       - path: Sources/Ganymede/ToolbarMenu.swift
+      - path: Sources/Ganymede/KernelPopoverPresenter.swift
       - path: Sources/Ganymede/WindowLayout.swift
       - path: Sources/Ganymede/Terminal/OpenTerminals.swift
       - path: Sources/Ganymede/Terminal/TerminalHandoff.swift
@@ -709,10 +712,12 @@ targets:
       - path: Sources/Ganymede/Tabs/RestorableTabSet.swift
       # iPad Split View, toolbar, and touch tab strip rules (#914).
       - path: Sources/Ganymede/Touch/IPadLayout.swift
+      - path: Sources/Ganymede/Touch/IPadTabStore.swift
       - path: Sources/Ganymede/FileSearch.swift
       - path: Sources/Ganymede/Terminal/SSHKey.swift
       - path: Sources/Ganymede/Terminal/SSHSignIn.swift
       - path: Sources/Ganymede/SSHTunnel.swift
+      - path: Sources/Ganymede/IOSSSHTunnelConnector.swift
       - path: Sources/Ganymede/MacSSHTunnelConnector.swift
       - path: Sources/Ganymede/Editor/TextFile.swift
       # The request that names the file's place (#855).
@@ -732,6 +737,7 @@ targets:
       - path: Sources/Ganymede/NotebookIntents.swift
       - path: Sources/Ganymede/AppTailnet.swift
       - path: Sources/Ganymede/HelpLinks.swift
+      - path: Sources/Ganymede/APIReference.swift
       - path: Sources/Ganymede/Terminal/ProcessTerminalTransport.swift
       - path: Sources/Ganymede/UpdateFeed.swift
       - path: Sources/Ganymede/AppUpdater.swift
@@ -775,6 +781,8 @@ targets:
       - path: Sources/Ganymede/ServerHost.swift
       - path: Sources/Ganymede/KernelHost.swift
       - path: Sources/Ganymede/AppKernels.swift
+      - path: Sources/Ganymede/PyodideSettings.swift
+      - path: Sources/Ganymede/PageScripts.swift
       - path: Sources/Ganymede/LedgerPrompter.swift
       - path: Sources/Ganymede/DeviceSettings.swift
       - path: Sources/Ganymede/Terminal/TerminalTransport.swift
@@ -783,6 +791,7 @@ targets:
       - path: Sources/Ganymede/InspectorController.swift
       - path: Sources/Ganymede/AgentInspector.swift
       - path: Sources/Ganymede/ToolbarMenu.swift
+      - path: Sources/Ganymede/KernelPopoverPresenter.swift
       - path: Sources/Ganymede/WindowLayout.swift
       - path: Sources/Ganymede/Terminal/OpenTerminals.swift
       - path: Sources/Ganymede/Terminal/JupyterTerminalTransport.swift
@@ -841,10 +850,12 @@ targets:
       - path: Sources/Ganymede/Tabs/RestorableTabSet.swift
       # iPad Split View, toolbar, and touch tab strip rules (#914).
       - path: Sources/Ganymede/Touch/IPadLayout.swift
+      - path: Sources/Ganymede/Touch/IPadTabStore.swift
       - path: Sources/Ganymede/FileSearch.swift
       - path: Sources/Ganymede/Terminal/SSHKey.swift
       - path: Sources/Ganymede/Terminal/SSHSignIn.swift
       - path: Sources/Ganymede/SSHTunnel.swift
+      - path: Sources/Ganymede/IOSSSHTunnelConnector.swift
       - path: Sources/Ganymede/Editor/TextFile.swift
       # The request that names the file's place (#855).
       - path: Sources/Ganymede/Editor/EditorRequest.swift
@@ -865,6 +876,7 @@ targets:
       - path: Sources/Ganymede/NotebookIntents.swift
       - path: Sources/Ganymede/AppTailnet.swift
       - path: Sources/Ganymede/HelpLinks.swift
+      - path: Sources/Ganymede/APIReference.swift
       - path: Sources/Ganymede/Runner/ScriptRunner.swift
       - path: Sources/Ganymede/Runner/ScriptIntents.swift
       - path: Sources/Ganymede/WidgetCleanup.swift

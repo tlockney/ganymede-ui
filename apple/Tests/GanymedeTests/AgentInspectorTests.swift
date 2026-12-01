@@ -121,7 +121,7 @@ final class AgentInspectorTests: XCTestCase {
     }
 
     func testInspectorTabIncludesAgentWithTitleAndSymbol() {
-        XCTAssertEqual(InspectorTab.allCases, [.outline, .variables, .agent])
+        XCTAssertEqual(InspectorTab.allCases, [.variables, .agent])
         XCTAssertEqual(InspectorTab.agent.title, "Agent")
         XCTAssertEqual(InspectorTab.agent.systemImage, "sparkles")
     }

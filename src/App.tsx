@@ -95,7 +95,10 @@ import {
   fileMove,
   pageSearch,
   pageVariables,
+  variableFocusPath,
+  variablePageRequest,
   variablePath,
+  variableQueryUpdate,
   runningSessions,
   searchRequest,
   showAppSettings,
@@ -130,7 +133,8 @@ import { setTypeErrorsEnabled, typeErrorsEnabled } from './lib/type-errors';
 import { CommandPalette } from './components/CommandPalette';
 import { VariablesPanel } from './components/VariablesPanel';
 import { useKernelMemory } from './lib/kernel-usage';
-import { nodeAt, useVariables } from './lib/useVariables';
+import { findVariableNode, nodeAt, useVariables } from './lib/useVariables';
+import { isSyntheticVariablePath } from './lib/variables';
 import { copyIntoFolder, useFileDrop } from './lib/file-drop';
 import {
   type Mount,
@@ -161,6 +165,8 @@ const LazyAgentPanel = lazy(() =>
 );
 
 function emptyAgentSnapshot(settings: AgentSettings): AgentSnapshot {
+  const providerName = providerInfo(settings.provider).name;
+  const model = settings.model.trim();
   return {
     enabled: settings.enabled,
     status: 'idle',
@@ -168,9 +174,7 @@ function emptyAgentSnapshot(settings: AgentSettings): AgentSnapshot {
     pendingApproval: null,
     pendingEdits: [],
     sessionAllowed: false,
-    modelLabel: settings.enabled
-      ? `${providerInfo(settings.provider).name} · ${settings.model}`
-      : '',
+    modelLabel: settings.enabled ? (model ? `${providerName} · ${model}` : providerName) : '',
   };
 }
 
@@ -986,7 +990,7 @@ export function App() {
         return c.goToCell(index);
       }
       case 'find-in-notebook':
-        // The Mac app's Find tab (#879): what its notebook cells must hold,
+        // The Mac and iPad apps' Find tab (#879): what its notebook cells must hold,
         // debounced there; an empty query clears the matches.
         setFindQuery(arg?.trim() ?? '');
         return true;
@@ -1070,11 +1074,75 @@ export function App() {
       case 'toggle-variable': {
         const path = variablePath(arg);
         const vars = appVariablesRef.current;
-        const node =
-          path && vars.state.kind === 'ready' ? nodeAt(vars.state.variables, path) : undefined;
+        const node = path ? findVariableNode(vars.state, path) : undefined;
         if (!node) return false;
         await vars.toggle(node);
         return true;
+      }
+      case 'page-variable': {
+        const req = variablePageRequest(arg);
+        const vars = appVariablesRef.current;
+        const node = req ? findVariableNode(vars.state, req.path) : undefined;
+        if (!req || !node || !node.variablesReference) return false;
+        await vars.setPage(node, req.start, req.count);
+        return true;
+      }
+      case 'focus-variable': {
+        const path = variableFocusPath(arg);
+        const vars = appVariablesRef.current;
+        if (!path || vars.state.kind !== 'ready' || isSyntheticVariablePath(path)) return false;
+        if (!path.length) {
+          await vars.focus([]);
+          return true;
+        }
+        const node = nodeAt(vars.state.variables, path);
+        if (!node || !node.variablesReference) return false;
+        await vars.focus(path, node);
+        return true;
+      }
+      case 'query-variables': {
+        const update = variableQueryUpdate(arg);
+        const vars = appVariablesRef.current;
+        if (!update || vars.state.kind !== 'ready') return false;
+        if (update.rootFilter !== undefined) vars.setRootFilter(update.rootFilter);
+        if (update.rootSort !== undefined) vars.setRootSort(update.rootSort);
+        if (update.hideFunctions !== undefined) vars.setHideFunctions(update.hideFunctions);
+        if (update.collectionFilter !== undefined) {
+          vars.setCollectionFilter(update.collectionFilter);
+        }
+        if (update.collectionSortBy !== undefined || update.collectionSortDir !== undefined) {
+          const current = vars.state.query;
+          vars.setCollectionSort(
+            update.collectionSortBy ?? current?.collectionSortBy ?? 'natural',
+            update.collectionSortDir ?? current?.collectionSortDir ?? 'asc',
+          );
+        }
+        return true;
+      }
+      case 'eval-variable': {
+        const expr = arg?.trim();
+        const vars = appVariablesRef.current;
+        if (!expr || vars.state.kind !== 'ready') return false;
+        await vars.evaluate(expr);
+        return true;
+      }
+      case 'dismiss-eval-variable': {
+        const vars = appVariablesRef.current;
+        if (vars.state.kind !== 'ready') return false;
+        vars.dismissEval();
+        return true;
+      }
+      case 'pin-variable': {
+        const expr = arg?.trim();
+        const vars = appVariablesRef.current;
+        if (!expr || vars.state.kind !== 'ready') return false;
+        return await vars.pinExpression(expr);
+      }
+      case 'unpin-variable': {
+        const id = arg?.trim();
+        const vars = appVariablesRef.current;
+        if (!id || vars.state.kind !== 'ready') return false;
+        return vars.unpinExpression(id);
       }
       case 'agent-open':
         if (arg !== 'on' && arg !== 'off') return false;
@@ -1456,13 +1524,15 @@ export function App() {
   const inspected = useVariables(shown?.kernel, shown?.status, appVariables);
   const appVariablesRef = useRef(inspected);
   appVariablesRef.current = inspected;
-  const variablesKey = appVariables
-    ? JSON.stringify(pageVariables(inspected.state, inspected.expanded))
-    : 'null';
+  const variablesKey = useMemo(
+    () =>
+      appVariables ? JSON.stringify(pageVariables(inspected.state, inspected.expanded)) : 'null',
+    [appVariables, inspected.state, inspected.expanded],
+  );
   // The app's sidebar's search and Recents (#240): the page's sidebar has
   // its own, so these run only with `chrome=native`.
   const [nativeSearch, setNativeSearch] = useState<SearchRequest>({ query: '' });
-  // The Mac app's Find field (#879): its notebook's matches are computed
+  // The Mac and iPad apps' Find field (#879): its notebook's matches are computed
   // there, and posted in the native state (`notebookFind`).
   const [findQuery, setFindQuery] = useState('');
   const found = useFileSearch(
@@ -1530,6 +1600,7 @@ export function App() {
       cellCount: shown?.cellCount ?? 0,
       ranCellCount: shown?.ranCellCount ?? 0,
       journal: shown?.journal ?? false,
+      isJournal: shown?.isJournal ?? false,
       liveMarkdown,
       kernels: Object.values(specs?.kernelspecs ?? {}).flatMap(k =>
         k
@@ -1554,7 +1625,7 @@ export function App() {
       search: JSON.parse(searchKey) as PageState['search'],
       outline: shown?.outline ?? [],
       // Answer empty only once opening has failed (#891): while the notebook
-      // is still opening, leave notebookFind null so the Mac Find tab keeps
+      // is still opening, leave notebookFind null so the Find tab keeps
       // "Searching…" instead of flashing "No matches".
       notebookFind: shown
         ? shown.notebookFind

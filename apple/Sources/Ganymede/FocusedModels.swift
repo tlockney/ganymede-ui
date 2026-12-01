@@ -17,8 +17,41 @@ extension FocusedValues {
     @Entry var iPadPlace: Place?
     /// The iPad's scene's current server folder, for File › New Notebook (#827).
     @Entry var iPadServerFolder: String?
+    /// The iPad scene's tab strip commands (⌘T, ⌘W, ⌃Tab, etc.).
+    @Entry var iPadTabCommands: IPadTabCommands?
+    /// Active text editor document in the focused iPad scene, for File › Save (⌘S).
+    @Entry var iPadEditorDocument: EditorDocument?
+    /// Opens the offline cell API reference sheet in the focused iOS scene (#423).
+    var showAPIReference: APIReferenceAction? {
+        get { self[APIReferenceActionKey.self] }
+        set { self[APIReferenceActionKey.self] = newValue }
+    }
     #endif
 }
+
+#if os(iOS)
+/// Tab management actions exposed by the focused iPad scene to `IPadCommands`.
+struct IPadTabCommands {
+    var canClose: Bool
+    var canCycle: Bool
+    var canCreateConsole: Bool
+    var newTab: () -> Void
+    var newNotebook: () -> Void
+    var newConsole: () -> Void
+    var closeTab: () -> Void
+    var nextTab: () -> Void
+    var previousTab: () -> Void
+}
+
+/// Focused scene action for Help › API Reference in the iPadOS menu bar (#423).
+struct APIReferenceAction {
+    var open: () -> Void
+}
+
+private struct APIReferenceActionKey: FocusedValueKey {
+    typealias Value = APIReferenceAction
+}
+#endif
 
 #if os(macOS)
 /// The front window's place and its folder as its own server knows it (a
