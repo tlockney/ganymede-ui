@@ -856,6 +856,35 @@ final class WorkspaceTabStoreTests: XCTestCase {
         )
         XCTAssertEqual(fromSettings.target, .machineFolder(machine: machineID, path: "/notes"))
         XCTAssertEqual(fromSettings.serverFolder, "notes/sub")
+
+        // 5. Local editor tab with a subdirectory sidebarRoot (distinct from
+        //    defaultRoot) uses activeEditor?.sidebarRoot both when kept local
+        //    and when rerouted onto the background server.
+        let editorController = WorkspaceTabController(target: .folder(defaultRoot), root: defaultRoot)
+        _ = editorController.addEditorTab(
+            request: EditorRequest(path: proj.appendingPathComponent("notes.md").path, machine: nil),
+            machineName: nil,
+            sidebarRoot: proj
+        )
+        let editorLocal = editorController.resolveNewNotebookDestination(
+            requestedFolder: nil,
+            defaultRoot: defaultRoot,
+            placeResolver: resolvePlace,
+            startFolder: { _ in nil },
+            routeLocal: noRoute
+        )
+        XCTAssertEqual(editorLocal.target, .folder(proj))
+        XCTAssertEqual(editorLocal.serverFolder, "Users/tester/Notebooks/proj")
+
+        let editorRerouted = editorController.resolveNewNotebookDestination(
+            requestedFolder: nil,
+            defaultRoot: defaultRoot,
+            placeResolver: resolvePlace,
+            startFolder: { _ in nil },
+            routeLocal: routeToBackground
+        )
+        XCTAssertEqual(editorRerouted.target, .machineFolder(machine: bgID, path: "/proj"))
+        XCTAssertEqual(editorRerouted.serverFolder, "proj")
     }
 }
 #endif
