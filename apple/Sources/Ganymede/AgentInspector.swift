@@ -602,11 +602,16 @@ private struct AgentMessageRow: View {
 
     var body: some View {
         let isUser = message.role == "user"
+        let trimmedText = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
         VStack(alignment: .leading, spacing: 6) {
-            if !message.text.isEmpty {
-                Text(message.text)
-                    .font(.callout)
-                    .textSelection(.enabled)
+            if !trimmedText.isEmpty {
+                if isUser {
+                    Text(trimmedText)
+                        .font(.callout)
+                        .textSelection(.enabled)
+                } else {
+                    AgentMarkdownView(markdown: message.text)
+                }
             } else if message.streaming == true {
                 Text("Thinking…")
                     .font(.callout)

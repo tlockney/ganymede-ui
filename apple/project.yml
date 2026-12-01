@@ -649,6 +649,7 @@ targets:
       - path: Sources/Ganymede/PanelController.swift
       - path: Sources/Ganymede/InspectorController.swift
       - path: Sources/Ganymede/AgentInspector.swift
+      - path: Sources/Ganymede/AgentMarkdown.swift
       - path: Sources/Ganymede/ToolbarMenu.swift
       - path: Sources/Ganymede/KernelPopoverPresenter.swift
       - path: Sources/Ganymede/WindowLayout.swift
@@ -791,6 +792,7 @@ targets:
       - path: Sources/Ganymede/PanelController.swift
       - path: Sources/Ganymede/InspectorController.swift
       - path: Sources/Ganymede/AgentInspector.swift
+      - path: Sources/Ganymede/AgentMarkdown.swift
       - path: Sources/Ganymede/ToolbarMenu.swift
       - path: Sources/Ganymede/KernelPopoverPresenter.swift
       - path: Sources/Ganymede/WindowLayout.swift
