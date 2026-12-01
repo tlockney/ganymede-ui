@@ -147,7 +147,13 @@ final class InspectorController {
         case "no-kernel": "Run a cell to see its variables."
         case "unsupported": "This kernel can’t list variables."
         case "error": "Couldn’t read the variables: \(variables?.message ?? "")"
-        case "ready": "No variables yet."
+        case "ready":
+            if let focused = variables?.focusPath?.last, !focused.isEmpty {
+                return variables?.focusLoading == true
+                    ? "Reading \(focused)…"
+                    : "No entries in \(focused)."
+            }
+            return "No variables yet."
         default: "Reading variables…"
         }
     }

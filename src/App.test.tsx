@@ -1173,6 +1173,20 @@ describe('App', () => {
     });
     expect(await run('toggle-variable', JSON.stringify(['nope']))).toBe(false);
     expect(await run('toggle-variable', 'a')).toBe(false);
+    expect(await run('focus-variable', JSON.stringify(['a']))).toBe(true);
+    await waitFor(() =>
+      expect(states.at(-1)?.variables).toMatchObject({
+        state: 'ready',
+        focusPath: ['a'],
+        rows: [{ name: 'x', depth: 0 }],
+      }),
+    );
+    expect(await run('page-variable', JSON.stringify({ path: ['a'], start: 0, count: 25 }))).toBe(
+      true,
+    );
+    expect(await run('page-variable', JSON.stringify({ path: ['nope'], start: 0 }))).toBe(false);
+    expect(await run('focus-variable', JSON.stringify([]))).toBe(true);
+    await waitFor(() => expect(names()).toEqual(['a', 'x', 'b']));
     expect(await run('toggle-variable', JSON.stringify(['a']))).toBe(true);
     await waitFor(() => expect(names()).toEqual(['a', 'b']));
     expect(await run('inspect-variables', 'off')).toBe(true);
