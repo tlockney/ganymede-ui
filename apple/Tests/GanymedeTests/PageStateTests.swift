@@ -398,6 +398,20 @@ final class PageStateTests: XCTestCase {
         XCTAssertEqual(parsed["path"] as? [String], ["flights"])
         XCTAssertEqual(parsed["start"] as? Int, 50)
         XCTAssertEqual(parsed["count"] as? Int, 25)
+
+        // Guard zero-total and zero-count pages against backwards ranges.
+        XCTAssertEqual(
+            PageState.Variables.Pager(path: ["a"], start: 0, count: 0, total: 0, pageSize: 50).rangeLabel,
+            "0 items"
+        )
+        XCTAssertEqual(
+            PageState.Variables.Pager(path: ["a"], start: 50, count: 0, total: 120, pageSize: 50).rangeLabel,
+            "0 of 120"
+        )
+        XCTAssertEqual(
+            PageState.Variables.Pager(path: ["a"], start: 50, count: 0, total: 120, pageSize: 50, truncated: true).rangeLabel,
+            "0 of 120+"
+        )
     }
 
     func testReadsTheConsoleAndRecentConsoles() throws {

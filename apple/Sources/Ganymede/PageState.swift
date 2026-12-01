@@ -231,9 +231,11 @@ struct PageState: Decodable, Equatable {
 
             var rangeLabel: String {
                 if total == 0 { return "0 items" }
+                let suffix = truncated == true ? "+" : ""
+                if count <= 0 { return "0 of \(total.formatted())\(suffix)" }
                 let from = start + 1
                 let to = min(start + count, total)
-                return "\(from.formatted())–\(to.formatted()) of \(total.formatted())\(truncated == true ? "+" : "")"
+                return "\(from.formatted())–\(to.formatted()) of \(total.formatted())\(suffix)"
             }
         }
 

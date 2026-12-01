@@ -292,4 +292,282 @@ describe('useVariables', () => {
       }),
     );
   });
+
+  it('clamps non-paging kernels cleanly when a collection shrinks from page 2 to <= pageSize or 0', async () => {
+    let count = 80;
+    const kernel = debugKernel({
+      inspectVariables: () => ({
+        variables: [{ name: 'nums', value: '[…]', type: 'list', variablesReference: 7 }],
+      }),
+      // Older/non-paging kernel: ignores start/count and returns all current items from 0.
+      variables: () => ({
+        variables: Array.from({ length: count }, (_, i) => ({
+          name: String(i),
+          value: String(i),
+          type: 'number',
+          variablesReference: 0,
+        })),
+      }),
+    });
+
+    const { result, rerender } = renderHook(({ status }) => useVariables(kernel, status, true), {
+      initialProps: { status: 'idle' },
+    });
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    const nums = () => {
+      if (result.current.state.kind !== 'ready') throw new Error('expected ready');
+      return result.current.state.variables[0]!;
+    };
+
+    await act(async () => {
+      await result.current.toggle(nums());
+    });
+    await act(async () => {
+      await result.current.setPage(nums(), 50);
+    });
+    expect(nums().page).toEqual({ start: 50, count: 30, total: 80, pageSize: 50 });
+
+    // Shrink from 80 -> 30: must clamp back to 0..29 (NOT fabricate 51-80 of 80).
+    count = 30;
+    rerender({ status: 'busy' });
+    rerender({ status: 'idle' });
+    await waitFor(() =>
+      expect(nums().page).toEqual({ start: 0, count: 30, total: 30, pageSize: 50 }),
+    );
+    expect(nums().children?.[0]?.name).toBe('0');
+
+    // Shrink to 0: resets start to 0.
+    count = 0;
+    rerender({ status: 'busy' });
+    rerender({ status: 'idle' });
+    await waitFor(() =>
+      expect(nums().page).toEqual({ start: 0, count: 0, total: 0, pageSize: 50 }),
+    );
+  });
+
+  it('resets expanded, focusPath, and page offsets on kernel switch and caches debugInfo per kernel', async () => {
+    const makeKernel = (prefix: string) =>
+      debugKernel({
+        debugInfo: { supportsVariablePaging: true },
+        inspectVariables: {
+          variables: [
+            {
+              name: 'items',
+              value: 'Array(100)',
+              type: 'Array',
+              variablesReference: 4,
+              indexedVariables: 100,
+            },
+          ],
+        },
+        variables: (args: Record<string, unknown>) => {
+          const start = Number(args.start ?? 0);
+          return {
+            variables: [
+              { name: `${prefix}${start}`, value: '1', type: 'number', variablesReference: 0 },
+            ],
+            total: 100,
+          };
+        },
+      });
+
+    const first = makeKernel('a');
+    const second = makeKernel('b');
+    const { result, rerender } = renderHook(
+      ({ kernel, status }) => useVariables(kernel, status, true),
+      { initialProps: { kernel: first, status: 'idle' } },
+    );
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    const root = () => {
+      if (result.current.state.kind !== 'ready') throw new Error('expected ready');
+      return result.current.state.variables[0]!;
+    };
+
+    // Expand, page to start=50, and focus on kernel 1.
+    await act(async () => {
+      await result.current.toggle(root());
+      await result.current.setPage(root(), 50);
+      await result.current.focus(['items'], root());
+    });
+    expect(result.current.expanded(root())).toBe(true);
+    expect(result.current.state).toMatchObject({ kind: 'ready', focusPath: ['items'] });
+
+    // Refresh on the same kernel reuses cached debugInfo (only called once for `first`).
+    rerender({ kernel: first, status: 'busy' });
+    rerender({ kernel: first, status: 'idle' });
+    await waitFor(() => expect(root().children?.[0]?.name).toBe('a50'));
+    const debugInfoCalls = first.requestDebug.mock.calls.filter(
+      ([req]) => req.command === 'debugInfo',
+    );
+    expect(debugInfoCalls).toHaveLength(1);
+
+    // Switching to kernel 2 resets expanded, focusPath, and page offset back to 0.
+    rerender({ kernel: second, status: 'idle' });
+    await waitFor(() =>
+      expect(result.current.state).toMatchObject({ kind: 'ready', focusPath: [] }),
+    );
+    expect(result.current.expanded(root())).toBe(false);
+    await act(async () => {
+      await result.current.toggle(root());
+    });
+    expect(root().children?.[0]?.name).toBe('b0');
+    expect(root().page?.start).toBe(0);
+  });
+
+  it('drops stale loadNodePage replies after refresh commits and respects concurrent focus([])', async () => {
+    let inspectCount = 0;
+    let resolveStalePage!: (v: unknown) => void;
+    let resolveRefreshInspect!: (v: unknown) => void;
+    let resolveRefreshFill!: (v: unknown) => void;
+
+    const requestDebug = vi.fn(
+      (content: { command: string; arguments?: Record<string, unknown> }) => {
+        if (content.command === 'debugInfo') {
+          return {
+            done: Promise.resolve({
+              content: { success: true, body: { supportsVariablePaging: true } },
+            }),
+          };
+        }
+        if (content.command === 'inspectVariables') {
+          inspectCount++;
+          if (inspectCount === 1) {
+            return {
+              done: Promise.resolve({
+                content: {
+                  success: true,
+                  body: {
+                    variables: [
+                      {
+                        name: 'bag',
+                        value: 'Array(100)',
+                        type: 'Array',
+                        variablesReference: 1,
+                        indexedVariables: 100,
+                      },
+                    ],
+                  },
+                },
+              }),
+            };
+          }
+          return {
+            done: new Promise(resolve => {
+              resolveRefreshInspect = resolve;
+            }),
+          };
+        }
+        const ref = Number(content.arguments?.variablesReference);
+        if (ref === 1 && Number(content.arguments?.start ?? 0) === 0) {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: {
+                  variables: [
+                    { name: '0', value: '"old0"', type: 'string', variablesReference: 0 },
+                  ],
+                  total: 100,
+                },
+              },
+            }),
+          };
+        }
+        if (ref === 1) {
+          return {
+            done: new Promise(resolve => {
+              resolveStalePage = resolve;
+            }),
+          };
+        }
+        return {
+          done: new Promise(resolve => {
+            resolveRefreshFill = resolve;
+          }),
+        };
+      },
+    );
+    const kernel = {
+      requestDebug,
+      info: Promise.resolve({ debugger: true }),
+    } as unknown as DebugKernel;
+
+    const { result, rerender } = renderHook(({ status }) => useVariables(kernel, status, true), {
+      initialProps: { status: 'idle' },
+    });
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    const bag = () => {
+      if (result.current.state.kind !== 'ready') throw new Error('expected ready');
+      return result.current.state.variables[0]!;
+    };
+
+    await act(async () => {
+      await result.current.toggle(bag());
+      await result.current.focus(['bag'], bag());
+    });
+
+    // Trigger refresh (inspectVariables #2 is pending).
+    rerender({ status: 'busy' });
+    rerender({ status: 'idle' });
+    await waitFor(() => expect(inspectCount).toBe(2));
+
+    // While refresh is in flight, start a page request against stale ref=1.
+    let stalePagePromise!: Promise<void>;
+    act(() => {
+      stalePagePromise = result.current.setPage(bag(), 50);
+    });
+
+    // Refresh inspect resolves with ref=2, enters fill(nodes).
+    resolveRefreshInspect({
+      content: {
+        success: true,
+        body: {
+          variables: [
+            {
+              name: 'bag',
+              value: 'Array(100)',
+              type: 'Array',
+              variablesReference: 2,
+              indexedVariables: 100,
+            },
+          ],
+        },
+      },
+    });
+    await waitFor(() => expect(resolveRefreshFill).toBeDefined());
+
+    // User clicks Globals while fill(nodes) is still awaiting!
+    await act(async () => {
+      await result.current.focus([]);
+    });
+
+    // Refresh fill finishes and commits ref=2 children.
+    resolveRefreshFill({
+      content: {
+        success: true,
+        body: {
+          variables: [{ name: '0', value: '"fresh0"', type: 'string', variablesReference: 0 }],
+          total: 100,
+        },
+      },
+    });
+    await waitFor(() => expect(bag().children?.[0]?.value).toBe('"fresh0"'));
+    // Must stay at Globals ([]), NOT snap back to ['bag']!
+    expect(result.current.state).toMatchObject({ kind: 'ready', focusPath: [] });
+
+    // Now the stale page request (from ref=1) resolves late — must be dropped!
+    resolveStalePage({
+      content: {
+        success: true,
+        body: {
+          variables: [{ name: '50', value: '"stale50"', type: 'string', variablesReference: 0 }],
+          total: 100,
+        },
+      },
+    });
+    await act(async () => {
+      await stalePagePromise;
+    });
+    expect(bag().children?.[0]?.value).toBe('"fresh0"');
+  });
 });

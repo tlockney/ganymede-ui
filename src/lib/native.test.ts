@@ -429,6 +429,52 @@ describe('native', () => {
     });
     expect(focused.focusLoading).toBe(true);
     expect(focused.rows.map(r => [r.name, r.depth])).toEqual([['"JFK"', 0]]);
+
+    // Raising pageSize to 100 on an 80-item collection must keep focusPager present so the user can change page size back.
+    const enlarged: VariableNode[] = [
+      {
+        ...variables[0],
+        indexedVariables: 80,
+        page: { start: 0, count: 80, total: 80, pageSize: 100 },
+      },
+    ];
+    expect(
+      pageVariables(
+        {
+          kind: 'ready',
+          variables: enlarged,
+          focusPath: ['flights'],
+          capabilities: { paging: true, filter: false, sort: false, pureEvaluate: false },
+        },
+        () => false,
+      ).focusPager,
+    ).toEqual({
+      path: ['flights'],
+      start: 0,
+      count: 80,
+      total: 80,
+      pageSize: 100,
+    });
+
+    // Small collections at the default page size omit focusPager.
+    const small: VariableNode[] = [
+      {
+        ...variables[0],
+        indexedVariables: 10,
+        page: { start: 0, count: 10, total: 10, pageSize: 50 },
+      },
+    ];
+    expect(
+      pageVariables(
+        {
+          kind: 'ready',
+          variables: small,
+          focusPath: ['flights'],
+          capabilities: { paging: true, filter: false, sort: false, pureEvaluate: false },
+        },
+        () => false,
+      ).focusPager,
+    ).toBeUndefined();
   });
 
   it('parses focus-variable and page-variable arguments', () => {

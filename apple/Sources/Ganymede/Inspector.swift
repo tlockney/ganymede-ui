@@ -260,8 +260,14 @@ struct VariablesInspector: View {
 }
 
 private struct VariablesBreadcrumbs: View {
+    @Environment(\.appTheme) private var appTheme
+    @Environment(\.colorScheme) private var colorScheme
     let path: [String]
     let onFocus: ([String]) -> Void
+
+    private var linkColor: Color {
+        appTheme.color(.accentText, for: colorScheme)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -269,7 +275,7 @@ private struct VariablesBreadcrumbs: View {
                 HStack(spacing: 4) {
                     Button("Globals") { onFocus([]) }
                         .buttonStyle(.plain)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(linkColor)
                     ForEach(Array(path.enumerated()), id: \.offset) { index, segment in
                         Text("›")
                             .foregroundStyle(.secondary)
@@ -281,7 +287,7 @@ private struct VariablesBreadcrumbs: View {
                         } else {
                             Button(segment) { onFocus(Array(path.prefix(index + 1))) }
                                 .buttonStyle(.plain)
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(linkColor)
                         }
                     }
                 }
@@ -296,6 +302,7 @@ private struct VariablesBreadcrumbs: View {
 }
 
 private struct VariableRow: View {
+    @Environment(\.appTheme) private var appTheme
     @Environment(\.colorScheme) private var colorScheme
     let row: PageState.Variables.Row
     let toggle: () -> Void
@@ -315,13 +322,9 @@ private struct VariableRow: View {
     private var valueColor: Color {
         switch row.tone {
         case "string":
-            colorScheme == .dark
-                ? Color(red: 0.984, green: 0.690, blue: 0.392)
-                : Color(red: 0.573, green: 0.286, blue: 0.0)
+            appTheme.color(.accentText, for: colorScheme)
         case "number", "boolean":
-            colorScheme == .dark
-                ? Color(red: 0.851, green: 0.788, blue: 0.486)
-                : Color(red: 0.110, green: 0.0, blue: 0.812)
+            appTheme.color(.editorNumber, for: colorScheme)
         case "null", "function", "container":
             .secondary
         default:

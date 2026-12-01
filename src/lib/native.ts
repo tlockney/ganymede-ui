@@ -10,6 +10,8 @@ import {
   type VariablesState,
 } from './useVariables';
 import {
+  DEFAULT_PAGE_SIZE,
+  PAGE_SIZES,
   compactValueText,
   valueTone,
   variableBadge,
@@ -417,7 +419,8 @@ export function pageVariables(
   }
 
   const focusPager =
-    focused?.page && focused.page.total > focused.page.pageSize
+    focused?.page &&
+    (focused.page.total > PAGE_SIZES[0] || focused.page.pageSize !== DEFAULT_PAGE_SIZE)
       ? { path: focused.path, ...focused.page }
       : undefined;
 

@@ -144,9 +144,12 @@ final class InspectorController {
     /// Empty/status copy shown in `VariablesInspector` when no rows are ready.
     nonisolated static func variablesMessage(for variables: PageState.Variables?) -> String {
         switch variables?.state {
-        case "no-kernel": "Run a cell to see its variables."
-        case "unsupported": "This kernel can’t list variables."
-        case "error": "Couldn’t read the variables: \(variables?.message ?? "")"
+        case "no-kernel":
+            return "Run a cell to see its variables."
+        case "unsupported":
+            return "This kernel can’t list variables."
+        case "error":
+            return "Couldn’t read the variables: \(variables?.message ?? "")"
         case "ready":
             if let focused = variables?.focusPath?.last, !focused.isEmpty {
                 return variables?.focusLoading == true
@@ -154,7 +157,8 @@ final class InspectorController {
                     : "No entries in \(focused)."
             }
             return "No variables yet."
-        default: "Reading variables…"
+        default:
+            return "Reading variables…"
         }
     }
 }

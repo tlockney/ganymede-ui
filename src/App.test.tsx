@@ -1184,6 +1184,13 @@ describe('App', () => {
     expect(await run('page-variable', JSON.stringify({ path: ['a'], start: 0, count: 25 }))).toBe(
       true,
     );
+    expect(kernel.requestDebug).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        command: 'variables',
+        arguments: { variablesReference: 4, start: 0, count: 25 },
+      }),
+    );
+    expect(await run('page-variable', JSON.stringify({ path: ['b'], start: 0 }))).toBe(false);
     expect(await run('page-variable', JSON.stringify({ path: ['nope'], start: 0 }))).toBe(false);
     expect(await run('focus-variable', JSON.stringify([]))).toBe(true);
     await waitFor(() => expect(names()).toEqual(['a', 'x', 'b']));

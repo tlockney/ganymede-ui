@@ -55,66 +55,96 @@ async function capabilitiesOf(kernel: DebugKernel): Promise<InspectorCapabilitie
   return caps;
 }
 
+/** Kernels observed to ignore `count` and return full collections starting from 0. */
+const nonPagingKernels = new WeakSet<DebugKernel>();
+
 /**
  * Reads one page `[start, start + pageSize)` of `node`'s children.
- * If a kernel ignores `count` and returns the full collection, slices client-side
- * so the UI and native bridge stay bounded to `pageSize` rows.
+ * If a kernel does not advertise paging or ignores `count` and returns the
+ * full collection, slices client-side so the UI and native bridge stay bounded
+ * to `pageSize` rows and shrink-clamping works reliably.
  */
 async function fetchNodePage(
   kernel: DebugKernel,
   node: VariableNode,
   start: number,
   pageSize: number,
+  supportsPaging: boolean,
 ): Promise<{ children: VariableNode[]; page: VariablePageInfo }> {
-  const safeStart = Math.max(0, Math.floor(start));
   const safeSize = Math.max(1, Math.floor(pageSize));
+  const fallbackTotal = variableTotal(node);
+  let safeStart = Math.max(0, Math.floor(start));
+  if (fallbackTotal === 0) {
+    safeStart = 0;
+  } else if (fallbackTotal !== undefined && safeStart >= fallbackTotal) {
+    safeStart = Math.floor((fallbackTotal - 1) / safeSize) * safeSize;
+  }
+
   const reply = await childVariablesPage(kernel, node.variablesReference, {
     start: safeStart,
     count: safeSize,
   });
 
-  // Older kernels or non-paging adapters may ignore `start`/`count` and return
-  // the entire collection at once.
-  const kernelIgnoredCount = reply.variables.length > safeSize;
-  const fallbackTotal = variableTotal(node);
-  const total = kernelIgnoredCount
-    ? (reply.totalMatched ?? reply.total ?? reply.variables.length)
-    : (reply.totalMatched ??
-      reply.total ??
-      (reply.variables.length > 0
-        ? Math.max(safeStart + reply.variables.length, fallbackTotal ?? 0)
-        : (fallbackTotal ?? 0)));
+  if (reply.variables.length > safeSize) nonPagingKernels.add(kernel);
+  // Older kernels or non-paging adapters ignore `start`/`count` and return the
+  // entire collection starting at 0, even once the collection shrinks to <= safeSize.
+  const clientSlice =
+    !supportsPaging || nonPagingKernels.has(kernel) || reply.variables.length > safeSize;
+
+  if (clientSlice) {
+    const total = reply.totalMatched ?? reply.total ?? reply.variables.length;
+    const clampedStart =
+      total === 0
+        ? 0
+        : safeStart >= total
+          ? Math.floor((total - 1) / safeSize) * safeSize
+          : safeStart;
+    const slice = reply.variables.slice(clampedStart, clampedStart + safeSize);
+    return {
+      children: slice.map(c => ({ ...c, path: [...node.path, c.name] })),
+      page: {
+        start: clampedStart,
+        count: slice.length,
+        total,
+        pageSize: safeSize,
+        ...(reply.truncated ? { truncated: true } : {}),
+      },
+    };
+  }
+
+  const total =
+    reply.totalMatched ??
+    reply.total ??
+    (reply.variables.length > 0
+      ? Math.max(safeStart + reply.variables.length, fallbackTotal ?? 0)
+      : (fallbackTotal ?? 0));
+
+  if (total === 0) {
+    return {
+      children: [],
+      page: {
+        start: 0,
+        count: 0,
+        total: 0,
+        pageSize: safeSize,
+        ...(reply.truncated ? { truncated: true } : {}),
+      },
+    };
+  }
 
   // If the collection shrank past the remembered offset on refresh, clamp to the last valid page.
-  if (total > 0 && safeStart >= total) {
+  if (safeStart >= total) {
     const clampedStart = Math.floor((total - 1) / safeSize) * safeSize;
-    if (kernelIgnoredCount) {
-      const slice = reply.variables.slice(clampedStart, clampedStart + safeSize);
-      return {
-        children: slice.map(c => ({ ...c, path: [...node.path, c.name] })),
-        page: {
-          start: clampedStart,
-          count: slice.length,
-          total,
-          pageSize: safeSize,
-          ...(reply.truncated ? { truncated: true } : {}),
-        },
-      };
-    }
     if (clampedStart !== safeStart) {
-      return fetchNodePage(kernel, node, clampedStart, safeSize);
+      return fetchNodePage(kernel, node, clampedStart, safeSize, supportsPaging);
     }
   }
 
-  const slice = kernelIgnoredCount
-    ? reply.variables.slice(safeStart, safeStart + safeSize)
-    : reply.variables;
-
   return {
-    children: slice.map(c => ({ ...c, path: [...node.path, c.name] })),
+    children: reply.variables.map(c => ({ ...c, path: [...node.path, c.name] })),
     page: {
       start: safeStart,
-      count: slice.length,
+      count: reply.variables.length,
       total,
       pageSize: safeSize,
       ...(reply.truncated ? { truncated: true } : {}),
@@ -138,19 +168,25 @@ export function useVariables(
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
   const focusPathRef = useRef<string[]>([]);
+  const capabilitiesRef = useRef<InspectorCapabilities>(NO_INSPECTOR_CAPABILITIES);
   const pagesRef = useRef<Map<string, { start: number; pageSize: number }>>(new Map());
   const nodeSeqRef = useRef<Map<string, number>>(new Map());
   const lastKernelRef = useRef<DebugKernel | undefined>(kernel);
   // Results for an older kernel or refresh are dropped.
   const generation = useRef(0);
+  // Bumped whenever a fresh `load()` commits (or resets) so in-flight page loads
+  // started against a pre-refresh snapshot cannot overwrite newer children.
+  const committedSnapRef = useRef(0);
 
   // Reset per-kernel UI state when switching notebooks or after a kernel restart.
   useEffect(() => {
     if (lastKernelRef.current !== kernel) {
       lastKernelRef.current = kernel;
+      committedSnapRef.current++;
       expandedRef.current = new Set();
       setExpanded(new Set());
       focusPathRef.current = [];
+      capabilitiesRef.current = NO_INSPECTOR_CAPABILITIES;
       pagesRef.current.clear();
       nodeSeqRef.current.clear();
     }
@@ -158,12 +194,18 @@ export function useVariables(
 
   const load = useCallback(async () => {
     const mine = ++generation.current;
-    if (!kernel) return setState({ kind: 'no-kernel' });
+    if (!kernel) {
+      committedSnapRef.current++;
+      return setState({ kind: 'no-kernel' });
+    }
     // Rows already shown stay until the new ones come.
     setState(s => (s.kind === 'ready' ? s : { kind: 'loading' }));
     try {
       if (!(await canListVariables(kernel))) {
-        if (mine === generation.current) setState({ kind: 'unsupported' });
+        if (mine === generation.current) {
+          committedSnapRef.current++;
+          setState({ kind: 'unsupported' });
+        }
         return;
       }
       const [top, capabilities] = await Promise.all([
@@ -173,43 +215,57 @@ export function useVariables(
       if (mine !== generation.current) return;
       const nodes: VariableNode[] = top.map(v => ({ ...v, path: [v.name] }));
 
-      // Re-resolve any focused path first so its ancestor chain stays loaded
-      // across refreshes; fall back to Globals if the target vanished.
-      let activeFocus = focusPathRef.current;
-      const focusPrefixes = new Set<string>();
-      for (let i = 1; i <= activeFocus.length; i++) {
-        focusPrefixes.add(key(activeFocus.slice(0, i)));
-      }
-
       const loadedPaths = new Set<string>();
-      const fill = async (list: VariableNode[]) => {
+      const prefixesOf = (path: string[]) => {
+        const prefixes = new Set<string>();
+        for (let i = 1; i <= path.length; i++) prefixes.add(key(path.slice(0, i)));
+        return prefixes;
+      };
+
+      const fill = async (list: VariableNode[], focusPrefixes: Set<string>) => {
         for (const node of list) {
           const pk = key(node.path);
           const wantsChildren = expandedRef.current.has(pk) || focusPrefixes.has(pk);
-          if (!node.variablesReference || !wantsChildren || loadedPaths.has(pk)) continue;
-          loadedPaths.add(pk);
-          const stored = pagesRef.current.get(pk);
-          const { children, page } = await fetchNodePage(
-            kernel,
-            node,
-            stored?.start ?? 0,
-            stored?.pageSize ?? DEFAULT_PAGE_SIZE,
-          );
-          if (mine !== generation.current) return;
-          pagesRef.current.set(pk, { start: page.start, pageSize: page.pageSize });
-          node.children = children;
-          node.page = page;
-          await fill(node.children);
+          if (!node.variablesReference || !wantsChildren) continue;
+          if (!loadedPaths.has(pk)) {
+            loadedPaths.add(pk);
+            const stored = pagesRef.current.get(pk);
+            const { children, page } = await fetchNodePage(
+              kernel,
+              node,
+              stored?.start ?? 0,
+              stored?.pageSize ?? DEFAULT_PAGE_SIZE,
+              capabilities.paging,
+            );
+            if (mine !== generation.current) return;
+            pagesRef.current.set(pk, { start: page.start, pageSize: page.pageSize });
+            node.children = children;
+            node.page = page;
+          }
+          if (node.children) await fill(node.children, focusPrefixes);
         }
       };
-      await fill(nodes);
+
+      await fill(nodes, prefixesOf(focusPathRef.current));
       if (mine !== generation.current) return;
+
+      // Re-read focusPathRef after async fills so a user clicking Globals or
+      // focusing another container while `load()` was in flight is respected.
+      let activeFocus = focusPathRef.current;
+      if (activeFocus.length > 0 && !loadedPaths.has(key(activeFocus))) {
+        await fill(nodes, prefixesOf(activeFocus));
+        if (mine !== generation.current) return;
+        activeFocus = focusPathRef.current;
+      }
 
       if (activeFocus.length > 0 && !nodeAt(nodes, activeFocus)?.variablesReference) {
         activeFocus = [];
         focusPathRef.current = [];
       }
 
+      committedSnapRef.current++;
+      nodeSeqRef.current.clear();
+      capabilitiesRef.current = capabilities;
       setState({
         kind: 'ready',
         variables: nodes,
@@ -217,7 +273,10 @@ export function useVariables(
         focusPath: activeFocus,
       });
     } catch (e) {
-      if (mine === generation.current) setState({ kind: 'error', message: messageOf(e) });
+      if (mine === generation.current) {
+        committedSnapRef.current++;
+        setState({ kind: 'error', message: messageOf(e) });
+      }
     }
   }, [kernel]);
 
@@ -227,11 +286,13 @@ export function useVariables(
       // Nothing is read while hidden, so the kernel may change unseen:
       // shown again, it says it is reading rather than keep old rows.
       generation.current++;
+      committedSnapRef.current++;
       setState(s => (s.kind === 'loading' ? s : { kind: 'loading' }));
       return;
     }
     if (!kernel) {
       generation.current++;
+      committedSnapRef.current++;
       setState({ kind: 'no-kernel' });
       return;
     }
@@ -244,7 +305,7 @@ export function useVariables(
     async (node: VariableNode, start: number, pageSize: number) => {
       if (!kernel || !node.variablesReference) return;
       const pk = key(node.path);
-      const mine = generation.current;
+      const snap = committedSnapRef.current;
       const seq = (nodeSeqRef.current.get(pk) ?? 0) + 1;
       nodeSeqRef.current.set(pk, seq);
       setState(s =>
@@ -253,8 +314,14 @@ export function useVariables(
           : s,
       );
       try {
-        const { children, page } = await fetchNodePage(kernel, node, start, pageSize);
-        if (mine !== generation.current || nodeSeqRef.current.get(pk) !== seq) return;
+        const { children, page } = await fetchNodePage(
+          kernel,
+          node,
+          start,
+          pageSize,
+          capabilitiesRef.current.paging,
+        );
+        if (snap !== committedSnapRef.current || nodeSeqRef.current.get(pk) !== seq) return;
         pagesRef.current.set(pk, { start: page.start, pageSize: page.pageSize });
         setState(s =>
           s.kind === 'ready'
@@ -270,7 +337,7 @@ export function useVariables(
             : s,
         );
       } catch (e) {
-        if (mine !== generation.current || nodeSeqRef.current.get(pk) !== seq) return;
+        if (snap !== committedSnapRef.current || nodeSeqRef.current.get(pk) !== seq) return;
         setState({ kind: 'error', message: messageOf(e) });
       }
     },

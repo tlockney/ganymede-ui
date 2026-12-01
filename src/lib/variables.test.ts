@@ -25,6 +25,7 @@ describe('variables', () => {
             type: 'object',
             variablesReference: 7,
             indexedVariables: 4,
+            namedVariables: 2,
             evaluateName: 'moons',
             collectionKind: 'array',
           },
@@ -41,6 +42,7 @@ describe('variables', () => {
         type: 'object',
         variablesReference: 7,
         indexedVariables: 4,
+        namedVariables: 2,
         evaluateName: 'moons',
         collectionKind: 'array',
       },
@@ -76,6 +78,7 @@ describe('variables', () => {
           },
         ],
         total: 5000,
+        totalMatched: 120,
         truncated: true,
       }),
     });
@@ -101,6 +104,7 @@ describe('variables', () => {
         },
       ],
       total: 5000,
+      totalMatched: 120,
       truncated: true,
     });
     expect(kernel.requestDebug).toHaveBeenLastCalledWith(

@@ -1011,7 +1011,7 @@ export function App() {
         const vars = appVariablesRef.current;
         const node =
           req && vars.state.kind === 'ready' ? nodeAt(vars.state.variables, req.path) : undefined;
-        if (!req || !node) return false;
+        if (!req || !node || !node.variablesReference) return false;
         await vars.setPage(node, req.start, req.count);
         return true;
       }

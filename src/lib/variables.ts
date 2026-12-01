@@ -2,6 +2,7 @@ import type { Kernel } from '@jupyterlab/services';
 
 /** Default number of children fetched per page when expanding a container. */
 export const DEFAULT_PAGE_SIZE = 50;
+export const PAGE_SIZES = [25, 50, 100] as const;
 
 export type CollectionKind =
   | 'primitive'
@@ -340,4 +341,20 @@ export function compactValueText(
   if (SIZE_IN_VALUE.test(trimmed)) return '';
   if (SIZE_PREFIX.test(trimmed)) return trimmed.replace(SIZE_PREFIX, '');
   return v.value;
+}
+
+/** Human-readable range summary for a variable page (`1–50 of 5,000`, `0 items`, `0 of 120`). Pure. */
+export function pageRangeLabel(page: {
+  start: number;
+  count: number;
+  total: number;
+  truncated?: boolean;
+}): string {
+  if (page.total === 0) return '0 items';
+  const total = page.total.toLocaleString('en-US');
+  const suffix = page.truncated ? '+' : '';
+  if (page.count <= 0) return `0 of ${total}${suffix}`;
+  const from = page.start + 1;
+  const to = Math.min(page.start + page.count, page.total);
+  return `${from.toLocaleString('en-US')}–${to.toLocaleString('en-US')} of ${total}${suffix}`;
 }

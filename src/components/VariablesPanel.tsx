@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { compactValueText, valueTone, variableBadge, type DebugKernel } from '../lib/variables';
+import {
+  DEFAULT_PAGE_SIZE,
+  PAGE_SIZES,
+  compactValueText,
+  pageRangeLabel,
+  valueTone,
+  variableBadge,
+  type DebugKernel,
+} from '../lib/variables';
 import {
   nodeAt,
   type VariableNode,
@@ -14,16 +22,6 @@ type Props = {
   status?: string;
   onClose(): void;
 };
-
-const PAGE_SIZES = [25, 50, 100] as const;
-
-function pageRangeLabel(page: VariablePageInfo): string {
-  if (page.total === 0) return '0 items';
-  const from = page.start + 1;
-  const to = Math.min(page.start + page.count, page.total);
-  const total = page.total.toLocaleString('en-US');
-  return `${from.toLocaleString('en-US')}–${to.toLocaleString('en-US')} of ${total}${page.truncated ? '+' : ''}`;
-}
 
 function PagerControls({
   label,
@@ -94,7 +92,7 @@ function PagerControls({
  */
 export function VariablesPanel({ kernel, status, onClose }: Props) {
   const { state, expanded, toggle, setPage, focus } = useVariables(kernel, status, true);
-  const [copiedPath, setCopiedPath] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(
@@ -104,18 +102,26 @@ export function VariablesPanel({ kernel, status, onClose }: Props) {
     [],
   );
 
-  const copyText = (text: string, pathKey: string) => {
-    void navigator.clipboard?.writeText(text).catch(() => {});
-    setCopiedPath(pathKey);
-    if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
-    copyTimerRef.current = window.setTimeout(() => {
-      setCopiedPath(cur => (cur === pathKey ? null : cur));
-    }, 1400);
+  const copyText = (text: string, key: string) => {
+    const clipboard = navigator.clipboard;
+    if (!clipboard?.writeText) return;
+    void clipboard
+      .writeText(text)
+      .then(() => {
+        setCopiedKey(key);
+        if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopiedKey(cur => (cur === key ? null : cur));
+        }, 1400);
+      })
+      .catch(() => {});
   };
 
   const renderRows = (nodes: VariableNode[], depth: number): React.ReactElement[] =>
     nodes.flatMap((node): React.ReactElement[] => {
       const pathKey = node.path.join('\u0000');
+      const valCopyKey = `val\u0000${pathKey}`;
+      const exprCopyKey = `expr\u0000${pathKey}`;
       const open = !!node.variablesReference && expanded(node);
       const badge = variableBadge(node);
       const displayValue = compactValueText(node);
@@ -173,15 +179,33 @@ export function VariablesPanel({ kernel, status, onClose }: Props) {
               <button
                 type="button"
                 className="variable-action"
-                title={copiedPath === pathKey ? 'Copied' : 'Copy value'}
+                title={copiedKey === valCopyKey ? 'Copied' : 'Copy value'}
                 aria-label={`Copy value of ${node.name}`}
                 onClick={e => {
                   e.stopPropagation();
-                  copyText(node.value, pathKey);
+                  copyText(node.value, valCopyKey);
                 }}
               >
-                {copiedPath === pathKey ? '✓' : '⧉'}
+                {copiedKey === valCopyKey ? '✓' : '⧉'}
               </button>
+              {node.evaluateName && (
+                <button
+                  type="button"
+                  className="variable-action"
+                  title={
+                    copiedKey === exprCopyKey
+                      ? 'Copied expression'
+                      : `Copy expression: ${node.evaluateName}`
+                  }
+                  aria-label={`Copy expression for ${node.name}`}
+                  onClick={e => {
+                    e.stopPropagation();
+                    copyText(node.evaluateName!, exprCopyKey);
+                  }}
+                >
+                  {copiedKey === exprCopyKey ? '✓' : '</>'}
+                </button>
+              )}
               {node.variablesReference > 0 && (
                 <button
                   type="button"
@@ -226,6 +250,10 @@ export function VariablesPanel({ kernel, status, onClose }: Props) {
     state.kind === 'ready' && state.focusPath.length > 0
       ? nodeAt(state.variables, state.focusPath)
       : undefined;
+
+  const showFocusPager =
+    !!focused?.page &&
+    (focused.page.total > PAGE_SIZES[0] || focused.page.pageSize !== DEFAULT_PAGE_SIZE);
 
   let body: React.ReactNode;
   switch (state.kind) {
@@ -308,7 +336,7 @@ export function VariablesPanel({ kernel, status, onClose }: Props) {
         </nav>
       )}
       <div className="inspector-body">{body}</div>
-      {focused?.page && focused.page.total > focused.page.pageSize && (
+      {showFocusPager && focused?.page && (
         <footer className="inspector-footer-pager">
           <PagerControls
             label={focused.name}
