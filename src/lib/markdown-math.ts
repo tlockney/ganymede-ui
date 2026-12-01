@@ -173,6 +173,16 @@ function isAtxHeadingStart(text: string, contentStart: number, scanTo: number): 
   return k >= scanTo || isAsciiSpace(text.charCodeAt(k));
 }
 
+/** Whether the line containing `pos` is a single-line ATX heading (after any blockquote prefix). */
+function isInAtxHeadingLine(text: string, pos: number, scanTo: number): boolean {
+  let lineStart = pos;
+  while (lineStart > 0 && text.charCodeAt(lineStart - 1) !== 10) {
+    lineStart--;
+  }
+  const { contentStart } = lineQuotePrefix(text, lineStart, scanTo);
+  return isAtxHeadingStart(text, contentStart, scanTo);
+}
+
 function isThematicBreakStart(text: string, contentStart: number, scanTo: number): boolean {
   let j = contentStart;
   let spaces = 0;
@@ -738,13 +748,15 @@ export function collectMarkdownCodeSkips(text: string): TextSpan[] {
       }
       // Search for an exact `tickLen` run of backticks before a block boundary.
       const tickQuoteDepth = quoteDepthAtPos(text, i, len);
+      // An ATX heading is a single line: a backtick run opened on it cannot close past its end.
+      const tickInHeading = isInAtxHeadingLine(text, i, len);
       let j = runEnd;
       let matchedEnd = -1;
       let stopPos = len;
       while (j < len) {
         const c = text.charCodeAt(j);
         if (c === 10) {
-          if (isInlineMathLineBreakBoundary(text, j + 1, len, tickQuoteDepth)) {
+          if (tickInHeading || isInlineMathLineBreakBoundary(text, j + 1, len, tickQuoteDepth)) {
             stopPos = j;
             break;
           }
@@ -802,6 +814,7 @@ export function findMathRanges(
   let openKind: OpenKind | null = null;
   let openDelimLen = 0;
   let openQuoteDepth = 0;
+  let openInHeading = false;
   let envName = '';
   let envDepth = 0;
   let braces = 0;
@@ -813,6 +826,7 @@ export function findMathRanges(
     openKind = null;
     openDelimLen = 0;
     openQuoteDepth = 0;
+    openInHeading = false;
     envName = '';
     envDepth = 0;
     braces = 0;
@@ -878,7 +892,11 @@ export function findMathRanges(
       if (openPos !== -1 && openKind !== null) {
         if (ch === 10 /* '\n' */) {
           if (openKind === '$') {
-            if (isInlineMathLineBreakBoundary(text, i + 1, scanTo, openQuoteDepth)) {
+            // An ATX heading ends at its own line end, so a `$` opened on it cannot close past it.
+            if (
+              openInHeading ||
+              isInlineMathLineBreakBoundary(text, i + 1, scanTo, openQuoteDepth)
+            ) {
               const resumed = flushFallback();
               if (resumed !== null) rewindTo(resumed);
               else i = i + 1;
@@ -969,6 +987,7 @@ export function findMathRanges(
                 openKind = '$';
                 openDelimLen = 1;
                 openQuoteDepth = quoteDepthAtPos(text, i, scanTo);
+                openInHeading = isInAtxHeadingLine(text, i, scanTo);
               }
             }
             i = runEnd;
@@ -1067,6 +1086,7 @@ export function findMathRanges(
           openKind = '$';
           openDelimLen = 1;
           openQuoteDepth = quoteDepthAtPos(text, i, scanTo);
+          openInHeading = isInAtxHeadingLine(text, i, scanTo);
           braces = 0;
           lastValidClose = -1;
         }
