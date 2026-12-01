@@ -802,9 +802,10 @@ describe('useVariableModal (#1105)', () => {
     );
     dfHook.unmount();
 
-    // 2. Same-turn setView('raw') + refresh() sees updated viewRef, updates ancestor breadcrumbs, and distinguishes transient errors from missing variables.
+    // 2. Same-turn setView('raw') + refresh() sees updated viewRef directly (before post-commit effects), updates ancestor breadcrumbs, and distinguishes transient errors from missing variables.
     let evalGen = 0;
     let transientFail = false;
+    let richCalls = 0;
     const syncKernel = debugKernel({
       evaluate: (args: Record<string, unknown>) => {
         if (transientFail) throw new Error('Kernel timeout');
@@ -837,7 +838,10 @@ describe('useVariableModal (#1105)', () => {
         ],
         total: 1,
       }),
-      richInspectVariables: () => ({ data: { 'text/plain': 'FRESH RAW' } }),
+      richInspectVariables: () => {
+        richCalls++;
+        return { data: { 'text/plain': 'FRESH RAW' } };
+      },
     });
     const syncRoot: Variable = {
       name: 'root',
@@ -860,14 +864,45 @@ describe('useVariableModal (#1105)', () => {
     await waitFor(() => expect(syncHook.result.current.trail).toHaveLength(2));
 
     const prevParentRef = syncHook.result.current.trail[0]!.variablesReference;
-    // Call setView('raw') and refresh() in the exact same turn before React commits.
+    // Call setView('raw') and refresh() in the exact same turn before React commits:
+    // assert richInspectVariables fired DURING refresh() before act() flushes post-commit lazy effects.
+    const richBefore = richCalls;
     await act(async () => {
       syncHook.result.current.setView('raw');
       await syncHook.result.current.refresh();
+      expect(richCalls).toBe(richBefore + 1);
     });
-    await waitFor(() => expect(syncHook.result.current.richContent.text).toBe('FRESH RAW'));
+    expect(syncHook.result.current.richContent.text).toBe('FRESH RAW');
     // Ancestor breadcrumb ref was also refreshed.
     expect(syncHook.result.current.trail[0]!.variablesReference).not.toBe(prevParentRef);
+
+    // Same-turn consecutive drillInto + drillInto relies on synchronous trailRef/activeRef updates.
+    const grandChild: Variable = {
+      name: 'grand',
+      value: 'Object',
+      type: 'Object',
+      variablesReference: 201,
+      collectionKind: 'object',
+      evaluateName: 'root.child.grand',
+    };
+    const greatGrandChild: Variable = {
+      name: 'leafObj',
+      value: 'Object',
+      type: 'Object',
+      variablesReference: 202,
+      collectionKind: 'object',
+      evaluateName: 'root.child.grand.leafObj',
+    };
+    act(() => {
+      syncHook.result.current.drillInto(grandChild);
+      syncHook.result.current.drillInto(greatGrandChild);
+    });
+    expect(syncHook.result.current.trail.map(v => v.name)).toEqual([
+      'root',
+      'child',
+      'grand',
+      'leafObj',
+    ]);
 
     // Transient transport error surfaces error banner (not "no longer defined" notice).
     transientFail = true;
@@ -927,5 +962,136 @@ describe('useVariableModal (#1105)', () => {
     await act(() => pagedWalk.result.current.refresh());
     await waitFor(() => expect(pagedWalk.result.current.items[0]?.name).toBe('found'));
     expect(pagedWalk.result.current.notice).toBeNull();
+    pagedWalk.unmount();
+
+    // 4. Calling refresh() while an initial loadPage is still in-flight (loading === true) clears loading across catch, not-found, and primitive exits.
+    for (const mode of ['catch', 'missing', 'primitive'] as const) {
+      const slowKernel = {
+        info: Promise.resolve({ debugger: true }),
+        requestDebug: vi.fn((req: { command: string }) => {
+          if (req.command === 'variables') {
+            // Never resolves, keeping loading === true until refresh() cancels it.
+            return { done: new Promise(() => {}) };
+          }
+          if (req.command === 'inspectVariables') {
+            if (mode === 'catch') {
+              return { done: Promise.reject(new Error('transport dropped')) };
+            }
+            if (mode === 'missing') {
+              return {
+                done: Promise.resolve({ content: { success: true, body: { variables: [] } } }),
+              };
+            }
+            return {
+              done: Promise.resolve({
+                content: {
+                  success: true,
+                  body: {
+                    variables: [
+                      {
+                        name: 'item',
+                        value: '42',
+                        type: 'number',
+                        variablesReference: 0,
+                        collectionKind: 'primitive',
+                      },
+                    ],
+                  },
+                },
+              }),
+            };
+          }
+          return { done: Promise.resolve({ content: { success: false, message: 'unsupported' } }) };
+        }),
+      } as unknown as Parameters<typeof useVariableModal>[0]['kernel'];
+      const itemVar: Variable = {
+        name: 'item',
+        value: 'Array(10)',
+        type: 'Array',
+        variablesReference: 55,
+        collectionKind: 'array',
+      };
+      const slowHook = renderHook(() =>
+        useVariableModal({
+          kernel: slowKernel,
+          capabilities: basicCaps,
+          initialVariable: itemVar,
+          rootPath: ['item'],
+        }),
+      );
+      expect(slowHook.result.current.loading).toBe(true);
+      await act(() => slowHook.result.current.refresh());
+      expect(slowHook.result.current.loading).toBe(false);
+      if (mode === 'catch') expect(slowHook.result.current.error).toContain('transport dropped');
+      if (mode === 'missing') expect(slowHook.result.current.notice).toContain('no longer defined');
+      if (mode === 'primitive') expect(slowHook.result.current.view).toBe('raw');
+      slowHook.unmount();
+    }
+
+    // 5. loadRich early `!inspectName` exit falls back from disabled Table tab to Raw on synthetic variables without evaluateName.
+    const noNameKernel = debugKernel({});
+    const synthTable: Variable = {
+      name: 'eval_table',
+      value: 'Table',
+      type: 'Table',
+      variablesReference: 0,
+      collectionKind: 'table',
+    };
+    const synthHook = renderHook(() =>
+      useVariableModal({
+        kernel: noNameKernel,
+        capabilities: basicCaps,
+        initialVariable: synthTable,
+        rootPath: ['\u0001eval'],
+      }),
+    );
+    await waitFor(() => expect(synthHook.result.current.view).toBe('raw'));
+    expect(noNameKernel.requestDebug).not.toHaveBeenCalledWith(
+      expect.objectContaining({ command: 'richInspectVariables' }),
+    );
+    synthHook.unmount();
+
+    // 6. Opening a pureEvaluate tabular variable with variablesReference > 0 sends richInspectVariables only once and drops stale container metadata on type change.
+    let dfRichCalls = 0;
+    const pureDfKernel = debugKernel({
+      evaluate: () => ({
+        result: '{ a: 1 }',
+        type: 'Object',
+        variablesReference: 300,
+        namedVariables: 1,
+        collectionKind: 'object',
+      }),
+      variables: () => ({
+        variables: [{ name: 'a', value: '1', type: 'number', variablesReference: 0 }],
+        total: 1,
+      }),
+      richInspectVariables: () => {
+        dfRichCalls++;
+        return { data: { 'text/plain': '{ a: 1 }' } };
+      },
+    });
+    const staleTabularVar: Variable = {
+      name: 'df',
+      value: 'Table (10×2)',
+      type: 'DataFrame',
+      variablesReference: 15,
+      indexedVariables: 10,
+      collectionKind: 'table',
+      evaluateName: 'df',
+    };
+    const pureDfHook = renderHook(() =>
+      useVariableModal({
+        kernel: pureDfKernel,
+        capabilities: fullCaps,
+        initialVariable: staleTabularVar,
+        rootPath: ['df'],
+      }),
+    );
+    await waitFor(() => expect(pureDfHook.result.current.active.variablesReference).toBe(300));
+    await waitFor(() => expect(pureDfHook.result.current.richStatus).toBe('ready'));
+    expect(dfRichCalls).toBe(1);
+    expect(pureDfHook.result.current.active.indexedVariables).toBeUndefined();
+    expect(pureDfHook.result.current.active.collectionKind).toBe('object');
+    pureDfHook.unmount();
   });
 });

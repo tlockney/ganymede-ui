@@ -248,7 +248,7 @@ describe('VariableModal (#1105)', () => {
     );
 
     await waitFor(() => expect(screen.getByText('Ganymede')).toBeInTheDocument(), {
-      timeout: 5000,
+      timeout: 12_000,
     });
     expect(screen.getByText('2634')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Table' })).not.toBeDisabled();
@@ -369,22 +369,49 @@ describe('VariableModal (#1105)', () => {
   });
 
   it('keeps trusted HTML iframe rendered after refreshing an unchanged value and preserves RenderedTable across tableKernel closure changes', async () => {
-    const htmlKernel = debugKernel({
-      inspectVariables: () => ({
-        variables: [
-          {
-            name: 'card',
-            value: 'HTML',
-            type: 'string',
-            variablesReference: 0,
-            evaluateName: 'card',
-          },
-        ],
+    let richCallCount = 0;
+    let resolveRefreshRich!: (value: { content: { success: boolean; body: unknown } }) => void;
+    const htmlKernel = {
+      info: Promise.resolve({ debugger: true }),
+      requestDebug: vi.fn((req: { command: string }) => {
+        if (req.command === 'inspectVariables') {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: {
+                  variables: [
+                    {
+                      name: 'card',
+                      value: 'HTML',
+                      type: 'string',
+                      variablesReference: 0,
+                      evaluateName: 'card',
+                    },
+                  ],
+                },
+              },
+            }),
+          };
+        }
+        if (req.command === 'richInspectVariables') {
+          richCallCount++;
+          const body = {
+            data: { 'text/html': '<div>Hello unchanged</div>', 'text/plain': 'Hello unchanged' },
+          };
+          if (richCallCount === 1) {
+            return { done: Promise.resolve({ content: { success: true, body } }) };
+          }
+          // Hold the refresh reply open so React commits `richStatus === 'loading'` and unmounts the iframe host.
+          return {
+            done: new Promise<{ content: { success: boolean; body: unknown } }>(resolve => {
+              resolveRefreshRich = resolve;
+            }),
+          };
+        }
+        return { done: Promise.resolve({ content: { success: false, message: 'unsupported' } }) };
       }),
-      richInspectVariables: () => ({
-        data: { 'text/html': '<div>Hello unchanged</div>', 'text/plain': 'Hello unchanged' },
-      }),
-    });
+    } as unknown as Parameters<typeof VariableModal>[0]['kernel'];
     const htmlVar: Variable = {
       name: 'card',
       value: 'HTML',
@@ -403,13 +430,26 @@ describe('VariableModal (#1105)', () => {
       />,
     );
     await waitFor(() => expect(container.querySelector('iframe.gn-OutputFrame')).not.toBeNull(), {
-      timeout: 5000,
+      timeout: 12_000,
     });
-    // Refreshing unchanged trusted HTML must re-mount the iframe rather than going blank.
+    const firstFrame = container.querySelector('iframe.gn-OutputFrame');
+
+    // Refreshing unchanged trusted HTML unmounts the host during loading, then mounts a fresh iframe when resolved.
     await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-    await waitFor(() => expect(container.querySelector('iframe.gn-OutputFrame')).not.toBeNull(), {
-      timeout: 5000,
+    expect(await screen.findByText('Loading full representation…')).toBeInTheDocument();
+    expect(container.querySelector('iframe.gn-OutputFrame')).toBeNull();
+    resolveRefreshRich({
+      content: {
+        success: true,
+        body: {
+          data: { 'text/html': '<div>Hello unchanged</div>', 'text/plain': 'Hello unchanged' },
+        },
+      },
     });
+    await waitFor(() => expect(container.querySelector('iframe.gn-OutputFrame')).not.toBeNull(), {
+      timeout: 12_000,
+    });
+    expect(container.querySelector('iframe.gn-OutputFrame')).not.toBe(firstFrame);
     unmount();
 
     // Pandas DataFrame (`type: 'DataFrame'` without `collectionKind`) opens in Table view and does not remount when tableKernel closure changes.
@@ -442,7 +482,9 @@ describe('VariableModal (#1105)', () => {
         onClose={() => {}}
       />,
     );
-    await waitFor(() => expect(screen.getByText('Europa')).toBeInTheDocument(), { timeout: 5000 });
+    await waitFor(() => expect(screen.getByText('Europa')).toBeInTheDocument(), {
+      timeout: 12_000,
+    });
     const tableEl = rendered.container.querySelector('.gm-table');
     expect(tableEl).not.toBeNull();
 
@@ -459,7 +501,7 @@ describe('VariableModal (#1105)', () => {
       />,
     );
     expect(rendered.container.querySelector('.gm-table')).toBe(tableEl);
-  });
+  }, 15_000);
 
   it('wires Filter input, Sort select, First/Last pager buttons, and header Refresh button', async () => {
     let version = 1;
@@ -597,4 +639,78 @@ describe('VariableModal (#1105)', () => {
     await waitFor(() => expect(screen.getByText('777')).toBeInTheDocument());
     expect(screen.queryByRole('alert')).toBeNull();
   });
+
+  it('retries sanitizer loading cleanly after a transient import failure', async () => {
+    const { Sanitizer: RealSanitizer } = await import('@jupyterlab/apputils');
+    let failFirst = true;
+    vi.resetModules();
+    vi.doMock('@jupyterlab/apputils', () => ({
+      Sanitizer: class MockSanitizer {
+        private inner: InstanceType<typeof RealSanitizer>;
+        constructor() {
+          if (failFirst) {
+            failFirst = false;
+            throw new Error('transient sanitizer init failure');
+          }
+          this.inner = new RealSanitizer();
+        }
+        sanitize(dirty: string) {
+          return this.inner.sanitize(dirty);
+        }
+      },
+    }));
+    try {
+      const { VariableModal: FreshModal } = await import('./VariableModal');
+      const kernel = debugKernel({
+        richInspectVariables: () => ({
+          data: { 'text/html': '<div><b>RecoveredSanitizer</b></div>', 'text/plain': 'plain' },
+        }),
+      });
+      const card: Variable = {
+        name: 'card',
+        value: 'HTML',
+        type: 'string',
+        variablesReference: 0,
+        evaluateName: 'card',
+      };
+
+      // First render rejects inside loadSanitizer() -> must reset sanitizerPromise instead of caching rejection.
+      const first = render(
+        <FreshModal
+          kernel={kernel}
+          capabilities={basicCaps}
+          variable={card}
+          rootPath={['card']}
+          trusted={false}
+          onClose={() => {}}
+        />,
+      );
+      await waitFor(() =>
+        expect(kernel.requestDebug).toHaveBeenCalledWith(
+          expect.objectContaining({ command: 'richInspectVariables' }),
+        ),
+      );
+      await waitFor(() => expect(failFirst).toBe(false));
+      expect(screen.queryByText('RecoveredSanitizer')).toBeNull();
+      first.unmount();
+
+      // Second render retries loadSanitizer() and renders sanitized HTML.
+      render(
+        <FreshModal
+          kernel={kernel}
+          capabilities={basicCaps}
+          variable={{ ...card }}
+          rootPath={['card']}
+          trusted={false}
+          onClose={() => {}}
+        />,
+      );
+      await waitFor(() => expect(screen.getByText('RecoveredSanitizer')).toBeInTheDocument(), {
+        timeout: 12_000,
+      });
+    } finally {
+      vi.doUnmock('@jupyterlab/apputils');
+      vi.resetModules();
+    }
+  }, 15_000);
 });

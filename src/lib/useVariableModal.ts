@@ -376,7 +376,6 @@ export function useVariableModal({
         if (sessionSeq !== sessionSeqRef.current || seq !== pageSeqRef.current) return null;
         if (!recovered.ok || recovered.variable.variablesReference <= 0) return null;
         const freshTarget: Variable = {
-          ...target,
           ...recovered.variable,
           name: target.name,
           evaluateName: target.evaluateName,
@@ -494,6 +493,15 @@ export function useVariableModal({
     setView(initialView);
     setRichContent(extractRichContent(null, initialVariable.value));
     setRichStatus('idle');
+    const eagerRich =
+      initialView === 'raw' ||
+      isTabularVariable(initialVariable) ||
+      initialVariable.variablesReference <= 0;
+    if (eagerRich) {
+      // Reserve this session so the post-commit lazy effect doesn't fire a duplicate
+      // `richInspectVariables` while `bootstrap()` awaits `evaluateReadOnly`.
+      richLoadedForSeqRef.current = session;
+    }
 
     let cancelled = false;
     const bootstrap = async () => {
@@ -508,7 +516,6 @@ export function useVariableModal({
         if (cancelled || session !== sessionSeqRef.current) return;
         if (isolated.ok && isolated.variable.variablesReference > 0) {
           target = {
-            ...initialVariable,
             ...isolated.variable,
             name: initialVariable.name,
             evaluateName: initialVariable.evaluateName,
@@ -522,7 +529,7 @@ export function useVariableModal({
       } else {
         setLoading(false);
       }
-      if (initialView === 'raw' || isTabularVariable(target) || target.variablesReference <= 0) {
+      if (eagerRich || isTabularVariable(target) || target.variablesReference <= 0) {
         void loadRich(target, 1, session);
       }
     };
@@ -791,7 +798,6 @@ export function useVariableModal({
                     const anc = await evaluateReadOnly(kernel, crumb.evaluateName);
                     if (anc.ok) {
                       return {
-                        ...crumb,
                         ...anc.variable,
                         name: crumb.name,
                         evaluateName: crumb.evaluateName,

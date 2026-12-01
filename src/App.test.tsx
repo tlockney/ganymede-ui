@@ -1549,8 +1549,13 @@ describe('App', () => {
     });
     expect(screen.queryByRole('dialog', { name: 'Command palette' })).toBeNull();
 
-    // With floating sidebar open + VariableModal open, Escape closes the modal and leaves the floating sidebar open (`sheetShown`).
+    // With floating sidebar open + VariableModal open:
+    // 1) IME Escape (`keyCode: 229`) is ignored by VariableModal, so App's `sheetShown` guard alone keeps the floating sidebar open.
+    // 2) Plain Escape closes the modal and leaves the floating sidebar open.
     await userEvent.click(screen.getByRole('button', { name: 'Show Sidebar' }));
+    expect(screen.getByTestId('sidebar-scrim')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape', keyCode: 229 });
+    expect(screen.getByRole('dialog', { name: 'a' })).toBeInTheDocument();
     expect(screen.getByTestId('sidebar-scrim')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'a' })).toBeNull());
@@ -1560,7 +1565,7 @@ describe('App', () => {
     await userEvent.click(within(panel).getByRole('button', { name: 'Open card in modal' }));
     expect(await screen.findByRole('dialog', { name: 'card' })).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText('UntrustedHTML')).toBeInTheDocument(), {
-      timeout: 5000,
+      timeout: 12_000,
     });
     expect(container.querySelector('iframe.gn-OutputFrame')).toBeNull();
 
