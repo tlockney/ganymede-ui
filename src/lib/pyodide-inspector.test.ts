@@ -48,6 +48,19 @@ class FakeShell:
 def regular_fn(a, b=1):
     return a + b
 
+def full_sig_fn(a, /, b=1, *args, kw=2, **kwargs):
+    return a
+
+def varargs_kwonly_fn(*args, kw=1):
+    return kw
+
+def kwonly_only_fn(*, kw=1, **kwargs):
+    return kw
+
+def cyclic_fn(x=None):
+    return x
+cyclic_fn.__defaults__ = (cyclic_fn,)
+
 async def async_fn(url):
     return url
 
@@ -58,8 +71,8 @@ async def agen_fn():
     yield 1
 
 class Sample:
-    def method(self):
-        return 1
+    def method(self, x, y=2):
+        return x + y
 
 hidden_sentinel = object()
 user_ns = {
@@ -104,6 +117,10 @@ user_ns = {
     "when": datetime.date(2026, 12, 1),
     "pat": re.compile(r"\\d+"),
     "regular_fn": regular_fn,
+    "full_sig_fn": full_sig_fn,
+    "varargs_kwonly_fn": varargs_kwonly_fn,
+    "kwonly_only_fn": kwonly_only_fn,
+    "cyclic_fn": cyclic_fn,
     "async_fn": async_fn,
     "gen_fn": gen_fn,
     "agen_fn": agen_fn,
@@ -202,6 +219,10 @@ print(json.dumps({
 
     for (const fnName of [
       'regular_fn',
+      'full_sig_fn',
+      'varargs_kwonly_fn',
+      'kwonly_only_fn',
+      'cyclic_fn',
       'async_fn',
       'gen_fn',
       'agen_fn',
@@ -215,7 +236,16 @@ print(json.dumps({
       });
     }
     expect(result.byName.regular_fn.value).toBe('ƒ regular_fn(a, b=1)');
+    expect(result.byName.full_sig_fn.value).toBe('ƒ full_sig_fn(a, /, b=1, *args, kw=2, **kwargs)');
+    expect(result.byName.varargs_kwonly_fn.value).toBe('ƒ varargs_kwonly_fn(*args, kw=1)');
+    expect(result.byName.kwonly_only_fn.value).toBe('ƒ kwonly_only_fn(*, kw=1, **kwargs)');
+    expect(result.byName.cyclic_fn.value).toBe('ƒ cyclic_fn(x=ƒ cyclic_fn(…))');
     expect(result.byName.async_fn.value).toBe('async ƒ async_fn(url)');
+    expect(result.byName.gen_fn.value).toBe('ƒ gen_fn()');
+    expect(result.byName.agen_fn.value).toBe('async ƒ agen_fn()');
+    expect(result.byName.builtin_len.value).toBe('ƒ len(…)');
+    expect(result.byName.bound_method.value).toBe('ƒ method(x, y=2)');
+    expect(result.byName.partial_fn.value).toBe('ƒ partial(regular_fn)(…)');
   });
 
   it('triggers zero side effects on @property, custom descriptors, __getattr__, __repr__, functions/partials, class objects, and overridden containers', () => {
@@ -267,6 +297,7 @@ class TrickyObj:
     desc = EvilDescriptor()
     def __init__(self):
         object.__setattr__(self, "plain", 10)
+        object.__setattr__(self, "__secret__", 123)
     @property
     def dangerous(self):
         side_effects.append("property")
@@ -373,8 +404,8 @@ prop_rich = call("richInspectVariables", {"variableName": "tricky.dangerous"})
 desc_rich = call("richInspectVariables", {"variableName": "tricky.desc"})
 class_desc_rich = call("richInspectVariables", {"variableName": "TrickyObj.desc"})
 class_const_rich = call("richInspectVariables", {"variableName": "TrickyObj.CLASS_VAL"})
-dunder_inst_rich = call("richInspectVariables", {"variableName": "tricky.__dict__"})
-dunder_cls_rich = call("richInspectVariables", {"variableName": "TrickyObj.__dict__"})
+dunder_inst_rich = call("richInspectVariables", {"variableName": "tricky.__secret__"})
+dunder_cls_rich = call("richInspectVariables", {"variableName": "TrickyObj.__module__"})
 empty_key_rich = call("richInspectVariables", {"variableName": "empty_key['']"})
 tuple_rich = call("richInspectVariables", {"variableName": "tup[1]"})
 bad_sub_rich = call("richInspectVariables", {"variableName": "tricky[0]"})
@@ -783,7 +814,7 @@ class BadStr:
         raise RuntimeError("boom")
 
 deep_meta = BadStr()
-for _ in range(20):
+for _ in range(16):
     deep_meta = [deep_meta]
 
 class DeepObj:
@@ -926,6 +957,12 @@ print(json.dumps({
       Buffer.from('\x89PNG\r\n', 'latin1').toString('base64'),
     );
     expect(result.deepMetaRich.data).toEqual({ 'text/plain': 'deep' });
+    let leaf: unknown = (result.deepMetaRich.metadata as Record<string, unknown>).nested;
+    for (let i = 0; i < 16; i += 1) {
+      expect(Array.isArray(leaf)).toBe(true);
+      leaf = (leaf as unknown[])[0];
+    }
+    expect(leaf).toBe('<BadStr>');
     expect((result.jsonRich.data as Record<string, unknown>)['application/json']).toEqual({
       ok: true,
       vals: [1, 2, 3],

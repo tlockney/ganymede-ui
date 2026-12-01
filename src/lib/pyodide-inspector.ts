@@ -251,7 +251,7 @@ def _short_scalar(val, depth=0):
         except Exception:
             return f"<{t.__name__}>"
     if _is_function(val):
-        return _format_function(val)
+        return _format_function(val, include_sig=(depth == 0))
     if _in_mro(val, dict):
         return f"{{{dict.__len__(val):,}}}" if depth > 0 else _preview_dict(val)
     if _in_mro(val, list):
@@ -348,31 +348,31 @@ def _format_code_signature(fn_obj, is_bound_method):
         if posonly > start_idx and i + 1 == posonly:
             parts.append("/")
 
-    idx = argcount
+    # CPython co_varnames layout: [positional..., kwonly..., *args?, **kwargs?]
     has_varargs = bool(flags & _CO_VARARGS)
+    varargs_idx = argcount + kwonly
     if has_varargs:
-        vname = varnames[idx] if idx < len(varnames) else "args"
+        vname = varnames[varargs_idx] if varargs_idx < len(varnames) else "args"
         parts.append(f"*{vname}")
-        idx += 1
     elif kwonly > 0:
         parts.append("*")
 
     for k in range(kwonly):
-        pname = varnames[idx + k] if (idx + k) < len(varnames) else f"kw{k}"
+        pname = varnames[argcount + k] if (argcount + k) < len(varnames) else f"kw{k}"
         if dict.__contains__(kwdefaults, pname):
             parts.append(f"{pname}={_short_scalar(dict.__getitem__(kwdefaults, pname), depth=1)}")
         else:
             parts.append(pname)
-    idx += kwonly
 
     if flags & _CO_VARKEYWORDS:
-        kwname = varnames[idx] if idx < len(varnames) else "kwargs"
+        kwargs_idx = varargs_idx + (1 if has_varargs else 0)
+        kwname = varnames[kwargs_idx] if kwargs_idx < len(varnames) else "kwargs"
         parts.append(f"**{kwname}")
 
     return f"({', '.join(parts)})"
 
 
-def _format_function(val):
+def _format_function(val, include_sig=True):
     fn_name, fn_obj, is_bound, is_partial = _function_meta(val)
     is_async = False
     if fn_obj is not None:
@@ -383,7 +383,7 @@ def _format_function(val):
         except Exception:
             pass
     prefix = "async \u0192 " if is_async else "\u0192 "
-    sig = "(\u2026)" if (is_partial or fn_obj is None) else _format_code_signature(fn_obj, is_bound)
+    sig = "(\u2026)" if (not include_sig or is_partial or fn_obj is None) else _format_code_signature(fn_obj, is_bound)
     return _truncate(f"{prefix}{fn_name}{sig}")
 
 
