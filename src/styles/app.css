@@ -3328,6 +3328,13 @@ button {
   background: var(--control-bg-hover);
 }
 
+.inspector-eval-btn[aria-pressed='true'],
+.inspector-eval-btn[aria-pressed='true']:hover:not(:disabled) {
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
 .inspector-eval-btn:disabled {
   opacity: 0.5;
   cursor: default;
@@ -4901,6 +4908,11 @@ button {
   font-size: 12px;
 }
 
+.variable-modal-error .inspector-link-btn {
+  margin-top: 0;
+  flex: none;
+}
+
 .variable-modal-body {
   background: var(--window-bg);
 }
@@ -4940,7 +4952,8 @@ button {
   z-index: 1;
   padding: 7px 12px;
   border-bottom: 1px solid var(--separator);
-  background: var(--control-bg);
+  background: var(--window-bg);
+  background-image: linear-gradient(var(--control-bg), var(--control-bg));
   color: var(--meta-color);
   font: 600 11px/1.2 var(--font-ui);
   letter-spacing: 0.02em;

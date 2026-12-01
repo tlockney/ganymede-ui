@@ -13,7 +13,7 @@ Narrow inspector sidebars (on Web, Mac, and iPad) work well for scanning top-lev
 
 2. **Independent modal state machine (`src/lib/useVariableModal.ts`)**
    - Manages its own drill-in `trail`, adaptive `view` (`table` / `tree` / `raw`), `100`-item default paging (`50`/`100`/`250`), debounced server-side filter/sort with client-page fallback, `cycleColumnSort()`, inline Tree branch expansion & paging, lazy `richInspectVariables` loading, and live `refresh()`.
-   - On open (when `capabilities.pureEvaluate` is supported), acquires an isolated eval-group reference via `evaluateReadOnly` so subsequent sidebar `inspectVariables` refreshes (`#inspectorGroup` cleanup in `cdp-kernel`) cannot invalidate the modal's active reference, and self-heals evicted references during `loadPage`.
+   - On open (when `capabilities.pureEvaluate` is supported), acquires an isolated eval-group reference via `evaluateReadOnly` so subsequent sidebar `inspectVariables` refreshes (`#inspectorGroup` cleanup in `cdp-kernel`) cannot invalidate the modal's active reference, and self-heals evicted references during `loadPage` whether the kernel returns `cdp-kernel`'s empty `{ variables: [] }` reply (omitting `total`/`totalMatched`) or rejects the request.
    - Guards all async replies (page, tree branch, rich bundle, refresh) with monotonic sequence counters so stale responses from earlier targets or pages are discarded.
 
 3. **Full-window `VariableModal` component & styling (`src/components/VariableModal.tsx`, `src/styles/app.css`)**

@@ -467,5 +467,17 @@ describe('VariablesPanel', () => {
       name: 'users.slice(0, 1)',
       path: ['\u0001eval'],
     });
+
+    // Pinned watch row expand button.
+    await userEvent.click(screen.getByRole('button', { name: 'Pin users.slice(0, 1)' }));
+    const pinnedRegion = await screen.findByRole('region', { name: 'Pinned expressions' });
+    await userEvent.click(
+      within(pinnedRegion).getByRole('button', { name: 'Open users.slice(0, 1) in modal' }),
+    );
+    expect(onExpand).toHaveBeenCalledTimes(4);
+    expect(onExpand.mock.calls[3]![0]).toMatchObject({
+      name: 'users.slice(0, 1)',
+    });
+    expect(onExpand.mock.calls[3]![0].path[0].startsWith('\u0001pin:')).toBe(true);
   });
 });

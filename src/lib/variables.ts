@@ -737,11 +737,19 @@ const TABULAR_COLLECTION_KINDS = new Set<CollectionKind>([
   'set',
 ]);
 
+/**
+ * True when `variable` represents a tabular / DataFrame value that should open
+ * in Table view and eagerly query `richInspectVariables` (#1105). Pure.
+ */
+export function isTabularVariable(variable: Pick<Variable, 'type' | 'collectionKind'>): boolean {
+  return variable.collectionKind === 'table' || variable.type.toLowerCase() === 'dataframe';
+}
+
 /** Chooses the initial view mode when opening `variable` in the expanded modal (#1105). Pure. */
 export function defaultModalView(
-  variable: Pick<Variable, 'variablesReference' | 'collectionKind'>,
+  variable: Pick<Variable, 'type' | 'variablesReference' | 'collectionKind'>,
 ): VariableModalView {
-  if (variable.collectionKind === 'table') return 'table';
+  if (isTabularVariable(variable)) return 'table';
   if (variable.variablesReference <= 0) return 'raw';
   if (variable.collectionKind && TABULAR_COLLECTION_KINDS.has(variable.collectionKind)) {
     return 'table';
@@ -770,7 +778,7 @@ function joinMimeString(value: unknown): string | undefined {
   return undefined;
 }
 
-const BASE64_RE = /^[A-Za-z0-9+/]+=*$/;
+const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 /**
  * Extracts renderable rich representations and fallback text from a

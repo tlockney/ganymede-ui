@@ -115,10 +115,10 @@ private struct IPadInspectorBody: View {
             switch inspector.tab {
             case .variables:
                 VariablesInspector(page: page, onExpandModal: {
-                    if isSheet {
-                        onClose()
-                    } else if fills {
-                        onToggleFill()
+                    switch InspectorController.expandModalLayoutAction(fills: fills, isSheet: isSheet) {
+                    case .dismissSheet: onClose()
+                    case .exitFill: onToggleFill()
+                    case .none: break
                     }
                 })
             case .agent:

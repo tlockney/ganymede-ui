@@ -503,11 +503,24 @@ export function App() {
   /** The app's inspector shows its Variables view (#249): the page reads them for it. */
   const [appVariables, setAppVariables] = useState(false);
   /** Expanded full-window Variable modal (#1105), opened from web VariablesPanel or native Inspector. */
+  const expandedVariableSeqRef = useRef(0);
   const [expandedVariable, setExpandedVariable] = useState<{
+    seq: number;
     variable: VariableNode;
     rootPath: string[];
     capabilities: InspectorCapabilities;
   }>();
+  const openExpandedVariable = useCallback(
+    (variable: VariableNode, rootPath: string[], capabilities: InspectorCapabilities) => {
+      setExpandedVariable({
+        seq: ++expandedVariableSeqRef.current,
+        variable,
+        rootPath,
+        capabilities,
+      });
+    },
+    [],
+  );
   const closeExpandedVariable = useCallback(() => setExpandedVariable(undefined), []);
   /** The app's inspector shows its Agent tab (#123, #249): the page posts snapshots to `agent`. */
   const [appAgent, setAppAgent] = useState(false);
@@ -1176,11 +1189,7 @@ export function App() {
         if (!path || vars.state.kind !== 'ready') return false;
         const node = findVariableNode(vars.state, path);
         if (!node) return false;
-        setExpandedVariable({
-          variable: node,
-          rootPath: path,
-          capabilities: vars.state.capabilities,
-        });
+        openExpandedVariable(node, path, vars.state.capabilities);
         return true;
       }
       case 'agent-open':
@@ -1714,9 +1723,14 @@ export function App() {
   // Esc on a sheet opened from the sidebar closes the sheet, not the sidebar.
   // Notebook Access or Publish.
   const notebookSheetOpen = !!accessFor || !!publishFor || !!runFor;
+  const shownKernel = shown?.kernel;
+  const modalTableKernel = useMemo(
+    () => (shownKernel ? () => shownKernel : undefined),
+    [shownKernel],
+  );
   useEffect(() => {
     setExpandedVariable(undefined);
-  }, [shownPath, shown?.kernel]);
+  }, [shownPath, shownKernel]);
 
   const sheetShown =
     sheetOpen ||
@@ -1983,9 +1997,7 @@ export function App() {
                     kernel={shown?.kernel}
                     status={shown?.status}
                     onClose={() => setInspectorOpen(false)}
-                    onExpandVariable={(node, caps) =>
-                      setExpandedVariable({ variable: node, rootPath: node.path, capabilities: caps })
-                    }
+                    onExpandVariable={(node, caps) => openExpandedVariable(node, node.path, caps)}
                   />
                 ) : !agentSettings.enabled ? (
                   <div className="inspector-body agent-disabled">
@@ -2186,8 +2198,9 @@ export function App() {
       )}
       {expandedVariable && (
         <VariableModal
-          kernel={shown?.kernel}
-          tableKernel={shown?.kernel ? () => shown.kernel : undefined}
+          key={expandedVariable.seq}
+          kernel={shownKernel}
+          tableKernel={modalTableKernel}
           capabilities={expandedVariable.capabilities}
           variable={expandedVariable.variable}
           rootPath={expandedVariable.rootPath}

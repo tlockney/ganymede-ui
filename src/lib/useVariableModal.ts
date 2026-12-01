@@ -15,14 +15,23 @@ import {
   filterAndSortCollectionClient,
   inspectVariables,
   isSyntheticVariablePath,
+  isTabularVariable,
   modalViewAvailability,
   richInspectVariable,
   variableTotal,
 } from './variables';
 import { messageOf } from './problems';
-import { type VariableNode, type VariablePageInfo, withNode } from './useVariables';
+import {
+  type VariableNode,
+  type VariablePageInfo,
+  nonPagingKernels,
+  withNode,
+} from './useVariables';
 
 const FILTER_DEBOUNCE_MS = 150;
+const MAX_WALK_PAGES = 20;
+const NOT_DEFINED_RE =
+  /\b(?:ReferenceError|NameError|KeyError|AttributeError)\b|is not defined\b|Cannot read propert/i;
 const key = (path: readonly string[]) => path.join('\u0000');
 
 export type ModalPageInfo = VariablePageInfo & {
@@ -35,7 +44,22 @@ export type ModalPageInfo = VariablePageInfo & {
 type FetchPageResult = {
   children: VariableNode[];
   page: ModalPageInfo;
+  /** True when reply looks like an evicted cdp-kernel ref (`{ variables: [] }` with no total metadata). */
+  possiblyEvicted: boolean;
 };
+
+function richInspectName(
+  target: Variable,
+  trailLength: number,
+  rootPath: readonly string[],
+): string {
+  const evalName = target.evaluateName?.trim();
+  if (evalName) return evalName;
+  if (trailLength === 1 && rootPath.length === 1 && !isSyntheticVariablePath(rootPath)) {
+    return target.name.trim();
+  }
+  return '';
+}
 
 async function fetchModalNodePage(
   kernel: DebugKernel,
@@ -45,8 +69,8 @@ async function fetchModalNodePage(
   pageSize: number,
   queryOpts?: { query?: string; sortBy?: CollectionSortBy; sortDir?: SortDir },
 ): Promise<FetchPageResult> {
-  const safeSize = Math.max(1, pageSize);
-  const rawStart = Math.max(0, start);
+  const safeSize = Math.max(1, Math.floor(pageSize));
+  const rawStart = Math.max(0, Math.floor(start));
   const isFiltered = Boolean(queryOpts?.query?.trim());
   const fallbackTotal = isFiltered ? undefined : variableTotal(parent);
   const reqStart =
@@ -62,13 +86,21 @@ async function fetchModalNodePage(
     count: safeSize,
     ...queryOpts,
   });
+  if (reply.variables.length > safeSize) nonPagingKernels.add(kernel);
+  const clientSlice = nonPagingKernels.has(kernel) || reply.variables.length > safeSize;
   const total = reply.totalMatched ?? reply.total ?? fallbackTotal;
   const unfilteredTotal =
     isFiltered && reply.total !== undefined && reply.totalMatched !== undefined
       ? reply.total
       : undefined;
 
-  if (reply.variables.length === 0 && reqStart > 0 && total !== undefined && total <= reqStart) {
+  if (
+    !clientSlice &&
+    reply.variables.length === 0 &&
+    reqStart > 0 &&
+    total !== undefined &&
+    total <= reqStart
+  ) {
     const clampedStart = total <= 0 ? 0 : Math.floor((total - 1) / safeSize) * safeSize;
     if (clampedStart !== reqStart) {
       const retry = await childVariablesPage(kernel, parent.variablesReference, {
@@ -76,11 +108,18 @@ async function fetchModalNodePage(
         count: safeSize,
         ...queryOpts,
       });
+      if (retry.variables.length > safeSize) nonPagingKernels.add(kernel);
+      const retryClientSlice = nonPagingKernels.has(kernel) || retry.variables.length > safeSize;
       const retryTotal = retry.totalMatched ?? retry.total ?? total;
       const retryUnfiltered =
         isFiltered && retry.total !== undefined && retry.totalMatched !== undefined
           ? retry.total
           : unfilteredTotal;
+      const retryPossiblyEvicted =
+        !retryClientSlice &&
+        retry.variables.length === 0 &&
+        retry.total === undefined &&
+        retry.totalMatched === undefined;
       return buildModalPage(
         parentPath,
         retry.variables,
@@ -89,9 +128,17 @@ async function fetchModalNodePage(
         retryTotal,
         retryUnfiltered,
         retry.truncated,
+        retryClientSlice,
+        retryPossiblyEvicted,
       );
     }
   }
+
+  const possiblyEvicted =
+    !clientSlice &&
+    reply.variables.length === 0 &&
+    reply.total === undefined &&
+    reply.totalMatched === undefined;
 
   return buildModalPage(
     parentPath,
@@ -101,6 +148,8 @@ async function fetchModalNodePage(
     total,
     unfilteredTotal,
     reply.truncated,
+    clientSlice,
+    possiblyEvicted,
   );
 }
 
@@ -112,8 +161,9 @@ function buildModalPage(
   total: number | undefined,
   unfilteredTotal: number | undefined,
   truncated: boolean | undefined,
+  clientSlice: boolean,
+  possiblyEvicted: boolean,
 ): FetchPageResult {
-  const clientSlice = variables.length > safeSize;
   let shown: Variable[];
   let actualStart = reqStart;
   let actualTotal = total;
@@ -121,7 +171,9 @@ function buildModalPage(
   if (clientSlice) {
     actualTotal = variables.length;
     totalKnown = true;
-    if (actualStart >= variables.length) {
+    if (variables.length === 0) {
+      actualStart = 0;
+    } else if (actualStart >= variables.length) {
       actualStart = Math.floor((variables.length - 1) / safeSize) * safeSize;
     }
     shown = variables.slice(actualStart, actualStart + safeSize);
@@ -144,7 +196,48 @@ function buildModalPage(
     hasMore,
     totalKnown,
   };
-  return { children, page };
+  return { children, page, possiblyEvicted };
+}
+
+async function findChildByName(
+  kernel: DebugKernel,
+  parentRef: number,
+  name: string,
+  useFilter: boolean,
+  session: number,
+  sessionSeqRef: { current: number },
+): Promise<Variable | undefined> {
+  if (useFilter) {
+    const filtered = await childVariablesPage(kernel, parentRef, {
+      start: 0,
+      count: MODAL_DEFAULT_PAGE_SIZE,
+      query: name,
+    });
+    if (session !== sessionSeqRef.current) return undefined;
+    const hit = filtered.variables.find(v => v.name === name);
+    if (hit) return hit;
+  }
+  let start = 0;
+  for (let p = 0; p < MAX_WALK_PAGES; p++) {
+    const kids = await childVariablesPage(kernel, parentRef, {
+      start,
+      count: MODAL_DEFAULT_PAGE_SIZE,
+    });
+    if (session !== sessionSeqRef.current) return undefined;
+    if (kids.variables.length > MODAL_DEFAULT_PAGE_SIZE) {
+      nonPagingKernels.add(kernel);
+    }
+    const hit = kids.variables.find(v => v.name === name);
+    if (hit) return hit;
+    if (nonPagingKernels.has(kernel)) return undefined;
+    if (kids.variables.length === 0 || kids.variables.length < MODAL_DEFAULT_PAGE_SIZE) {
+      return undefined;
+    }
+    start += kids.variables.length;
+    const total = kids.totalMatched ?? kids.total;
+    if (total !== undefined && start >= total) return undefined;
+  }
+  return undefined;
 }
 
 export type ModalFallbackMode = 'both' | 'filter' | 'sort' | null;
@@ -168,8 +261,8 @@ export function useVariableModal({
   initialVariable,
   rootPath,
 }: UseVariableModalOptions) {
-  const [trail, setTrail] = useState<Variable[]>(() => [initialVariable]);
-  const [view, setView] = useState<VariableModalView>(() => defaultModalView(initialVariable));
+  const [trail, setTrailState] = useState<Variable[]>(() => [initialVariable]);
+  const [view, setViewState] = useState<VariableModalView>(() => defaultModalView(initialVariable));
   const [filter, setFilterState] = useState('');
   const [sortBy, setSortByState] = useState<CollectionSortBy>('natural');
   const [sortDir, setSortDirState] = useState<SortDir>('asc');
@@ -203,6 +296,22 @@ export function useVariableModal({
   pageSizeRef.current = pageSize;
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
+
+  const setTrail = useCallback((next: Variable[] | ((prev: Variable[]) => Variable[])) => {
+    const resolved = typeof next === 'function' ? next(trailRef.current) : next;
+    trailRef.current = resolved;
+    activeRef.current = resolved[resolved.length - 1] ?? activeRef.current;
+    setTrailState(resolved);
+  }, []);
+
+  const setView = useCallback(
+    (next: VariableModalView | ((prev: VariableModalView) => VariableModalView)) => {
+      const resolved = typeof next === 'function' ? next(viewRef.current) : next;
+      viewRef.current = resolved;
+      setViewState(resolved);
+    },
+    [],
+  );
 
   const sessionSeqRef = useRef(0);
   const pageSeqRef = useRef(0);
@@ -260,73 +369,98 @@ export function useVariableModal({
       setLoading(true);
       setError(null);
       const queryOpts = serverQueryFor(q, by, dir);
+
+      const recoverAndRetry = async (): Promise<FetchPageResult | null> => {
+        if (!capabilities.pureEvaluate || !target.evaluateName?.trim()) return null;
+        const recovered = await evaluateReadOnly(kernel, target.evaluateName);
+        if (sessionSeq !== sessionSeqRef.current || seq !== pageSeqRef.current) return null;
+        if (!recovered.ok || recovered.variable.variablesReference <= 0) return null;
+        const freshTarget: Variable = {
+          ...target,
+          ...recovered.variable,
+          name: target.name,
+          evaluateName: target.evaluateName,
+        };
+        setTrail(prev => (prev.length > 0 ? [...prev.slice(0, -1), freshTarget] : [freshTarget]));
+        return fetchModalNodePage(kernel, freshTarget, [], nextStart, nextSize, queryOpts);
+      };
+
       try {
         const res = await fetchModalNodePage(kernel, target, [], nextStart, nextSize, queryOpts);
         if (sessionSeq !== sessionSeqRef.current || seq !== pageSeqRef.current) return;
+        // cdp-kernel returns `{ variables: [] }` with no total metadata when a
+        // variablesReference was evicted rather than failing the DAP request.
+        if (res.possiblyEvicted && capabilities.pureEvaluate && target.evaluateName?.trim()) {
+          try {
+            const retry = await recoverAndRetry();
+            if (sessionSeq !== sessionSeqRef.current || seq !== pageSeqRef.current) return;
+            if (retry) {
+              setItems(retry.children);
+              setPage(retry.page);
+              setLoading(false);
+              return;
+            }
+          } catch (retryErr) {
+            if (sessionSeq !== sessionSeqRef.current || seq !== pageSeqRef.current) return;
+            setError(messageOf(retryErr));
+            setLoading(false);
+            return;
+          }
+        }
         setItems(res.children);
         setPage(res.page);
         setLoading(false);
       } catch (e) {
         if (sessionSeq !== sessionSeqRef.current || seq !== pageSeqRef.current) return;
-        // Self-heal if an ancestor or eval-group reference was evicted after kernel runs.
+        // Self-heal if an ancestor or eval-group reference was evicted and rejected.
         if (capabilities.pureEvaluate && target.evaluateName?.trim()) {
-          const recovered = await evaluateReadOnly(kernel, target.evaluateName);
-          if (sessionSeq !== sessionSeqRef.current || seq !== pageSeqRef.current) return;
-          if (recovered.ok && recovered.variable.variablesReference > 0) {
-            const freshTarget: Variable = {
-              ...target,
-              ...recovered.variable,
-              name: target.name,
-              evaluateName: target.evaluateName,
-            };
-            setTrail(prev =>
-              prev.length > 0 ? [...prev.slice(0, -1), freshTarget] : [freshTarget],
-            );
-            try {
-              const retry = await fetchModalNodePage(
-                kernel,
-                freshTarget,
-                [],
-                nextStart,
-                nextSize,
-                queryOpts,
-              );
-              if (sessionSeq !== sessionSeqRef.current || seq !== pageSeqRef.current) return;
+          try {
+            const retry = await recoverAndRetry();
+            if (sessionSeq !== sessionSeqRef.current || seq !== pageSeqRef.current) return;
+            if (retry) {
               setItems(retry.children);
               setPage(retry.page);
               setLoading(false);
               return;
-            } catch (retryErr) {
-              if (sessionSeq !== sessionSeqRef.current || seq !== pageSeqRef.current) return;
-              setError(messageOf(retryErr));
-              setLoading(false);
-              return;
             }
+          } catch (retryErr) {
+            if (sessionSeq !== sessionSeqRef.current || seq !== pageSeqRef.current) return;
+            setError(messageOf(retryErr));
+            setLoading(false);
+            return;
           }
         }
         setError(messageOf(e));
         setLoading(false);
       }
     },
-    [kernel, capabilities.pureEvaluate, serverQueryFor],
+    [kernel, capabilities.pureEvaluate, serverQueryFor, setTrail],
   );
 
   const loadRich = useCallback(
-    async (target: Variable, sessionSeq: number) => {
+    async (target: Variable, trailLength: number, sessionSeq: number) => {
       const seq = ++richSeqRef.current;
       richLoadedForSeqRef.current = sessionSeq;
-      if (!kernel || !target.evaluateName?.trim()) {
+      const inspectName = richInspectName(target, trailLength, rootPath);
+      if (!kernel || !inspectName) {
         setRichContent(extractRichContent(null, target.value));
         setRichStatus('ready');
+        if (!modalViewAvailability(target, false)[viewRef.current]) {
+          setView('raw');
+        }
         return;
       }
       setRichStatus('loading');
-      const bundle = await richInspectVariable(kernel, target.evaluateName);
+      const bundle = await richInspectVariable(kernel, inspectName);
       if (sessionSeq !== sessionSeqRef.current || seq !== richSeqRef.current) return;
-      setRichContent(extractRichContent(bundle, target.value));
+      const extracted = extractRichContent(bundle, target.value);
+      setRichContent(extracted);
       setRichStatus('ready');
+      if (!modalViewAvailability(target, Boolean(extracted.tableResource))[viewRef.current]) {
+        setView('raw');
+      }
     },
-    [kernel],
+    [kernel, rootPath, setView],
   );
 
   // Open / re-initialize when initialVariable or kernel changes.
@@ -388,12 +522,8 @@ export function useVariableModal({
       } else {
         setLoading(false);
       }
-      if (
-        initialView === 'raw' ||
-        target.collectionKind === 'table' ||
-        target.variablesReference <= 0
-      ) {
-        void loadRich(target, session);
+      if (initialView === 'raw' || isTabularVariable(target) || target.variablesReference <= 0) {
+        void loadRich(target, 1, session);
       }
     };
     void bootstrap();
@@ -404,11 +534,11 @@ export function useVariableModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kernel, initialVariable]);
 
-  // Lazily load rich/raw representation when switching to Raw view on an active target.
+  // Lazily load rich/raw representation when switching to Raw view (or Table for a tabular variable).
   useEffect(() => {
-    if (view !== 'raw') return;
+    if (view !== 'raw' && !(view === 'table' && isTabularVariable(activeRef.current))) return;
     if (richLoadedForSeqRef.current === sessionSeqRef.current) return;
-    void loadRich(activeRef.current, sessionSeqRef.current);
+    void loadRich(activeRef.current, trailRef.current.length, sessionSeqRef.current);
   }, [view, loadRich]);
 
   const navigateTo = useCallback(
@@ -441,16 +571,14 @@ export function useVariableModal({
       setRichStatus('idle');
       if (target.variablesReference > 0) {
         void loadPage(target, 0, pageSizeRef.current, '', 'natural', 'asc', session);
+      } else {
+        setLoading(false);
       }
-      if (
-        nextView === 'raw' ||
-        target.collectionKind === 'table' ||
-        target.variablesReference <= 0
-      ) {
-        void loadRich(target, session);
+      if (nextView === 'raw' || isTabularVariable(target) || target.variablesReference <= 0) {
+        void loadRich(target, nextTrail.length, session);
       }
     },
-    [cancelFilterTimer, loadPage, loadRich],
+    [cancelFilterTimer, loadPage, loadRich, setTrail, setView],
   );
 
   const drillInto = useCallback(
@@ -529,9 +657,9 @@ export function useVariableModal({
   const goToPage = useCallback(
     (nextStart: number, nextSize?: number) => {
       cancelFilterTimer();
-      const size = Math.max(1, nextSize ?? pageSizeRef.current);
+      const size = Math.max(1, Math.floor(nextSize ?? pageSizeRef.current));
       const start =
-        nextSize !== undefined && nextSize !== pageSizeRef.current ? 0 : Math.max(0, nextStart);
+        nextSize !== undefined && size !== pageSizeRef.current ? 0 : Math.max(0, nextStart);
       pageSizeRef.current = size;
       setPageSizeState(size);
       void loadPage(
@@ -642,7 +770,7 @@ export function useVariableModal({
     const current = activeRef.current;
     let resolved: Variable | null = null;
     let nextTrail: Variable[] | null = null;
-    let sideEffectError: string | null = null;
+    let evalError: string | null = null;
     try {
       let needPathWalk = true;
       if (capabilities.pureEvaluate && current.evaluateName?.trim()) {
@@ -654,11 +782,34 @@ export function useVariableModal({
             name: current.name,
             evaluateName: current.evaluateName,
           };
-          nextTrail = [...trailRef.current.slice(0, -1), resolved];
+          const priorAncestors = trailRef.current.slice(0, -1);
+          const refreshedAncestors =
+            priorAncestors.length > 0
+              ? await Promise.all(
+                  priorAncestors.map(async crumb => {
+                    if (!crumb.evaluateName?.trim()) return crumb;
+                    const anc = await evaluateReadOnly(kernel, crumb.evaluateName);
+                    if (anc.ok) {
+                      return {
+                        ...crumb,
+                        ...anc.variable,
+                        name: crumb.name,
+                        evaluateName: crumb.evaluateName,
+                      };
+                    }
+                    return crumb;
+                  }),
+                )
+              : [];
+          if (session !== sessionSeqRef.current) return;
+          nextTrail = [...refreshedAncestors, resolved];
           needPathWalk = false;
         } else if (res.sideEffect) {
-          sideEffectError = res.message;
+          evalError = res.message;
+        } else if (NOT_DEFINED_RE.test(res.message)) {
+          needPathWalk = false;
         } else {
+          evalError = res.message;
           needPathWalk = false;
         }
       }
@@ -666,13 +817,20 @@ export function useVariableModal({
         const globals = await inspectVariables(kernel);
         if (session !== sessionSeqRef.current) return;
         let cursor = globals.find(v => v.name === rootPath[0]);
-        for (let i = 1; i < rootPath.length && cursor && cursor.variablesReference > 0; i++) {
-          const kids = await childVariablesPage(kernel, cursor.variablesReference, {
-            start: 0,
-            count: MODAL_DEFAULT_PAGE_SIZE,
-          });
+        for (let i = 1; i < rootPath.length && cursor; i++) {
+          if (cursor.variablesReference <= 0) {
+            cursor = undefined;
+            break;
+          }
+          cursor = await findChildByName(
+            kernel,
+            cursor.variablesReference,
+            rootPath[i]!,
+            capabilities.filter,
+            session,
+            sessionSeqRef,
+          );
           if (session !== sessionSeqRef.current) return;
-          cursor = kids.variables.find(v => v.name === rootPath[i]);
         }
         if (cursor) {
           const rebuilt: Variable[] = [cursor];
@@ -683,12 +841,15 @@ export function useVariableModal({
               allFound = false;
               break;
             }
-            const kids = await childVariablesPage(kernel, cursor.variablesReference, {
-              start: 0,
-              count: MODAL_DEFAULT_PAGE_SIZE,
-            });
+            const child = await findChildByName(
+              kernel,
+              cursor.variablesReference,
+              seg,
+              capabilities.filter,
+              session,
+              sessionSeqRef,
+            );
             if (session !== sessionSeqRef.current) return;
-            const child = kids.variables.find(v => v.name === seg);
             if (!child) {
               allFound = false;
               break;
@@ -704,6 +865,7 @@ export function useVariableModal({
       }
     } catch (e) {
       if (session !== sessionSeqRef.current) return;
+      setLoading(false);
       setRefreshing(false);
       setError(messageOf(e));
       return;
@@ -711,9 +873,10 @@ export function useVariableModal({
 
     if (session !== sessionSeqRef.current) return;
     if (!resolved || !nextTrail) {
+      setLoading(false);
       setRefreshing(false);
-      if (sideEffectError) {
-        setError(sideEffectError);
+      if (evalError) {
+        setError(evalError);
       } else {
         setNotice(`${current.name} is no longer defined in this kernel.`);
       }
@@ -722,6 +885,8 @@ export function useVariableModal({
 
     setTrail(nextTrail);
     setRefreshing(false);
+    setRichContent(extractRichContent(null, resolved.value));
+    setRichStatus('idle');
 
     if (resolved.variablesReference > 0) {
       void loadPage(
@@ -736,16 +901,31 @@ export function useVariableModal({
     } else {
       setItems([]);
       setPage(null);
-      setView('raw');
+      setLoading(false);
+      if (isTabularVariable(resolved)) {
+        if (viewRef.current === 'tree') setView('table');
+      } else {
+        setView('raw');
+      }
     }
     if (
       viewRef.current === 'raw' ||
-      resolved.collectionKind === 'table' ||
+      isTabularVariable(resolved) ||
       resolved.variablesReference <= 0
     ) {
-      void loadRich(resolved, session);
+      void loadRich(resolved, nextTrail.length, session);
     }
-  }, [kernel, capabilities.pureEvaluate, rootPath, cancelFilterTimer, loadPage, loadRich]);
+  }, [
+    kernel,
+    capabilities.pureEvaluate,
+    capabilities.filter,
+    rootPath,
+    cancelFilterTimer,
+    loadPage,
+    loadRich,
+    setTrail,
+    setView,
+  ]);
 
   const availability = useMemo(
     () => modalViewAvailability(active, Boolean(richContent.tableResource)),

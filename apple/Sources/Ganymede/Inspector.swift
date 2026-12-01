@@ -38,7 +38,9 @@ struct Inspector: View {
                 switch inspector.tab {
                 case .variables:
                     VariablesInspector(page: page, onExpandModal: {
-                        if fills { toggleFill() }
+                        if InspectorController.expandModalLayoutAction(fills: fills) == .exitFill {
+                            toggleFill()
+                        }
                     })
                 case .agent:
                     AgentInspectorView(page: page, agent: page.agent, onJump: fills ? toggleFill : {})
@@ -177,8 +179,7 @@ struct VariablesInspector: View {
     var onExpandModal: (() -> Void)? = nil
 
     private func expand(_ path: [String]) {
-        page.run("expand-variable", arg: PageState.variablePath(path))
-        onExpandModal?()
+        InspectorController.expandVariable(path: path, in: page, onExpandModal: onExpandModal)
     }
 
     var body: some View {

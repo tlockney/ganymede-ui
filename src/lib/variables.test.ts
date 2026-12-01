@@ -510,14 +510,34 @@ describe('variables', () => {
   });
 
   it('chooses defaultModalView and modalViewAvailability by variable shape (#1105)', () => {
-    expect(defaultModalView({ variablesReference: 0, collectionKind: 'table' })).toBe('table');
-    expect(defaultModalView({ variablesReference: 0, collectionKind: 'primitive' })).toBe('raw');
-    expect(defaultModalView({ variablesReference: 5, collectionKind: 'array' })).toBe('table');
-    expect(defaultModalView({ variablesReference: 5, collectionKind: 'map' })).toBe('table');
-    expect(defaultModalView({ variablesReference: 5, collectionKind: 'set' })).toBe('table');
-    expect(defaultModalView({ variablesReference: 5, collectionKind: 'typedarray' })).toBe('table');
-    expect(defaultModalView({ variablesReference: 5, collectionKind: 'object' })).toBe('tree');
-    expect(defaultModalView({ variablesReference: 5 })).toBe('tree');
+    expect(
+      defaultModalView({ type: 'Table', variablesReference: 0, collectionKind: 'table' }),
+    ).toBe('table');
+    expect(defaultModalView({ type: 'DataFrame', variablesReference: 5 })).toBe('table');
+    expect(defaultModalView({ type: 'DataFrame', variablesReference: 0 })).toBe('table');
+    expect(
+      defaultModalView({ type: 'number', variablesReference: 0, collectionKind: 'primitive' }),
+    ).toBe('raw');
+    expect(
+      defaultModalView({ type: 'Array', variablesReference: 5, collectionKind: 'array' }),
+    ).toBe('table');
+    expect(defaultModalView({ type: 'Map', variablesReference: 5, collectionKind: 'map' })).toBe(
+      'table',
+    );
+    expect(defaultModalView({ type: 'Set', variablesReference: 5, collectionKind: 'set' })).toBe(
+      'table',
+    );
+    expect(
+      defaultModalView({
+        type: 'Float64Array',
+        variablesReference: 5,
+        collectionKind: 'typedarray',
+      }),
+    ).toBe('table');
+    expect(
+      defaultModalView({ type: 'Object', variablesReference: 5, collectionKind: 'object' }),
+    ).toBe('tree');
+    expect(defaultModalView({ type: 'dict', variablesReference: 5 })).toBe('tree');
 
     expect(modalViewAvailability({ variablesReference: 0 }, false)).toEqual({
       table: false,
@@ -565,11 +585,12 @@ describe('variables', () => {
     expect(rich.text).toBe('{\n  "a": 1\n}');
     expect(rich.textKind).toBe('json');
 
-    // Rejects invalid base64 image payloads and formats object JSON / text/plain properly.
+    // Rejects invalid base64 image payloads (including malformed padding) and formats object JSON / text/plain properly.
     const badImg = extractRichContent(
       {
         data: {
           'image/png': 'not valid base64 <script>',
+          'image/jpeg': '====',
           'text/plain': 'plain body',
         },
         metadata: {},

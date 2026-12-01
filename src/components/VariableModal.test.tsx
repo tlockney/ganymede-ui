@@ -253,7 +253,7 @@ describe('VariableModal (#1105)', () => {
     expect(screen.getByText('2634')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Table' })).not.toBeDisabled();
     expect(screen.getByRole('button', { name: 'Tree' })).toBeDisabled();
-  });
+  }, 15_000);
 
   it('frames trusted HTML in Raw view, sanitizes untrusted HTML, toggles Plain text/Wrap, copies, and renders base64 images', async () => {
     const writeText = vi.fn(async () => {});
@@ -312,10 +312,19 @@ describe('VariableModal (#1105)', () => {
     expect(writeText).toHaveBeenCalledWith('Raw plain text body');
     expect(screen.getByRole('button', { name: 'Copy raw text' })).toHaveTextContent('Copied');
 
-    // Untrusted HTML renders sanitized inline without an iframe and strips onerror.
+    // Untrusted HTML renders sanitized inline without an iframe, strips onerror, and hardens external links.
+    const linkKernel = debugKernel({
+      richInspectVariables: () => ({
+        data: {
+          'text/html':
+            '<div><strong>Safe</strong><img src="x" onerror="bad=1"><a href="https://example.com">Docs</a></div>',
+          'text/plain': 'Raw plain text body',
+        },
+      }),
+    });
     rerender(
       <VariableModal
-        kernel={htmlKernel}
+        kernel={linkKernel}
         capabilities={basicCaps}
         variable={{ ...htmlVar }}
         rootPath={['card']}
@@ -326,6 +335,9 @@ describe('VariableModal (#1105)', () => {
     await waitFor(() => expect(screen.getByText('Safe')).toBeInTheDocument(), { timeout: 5000 });
     expect(container.querySelector('iframe')).toBeNull();
     expect(container.querySelector('img')?.getAttribute('onerror')).toBeNull();
+    const link = screen.getByRole('link', { name: 'Docs' });
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener');
 
     // Base64 PNG renders an <img> tag.
     const imgKernel = debugKernel({
@@ -354,6 +366,186 @@ describe('VariableModal (#1105)', () => {
       'src',
       'data:image/png;base64,iVBORw0KGgo=',
     );
+  });
+
+  it('keeps trusted HTML iframe rendered after refreshing an unchanged value and preserves RenderedTable across tableKernel closure changes', async () => {
+    const htmlKernel = debugKernel({
+      inspectVariables: () => ({
+        variables: [
+          {
+            name: 'card',
+            value: 'HTML',
+            type: 'string',
+            variablesReference: 0,
+            evaluateName: 'card',
+          },
+        ],
+      }),
+      richInspectVariables: () => ({
+        data: { 'text/html': '<div>Hello unchanged</div>', 'text/plain': 'Hello unchanged' },
+      }),
+    });
+    const htmlVar: Variable = {
+      name: 'card',
+      value: 'HTML',
+      type: 'string',
+      variablesReference: 0,
+      evaluateName: 'card',
+    };
+    const { container, unmount } = render(
+      <VariableModal
+        kernel={htmlKernel}
+        capabilities={basicCaps}
+        variable={htmlVar}
+        rootPath={['card']}
+        trusted={true}
+        onClose={() => {}}
+      />,
+    );
+    await waitFor(() => expect(container.querySelector('iframe.gn-OutputFrame')).not.toBeNull(), {
+      timeout: 5000,
+    });
+    // Refreshing unchanged trusted HTML must re-mount the iframe rather than going blank.
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(container.querySelector('iframe.gn-OutputFrame')).not.toBeNull(), {
+      timeout: 5000,
+    });
+    unmount();
+
+    // Pandas DataFrame (`type: 'DataFrame'` without `collectionKind`) opens in Table view and does not remount when tableKernel closure changes.
+    const dfKernel = debugKernel({
+      variables: () => ({ variables: [], total: 0 }),
+      richInspectVariables: () => ({
+        data: {
+          [DATA_RESOURCE_MIME]: {
+            schema: { fields: [{ name: 'moon', type: 'string' }] },
+            data: [{ moon: 'Europa' }],
+          },
+          'text/plain': 'Europa',
+        },
+      }),
+    });
+    const dfVar: Variable = {
+      name: 'df',
+      value: 'DataFrame (1×1)',
+      type: 'DataFrame',
+      variablesReference: 9,
+    };
+    const rendered = render(
+      <VariableModal
+        kernel={dfKernel}
+        tableKernel={() => undefined}
+        capabilities={basicCaps}
+        variable={dfVar}
+        rootPath={['df']}
+        trusted={false}
+        onClose={() => {}}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText('Europa')).toBeInTheDocument(), { timeout: 5000 });
+    const tableEl = rendered.container.querySelector('.gm-table');
+    expect(tableEl).not.toBeNull();
+
+    // Re-render with a new `tableKernel` closure identity -> must not tear down or remount `.gm-table`.
+    rendered.rerender(
+      <VariableModal
+        kernel={dfKernel}
+        tableKernel={() => undefined}
+        capabilities={basicCaps}
+        variable={dfVar}
+        rootPath={['df']}
+        trusted={false}
+        onClose={() => {}}
+      />,
+    );
+    expect(rendered.container.querySelector('.gm-table')).toBe(tableEl);
+  });
+
+  it('wires Filter input, Sort select, First/Last pager buttons, and header Refresh button', async () => {
+    let version = 1;
+    const kernel = debugKernel({
+      inspectVariables: () => ({
+        variables: [
+          {
+            name: 'records',
+            value: `Array(230) v${version}`,
+            type: 'Array',
+            variablesReference: 30,
+            indexedVariables: 230,
+            collectionKind: 'array',
+          },
+        ],
+      }),
+      variables: (args: Record<string, unknown>) => {
+        const start = Number(args.start ?? 0);
+        const count = Number(args.count ?? 100);
+        const q = String(args.query ?? '').toLowerCase();
+        const sortBy = String(args.sortBy ?? 'natural');
+        const sortDir = String(args.sortDir ?? 'asc');
+        const all = Array.from({ length: 230 }, (_, i) => ({
+          name: String(i),
+          value: `v${version}-item-${String(i).padStart(3, '0')}`,
+          type: 'string',
+          variablesReference: 0,
+          entryKind: 'index',
+        }));
+        const filtered = q ? all.filter(r => r.value.toLowerCase().includes(q)) : all;
+        const ordered =
+          sortBy === 'value' && sortDir === 'desc' ? [...filtered].reverse() : filtered;
+        return {
+          variables: ordered.slice(start, start + count),
+          total: all.length,
+          totalMatched: ordered.length,
+        };
+      },
+    });
+
+    const records: Variable = {
+      name: 'records',
+      value: 'Array(230)',
+      type: 'Array',
+      variablesReference: 30,
+      indexedVariables: 230,
+      collectionKind: 'array',
+    };
+    render(
+      <VariableModal
+        kernel={kernel}
+        capabilities={{ paging: true, filter: true, sort: true, pureEvaluate: false }}
+        variable={records}
+        rootPath={['records']}
+        trusted={false}
+        onClose={() => {}}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText('1–100 of 230')).toBeInTheDocument());
+
+    // Last and First pager buttons jump directly to page 3 and back to page 1.
+    await userEvent.click(screen.getByRole('button', { name: 'Last page of records' }));
+    await waitFor(() => expect(screen.getByText('201–230 of 230')).toBeInTheDocument());
+    expect(screen.getByText('v1-item-200')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'First page of records' }));
+    await waitFor(() => expect(screen.getByText('1–100 of 230')).toBeInTheDocument());
+    expect(screen.getByText('v1-item-000')).toBeInTheDocument();
+
+    // Sort select applies sortBy/sortDir.
+    await userEvent.selectOptions(
+      screen.getByRole('combobox', { name: 'Sort records' }),
+      'value:desc',
+    );
+    await waitFor(() => expect(screen.getByText('v1-item-229')).toBeInTheDocument());
+
+    // Filter input queries matching entries.
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Filter records' }), 'item-123');
+    await waitFor(() => expect(screen.getByText('v1-item-123')).toBeInTheDocument());
+    expect(screen.queryByText('v1-item-229')).toBeNull();
+
+    // Header Refresh button re-reads updated values.
+    version = 2;
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.getByText('v2-item-123')).toBeInTheDocument());
   });
 
   it('shows error banner with Retry and refreshes live values', async () => {

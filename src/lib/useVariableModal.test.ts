@@ -513,4 +513,419 @@ describe('useVariableModal (#1105)', () => {
     await act(() => walkHook.result.current.refresh());
     expect(walkHook.result.current.notice).toBe('inner is no longer defined in this kernel.');
   });
+
+  it('self-heals cdp-kernel empty-reply evicted references ({ variables: [] } with no total)', async () => {
+    let evaluateCount = 0;
+    const kernel = debugKernel({
+      evaluate: () => {
+        evaluateCount++;
+        return {
+          result: 'Array(260)',
+          type: 'Array',
+          variablesReference: evaluateCount === 1 ? 100 : 200,
+          indexedVariables: 260,
+          collectionKind: 'array',
+        };
+      },
+      variables: (args: Record<string, unknown>) => {
+        if (args.variablesReference === 100 && args.start === 0) {
+          return {
+            variables: [{ name: '0', value: '1', type: 'number', variablesReference: 0 }],
+            total: 260,
+            totalMatched: 260,
+          };
+        }
+        // cdp-kernel returns `{ variables: [] }` with no total/totalMatched on evicted ref.
+        if (args.variablesReference === 100) {
+          return { variables: [] };
+        }
+        return {
+          variables: [{ name: '100', value: '2', type: 'number', variablesReference: 0 }],
+          total: 260,
+          totalMatched: 260,
+        };
+      },
+    });
+
+    const arr: Variable = {
+      name: 'arr',
+      value: 'Array(260)',
+      type: 'Array',
+      variablesReference: 10,
+      indexedVariables: 260,
+      collectionKind: 'array',
+      evaluateName: 'arr',
+    };
+    const { result } = renderHook(() =>
+      useVariableModal({ kernel, capabilities: fullCaps, initialVariable: arr, rootPath: ['arr'] }),
+    );
+    await waitFor(() => expect(result.current.items[0]?.name).toBe('0'));
+
+    act(() => result.current.goToPage(100));
+    await waitFor(() => expect(result.current.items[0]?.name).toBe('100'));
+    expect(result.current.active.variablesReference).toBe(200);
+    expect(result.current.page?.total).toBe(260);
+    expect(result.current.error).toBeNull();
+  });
+
+  it('slices non-paging kernels client-side and clamps cleanly when collection shrinks below pageSize', async () => {
+    let length = 120;
+    const kernel = debugKernel({
+      // Non-paging kernel ignores start/count and always returns all items from 0.
+      variables: () => ({
+        variables: Array.from({ length }, (_, i) => ({
+          name: String(i),
+          value: String(i),
+          type: 'number',
+          variablesReference: 0,
+        })),
+      }),
+    });
+    const arr: Variable = {
+      name: 'items',
+      value: 'Array(120)',
+      type: 'Array',
+      variablesReference: 55,
+      collectionKind: 'array',
+    };
+    const { result } = renderHook(() =>
+      useVariableModal({
+        kernel,
+        capabilities: basicCaps,
+        initialVariable: arr,
+        rootPath: ['items'],
+      }),
+    );
+
+    await waitFor(() => expect(result.current.items).toHaveLength(100));
+    expect(result.current.items[0]?.name).toBe('0');
+    expect(result.current.page).toMatchObject({ start: 0, count: 100, total: 120, hasMore: true });
+
+    // Page 2 slices indices 100..119.
+    act(() => result.current.goToPage(100));
+    await waitFor(() => expect(result.current.page?.start).toBe(100));
+    expect(result.current.items).toHaveLength(20);
+    expect(result.current.items[0]?.name).toBe('100');
+
+    // Collection shrinks to 80 (<= pageSize 100); requesting start 100 stays client-sliced and clamps to 0..79.
+    length = 80;
+    act(() => result.current.goToPage(100));
+    await waitFor(() => expect(result.current.page?.total).toBe(80));
+    expect(result.current.page).toMatchObject({ start: 0, count: 80, total: 80, hasMore: false });
+    expect(result.current.items).toHaveLength(80);
+    expect(result.current.items[0]?.name).toBe('0');
+  });
+
+  it('handles primitive ancestor replacement, stale tableResource reset, loading cleanup, and table-view preservation on refresh', async () => {
+    // 1. Nested rootPath ['bag', 'inner'] when `bag` becomes primitive 42 must report not-defined, not overwrite with `bag`.
+    const nestedKernel = debugKernel({
+      inspectVariables: () => ({
+        variables: [{ name: 'bag', value: '42', type: 'int', variablesReference: 0 }],
+      }),
+      variables: () => ({ variables: [], total: 0 }),
+    });
+    const innerVar: Variable = {
+      name: 'inner',
+      value: 'dict(1)',
+      type: 'dict',
+      variablesReference: 9,
+    };
+    const nested = renderHook(() =>
+      useVariableModal({
+        kernel: nestedKernel,
+        capabilities: basicCaps,
+        initialVariable: innerVar,
+        rootPath: ['bag', 'inner'],
+      }),
+    );
+    await waitFor(() => expect(nested.result.current.loading).toBe(false));
+    await act(() => nested.result.current.refresh());
+    expect(nested.result.current.notice).toBe('inner is no longer defined in this kernel.');
+    expect(nested.result.current.active.name).toBe('inner');
+    expect(nested.result.current.loading).toBe(false);
+    nested.unmount();
+
+    // 2. DataFrame reassigned to Array clears stale tableResource; variablesReference:0 table stays in Table view.
+    let mode: 'df' | 'array' | 'empty-table' = 'df';
+    const tableKernel = debugKernel({
+      inspectVariables: () => ({
+        variables:
+          mode === 'array'
+            ? [
+                {
+                  name: 'df',
+                  value: 'Array(2)',
+                  type: 'Array',
+                  variablesReference: 77,
+                  indexedVariables: 2,
+                  collectionKind: 'array',
+                  evaluateName: 'df',
+                },
+              ]
+            : [
+                {
+                  name: 'df',
+                  value: 'Table(1×1)',
+                  type: 'Table',
+                  variablesReference: 0,
+                  collectionKind: 'table',
+                  evaluateName: 'df',
+                },
+              ],
+      }),
+      variables: () => ({
+        variables: [
+          { name: '0', value: '10', type: 'number', variablesReference: 0 },
+          { name: '1', value: '20', type: 'number', variablesReference: 0 },
+        ],
+        total: 2,
+      }),
+      richInspectVariables: () =>
+        mode === 'empty-table'
+          ? { data: { 'text/plain': 'plain fallback' } }
+          : {
+              data: {
+                [DATA_RESOURCE_MIME]: { schema: { fields: [{ name: 'a' }] }, data: [{ a: 1 }] },
+                'text/plain': 'a=1',
+              },
+            },
+    });
+    const dfVar: Variable = {
+      name: 'df',
+      value: 'Table(1×1)',
+      type: 'Table',
+      variablesReference: 0,
+      collectionKind: 'table',
+      evaluateName: 'df',
+    };
+    const tbl = renderHook(() =>
+      useVariableModal({
+        kernel: tableKernel,
+        capabilities: basicCaps,
+        initialVariable: dfVar,
+        rootPath: ['df'],
+      }),
+    );
+    await waitFor(() => expect(tbl.result.current.richContent.tableResource).toBeDefined());
+    expect(tbl.result.current.view).toBe('table');
+
+    // Refreshing a variablesReference:0 table keeps Table view.
+    await act(() => tbl.result.current.refresh());
+    await waitFor(() => expect(tbl.result.current.richStatus).toBe('ready'));
+    expect(tbl.result.current.view).toBe('table');
+    expect(tbl.result.current.richContent.tableResource).toBeDefined();
+
+    // If richInspectVariables returns no DataResource for a variablesReference:0 table, falls back from disabled Table tab to Raw.
+    mode = 'empty-table';
+    await act(() => tbl.result.current.refresh());
+    await waitFor(() => expect(tbl.result.current.view).toBe('raw'));
+    expect(tbl.result.current.availability.table).toBe(false);
+    expect(tbl.result.current.richContent.text).toBe('plain fallback');
+
+    // Reassigning a DataFrame to an Array clears stale tableResource and loads array items in Table view.
+    mode = 'df';
+    await act(() => tbl.result.current.refresh());
+    await waitFor(() => expect(tbl.result.current.richContent.tableResource).toBeDefined());
+    act(() => tbl.result.current.setView('table'));
+
+    mode = 'array';
+    await act(() => tbl.result.current.refresh());
+    await waitFor(() => expect(tbl.result.current.items).toHaveLength(2));
+    expect(tbl.result.current.richContent.tableResource).toBeUndefined();
+    tbl.unmount();
+
+    // 3. navigateTo a primitive clears in-flight loading state immediately.
+    const stuckPage = deferred<Record<string, unknown>>();
+    const navKernel = debugKernel({
+      variables: () => stuckPage.promise,
+    });
+    const navRoot: Variable = {
+      name: 'root',
+      value: 'Object',
+      type: 'Object',
+      variablesReference: 1,
+    };
+    const navHook = renderHook(() =>
+      useVariableModal({
+        kernel: navKernel,
+        capabilities: basicCaps,
+        initialVariable: navRoot,
+        rootPath: ['root'],
+      }),
+    );
+    expect(navHook.result.current.loading).toBe(true);
+    act(() =>
+      navHook.result.current.drillInto({
+        name: 'leaf',
+        value: '7',
+        type: 'number',
+        variablesReference: 0,
+      }),
+    );
+    expect(navHook.result.current.loading).toBe(false);
+    expect(navHook.result.current.view).toBe('raw');
+    navHook.unmount();
+  });
+
+  it('opens pandas DataFrames without collectionKind or evaluateName in Table view, syncs viewRef on same-turn refresh, reports transient errors, and walks multi-page/ancestor trails', async () => {
+    // 1. Pandas DataFrame (`type: 'DataFrame'`, no `collectionKind`, no `evaluateName`) opens in Table and queries richInspectVariables with `df`.
+    const dfKernel = debugKernel({
+      variables: () => ({ variables: [], total: 0 }),
+      richInspectVariables: () => ({
+        data: {
+          [DATA_RESOURCE_MIME]: { schema: { fields: [{ name: 'col' }] }, data: [{ col: 1 }] },
+          'text/plain': 'col\n0  1',
+        },
+      }),
+    });
+    const pandasDf: Variable = {
+      name: 'df',
+      value: 'DataFrame (1×1)',
+      type: 'DataFrame',
+      variablesReference: 12,
+    };
+    const dfHook = renderHook(() =>
+      useVariableModal({
+        kernel: dfKernel,
+        capabilities: basicCaps,
+        initialVariable: pandasDf,
+        rootPath: ['df'],
+      }),
+    );
+    expect(dfHook.result.current.view).toBe('table');
+    await waitFor(() => expect(dfHook.result.current.richContent.tableResource).toBeDefined());
+    expect(dfKernel.requestDebug).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: 'richInspectVariables',
+        arguments: { variableName: 'df' },
+      }),
+    );
+    dfHook.unmount();
+
+    // 2. Same-turn setView('raw') + refresh() sees updated viewRef, updates ancestor breadcrumbs, and distinguishes transient errors from missing variables.
+    let evalGen = 0;
+    let transientFail = false;
+    const syncKernel = debugKernel({
+      evaluate: (args: Record<string, unknown>) => {
+        if (transientFail) throw new Error('Kernel timeout');
+        evalGen++;
+        if (args.expression === 'root') {
+          return {
+            result: 'Object',
+            type: 'Object',
+            variablesReference: 100 + evalGen,
+            collectionKind: 'object',
+          };
+        }
+        return {
+          result: 'Object',
+          type: 'Object',
+          variablesReference: 200 + evalGen,
+          collectionKind: 'object',
+        };
+      },
+      variables: () => ({
+        variables: [
+          {
+            name: 'child',
+            value: 'Object',
+            type: 'Object',
+            variablesReference: 200,
+            collectionKind: 'object',
+            evaluateName: 'root.child',
+          },
+        ],
+        total: 1,
+      }),
+      richInspectVariables: () => ({ data: { 'text/plain': 'FRESH RAW' } }),
+    });
+    const syncRoot: Variable = {
+      name: 'root',
+      value: 'Object',
+      type: 'Object',
+      variablesReference: 10,
+      collectionKind: 'object',
+      evaluateName: 'root',
+    };
+    const syncHook = renderHook(() =>
+      useVariableModal({
+        kernel: syncKernel,
+        capabilities: fullCaps,
+        initialVariable: syncRoot,
+        rootPath: ['root'],
+      }),
+    );
+    await waitFor(() => expect(syncHook.result.current.items[0]?.name).toBe('child'));
+    act(() => syncHook.result.current.drillInto(syncHook.result.current.items[0]!));
+    await waitFor(() => expect(syncHook.result.current.trail).toHaveLength(2));
+
+    const prevParentRef = syncHook.result.current.trail[0]!.variablesReference;
+    // Call setView('raw') and refresh() in the exact same turn before React commits.
+    await act(async () => {
+      syncHook.result.current.setView('raw');
+      await syncHook.result.current.refresh();
+    });
+    await waitFor(() => expect(syncHook.result.current.richContent.text).toBe('FRESH RAW'));
+    // Ancestor breadcrumb ref was also refreshed.
+    expect(syncHook.result.current.trail[0]!.variablesReference).not.toBe(prevParentRef);
+
+    // Transient transport error surfaces error banner (not "no longer defined" notice).
+    transientFail = true;
+    await act(() => syncHook.result.current.refresh());
+    expect(syncHook.result.current.error).toContain('Kernel timeout');
+    expect(syncHook.result.current.notice).toBeNull();
+    syncHook.unmount();
+
+    // 3. Non-pureEvaluate path walk finds drilled entry #150 on page 2 during refresh.
+    const pagedWalkKernel = debugKernel({
+      inspectVariables: () => ({
+        variables: [{ name: 'big', value: 'list(160)', type: 'list', variablesReference: 90 }],
+      }),
+      variables: (args: Record<string, unknown>) => {
+        if (args.variablesReference === 90) {
+          const start = Number(args.start ?? 0);
+          const count = Number(args.count ?? 100);
+          return {
+            variables: Array.from(
+              { length: Math.min(count, Math.max(0, 160 - start)) },
+              (_, i) => ({
+                name: String(start + i),
+                value: `v${start + i}`,
+                type: 'str',
+                variablesReference: start + i === 150 ? 91 : 0,
+              }),
+            ),
+            total: 160,
+          };
+        }
+        return {
+          variables: [{ name: 'found', value: 'true', type: 'bool', variablesReference: 0 }],
+          total: 1,
+        };
+      },
+    });
+    const bigVar: Variable = {
+      name: 'big',
+      value: 'list(160)',
+      type: 'list',
+      variablesReference: 90,
+    };
+    const pagedWalk = renderHook(() =>
+      useVariableModal({
+        kernel: pagedWalkKernel,
+        capabilities: { paging: true, filter: false, sort: false, pureEvaluate: false },
+        initialVariable: bigVar,
+        rootPath: ['big'],
+      }),
+    );
+    await waitFor(() => expect(pagedWalk.result.current.items).toHaveLength(100));
+    act(() => pagedWalk.result.current.goToPage(100));
+    await waitFor(() => expect(pagedWalk.result.current.items[50]?.name).toBe('150'));
+    act(() => pagedWalk.result.current.drillInto(pagedWalk.result.current.items[50]!));
+    await waitFor(() => expect(pagedWalk.result.current.items[0]?.name).toBe('found'));
+
+    await act(() => pagedWalk.result.current.refresh());
+    await waitFor(() => expect(pagedWalk.result.current.items[0]?.name).toBe('found'));
+    expect(pagedWalk.result.current.notice).toBeNull();
+  });
 });

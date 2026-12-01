@@ -1181,10 +1181,14 @@ describe('variables inspector (#1085)', () => {
           }
         }
 
-        const thBg = over(
-          color(resolve(decl(app, '.variable-modal-table thead th', 'background', scheme)!, vars)),
-          tableBg,
+        const thBgBase = color(
+          resolve(decl(app, '.variable-modal-table thead th', 'background', scheme)!, vars),
         );
+        expect(
+          thBgBase[3],
+          `${theme.id} ${scheme} .variable-modal-table thead th must be opaque`,
+        ).toBe(1);
+        const thBg = over(color(resolve('var(--control-bg)', vars)), thBgBase);
         const thFg = color(
           resolve(decl(app, '.variable-modal-table thead th', 'color', scheme)!, vars),
         );
@@ -1205,6 +1209,20 @@ describe('variables inspector (#1085)', () => {
         expect(
           contrast(over(sortBtnHoverFg, thBg), thBg),
           `${theme.id} ${scheme} .variable-modal-sort-btn:hover`,
+        ).toBeGreaterThanOrEqual(AA);
+
+        const evalBtnPressedBg = color(
+          resolve(
+            decl(app, ".inspector-eval-btn[aria-pressed='true']", 'background', scheme)!,
+            vars,
+          ),
+        );
+        const evalBtnPressedFg = color(
+          resolve(decl(app, ".inspector-eval-btn[aria-pressed='true']", 'color', scheme)!, vars),
+        );
+        expect(
+          contrast(over(evalBtnPressedFg, evalBtnPressedBg), evalBtnPressedBg),
+          `${theme.id} ${scheme} .inspector-eval-btn[aria-pressed='true']`,
         ).toBeGreaterThanOrEqual(AA);
 
         const rowBtnBg = over(

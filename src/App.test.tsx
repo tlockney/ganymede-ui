@@ -1,3 +1,4 @@
+import './test/notebook-env';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { StrictMode } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -1404,9 +1405,14 @@ describe('App', () => {
     expect(await run('expand-variable', JSON.stringify(['a']))).toBe(true);
     expect(await screen.findByRole('dialog', { name: 'a' })).toBeInTheDocument();
     expect(await run('expand-variable', JSON.stringify(['\u0001eval']))).toBe(true);
-    expect(await screen.findByRole('dialog', { name: 'Object.keys(a)' })).toBeInTheDocument();
+    const evalDialog = await screen.findByRole('dialog', { name: 'Object.keys(a)' });
+    expect(evalDialog).toBeInTheDocument();
     expect(await run('expand-variable', JSON.stringify([`\u0001pin:${pinId}`]))).toBe(true);
-    expect(await screen.findByRole('dialog', { name: 'Object.keys(a)' })).toBeInTheDocument();
+    await waitFor(() => {
+      const pinDialog = screen.getByRole('dialog', { name: 'Object.keys(a)' });
+      expect(pinDialog).toBeInTheDocument();
+      expect(pinDialog).not.toBe(evalDialog);
+    });
     await userEvent.click(screen.getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
@@ -1428,6 +1434,152 @@ describe('App', () => {
     expect(await run('inspect-variables', 'off')).toBe(true);
     await waitFor(() => expect(states.at(-1)?.variables).toBeNull());
   });
+
+  it('wires web VariablesPanel to VariableModal, resets on reopen, closes on kernel swap, fails closed on trust, and guards sheet shortcuts (#1105)', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query === '(max-width: 719.98px)',
+        media: query,
+        addEventListener() {},
+        removeEventListener() {},
+        addListener() {},
+        removeListener() {},
+      })),
+    );
+    const makeKernel = () =>
+      debugKernel({
+        debugInfo: {
+          supportsVariablePaging: true,
+          supportsVariableFilter: true,
+          supportsVariableSort: true,
+          supportsPureEvaluate: false,
+        },
+        inspectVariables: {
+          variables: [
+            {
+              name: 'a',
+              value: 'Object',
+              type: 'Object',
+              variablesReference: 4,
+              namedVariables: 1,
+              collectionKind: 'object',
+            },
+            {
+              name: 'card',
+              value: 'HTML',
+              type: 'string',
+              variablesReference: 0,
+              evaluateName: 'card',
+            },
+          ],
+        },
+        variables: (args: Record<string, unknown>) => {
+          if (args.variablesReference === 4) {
+            return {
+              variables: [
+                {
+                  name: 'nested',
+                  value: 'Object',
+                  type: 'Object',
+                  variablesReference: 5,
+                  namedVariables: 1,
+                  collectionKind: 'object',
+                },
+              ],
+              total: 1,
+            };
+          }
+          return {
+            variables: [{ name: 'leaf', value: '99', type: 'number', variablesReference: 0 }],
+            total: 1,
+          };
+        },
+        richInspectVariables: {
+          data: {
+            'text/html': '<div><strong>UntrustedHTML</strong></div>',
+            'text/plain': 'UntrustedHTML',
+          },
+        },
+      });
+
+    const kernel1 = makeKernel();
+    const kernel2 = makeKernel();
+    mocks.controller = {
+      dirty: false,
+      save: vi.fn(async () => true),
+      status: 'idle',
+      trusted: false,
+      kernel: kernel1,
+    };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    const { container } = render(<App />);
+    await screen.findByTestId('pane');
+
+    // Open the web Inspector on Variables and expand `a` into VariableModal via VariablesPanel.
+    await userEvent.click(screen.getByRole('button', { name: 'More' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Show Variables' }));
+    const panel = await screen.findByRole('complementary', { name: 'Variables' });
+    await waitFor(() => expect(within(panel).getByText('a')).toBeInTheDocument());
+
+    await userEvent.click(within(panel).getByRole('button', { name: 'Open a in modal' }));
+    expect(await screen.findByRole('dialog', { name: 'a' })).toBeInTheDocument();
+
+    // Drill into `nested`, then reopen `a` (same node ref) -> modal resets via `key={seq}`.
+    await userEvent.click(
+      within(screen.getByRole('dialog', { name: 'a' })).getByRole('button', {
+        name: 'Drill into nested',
+      }),
+    );
+    expect(await screen.findByRole('navigation', { name: 'Variable path' })).toBeInTheDocument();
+    await userEvent.click(within(panel).getByRole('button', { name: 'Open a in modal' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('navigation', { name: 'Variable path' })).toBeNull(),
+    );
+
+    // While VariableModal is open, Ctrl+Shift+P must not open Command Palette (`otherSheetShown`).
+    fireEvent.keyDown(window, {
+      key: 'P',
+      code: 'KeyP',
+      keyCode: 80,
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    expect(screen.queryByRole('dialog', { name: 'Command palette' })).toBeNull();
+
+    // With floating sidebar open + VariableModal open, Escape closes the modal and leaves the floating sidebar open (`sheetShown`).
+    await userEvent.click(screen.getByRole('button', { name: 'Show Sidebar' }));
+    expect(screen.getByTestId('sidebar-scrim')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'a' })).toBeNull());
+    expect(screen.getByTestId('sidebar-scrim')).toBeInTheDocument();
+
+    // Untrusted notebook passes trusted={false}: HTML variable renders sanitized inline, never an iframe.
+    await userEvent.click(within(panel).getByRole('button', { name: 'Open card in modal' }));
+    expect(await screen.findByRole('dialog', { name: 'card' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('UntrustedHTML')).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    expect(container.querySelector('iframe.gn-OutputFrame')).toBeNull();
+
+    // Swapping the kernel on the same open notebook auto-closes VariableModal (`shown?.kernel`).
+    act(() => {
+      mocks.onController?.({
+        name: 'Io.ipynb',
+        path: 'Io.ipynb',
+        status: 'idle',
+        trusted: false,
+        dirty: false,
+        save: vi.fn(async () => true),
+        hostWants: () => [],
+        recordedParams: () => '{}',
+        kernel: kernel2,
+      });
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'card' })).toBeNull());
+  }, 15_000);
 
   it('shows the built-in Agent disabled state without loading the agent runtime (#123)', async () => {
     saveAgentSettings({ ...DEFAULT_SETTINGS, enabled: false });

@@ -12,6 +12,7 @@ import {
   type Variable,
   type VariableModalView,
   compactValueText,
+  isTabularVariable,
   pageRangeLabel,
   valueTone,
   variableBadge,
@@ -28,9 +29,30 @@ type Props = {
   onClose(): void;
 };
 
-let sanitizerPromise: Promise<{ sanitize(dirty: string): string }> | null = null;
+let sanitizerPromise: Promise<{ sanitizeAndHarden(dirty: string): string }> | null = null;
 function loadSanitizer() {
-  sanitizerPromise ??= import('@jupyterlab/apputils').then(({ Sanitizer }) => new Sanitizer());
+  if (!sanitizerPromise) {
+    sanitizerPromise = Promise.all([
+      import('@jupyterlab/apputils'),
+      import('@jupyterlab/rendermime'),
+    ])
+      .then(([{ Sanitizer }, { hardenAnchorLinks }]) => {
+        const sanitizer = new Sanitizer();
+        return {
+          sanitizeAndHarden(dirty: string) {
+            const clean = sanitizer.sanitize(dirty);
+            const div = document.createElement('div');
+            div.innerHTML = clean;
+            hardenAnchorLinks(div);
+            return div.innerHTML;
+          },
+        };
+      })
+      .catch(err => {
+        sanitizerPromise = null;
+        throw err;
+      });
+  }
   return sanitizerPromise;
 }
 
@@ -96,7 +118,7 @@ function TreeInlinePager({
           >
             ‹
           </button>
-          <span className="variable-pager-page">
+          <span className="variable-pager-index">
             {totalPages !== null ? `${pageNum}/${totalPages}` : `${pageNum}`}
           </span>
           <button
@@ -332,6 +354,8 @@ export function VariableModal({
 
   const showingRichTable = view === 'table' && Boolean(richContent.tableResource);
   const hasRenderedRich = Boolean(richContent.html || richContent.imageSrc);
+  const tableKernelRef = useRef(tableKernel);
+  tableKernelRef.current = tableKernel;
 
   // Mount `RenderedTable` lazily in layout phase so Lumino detaches synchronously before React removes `host`.
   useLayoutEffect(() => {
@@ -347,19 +371,21 @@ export function VariableModal({
       import('../lib/table-output'),
       import('@lumino/widgets'),
       import('@jupyterlab/rendermime'),
-    ]).then(([{ RenderedTable, TABLE_MIME }, { Widget }, { MimeModel }]) => {
-      if (cancelled || !host.isConnected) return;
-      const widget = new RenderedTable(TABLE_MIME, tableKernel);
-      mountedWidget = widget;
-      void widget.renderModel(
-        new MimeModel({
-          trusted,
-          data: { [TABLE_MIME]: resource as never },
-          metadata: {},
-        }),
-      );
-      Widget.attach(widget, host);
-    });
+    ])
+      .then(([{ RenderedTable, TABLE_MIME }, { Widget }, { MimeModel }]) => {
+        if (cancelled || !host.isConnected) return;
+        const widget = new RenderedTable(TABLE_MIME, () => tableKernelRef.current?.());
+        mountedWidget = widget;
+        void widget.renderModel(
+          new MimeModel({
+            trusted,
+            data: { [TABLE_MIME]: resource as never },
+            metadata: {},
+          }),
+        );
+        Widget.attach(widget, host);
+      })
+      .catch(() => {});
 
     return () => {
       cancelled = true;
@@ -371,9 +397,9 @@ export function VariableModal({
       }
       host.textContent = '';
     };
-  }, [showingRichTable, richContent.tableResource, tableKernel, trusted]);
+  }, [showingRichTable, richContent.tableResource, trusted]);
 
-  // Sanitize untrusted HTML lazily through JupyterLab's `Sanitizer`.
+  // Sanitize untrusted HTML lazily through JupyterLab's `Sanitizer` and harden external links.
   const [sanitizedHtml, setSanitizedHtml] = useState('');
   useEffect(() => {
     if (trusted || !richContent.html) {
@@ -383,16 +409,26 @@ export function VariableModal({
     const rawHtml = richContent.html;
     let cancelled = false;
     setSanitizedHtml('');
-    void loadSanitizer().then(sanitizer => {
-      if (!cancelled) setSanitizedHtml(sanitizer.sanitize(rawHtml));
-    });
+    void loadSanitizer()
+      .then(sanitizer => {
+        if (!cancelled) setSanitizedHtml(sanitizer.sanitizeAndHarden(rawHtml));
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [trusted, richContent.html]);
 
   useLayoutEffect(() => {
-    if (view !== 'raw' || rawMode !== 'rendered' || !richContent.html || !trusted) return;
+    if (
+      richStatus === 'loading' ||
+      view !== 'raw' ||
+      rawMode !== 'rendered' ||
+      !richContent.html ||
+      !trusted
+    ) {
+      return;
+    }
     const host = richHtmlHostRef.current;
     if (!host) return;
     const html = richContent.html;
@@ -400,11 +436,13 @@ export function VariableModal({
     let cleanupFrame: (() => void) | null = null;
     host.textContent = '';
 
-    void import('../lib/output-frames').then(({ forgetFrame, renderFrame }) => {
-      if (cancelled || !host.isConnected) return;
-      const frame = renderFrame(host, html, { overflowX: 'auto' });
-      cleanupFrame = () => forgetFrame(frame);
-    });
+    void import('../lib/output-frames')
+      .then(({ forgetFrame, renderFrame }) => {
+        if (cancelled || !host.isConnected) return;
+        const frame = renderFrame(host, html, { overflowX: 'auto' });
+        cleanupFrame = () => forgetFrame(frame);
+      })
+      .catch(() => {});
 
     return () => {
       cancelled = true;
@@ -412,7 +450,7 @@ export function VariableModal({
       cleanupFrame = null;
       host.textContent = '';
     };
-  }, [view, rawMode, richContent.html, trusted]);
+  }, [richStatus, view, rawMode, richContent.html, trusted]);
 
   const handleCopy = () => {
     copyText(view === 'raw' ? richContent.text : active.value);
@@ -598,7 +636,7 @@ export function VariableModal({
 
         {view === 'table' && !showingRichTable && (
           <div className="variable-modal-table-wrap">
-            {(loading || (active.collectionKind === 'table' && richStatus === 'loading')) &&
+            {(loading || (isTabularVariable(active) && richStatus === 'loading')) &&
             items.length === 0 ? (
               <p className="variable-modal-empty">Reading {active.name}…</p>
             ) : items.length === 0 ? (
@@ -839,7 +877,7 @@ export function VariableModal({
               >
                 ‹
               </button>
-              <span className="variable-pager-page">
+              <span className="variable-pager-index">
                 {totalPages !== null ? `${pageNum}/${totalPages}` : `${pageNum}`}
               </span>
               <button
