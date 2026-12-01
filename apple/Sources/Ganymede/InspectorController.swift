@@ -149,11 +149,21 @@ final class InspectorController {
     /// Empty/status copy shown in `VariablesInspector` when no rows are ready.
     nonisolated static func variablesMessage(for variables: PageState.Variables?) -> String {
         switch variables?.state {
-        case "no-kernel": "Run a cell to see its variables."
-        case "unsupported": "This kernel can’t list variables."
-        case "error": "Couldn’t read the variables: \(variables?.message ?? "")"
-        case "ready": "No variables yet."
-        default: "Reading variables…"
+        case "no-kernel":
+            return "Run a cell to see its variables."
+        case "unsupported":
+            return "This kernel can’t list variables."
+        case "error":
+            return "Couldn’t read the variables: \(variables?.message ?? "")"
+        case "ready":
+            if let focused = variables?.focusPath?.last, !focused.isEmpty {
+                return variables?.focusLoading == true
+                    ? "Reading \(focused)…"
+                    : "No entries in \(focused)."
+            }
+            return "No variables yet."
+        default:
+            return "Reading variables…"
         }
     }
 }
@@ -218,5 +228,22 @@ struct VariablesInspectionSync {
     /// Resets tracked state when the scene drops its page (e.g. place switch).
     mutating func reset() {
         self = VariablesInspectionSync()
+    }
+
+    /// Disables variable inspection on `oldPage` when active, resets tracked
+    /// reload state, and syncs `newPage` for the newly focused tab (#1082).
+    @MainActor
+    @discardableResult
+    mutating func switchTab(
+        from oldPage: PageModel?,
+        to newPage: PageModel?,
+        wantsVariables: Bool
+    ) -> String? {
+        if active, let oldPage, oldPage !== newPage {
+            oldPage.run("inspect-variables", arg: "off")
+        }
+        reset()
+        guard let newPage else { return nil }
+        return sync(wantsVariables: wantsVariables, page: newPage)
     }
 }
