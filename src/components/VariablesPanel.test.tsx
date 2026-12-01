@@ -53,6 +53,10 @@ describe('VariablesPanel', () => {
         ['', 'x', '1', ''],
       ]),
     );
+    const fnBtn = screen.getByRole('button', { name: 'Show functions' });
+    expect(fnBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(fnBtn).not.toHaveClass('is-active');
+    expect(fnBtn).toHaveAttribute('title', 'Show functions');
 
     await userEvent.click(screen.getByRole('button', { name: 'Expand moon' }));
     await waitFor(() =>

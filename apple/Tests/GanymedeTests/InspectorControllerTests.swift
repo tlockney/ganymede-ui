@@ -382,6 +382,15 @@ final class InspectorControllerTests: XCTestCase {
         XCTAssertEqual(shown.help, "Hide functions")
         XCTAssertEqual(shown.accessibilityLabel, "Show functions")
         XCTAssertEqual(shown.accessibilityValue, "Shown")
+
+        let shownWithStaleCount = InspectorController.functionsTogglePresentation(
+            hideFunctions: false,
+            hiddenCount: 2
+        )
+        XCTAssertTrue(shownWithStaleCount.isActive)
+        XCTAssertEqual(shownWithStaleCount.help, "Hide functions")
+        XCTAssertEqual(shownWithStaleCount.accessibilityLabel, "Show functions")
+        XCTAssertEqual(shownWithStaleCount.accessibilityValue, "Shown")
     }
 
     func testVariablesInspectionSyncTracksInspectorLifecycleAndReloads() {
