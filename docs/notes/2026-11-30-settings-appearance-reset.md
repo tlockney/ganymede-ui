@@ -30,7 +30,11 @@ iOS sheets, so Settings stayed pinned even after `NSApp.appearance = nil` /
   unconditional), and aligned `ThemeSettings.previewScheme` with
   `UITestHarness.preferredColorScheme`.
 - Added macOS (`testAppearanceOverrideResetsToSystemWithoutPinningWindowAppearance`)
-  and iOS (`testAppearanceOverrideResetsPresentedSheetToSystem`) regression
-  tests in `apple/Tests/GanymedeTests/AppThemeTests.swift`, plus Mac (#399) and
-  iPad/iPhone (#273) by-hand verification items for the exact System → Light →
-  System / System → Dark → System sequences in Settings.
+  and iOS (`testAppearanceOverrideResetsWindowAndChildHostingControllerToSystem`)
+  regression tests in `apple/Tests/GanymedeTests/AppThemeTests.swift` (since
+  `GanymedeTests-iOS` is hostless with no `UIApplication`/`UIWindowScene`,
+  modal `present(_:animated:)` does not attach views to `UIWindow`, so the unit
+  test verifies `UIWindow` + embedded child `UIHostingController` trait
+  propagation), plus Mac (#399) and iPad/iPhone (#273) by-hand verification
+  items for the exact System → Light → System / System → Dark → System
+  sequences in live Settings windows and sheets.
