@@ -2925,7 +2925,7 @@ button {
   padding: 5px 8px;
   border-left: 2px solid var(--red);
   border-radius: 0 4px 4px 0;
-  background: var(--control-bg);
+  background: var(--window-bg);
   color: var(--text);
   font-size: 11px;
 }
@@ -2957,6 +2957,10 @@ button {
   overflow: auto;
   border-bottom: 0.5px solid var(--separator);
   background: var(--control-bg);
+}
+
+.inspector-eval-drawer .variables-tree {
+  background: var(--window-bg);
 }
 
 .inspector-eval-drawer-head {

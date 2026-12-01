@@ -282,6 +282,7 @@ struct VariablesInspector: View {
             VariablesHiddenFunctionsEmpty(message: Self.message(for: variables)) {
                 page.run("query-variables", arg: PageState.variableQueryRequest(hideFunctions: false))
             }
+            .accessibilityIdentifier("variables-inspector")
         } else {
             note(Self.message(for: variables))
         }
@@ -363,7 +364,6 @@ private struct VariablesHiddenFunctionsEmpty: View {
                 .foregroundStyle(appTheme.color(.accentText, for: colorScheme))
         }
         .padding()
-        .accessibilityIdentifier("variables-inspector")
     }
 }
 
@@ -426,6 +426,10 @@ private struct VariablesControlsBar: View {
                     )
                     .textFieldStyle(.plain)
                     .font(.caption)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
                     .focused($filterFocused)
                     .accessibilityLabel(
                         isFocusedCollection ? "Filter \(focusPath.last ?? "items")" : "Filter variables"
@@ -672,6 +676,7 @@ private struct VariablesEvalBar: View {
     @State private var history: [String] = []
     @State private var historyCursor: Int? = nil
     @State private var draft = ""
+    @State private var applyingHistory = false
 
     private var alreadyPinned: Bool {
         guard let expr = evalResult?.expression.trimmingCharacters(in: .whitespacesAndNewlines) else {
@@ -704,7 +709,18 @@ private struct VariablesEvalBar: View {
                     TextField("Inspect expression (read-only)…", text: $expression)
                         .textFieldStyle(.plain)
                         .font(.system(.caption, design: .monospaced))
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
                         .accessibilityLabel("Read-only expression")
+                        .onChange(of: expression) { _, _ in
+                            if applyingHistory {
+                                applyingHistory = false
+                            } else {
+                                historyCursor = nil
+                            }
+                        }
                         .onSubmit { submit() }
                         .onKeyPress(.upArrow) { stepHistory(-1) }
                         .onKeyPress(.downArrow) { stepHistory(1) }
@@ -847,29 +863,36 @@ private struct VariablesEvalBar: View {
         onEvaluate(trimmed)
     }
 
+    private func setExpressionFromHistory(_ next: String) {
+        if next != expression {
+            applyingHistory = true
+            expression = next
+        }
+    }
+
     private func stepHistory(_ delta: Int) -> KeyPress.Result {
         guard !history.isEmpty else { return .ignored }
         if delta < 0 {
             if let cursor = historyCursor {
                 if cursor > 0 {
                     historyCursor = cursor - 1
-                    expression = history[cursor - 1]
+                    setExpressionFromHistory(history[cursor - 1])
                 }
             } else {
                 draft = expression
                 let last = history.count - 1
                 historyCursor = last
-                expression = history[last]
+                setExpressionFromHistory(history[last])
             }
             return .handled
         }
         guard let cursor = historyCursor else { return .ignored }
         if cursor + 1 < history.count {
             historyCursor = cursor + 1
-            expression = history[cursor + 1]
+            setExpressionFromHistory(history[cursor + 1])
         } else {
             historyCursor = nil
-            expression = draft
+            setExpressionFromHistory(draft)
         }
         return .handled
     }

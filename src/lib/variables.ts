@@ -494,16 +494,32 @@ export function filterAndSortRootVariables<T extends Variable>(
   return { items: sorted, hiddenFunctionCount };
 }
 
-function numericValue(v: Variable): number | undefined {
+type SortAtom =
+  { kind: 'missing' } | { kind: 'number'; num: number } | { kind: 'text'; text: string };
+
+function sortAtomOf(v: Variable): SortAtom {
+  if (v.entryKind === 'getter') return { kind: 'missing' };
   const t = v.type.toLowerCase();
-  if (t !== 'number' && t !== 'int' && t !== 'float') return undefined;
-  const n = Number(v.value);
-  return Number.isFinite(n) ? n : undefined;
+  if (t === 'null' || t === 'undefined' || t === 'nonetype' || t === 'empty' || t === 'getter') {
+    return { kind: 'missing' };
+  }
+  if (t === 'number' || t === 'int' || t === 'float' || t === 'bigint') {
+    const trimmed = v.value.trim();
+    if (trimmed === 'NaN') return { kind: 'missing' };
+    if (trimmed === 'Infinity' || trimmed === '+Infinity') return { kind: 'number', num: Infinity };
+    if (trimmed === '-Infinity') return { kind: 'number', num: -Infinity };
+    const n = Number(trimmed.endsWith('n') ? trimmed.slice(0, -1) : trimmed);
+    if (Number.isNaN(n)) return { kind: 'missing' };
+    return { kind: 'number', num: n };
+  }
+  return { kind: 'text', text: v.value };
 }
 
 /**
  * Client-side fallback filter and sort over a focused container's currently
- * loaded page when the kernel does not advertise server-side filter/sort (#1087). Pure.
+ * loaded page when the kernel does not advertise server-side filter/sort (#1087).
+ * Numeric values (including ±Infinity) sort numerically before text values;
+ * null, undefined, NaN, and getters always sort last in both directions. Pure.
  */
 export function filterAndSortCollectionClient<T extends Variable>(
   nodes: readonly T[],
@@ -524,14 +540,19 @@ export function filterAndSortCollectionClient<T extends Variable>(
   const dir = options.sortDir === 'desc' ? -1 : 1;
   list = [...list].sort((a, b) => {
     if (sortBy === 'key') return dir * compareText(a.name, b.name);
-    const na = numericValue(a);
-    const nb = numericValue(b);
-    if (na !== undefined && nb !== undefined) {
-      if (na < nb) return -1 * dir;
-      if (na > nb) return 1 * dir;
+    const aa = sortAtomOf(a);
+    const ba = sortAtomOf(b);
+    if (aa.kind === 'missing' && ba.kind === 'missing') return compareText(a.name, b.name);
+    if (aa.kind === 'missing') return 1;
+    if (ba.kind === 'missing') return -1;
+    if (aa.kind !== ba.kind) return (aa.kind === 'number' ? -1 : 1) * dir;
+    if (aa.kind === 'number' && ba.kind === 'number') {
+      if (aa.num < ba.num) return -1 * dir;
+      if (aa.num > ba.num) return 1 * dir;
       return compareText(a.name, b.name);
     }
-    return dir * compareText(a.value, b.value);
+    const cmp = compareText((aa as { text: string }).text, (ba as { text: string }).text);
+    return cmp !== 0 ? cmp * dir : compareText(a.name, b.name);
   });
   return list;
 }

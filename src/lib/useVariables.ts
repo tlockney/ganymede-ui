@@ -260,6 +260,16 @@ export function findVariableNode(state: VariablesState, path: string[]): Variabl
   return nodeAt(state.variables, path);
 }
 
+function updateRootNode(
+  root: VariableNode,
+  path: string[],
+  update: (node: VariableNode) => VariableNode,
+): VariableNode {
+  return path.length === 1
+    ? update(root)
+    : { ...root, children: withNode(root.children ?? [], path.slice(1), update) };
+}
+
 function updateVariableTree(
   state: ReadyVariablesState,
   path: string[],
@@ -269,35 +279,28 @@ function updateVariableTree(
   if (!head) return state;
   if (head === EVAL_PATH_ROOT) {
     if (state.evalState?.kind !== 'result') return state;
-    const node =
-      path.length === 1
-        ? update(state.evalState.node)
-        : {
-            ...state.evalState.node,
-            children: withNode(state.evalState.node.children ?? [], path.slice(1), update),
-          };
-    return { ...state, evalState: { ...state.evalState, node } };
+    return {
+      ...state,
+      evalState: { ...state.evalState, node: updateRootNode(state.evalState.node, path, update) },
+    };
   }
   if (head.startsWith(PIN_PATH_PREFIX)) {
     const pinId = head.slice(PIN_PATH_PREFIX.length);
     if (!state.pinned) return state;
     return {
       ...state,
-      pinned: state.pinned.map(entry => {
-        if (entry.id !== pinId || !entry.node) return entry;
-        const node =
-          path.length === 1
-            ? update(entry.node)
-            : {
-                ...entry.node,
-                children: withNode(entry.node.children ?? [], path.slice(1), update),
-              };
-        return { ...entry, node };
-      }),
+      pinned: state.pinned.map(entry =>
+        entry.id === pinId && entry.node
+          ? { ...entry, node: updateRootNode(entry.node, path, update) }
+          : entry,
+      ),
     };
   }
   return { ...state, variables: withNode(state.variables, path, update) };
 }
+
+const isStrictAncestorKey = (ancestorKey: string, targetKey: string | null): boolean =>
+  targetKey !== null && targetKey.startsWith(`${ancestorKey}\u0000`);
 
 function dropPathsUnder(set: Set<string>, rootSegment: string): Set<string> {
   const prefix = `${rootSegment}\u0000`;
@@ -345,11 +348,12 @@ export function useVariables(
   const focusPathRef = useRef<string[]>([]);
   const capabilitiesRef = useRef<InspectorCapabilities>(NO_INSPECTOR_CAPABILITIES);
   const queryRef = useRef<VariablesQuery>(defaultVariablesQuery());
+  const queryVersionRef = useRef(0);
   const evalStateRef = useRef<EvalState | null>(null);
   const pinnedRef = useRef<PinnedExpression[]>([]);
   const pagesRef = useRef<Map<string, { start: number; pageSize: number }>>(new Map());
   const nodeSeqRef = useRef<Map<string, number>>(new Map());
-  const filteredPathsRef = useRef<Set<string>>(new Set());
+  const filteredPathsRef = useRef<Map<string, string[]>>(new Map());
   const collectionFilterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastKernelRef = useRef<DebugKernel | undefined>(kernel);
   // Results for an older kernel or refresh are dropped.
@@ -388,6 +392,7 @@ export function useVariables(
       lastKernelRef.current = kernel;
       cancelCollectionFilterTimer();
       committedSnapRef.current++;
+      queryVersionRef.current++;
       evalSeqRef.current++;
       expandedRef.current = new Set();
       setExpanded(new Set());
@@ -430,18 +435,29 @@ export function useVariables(
         const { children, page } = await fetchNodePage(kernel, node, start, pageSize, queryOpts);
         if (snap !== committedSnapRef.current || nodeSeqRef.current.get(pk) !== seq) return;
         pagesRef.current.set(pk, { start: page.start, pageSize: page.pageSize });
-        if (queryOpts) filteredPathsRef.current.add(pk);
+        if (queryOpts) filteredPathsRef.current.set(pk, node.path);
         else filteredPathsRef.current.delete(pk);
-        setState(s =>
-          s.kind === 'ready'
-            ? updateVariableTree(s, node.path, n => ({
-                ...n,
-                children,
-                page,
-                loading: false,
-              }))
-            : s,
-        );
+        const commitNode = (n: VariableNode): VariableNode => ({
+          ...n,
+          children,
+          page,
+          loading: false,
+        });
+        const head = node.path[0];
+        if (head === EVAL_PATH_ROOT && evalStateRef.current?.kind === 'result') {
+          evalStateRef.current = {
+            ...evalStateRef.current,
+            node: updateRootNode(evalStateRef.current.node, node.path, commitNode),
+          };
+        } else if (head?.startsWith(PIN_PATH_PREFIX)) {
+          const pinId = head.slice(PIN_PATH_PREFIX.length);
+          pinnedRef.current = pinnedRef.current.map(entry =>
+            entry.id === pinId && entry.node
+              ? { ...entry, node: updateRootNode(entry.node, node.path, commitNode) }
+              : entry,
+          );
+        }
+        setState(s => (s.kind === 'ready' ? updateVariableTree(s, node.path, commitNode) : s));
       } catch (e) {
         if (snap !== committedSnapRef.current || nodeSeqRef.current.get(pk) !== seq) return;
         setState({ kind: 'error', message: messageOf(e) });
@@ -475,7 +491,7 @@ export function useVariables(
       const nodes: VariableNode[] = top.map(v => ({ ...v, path: [v.name] }));
 
       const loadedPaths = new Set<string>();
-      const nextFilteredPaths = new Set<string>();
+      const nextFilteredPaths = new Map<string, string[]>();
       const prefixesOf = (path: string[]) => {
         const prefixes = new Set<string>();
         for (let i = 1; i <= path.length; i++) prefixes.add(key(path.slice(0, i)));
@@ -509,7 +525,8 @@ export function useVariables(
             );
             if (mine !== generation.current) return;
             pagesRef.current.set(pk, { start: page.start, pageSize: page.pageSize });
-            if (queryOpts) nextFilteredPaths.add(pk);
+            if (queryOpts) nextFilteredPaths.set(pk, node.path);
+            else nextFilteredPaths.delete(pk);
             node.children = children;
             node.page = page;
           }
@@ -517,33 +534,64 @@ export function useVariables(
         }
       };
 
+      let lastQueryVersion = queryVersionRef.current;
       const initialFocus = focusPathRef.current;
       await fill(nodes, prefixesOf(initialFocus), initialFocus);
       if (mine !== generation.current) return;
 
-      // Re-read focusPathRef after async fills so a user clicking Globals or
-      // focusing one or more different containers while `load()` was in flight is respected.
-      let activeFocus = focusPathRef.current;
-      const attemptedFocus = new Set<string>();
-      while (activeFocus.length > 0) {
-        const fk = key(activeFocus);
-        if (loadedPaths.has(fk) || attemptedFocus.has(fk)) break;
-        attemptedFocus.add(fk);
-        await fill(nodes, prefixesOf(activeFocus), activeFocus);
-        if (mine !== generation.current) return;
-        activeFocus = focusPathRef.current;
-      }
+      const reconcileFocusAndQuery = async (): Promise<boolean> => {
+        const attempted = new Set<string>();
+        for (let pass = 0; pass < 8; pass++) {
+          const curFocus = focusPathRef.current;
+          const curFocusKey = curFocus.length > 0 ? key(curFocus) : null;
+          const curQv = queryVersionRef.current;
+          let needsRefill = false;
 
-      if (activeFocus.length > 0 && !nodeAt(nodes, activeFocus)?.variablesReference) {
-        activeFocus = [];
-        focusPathRef.current = [];
-        queryRef.current = {
-          ...queryRef.current,
-          collectionFilter: '',
-          collectionSortBy: 'natural',
-          collectionSortDir: 'asc',
-        };
-      }
+          // Clear or reload any filtered container whose focus or query changed mid-load.
+          for (const [fk, fpath] of [...nextFilteredPaths.entries()]) {
+            if (isStrictAncestorKey(fk, curFocusKey)) continue;
+            if (fk === curFocusKey && curQv === lastQueryVersion) continue;
+            nextFilteredPaths.delete(fk);
+            loadedPaths.delete(fk);
+            pagesRef.current.delete(fk);
+            const staleNode = nodeAt(nodes, fpath);
+            if (staleNode) {
+              staleNode.children = undefined;
+              staleNode.page = undefined;
+            }
+            if (expandedRef.current.has(fk) || fk === curFocusKey) needsRefill = true;
+          }
+
+          if (curFocusKey !== null) {
+            const stamp = `${curFocusKey}\u0001${curQv}`;
+            if (
+              (!loadedPaths.has(curFocusKey) || curQv !== lastQueryVersion) &&
+              !attempted.has(stamp)
+            ) {
+              attempted.add(stamp);
+              if (curQv !== lastQueryVersion) {
+                loadedPaths.delete(curFocusKey);
+                pagesRef.current.delete(curFocusKey);
+              }
+              needsRefill = true;
+            }
+          }
+
+          lastQueryVersion = curQv;
+          if (!needsRefill) return true;
+          await fill(nodes, prefixesOf(curFocus), curFocus);
+          if (mine !== generation.current) return false;
+          if (
+            (focusPathRef.current.length > 0 ? key(focusPathRef.current) : null) === curFocusKey &&
+            queryVersionRef.current === curQv
+          ) {
+            return true;
+          }
+        }
+        return true;
+      };
+
+      if (!(await reconcileFocusAndQuery())) return;
 
       // Auto-re-evaluate pinned watch expressions on kernel idle refresh (#1087).
       const refreshedById = new Map<string, PinnedExpression>();
@@ -576,11 +624,37 @@ export function useVariables(
         }
       }
 
+      // Re-reconcile focusPath and collection query after awaiting pinned evaluations
+      // so user interactions during pinned refreshes are never reverted at commit.
+      if (!(await reconcileFocusAndQuery())) return;
+
+      let activeFocus = focusPathRef.current;
+      if (activeFocus.length > 0 && !nodeAt(nodes, activeFocus)?.variablesReference) {
+        activeFocus = [];
+        focusPathRef.current = [];
+        queryVersionRef.current++;
+        queryRef.current = {
+          ...queryRef.current,
+          collectionFilter: '',
+          collectionSortBy: 'natural',
+          collectionSortDir: 'asc',
+        };
+        if (nextFilteredPaths.size > 0) {
+          if (!(await reconcileFocusAndQuery())) return;
+          activeFocus = focusPathRef.current;
+          if (activeFocus.length > 0 && !nodeAt(nodes, activeFocus)?.variablesReference) {
+            activeFocus = [];
+            focusPathRef.current = [];
+          }
+        }
+      }
+
       // Reconcile with live pinnedRef so unpins/adds during `load()` are never clobbered.
       const mergedPinned = pinnedRef.current.map(live => refreshedById.get(live.id) ?? live);
       pinnedRef.current = mergedPinned;
       for (const id of refreshedById.keys()) pinSeqRef.current.delete(id);
 
+      cancelCollectionFilterTimer();
       committedSnapRef.current++;
       nodeSeqRef.current.clear();
       capabilitiesRef.current = capabilities;
@@ -667,6 +741,7 @@ export function useVariables(
       focusPathRef.current = path;
       let nextQuery = queryRef.current;
       if (focusChanged) {
+        queryVersionRef.current++;
         nextQuery = {
           ...queryRef.current,
           collectionFilter: '',
@@ -676,24 +751,32 @@ export function useVariables(
         queryRef.current = nextQuery;
       }
 
-      const prevWasFiltered =
-        focusChanged && prevKey !== null && filteredPathsRef.current.has(prevKey);
-      let reloadPrevNode: VariableNode | undefined;
-      if (prevWasFiltered && prevKey !== null) {
-        filteredPathsRef.current.delete(prevKey);
-        pagesRef.current.delete(prevKey);
+      let reloadTarget = false;
+      const nodesToReload: VariableNode[] = [];
+      const pathsToClear: string[][] = [];
+      if (focusChanged) {
         const current = stateRef.current;
-        if (current.kind === 'ready') {
-          const prevNode = nodeAt(current.variables, prevFocus);
-          if (prevNode && expandedRef.current.has(prevKey)) reloadPrevNode = prevNode;
+        for (const [fk, fpath] of [...filteredPathsRef.current.entries()]) {
+          // Keep filtered ancestors intact while drilling deeper into their subtree.
+          if (isStrictAncestorKey(fk, nextKey)) continue;
+          filteredPathsRef.current.delete(fk);
+          pagesRef.current.delete(fk);
+          if (fk === nextKey) {
+            reloadTarget = true;
+          } else if (current.kind === 'ready' && expandedRef.current.has(fk)) {
+            const ancNode = nodeAt(current.variables, fpath);
+            if (ancNode) nodesToReload.push(ancNode);
+          } else {
+            pathsToClear.push(fpath);
+          }
         }
       }
 
       setState(s => {
         if (s.kind !== 'ready') return s;
         let variables = s.variables;
-        if (prevWasFiltered && !reloadPrevNode) {
-          variables = withNode(variables, prevFocus, n => ({
+        for (const fpath of pathsToClear) {
+          variables = withNode(variables, fpath, n => ({
             ...n,
             children: undefined,
             page: undefined,
@@ -702,16 +785,21 @@ export function useVariables(
         return { ...s, variables, focusPath: path, query: nextQuery };
       });
 
-      if (reloadPrevNode) {
-        void loadNodePage(reloadPrevNode, 0, DEFAULT_PAGE_SIZE, undefined);
+      for (const ancNode of nodesToReload) {
+        void loadNodePage(ancNode, 0, DEFAULT_PAGE_SIZE, undefined);
       }
 
-      if (!path.length || !node || !node.variablesReference) return;
-      const pk = key(node.path);
-      const shouldReload = !node.children || (focusChanged && prevWasFiltered && prevKey === pk);
-      if (!shouldReload) return;
+      if (!path.length) return;
+      const target =
+        node ??
+        (reloadTarget && stateRef.current.kind === 'ready'
+          ? nodeAt(stateRef.current.variables, path)
+          : undefined);
+      if (!target || !target.variablesReference) return;
+      if (target.children && !reloadTarget) return;
+      const pk = key(target.path);
       const stored = pagesRef.current.get(pk);
-      await loadNodePage(node, stored?.start ?? 0, stored?.pageSize ?? DEFAULT_PAGE_SIZE);
+      await loadNodePage(target, stored?.start ?? 0, stored?.pageSize ?? DEFAULT_PAGE_SIZE);
     },
     [loadNodePage, cancelCollectionFilterTimer],
   );
@@ -748,6 +836,7 @@ export function useVariables(
   const setCollectionFilter = useCallback(
     (collectionFilter: string) => {
       cancelCollectionFilterTimer();
+      queryVersionRef.current++;
       const nextQuery = { ...queryRef.current, collectionFilter };
       queryRef.current = nextQuery;
       setState(s => (s.kind === 'ready' ? { ...s, query: nextQuery } : s));
@@ -763,6 +852,7 @@ export function useVariables(
   const setCollectionSort = useCallback(
     (collectionSortBy: CollectionSortBy, collectionSortDir: SortDir = 'asc') => {
       cancelCollectionFilterTimer();
+      queryVersionRef.current++;
       const nextQuery = { ...queryRef.current, collectionSortBy, collectionSortDir };
       queryRef.current = nextQuery;
       setState(s => (s.kind === 'ready' ? { ...s, query: nextQuery } : s));

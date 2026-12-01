@@ -1181,7 +1181,12 @@ describe('App', () => {
       },
     });
     const kernel = debugKernel({
-      debugInfo: { supportsVariablePaging: true, supportsPureEvaluate: true },
+      debugInfo: {
+        supportsVariablePaging: true,
+        supportsVariableFilter: true,
+        supportsVariableSort: true,
+        supportsPureEvaluate: true,
+      },
       inspectVariables: {
         variables: [
           { name: 'a', value: '{…}', type: 'object', variablesReference: 4 },
@@ -1197,13 +1202,16 @@ describe('App', () => {
       },
       variables: (args: Record<string, unknown>) =>
         args.variablesReference === 9
-          ? { variables: [{ name: '0', value: '"ev"', type: 'string', variablesReference: 0 }] }
+          ? {
+              variables: [{ name: '0', value: '"ev"', type: 'string', variablesReference: 0 }],
+              total: 60,
+            }
           : { variables: [{ name: 'x', value: '1', type: 'number', variablesReference: 0 }] },
       evaluate: {
-        result: 'Array(1)',
+        result: 'Array(60)',
         type: 'Array',
         variablesReference: 9,
-        indexedVariables: 1,
+        indexedVariables: 60,
         collectionKind: 'array',
       },
     });
@@ -1252,6 +1260,30 @@ describe('App', () => {
         arguments: { variablesReference: 4, start: 0, count: 25 },
       }),
     );
+    // Focused collection query-variables forwards collectionFilter/collectionSortBy/collectionSortDir.
+    expect(
+      await run(
+        'query-variables',
+        JSON.stringify({
+          collectionFilter: 'x',
+          collectionSortBy: 'key',
+          collectionSortDir: 'desc',
+        }),
+      ),
+    ).toBe(true);
+    await waitFor(() =>
+      expect(kernel.requestDebug).toHaveBeenCalledWith(
+        expect.objectContaining({
+          command: 'variables',
+          arguments: expect.objectContaining({
+            variablesReference: 4,
+            query: 'x',
+            sortBy: 'key',
+            sortDir: 'desc',
+          }),
+        }),
+      ),
+    );
     expect(await run('page-variable', JSON.stringify({ path: ['b'], start: 0 }))).toBe(false);
     expect(await run('page-variable', JSON.stringify({ path: ['nope'], start: 0 }))).toBe(false);
     expect(await run('focus-variable', JSON.stringify([]))).toBe(true);
@@ -1259,10 +1291,15 @@ describe('App', () => {
     expect(await run('toggle-variable', JSON.stringify(['a']))).toBe(true);
     await waitFor(() => expect(names()).toEqual(['a', 'b']));
 
-    // Phase 3 commands: query-variables, eval-variable, toggle on eval, reject synthetic focus, pin/unpin, dismiss.
+    // Phase 3 root query-variables (rootFilter, hideFunctions, rootSort).
     expect(await run('query-variables', '{}')).toBe(false);
+    expect(await run('query-variables', JSON.stringify({ rootFilter: 'number' }))).toBe(true);
+    await waitFor(() => expect(names()).toEqual(['b']));
     expect(
-      await run('query-variables', JSON.stringify({ hideFunctions: false, rootSort: 'name-desc' })),
+      await run(
+        'query-variables',
+        JSON.stringify({ rootFilter: '', hideFunctions: false, rootSort: 'name-desc' }),
+      ),
     ).toBe(true);
     await waitFor(() => expect(names()).toEqual(['fn', 'b', 'a']));
     expect(
@@ -1270,6 +1307,7 @@ describe('App', () => {
     ).toBe(true);
     await waitFor(() => expect(names()).toEqual(['a', 'b']));
 
+    // Phase 3 eval-variable, toggle & page-variable on synthetic eval/pin paths, reject synthetic focus, pin/unpin, dismiss.
     expect(await run('eval-variable', '   ')).toBe(false);
     expect(await run('eval-variable', 'Object.keys(a)')).toBe(true);
     await waitFor(() =>
@@ -1285,8 +1323,18 @@ describe('App', () => {
           rows: [
             { path: ['\u0001eval'], expanded: true },
             { name: '0', value: '"ev"' },
+            { rowKind: 'pager', pager: { start: 0, pageSize: 50, total: 60 } },
           ],
         },
+      }),
+    );
+    expect(
+      await run('page-variable', JSON.stringify({ path: ['\u0001eval'], start: 25, count: 25 })),
+    ).toBe(true);
+    expect(kernel.requestDebug).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        command: 'variables',
+        arguments: { variablesReference: 9, start: 25, count: 25 },
       }),
     );
     expect(await run('pin-variable', 'Object.keys(a)')).toBe(true);
@@ -1297,6 +1345,12 @@ describe('App', () => {
     );
     const pinId = (states.at(-1)?.variables as { pinned?: { id: string }[] })?.pinned?.[0]?.id;
     expect(pinId).toBeTruthy();
+    expect(
+      await run(
+        'page-variable',
+        JSON.stringify({ path: [`\u0001pin:${pinId}`], start: 25, count: 25 }),
+      ),
+    ).toBe(true);
     expect(await run('unpin-variable', pinId!)).toBe(true);
     expect(await run('dismiss-eval-variable')).toBe(true);
     await waitFor(() => {

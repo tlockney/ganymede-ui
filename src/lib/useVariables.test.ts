@@ -1390,4 +1390,277 @@ describe('useVariables', () => {
       }),
     );
   });
+
+  it('drills into a child container from a server-filtered focused collection and reloads ancestor unfiltered on breadcrumb back', async () => {
+    const kernel = debugKernel({
+      debugInfo: {
+        supportsVariablePaging: true,
+        supportsVariableFilter: true,
+        supportsVariableSort: true,
+      },
+      inspectVariables: {
+        variables: [
+          {
+            name: 'flights',
+            value: 'Map(2)',
+            type: 'Map',
+            variablesReference: 100,
+            indexedVariables: 2,
+            collectionKind: 'map',
+          },
+        ],
+      },
+      variables: (args: Record<string, unknown>) => {
+        if (args.variablesReference === 100) {
+          const all = [
+            { name: 'JFK', value: '{count: 10}', type: 'Object', variablesReference: 101 },
+            { name: 'SEA', value: '{count: 42}', type: 'Object', variablesReference: 102 },
+          ];
+          const q = typeof args.query === 'string' ? args.query.toLowerCase() : '';
+          const filtered = q ? all.filter(it => it.name.toLowerCase().includes(q)) : all;
+          return { variables: filtered, total: all.length, totalMatched: filtered.length };
+        }
+        if (args.variablesReference === 102) {
+          return {
+            variables: [{ name: 'count', value: '42', type: 'number', variablesReference: 0 }],
+            total: 1,
+          };
+        }
+        return { variables: [], total: 0 };
+      },
+    });
+
+    const { result } = renderHook(() => useVariables(kernel, 'idle', true));
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    const flights = () => {
+      if (result.current.state.kind !== 'ready') throw new Error('expected ready');
+      return result.current.state.variables[0]!;
+    };
+
+    // Focus flights and server-filter to "SEA".
+    await act(async () => {
+      await result.current.focus(['flights'], flights());
+    });
+    act(() => {
+      result.current.setCollectionFilter('SEA');
+    });
+    await waitFor(() => expect(flights().children?.map(c => c.name)).toEqual(['SEA']));
+
+    // Drill down from filtered ['flights'] -> ['flights', 'SEA']!
+    const seaNode = flights().children![0]!;
+    await act(async () => {
+      await result.current.focus(['flights', 'SEA'], seaNode);
+    });
+    expect(result.current.state).toMatchObject({ kind: 'ready', focusPath: ['flights', 'SEA'] });
+    const focusedSea = findVariableNode(result.current.state, ['flights', 'SEA']);
+    expect(focusedSea?.children?.map(c => [c.name, c.value])).toEqual([['count', '42']]);
+
+    // Navigate back via breadcrumb to ['flights']: must reload flights unfiltered (both JFK and SEA)!
+    await act(async () => {
+      await result.current.focus(['flights'], flights());
+    });
+    await waitFor(() => expect(flights().children?.map(c => c.name)).toEqual(['JFK', 'SEA']));
+  });
+
+  it('preserves expanded pinned children across pinning/unpinning other watches and preserves expanded eval children across idle refresh', async () => {
+    const kernel = debugKernel({
+      debugInfo: { supportsVariablePaging: true, supportsPureEvaluate: true },
+      inspectVariables: {
+        variables: [{ name: 'x', value: '1', type: 'number', variablesReference: 0 }],
+      },
+      evaluate: (args: Record<string, unknown>) => {
+        const expr = String(args.expression ?? '');
+        if (expr === 'box') {
+          return {
+            result: '{k: 7}',
+            type: 'Object',
+            variablesReference: 201,
+            namedVariables: 1,
+            collectionKind: 'object',
+          };
+        }
+        return { result: '99', type: 'number', variablesReference: 0 };
+      },
+      variables: {
+        variables: [{ name: 'k', value: '7', type: 'number', variablesReference: 0 }],
+        total: 1,
+      },
+    });
+
+    const { result, rerender } = renderHook(({ status }) => useVariables(kernel, status, true), {
+      initialProps: { status: 'idle' },
+    });
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+
+    // Expand a pinned watch container, then pin + unpin a different watch: first pin's children must survive!
+    await act(async () => {
+      await result.current.pinExpression('box');
+    });
+    if (result.current.state.kind !== 'ready') throw new Error('expected ready');
+    const boxPin = result.current.state.pinned![0]!;
+    await act(async () => {
+      await result.current.toggle(boxPin.node!);
+    });
+    expect(findVariableNode(result.current.state, [...boxPin.node!.path, 'k'])?.value).toBe('7');
+
+    await act(async () => {
+      await result.current.pinExpression('other');
+    });
+    expect(findVariableNode(result.current.state, [...boxPin.node!.path, 'k'])?.value).toBe('7');
+    if (result.current.state.kind !== 'ready') throw new Error('expected ready');
+    const otherId = result.current.state.pinned!.find(p => p.expression === 'other')!.id;
+    act(() => {
+      result.current.unpinExpression(otherId);
+    });
+    expect(findVariableNode(result.current.state, [...boxPin.node!.path, 'k'])?.value).toBe('7');
+
+    // Expand an ephemeral eval container, then run an idle refresh: eval children must survive!
+    await act(async () => {
+      await result.current.evaluate('box');
+    });
+    const evalNode = findVariableNode(result.current.state, [EVAL_PATH_ROOT])!;
+    await act(async () => {
+      await result.current.toggle(evalNode);
+    });
+    expect(findVariableNode(result.current.state, [EVAL_PATH_ROOT, 'k'])?.value).toBe('7');
+
+    rerender({ status: 'busy' });
+    rerender({ status: 'idle' });
+    await act(() => new Promise(r => setTimeout(r, 220)));
+    expect(findVariableNode(result.current.state, [EVAL_PATH_ROOT, 'k'])?.value).toBe('7');
+  });
+
+  it('respects focus([]) and collectionFilter changes that occur while load() is awaiting pinned refreshes', async () => {
+    let holdPin = false;
+    let resolvePin!: (v: unknown) => void;
+    const allItems = [
+      { name: 'sea_1', value: '1', type: 'number', variablesReference: 0 },
+      { name: 'sfo_2', value: '2', type: 'number', variablesReference: 0 },
+    ];
+
+    const requestDebug = vi.fn(
+      (content: { command: string; arguments?: Record<string, unknown> }) => {
+        if (content.command === 'debugInfo') {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: {
+                  supportsVariablePaging: true,
+                  supportsVariableFilter: true,
+                  supportsVariableSort: true,
+                  supportsPureEvaluate: true,
+                },
+              },
+            }),
+          };
+        }
+        if (content.command === 'inspectVariables') {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: {
+                  variables: [
+                    {
+                      name: 'routes',
+                      value: 'Map(2)',
+                      type: 'Map',
+                      variablesReference: 300,
+                      indexedVariables: 2,
+                      collectionKind: 'map',
+                    },
+                  ],
+                },
+              },
+            }),
+          };
+        }
+        if (content.command === 'evaluate') {
+          if (holdPin) {
+            holdPin = false;
+            return {
+              done: new Promise(resolve => {
+                resolvePin = resolve;
+              }),
+            };
+          }
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: { result: '2', type: 'number', variablesReference: 0 },
+              },
+            }),
+          };
+        }
+        const q =
+          typeof content.arguments?.query === 'string' ? content.arguments.query.toLowerCase() : '';
+        const list = q ? allItems.filter(it => it.name.toLowerCase().includes(q)) : allItems;
+        return {
+          done: Promise.resolve({
+            content: {
+              success: true,
+              body: { variables: list, total: allItems.length, totalMatched: list.length },
+            },
+          }),
+        };
+      },
+    );
+    const kernel = {
+      requestDebug,
+      info: Promise.resolve({ debugger: true }),
+    } as unknown as DebugKernel;
+
+    const { result, rerender } = renderHook(({ status }) => useVariables(kernel, status, true), {
+      initialProps: { status: 'idle' },
+    });
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    const routes = () => {
+      if (result.current.state.kind !== 'ready') throw new Error('expected ready');
+      return result.current.state.variables[0]!;
+    };
+
+    // Pin a watch, expand & focus routes with filter "sea".
+    await act(async () => {
+      await result.current.pinExpression('routes.size');
+      await result.current.toggle(routes());
+      await result.current.focus(['routes'], routes());
+    });
+    act(() => {
+      result.current.setCollectionFilter('sea');
+    });
+    await waitFor(() => expect(routes().children?.map(c => c.name)).toEqual(['sea_1']));
+
+    // Case 1: Change collectionFilter to "sfo" while load() is awaiting the pinned watch refresh.
+    holdPin = true;
+    rerender({ status: 'busy' });
+    rerender({ status: 'idle' });
+    await waitFor(() => expect(resolvePin).toBeDefined());
+    act(() => {
+      result.current.setCollectionFilter('sfo');
+    });
+    const finishFirst = resolvePin;
+    resolvePin = undefined as unknown as (v: unknown) => void;
+    finishFirst({
+      content: { success: true, body: { result: '2', type: 'number', variablesReference: 0 } },
+    });
+    await waitFor(() => expect(routes().children?.map(c => c.name)).toEqual(['sfo_2']));
+    expect(result.current.state).toMatchObject({ kind: 'ready', focusPath: ['routes'] });
+
+    // Case 2: Click Globals (focus([])) while load() is awaiting the pinned watch refresh.
+    holdPin = true;
+    rerender({ status: 'busy' });
+    rerender({ status: 'idle' });
+    await waitFor(() => expect(resolvePin).toBeDefined());
+    await act(async () => {
+      await result.current.focus([]);
+    });
+    resolvePin({
+      content: { success: true, body: { result: '2', type: 'number', variablesReference: 0 } },
+    });
+    await waitFor(() => expect(routes().children?.map(c => c.name)).toEqual(['sea_1', 'sfo_2']));
+    // Must stay at Globals ([]), NOT revert to ['routes']!
+    expect(result.current.state).toMatchObject({ kind: 'ready', focusPath: [] });
+  });
 });

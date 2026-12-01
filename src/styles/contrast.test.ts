@@ -940,6 +940,101 @@ describe('variables inspector (#1085)', () => {
             `${theme.id} ${scheme} ${selector}`,
           ).toBeGreaterThanOrEqual(AA);
         }
+
+        // Eval drawer tree sits on its own declared surface; every value tone (resting + hover) must pass AA.
+        const drawerBg = over(
+          color(resolve(decl(app, '.inspector-eval-drawer', 'background', scheme)!, vars)),
+          page,
+        );
+        const drawerTreeBg = over(
+          color(
+            resolve(
+              decl(app, '.inspector-eval-drawer .variables-tree', 'background', scheme)!,
+              vars,
+            ),
+          ),
+          drawerBg,
+        );
+        const drawerRowHover = over(
+          color(resolve(decl(app, '.variable-row:hover', 'background', scheme)!, vars)),
+          drawerTreeBg,
+        );
+        for (const selector of toneSelectors) {
+          const fg = color(resolve(decl(app, selector, 'color', scheme)!, vars));
+          for (const [label, bg] of [
+            ['drawer resting', drawerTreeBg],
+            ['drawer hover', drawerRowHover],
+          ] as const) {
+            expect(
+              contrast(over(fg, bg), bg),
+              `${theme.id} ${scheme} ${selector} (${label})`,
+            ).toBeGreaterThanOrEqual(AA);
+          }
+        }
+
+        // Eval drawer buttons, header/status text, and eval input must pass AA.
+        const evalBtnBg = over(
+          color(resolve(decl(app, '.inspector-eval-btn', 'background', scheme)!, vars)),
+          drawerBg,
+        );
+        const evalBtnHover = over(
+          color(
+            resolve(
+              decl(app, '.inspector-eval-btn:hover:not(:disabled)', 'background', scheme)!,
+              vars,
+            ),
+          ),
+          drawerBg,
+        );
+        const evalBtnFg = color(resolve(decl(app, '.inspector-eval-btn', 'color', scheme)!, vars));
+        for (const [label, bg] of [
+          ['resting', evalBtnBg],
+          ['hover', evalBtnHover],
+        ] as const) {
+          expect(
+            contrast(over(evalBtnFg, bg), bg),
+            `${theme.id} ${scheme} .inspector-eval-btn (${label})`,
+          ).toBeGreaterThanOrEqual(AA);
+        }
+        const evalInputBg = over(
+          color(resolve(decl(app, '.inspector-eval-input', 'background', scheme)!, vars)),
+          page,
+        );
+        const evalInputFg = color(
+          resolve(decl(app, '.inspector-eval-input', 'color', scheme)!, vars),
+        );
+        expect(
+          contrast(over(evalInputFg, evalInputBg), evalInputBg),
+          `${theme.id} ${scheme} .inspector-eval-input`,
+        ).toBeGreaterThanOrEqual(AA);
+        for (const selector of [
+          '.inspector-eval-drawer-title',
+          '.inspector-eval-status',
+        ] as const) {
+          const fg = color(resolve(decl(app, selector, 'color', scheme)!, vars));
+          expect(
+            contrast(over(fg, drawerBg), drawerBg),
+            `${theme.id} ${scheme} ${selector}`,
+          ).toBeGreaterThanOrEqual(AA);
+        }
+
+        // Pinned and eval error cards: text >= 4.5:1 AA and 2px var(--red) left stripe >= 3:1 UI contrast.
+        const redStripe = color(resolve('var(--red)', vars));
+        for (const selector of ['.inspector-pinned-error', '.inspector-eval-error'] as const) {
+          const cardBg = over(
+            color(resolve(decl(app, selector, 'background', scheme)!, vars)),
+            page,
+          );
+          const cardFg = color(resolve(decl(app, selector, 'color', scheme)!, vars));
+          expect(
+            contrast(over(cardFg, cardBg), cardBg),
+            `${theme.id} ${scheme} ${selector} text`,
+          ).toBeGreaterThanOrEqual(AA);
+          expect(
+            contrast(over(redStripe, cardBg), cardBg),
+            `${theme.id} ${scheme} ${selector} border-left red`,
+          ).toBeGreaterThanOrEqual(3);
+        }
       });
     }
   }

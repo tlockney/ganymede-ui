@@ -254,9 +254,9 @@ describe('variables', () => {
         variablesReference: 0,
         collectionKind: 'function',
       },
-      { name: 'zeta', value: '"moon"', type: 'string', variablesReference: 0 },
+      { name: 'alpha', value: '"moon"', type: 'string', variablesReference: 0 },
       {
-        name: 'alpha',
+        name: 'zebra',
         value: 'Array(10)',
         type: 'Array',
         variablesReference: 2,
@@ -264,7 +264,7 @@ describe('variables', () => {
         collectionKind: 'array',
       },
       {
-        name: 'beta',
+        name: 'mid',
         value: 'Map(500)',
         type: 'Map',
         variablesReference: 3,
@@ -279,7 +279,7 @@ describe('variables', () => {
       hideFunctions: true,
     });
     expect(hidden.hiddenFunctionCount).toBe(1);
-    expect(hidden.items.map(v => v.name)).toEqual(['alpha', 'beta', 'zeta']);
+    expect(hidden.items.map(v => v.name)).toEqual(['alpha', 'mid', 'zebra']);
 
     const shown = filterAndSortRootVariables(vars, {
       query: '',
@@ -287,19 +287,20 @@ describe('variables', () => {
       hideFunctions: false,
     });
     expect(shown.hiddenFunctionCount).toBe(0);
-    expect(shown.items.map(v => v.name)).toEqual(['zeta', 'helper', 'beta', 'alpha']);
+    expect(shown.items.map(v => v.name)).toEqual(['zebra', 'mid', 'helper', 'alpha']);
 
     expect(
       filterAndSortRootVariables(vars, { query: '', sort: 'size', hideFunctions: true }).items.map(
         v => v.name,
       ),
-    ).toEqual(['beta', 'alpha', 'zeta']);
+    ).toEqual(['mid', 'zebra', 'alpha']);
 
+    // Type order (`array` < `map` < `string`) is distinct from alphabetical name-asc (`alpha`, `mid`, `zebra`).
     expect(
       filterAndSortRootVariables(vars, { query: '', sort: 'type', hideFunctions: true }).items.map(
         v => v.name,
       ),
-    ).toEqual(['alpha', 'beta', 'zeta']);
+    ).toEqual(['zebra', 'mid', 'alpha']);
 
     expect(
       filterAndSortRootVariables(vars, {
@@ -307,7 +308,15 @@ describe('variables', () => {
         sort: 'name-asc',
         hideFunctions: true,
       }).items.map(v => v.name),
-    ).toEqual(['zeta']);
+    ).toEqual(['alpha']);
+
+    expect(
+      filterAndSortRootVariables(vars, {
+        query: 'map',
+        sort: 'name-asc',
+        hideFunctions: true,
+      }).items.map(v => v.name),
+    ).toEqual(['mid']);
 
     const entries: Variable[] = [
       { name: 'k10', value: '2', type: 'number', variablesReference: 0 },
@@ -328,6 +337,23 @@ describe('variables', () => {
     expect(
       filterAndSortCollectionClient(entries, { query: 'k2', sortBy: 'natural' }).map(e => e.name),
     ).toEqual(['k2']);
+
+    // Transitive ordering across negative numbers, ±Infinity, strings, and missing values (NaN/null always last).
+    const mixed: Variable[] = [
+      { name: 'a', value: '-10', type: 'number', variablesReference: 0 },
+      { name: 'b', value: '-Infinity', type: 'number', variablesReference: 0 },
+      { name: 'c', value: '5', type: 'number', variablesReference: 0 },
+      { name: 'd', value: 'NaN', type: 'number', variablesReference: 0 },
+      { name: 'e', value: 'Infinity', type: 'number', variablesReference: 0 },
+      { name: 'f', value: 'null', type: 'null', variablesReference: 0 },
+      { name: 'g', value: '"-5"', type: 'string', variablesReference: 0 },
+    ];
+    expect(
+      filterAndSortCollectionClient(mixed, { sortBy: 'value', sortDir: 'asc' }).map(e => e.value),
+    ).toEqual(['-Infinity', '-10', '5', 'Infinity', '"-5"', 'NaN', 'null']);
+    expect(
+      filterAndSortCollectionClient(mixed, { sortBy: 'value', sortDir: 'desc' }).map(e => e.value),
+    ).toEqual(['"-5"', 'Infinity', '5', '-10', '-Infinity', 'NaN', 'null']);
   });
 
   it('formats V8 read-only side-effect errors with rewrite hints and runs evaluateReadOnly', async () => {
