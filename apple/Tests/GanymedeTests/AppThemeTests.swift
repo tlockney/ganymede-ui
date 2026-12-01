@@ -384,33 +384,39 @@ final class AppThemeTests: XCTestCase {
 
         let store = ThemeStore(defaults: defaults, catalog: themes, updatesGlobalSnapshot: false)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 768, height: 1024))
-        let hosting = UIHostingController(rootView: Text("Main").appTheme(store: store))
-        window.rootViewController = hosting
-        window.isHidden = false
-        window.layoutIfNeeded()
-        hosting.view.layoutIfNeeded()
-
         // GanymedeTests-iOS is a hostless test bundle with no UIApplication or
         // UIWindowScene, so UIViewController.present(_:animated:) leaves the
-        // presented view detached (`view.window == nil`). Embed a child
-        // UIHostingController directly in the window hierarchy to verify trait
-        // propagation across System -> Light -> System and System -> Dark -> System;
-        // live `.sheet` presentation on iPad/iPhone is covered by the by-hand
-        // verification item on #273.
+        // presented view detached (`view.window == nil`). Host both the main
+        // `.appTheme(store:)` controller and a second Settings hosting
+        // controller in a common container under the live UIWindow to verify
+        // trait propagation across System -> Light -> System and System ->
+        // Dark -> System; live `.sheet` presentation on iPad/iPhone is covered
+        // by the by-hand verification item on #273.
+        let container = UIViewController()
+        window.rootViewController = container
+        window.isHidden = false
+        window.layoutIfNeeded()
+
+        let hosting = UIHostingController(rootView: Text("Main").appTheme(store: store))
         let child = UIHostingController(rootView: Text("Settings"))
-        hosting.addChild(child)
-        child.view.frame = hosting.view.bounds
-        hosting.view.addSubview(child.view)
-        child.didMove(toParent: hosting)
+        for controller in [hosting, child] {
+            container.addChild(controller)
+            controller.view.frame = container.view.bounds
+            container.view.addSubview(controller.view)
+            controller.didMove(toParent: container)
+        }
         defer {
-            child.willMove(toParent: nil)
-            child.view.removeFromSuperview()
-            child.removeFromParent()
+            for controller in [child, hosting] {
+                controller.willMove(toParent: nil)
+                controller.view.removeFromSuperview()
+                controller.removeFromParent()
+            }
             window.isHidden = true
             window.rootViewController = nil
         }
 
         window.updateTraitsIfNeeded()
+        container.updateTraitsIfNeeded()
         hosting.updateTraitsIfNeeded()
         child.updateTraitsIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
@@ -429,6 +435,7 @@ final class AppThemeTests: XCTestCase {
             store.setting.appearance = appearance
             store.applyAppearance(to: [window])
             window.updateTraitsIfNeeded()
+            container.updateTraitsIfNeeded()
             hosting.updateTraitsIfNeeded()
             child.updateTraitsIfNeeded()
             window.layoutIfNeeded()
@@ -436,6 +443,7 @@ final class AppThemeTests: XCTestCase {
             child.view.layoutIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             window.updateTraitsIfNeeded()
+            container.updateTraitsIfNeeded()
             hosting.updateTraitsIfNeeded()
             child.updateTraitsIfNeeded()
             XCTAssertEqual(window.overrideUserInterfaceStyle, expectedOverride)
