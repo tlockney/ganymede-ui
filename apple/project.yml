@@ -648,6 +648,7 @@ targets:
       - path: Sources/Ganymede/Terminal/TerminalTarget.swift
       - path: Sources/Ganymede/PanelController.swift
       - path: Sources/Ganymede/InspectorController.swift
+      - path: Sources/Ganymede/AgentInspector.swift
       - path: Sources/Ganymede/ToolbarMenu.swift
       - path: Sources/Ganymede/KernelPopoverPresenter.swift
       - path: Sources/Ganymede/WindowLayout.swift
@@ -667,6 +668,7 @@ targets:
       - path: Sources/Ganymede/BackgroundServer.swift
       - path: Sources/Ganymede/BackgroundServerRouting.swift
       - path: Sources/Ganymede/MenuBar.swift
+      - path: Sources/Ganymede/MenuBarDiscovery.swift
       - path: Sources/Ganymede/KernelProviderClient.swift
       - path: Sources/Ganymede/ThisMacVerifier.swift
       - path: Sources/Ganymede/ThisMacChecks.swift
@@ -788,6 +790,7 @@ targets:
       - path: Sources/Ganymede/Terminal/TerminalTarget.swift
       - path: Sources/Ganymede/PanelController.swift
       - path: Sources/Ganymede/InspectorController.swift
+      - path: Sources/Ganymede/AgentInspector.swift
       - path: Sources/Ganymede/ToolbarMenu.swift
       - path: Sources/Ganymede/KernelPopoverPresenter.swift
       - path: Sources/Ganymede/WindowLayout.swift
@@ -805,6 +808,7 @@ targets:
       - path: Sources/Ganymede/BackgroundServer.swift
       - path: Sources/Ganymede/BackgroundServerRouting.swift
       - path: Sources/Ganymede/MenuBar.swift
+      - path: Sources/Ganymede/MenuBarDiscovery.swift
       - path: Sources/Ganymede/KernelProviderClient.swift
       - path: Sources/Ganymede/ThisMacVerifier.swift
       - path: Sources/Ganymede/ThisMacChecks.swift

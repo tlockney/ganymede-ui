@@ -152,13 +152,15 @@ struct ContentView: View {
     /// has none; its sidebar lists this one's (empty) terminals.
     @State private var panel = PanelController()
     @SceneStorage("panel.height") private var panelHeight = PanelController.defaultHeight
-    /// The iPad's right inspector (#276): Variables, kept per scene.
+    /// The iPad's right inspector (#276, #123): Variables and Agent, kept per scene.
     @State private var inspector = InspectorController()
     @SceneStorage("inspector.shown") private var inspectorShown = false
     @SceneStorage("inspector.tab") private var inspectorTab = InspectorTab.variables.rawValue
     @SceneStorage("inspector.width") private var inspectorWidth = InspectorController.defaultWidth
     /// Synchronizes `inspect-variables` commands with the iPad's page (#276).
     @State private var variablesSync = VariablesInspectionSync()
+    /// Synchronizes `agent-open` commands with the iPad's page (#123, #276).
+    @State private var agentSync = AgentInspectionSync()
     /// Multi-WebView tab store for iPad scenes (notebooks, DuckDB consoles,
     /// connected machines, and text files) with bounded LRU WebView pooling.
     @State private var iPadTabStore = IPadTabStore(editorDocumentFactory: { EditorDocument($0) })
@@ -380,11 +382,18 @@ struct ContentView: View {
                 target = activePage.target
             }
         } else if let request {
+            let isFirstAppear = !didRestoreTabs
             WorkspaceTabs.take(request)
             didRestoreTabs = true
-            if let initialTab = tabController.sessions.first?.pageTab, target == nil {
-                target = request.target
-                initialTab.target = request.target
+            if let initialTab = tabController.sessions.first?.pageTab {
+                let resolved = request.resolvedAppearance(loaded: initialTab.loaded)
+                if target == nil {
+                    target = resolved.target
+                    initialTab.target = resolved.target
+                }
+                if isFirstAppear, let folder = resolved.newNotebookFolder {
+                    initialTab.page.run("new-notebook", arg: folder)
+                }
             }
         } else if !didRestoreTabs {
             UITestHarness.markInitialOpenConsumed()
@@ -654,6 +663,9 @@ struct ContentView: View {
         .onChange(of: activePage?.page.state.variables == nil) { _, _ in
             tabController.ensureVariablesInspectionOnReload(wantsVariables: wantsVariables)
         }
+        .onChange(of: activePage?.page.agent.snapshot == nil) { _, _ in
+            tabController.ensureAgentInspectionOnReload(wantsAgent: wantsAgent)
+        }
         #else
         // Broken into helper properties so SwiftUI's type checker checks each
         // layer independently (same pattern as `macWindow` / `macPanelSync` above).
@@ -810,6 +822,7 @@ struct ContentView: View {
             inspectorTab: $inspectorTab,
             inspectorWidth: $inspectorWidth,
             variablesSync: $variablesSync,
+            agentSync: $agentSync,
             workspaceLayout: $workspaceLayout
         ))
         .onChange(of: workspaceLayout.hidesSidebar) { _, hides in
@@ -1107,7 +1120,13 @@ struct ContentView: View {
             let matches = (sender === currentPageModel)
                 || (isIPadTabbed && iPadTabStore.allPageTabs.contains { $0.page === sender })
             guard matches else { return }
-            openSettingsSheet(tab: note.userInfo?["tab"] as? SettingsTab)
+            let tab = note.userInfo?["tab"] as? SettingsTab
+            if inspectorSheetShown {
+                closeInspector()
+                Self.afterPresentationEnds { openSettingsSheet(tab: tab) }
+            } else {
+                openSettingsSheet(tab: tab)
+            }
         }
         .fullScreenCover(item: $terminal) { request in
             iOSTerminalCover(for: request)
@@ -1181,18 +1200,7 @@ struct ContentView: View {
     private var restorableSnapshot: String { tabController.restorableTabSet.encoded() }
 
     private var activePlace: Place {
-        if let activePage {
-            return activePage.place(using: { model.place(for: $0) })
-        }
-        if let machine = activeEditor?.request.machine,
-           let target = WindowTarget.machine(machine, path: "/", isFolder: true) {
-            return model.place(for: target)
-        }
-        if case .server(let id, _) = activeTerminal?.target,
-           let target = WindowTarget.machine(id.uuidString, path: "/", isFolder: true) {
-            return model.place(for: target)
-        }
-        return .thisDevice
+        tabController.activePlace(using: { model.place(for: $0) })
     }
 
     private var activeSidebarRoot: URL {
@@ -1206,8 +1214,13 @@ struct ContentView: View {
         inspector.wantsVariables(showsNotebook: showsNotebook, in: layout)
     }
 
+    private var wantsAgent: Bool {
+        inspector.wantsAgent(showsNotebook: showsNotebook, in: layout)
+    }
+
     private func syncVariablesInspection() {
         tabController.syncVariablesInspection(wantsVariables: wantsVariables)
+        tabController.syncAgentInspection(wantsAgent: wantsAgent)
     }
 
     private var isBlankWindow: Bool {
@@ -1616,16 +1629,13 @@ struct ContentView: View {
     }
 
     /// The page asks for a tab (`openTab`): a notebook or data file, or a
-    /// new DuckDB console. Local windows resolve paths against their active
-    /// root (embedded `/` or the background server's `root_dir`, #954).
-    private func openTab(_ request: TabRequest) {
-        let next: WindowTarget
-        if activePlace.isLocalPlace {
-            let base = request.target(root: model.pageRoot(for: activePlace).url)
-            next = model.routeLocalTarget(base)
-        } else {
-            next = request.target(root: model.serverRootFolder)
-        }
+    /// new DuckDB console. Local places resolve paths against their active
+    /// root (embedded `/` or the background server's `root_dir`, #954); a
+    /// connected machine opens its own `.machineFile` target.
+    private func openTab(_ request: TabRequest, in place: Place) {
+        let root = place.isLocalPlace ? model.pageRoot(for: place).url : model.serverRootFolder
+        guard let base = request.target(root: root, place: place) else { return }
+        let next = place.isLocalPlace ? model.routeLocalTarget(base) : base
         WorkspaceTabs.openOrFocusTab(next, preferredWindow: tabController.hostWindow) {
             openWindow(value: $0)
         }
@@ -2036,6 +2046,7 @@ struct ContentView: View {
                 phonePath = []
                 workspaceLayout.restore()
                 variablesSync.reset()
+                agentSync.reset()
                 if isPhone {
                     phonePage.retire()
                     phonePage = WebViewStore(
@@ -3146,8 +3157,8 @@ private struct PendingIPadEditorClose: Identifiable {
 }
 
 /// Keeps the iPad right inspector's persisted scene state, availability,
-/// fill-screen transitions, and `inspect-variables` commands in step across
-/// tab switches (#276).
+/// fill-screen transitions, and `inspect-variables` / `agent-open` commands
+/// in step across tab switches (#276, #123).
 private struct IPadInspectorSync: ViewModifier {
     var inspector: InspectorController
     var page: PageModel
@@ -3159,10 +3170,21 @@ private struct IPadInspectorSync: ViewModifier {
     @Binding var inspectorTab: String
     @Binding var inspectorWidth: Double
     @Binding var variablesSync: VariablesInspectionSync
+    @Binding var agentSync: AgentInspectionSync
     @Binding var workspaceLayout: IPadWorkspaceLayout
 
     private var wantsVariables: Bool {
         inspector.wantsVariables(in: workspaceLayout)
+    }
+
+    private var wantsAgent: Bool {
+        inspector.wantsAgent(in: workspaceLayout)
+    }
+
+    @MainActor
+    private func syncSubscriptions() {
+        variablesSync.sync(wantsVariables: wantsVariables, page: page)
+        agentSync.sync(wantsAgent: wantsAgent, page: page)
     }
 
     func body(content: Content) -> some View {
@@ -3176,32 +3198,39 @@ private struct IPadInspectorSync: ViewModifier {
                 inspectorTab = inspector.tab.rawValue
                 inspector.resize(to: inspectorWidth, available: .infinity)
                 inspector.available = showsNotebook
-                variablesSync.sync(wantsVariables: wantsVariables, page: page)
+                syncSubscriptions()
             }
             .onChange(of: activeTabID) { oldID, newID in
                 inspector.available = showsNotebook
+                let oldPage = pageForID(oldID)
+                let newPage = pageForID(newID)
                 variablesSync.switchTab(
-                    from: pageForID(oldID),
-                    to: pageForID(newID),
+                    from: oldPage,
+                    to: newPage,
                     wantsVariables: wantsVariables
+                )
+                agentSync.switchTab(
+                    from: oldPage,
+                    to: newPage,
+                    wantsAgent: wantsAgent
                 )
             }
             .onChange(of: showsNotebook, initial: true) { _, shows in
                 inspector.available = shows
-                variablesSync.sync(wantsVariables: wantsVariables, page: page)
+                syncSubscriptions()
             }
             .onChange(of: inspector.isShown) { _, shown in
                 inspectorShown = shown
                 workspaceLayout.noteInspectorToggle(nowShown: shown)
-                variablesSync.sync(wantsVariables: wantsVariables, page: page)
+                syncSubscriptions()
             }
             .onChange(of: inspector.isVisible) { _, visible in
                 workspaceLayout.noteInspectorVisibilityChange(visible: visible)
-                variablesSync.sync(wantsVariables: wantsVariables, page: page)
+                syncSubscriptions()
             }
             .onChange(of: inspector.tab) { _, new in
                 inspectorTab = new.rawValue
-                variablesSync.sync(wantsVariables: wantsVariables, page: page)
+                syncSubscriptions()
             }
             .onChange(of: inspector.width) { _, new in
                 inspectorWidth = new
@@ -3210,15 +3239,23 @@ private struct IPadInspectorSync: ViewModifier {
                 workspaceLayout.noteInspectorModeChange(to: newMode)
             }
             .onChange(of: workspaceLayout.filled) { _, _ in
-                variablesSync.sync(wantsVariables: wantsVariables, page: page)
+                syncSubscriptions()
             }
             .onChange(of: page.ready) { _, ready in
                 variablesSync.notePageReady(ready, wantsVariables: wantsVariables, page: page)
+                agentSync.notePageReady(ready, wantsAgent: wantsAgent, page: page)
             }
             .onChange(of: page.state.variables != nil) { _, hasVariables in
                 variablesSync.noteVariablesPresence(
                     hasVariables: hasVariables,
                     wantsVariables: wantsVariables,
+                    page: page
+                )
+            }
+            .onChange(of: page.agent.snapshot != nil) { _, hasSnapshot in
+                agentSync.noteSnapshotPresence(
+                    hasSnapshot: hasSnapshot,
+                    wantsAgent: wantsAgent,
                     page: page
                 )
             }

@@ -66,18 +66,21 @@ On first launch the app asks once whether to send crash reports
   - `Show All Tabs` (`⇧⌘\`) opens an in-window visual tab-grid overlay with
     search filtering, arrow-key navigation, dirty/kernel badges, tab close
     buttons and a `+` New Tab menu.
-- File > Close (⌘W) closes the active tab; closing the last one leaves the
-  app running and opens a new window on its folder, with New Notebook.
+- File > Close (⌘W) closes the active tab and returns to the most recently
+  active remaining tab; closing the last tab leaves the app running and opens
+  a new window on its folder, with New Notebook.
   Closing that window leaves the app with no window; click its Dock icon or
   choose File > New Tab for one. Ganymede uses its in-window tabs whatever
   System Settings > Desktop & Dock > "Prefer tabs when opening documents"
   says, and restores each window's ordered tabs, active tab and per-tab
   sidebar folders across relaunch (reopening terminal tabs as fresh shells on
   their saved target).
-- File > New Notebook (⌘N) makes a notebook in the window's folder, New
-  Tab (⌘T) opens another tab, New Window (⌥⌘N) a window of its own, and
-  Rename… renames the open notebook (saving it first; its kernel keeps
-  running).
+- File > New Notebook (⌘N) makes a notebook in the window's folder — reusing
+  an empty start-screen tab or opening a new tab when the current tab already
+  shows a notebook, data file, console, editor or terminal (and opening a new
+  window when none is open). New Tab (⌘T) opens another tab, New Window
+  (⌥⌘N) a window of its own, and Rename… renames the open notebook (saving it
+  first; its kernel keeps running).
 - Downloads from the page (links with a `download` attribute, files an
   output offers) ask where to save, starting in Downloads.
 - Quitting shuts every kernel down.
@@ -353,11 +356,24 @@ expression bar, and **Open in Modal** (`⤢` on hover/header or via context menu
 to inspect any variable, pinned watch, or expression result in the full-window
 Table/Tree/Raw modal viewer),
 read again after each run from a kernel that speaks the debugger protocol.
-Drag its left edge to resize it. The window keeps whether it shows and its
-width. Command Palette's **Show or Hide Variables** toggles the native
-inspector instead of opening a separate web panel, and variable updates pause
+Drag its left edge to resize it. The window keeps whether it shows, its
+tab and its width. Command Palette's **Show or Hide Variables** and
+**Show or Hide Agent** toggle the native inspector on their tabs instead
+of opening a separate web panel, and variable and agent updates pause
 automatically whenever the inspector is folded behind a filled notebook or
 panel.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not the
+> latest release. An **Agent** tab joins **Variables** in the Mac and iPad
+> inspectors. When the optional built-in agent is turned on in
+> Settings > Agent (off by default, with zero agent runtime code loaded
+> until enabled), the Agent tab lets you chat about the open notebook,
+> inspect workspace files, review inline **Accept / Reject** proposals for
+> cell edits, and approve kernel execution, server shell commands, or
+> workspace file writes (**Allow once**, **Allow for session**, or
+> **Decline**). Cells authored or edited by the built-in agent carry a
+> subtle attribution mark in the cell gutter.
 
 On the Mac the inspector is only for a tab that shows a notebook. A DuckDB
 console, a data file and the start screen have no Variables, so they show
@@ -369,11 +385,12 @@ notebook.
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release. Removing the duplicate Outline tab from the inspector
 > (keeping the notebook outline in the sidebar's Find tab), routing
-> Command Palette's **Show or Hide Variables** to the native inspector,
-> pausing variable updates while the inspector is folded, and compact
-> Variables rows with paging, Focus drill-in, filter/sort controls, sticky
-> function hiding, pinned watches, the read-only expression bar, and the
-> expanded full-window variable modal viewer are not in the latest release.
+> Command Palette's **Show or Hide Variables** and **Show or Hide Agent**
+> to the native inspector, pausing variable and agent updates while the
+> inspector is folded, and compact Variables rows with paging, Focus
+> drill-in, filter/sort controls, sticky function hiding, pinned watches,
+> the read-only expression bar, and the expanded full-window variable modal
+> viewer are not in the latest release.
 
 ### Status bar
 
@@ -1132,16 +1149,20 @@ keys are kept in the keychain too.
 
 The iPad inspector, toggled from the trailing toolbar button, View ›
 Show/Hide Inspector (`⌥⌘0`), or Command Palette's **Show or Hide
-Variables** (which toggles the native inspector instead of opening a
-separate web panel), shows **Variables** (compact single-line rows with
-syntax-tinted values, count badges, inline 50-item paging, Focus drill-in
-breadcrumbs, filter/sort controls with a sticky `ƒ` functions toggle (off by
-default), pinned watch expressions, a capability-gated read-only expression
-bar, and **Open in Modal** via context menu or breadcrumb/eval expand button
-— automatically dismissing the portrait sheet or exiting column fill so the
-full-window Table/Tree/Raw viewer is immediately visible — from a kernel that
-speaks the debugger protocol). The built-in agent tab
-joins later ([#123](https://github.com/tlockney/ganymede-ui/issues/123)).
+Variables** / **Show or Hide Agent** (which toggle the native inspector
+on their tabs instead of opening a separate web panel), has two tabs:
+**Variables** (compact single-line rows with syntax-tinted values, count
+badges, inline 50-item paging, Focus drill-in breadcrumbs, filter/sort
+controls with a sticky `ƒ` functions toggle (off by default), pinned
+watch expressions, a capability-gated read-only expression bar, and
+**Open in Modal** via context menu or breadcrumb/eval expand button —
+automatically dismissing the portrait sheet or exiting column fill so the
+full-window Table/Tree/Raw viewer is immediately visible — from a kernel
+that speaks the debugger protocol) and **Agent** (the optional
+built-in agent, off by default in Settings › Agent until turned on,
+letting you chat about the open notebook, inspect workspace files, review
+inline **Accept / Reject** proposals for cell edits, and approve kernel
+execution, server shell commands, or workspace file writes).
 
 - **Landscape (wide):** opens as a trailing column beside the notebook
   whenever the scene is regular width, wider than tall, and has room for
@@ -1152,12 +1173,12 @@ joins later ([#123](https://github.com/tlockney/ganymede-ui/issues/123)).
   (half-height or full-height, with an expand button and Done) so the
   notebook is never squeezed. Rotating between landscape and portrait
   moves the inspector between column and sheet while keeping its open
-  state, and clears column fill cleanly.
+  state and selected tab, and clears column fill cleanly.
 - Like the Mac, the inspector only appears while a notebook is open (not
   on the start screen, a data file, a DuckDB console or a text editor);
-  your choice to show it and its column width are kept per scene, and
-  variable updates pause whenever the notebook or bottom panel fills the
-  screen over the inspector.
+  your choice to show it, its tab and its column width are kept per
+  scene, and variable and agent updates pause whenever the notebook or
+  bottom panel fills the screen over the inspector.
 
 ### iPhone
 
