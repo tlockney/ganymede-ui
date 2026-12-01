@@ -4,6 +4,7 @@ import XCTest
 #if os(macOS)
 import AppKit
 #else
+import QuartzCore
 import UIKit
 #endif
 
@@ -387,13 +388,20 @@ final class AppThemeTests: XCTestCase {
         let hosting = UIHostingController(rootView: Text("Main").appTheme(store: store))
         window.rootViewController = hosting
         window.isHidden = false
+        window.updateTraitsIfNeeded()
         window.layoutIfNeeded()
         hosting.view.layoutIfNeeded()
+        CATransaction.flush()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 
         let sheet = UIHostingController(rootView: Text("Settings"))
         sheet.modalPresentationStyle = .formSheet
         hosting.present(sheet, animated: false)
+        CATransaction.flush()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        window.updateTraitsIfNeeded()
+        hosting.updateTraitsIfNeeded()
+        sheet.updateTraitsIfNeeded()
         defer {
             hosting.dismiss(animated: false)
             window.isHidden = true
@@ -401,6 +409,10 @@ final class AppThemeTests: XCTestCase {
         }
 
         XCTAssertTrue(hosting.presentedViewController === sheet)
+        XCTAssertTrue(
+            sheet.view.window === window,
+            "presented sheet should be attached to window (sheetWindow=\(String(describing: sheet.view.window)), subviews=\(window.subviews.count))"
+        )
         let systemStyle = window.traitCollection.userInterfaceStyle
         XCTAssertEqual(hosting.traitCollection.userInterfaceStyle, systemStyle)
         XCTAssertEqual(sheet.traitCollection.userInterfaceStyle, systemStyle)
@@ -412,15 +424,30 @@ final class AppThemeTests: XCTestCase {
         ) {
             store.setting.appearance = appearance
             store.applyAppearance(to: [window])
+            // In iOS 17+, trait propagation through UITransitionView and
+            // UIPresentationController is deferred until the next frame commit;
+            // hostless xctest has no UIWindowScene display loop, so flush
+            // traits explicitly.
+            window.updateTraitsIfNeeded()
+            hosting.updateTraitsIfNeeded()
+            sheet.updateTraitsIfNeeded()
             window.layoutIfNeeded()
             hosting.view.layoutIfNeeded()
             sheet.view.layoutIfNeeded()
+            CATransaction.flush()
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            window.updateTraitsIfNeeded()
+            hosting.updateTraitsIfNeeded()
+            sheet.updateTraitsIfNeeded()
             XCTAssertEqual(window.overrideUserInterfaceStyle, expectedOverride)
             XCTAssertEqual(hosting.overrideUserInterfaceStyle, .unspecified)
             XCTAssertEqual(sheet.overrideUserInterfaceStyle, .unspecified)
             XCTAssertEqual(hosting.traitCollection.userInterfaceStyle, expectedTrait)
-            XCTAssertEqual(sheet.traitCollection.userInterfaceStyle, expectedTrait)
+            XCTAssertEqual(
+                sheet.traitCollection.userInterfaceStyle,
+                expectedTrait,
+                "sheet traitCollection should follow window (windowTrait=\(window.traitCollection.userInterfaceStyle.rawValue), presentationTrait=\(String(describing: sheet.presentationController?.traitCollection.userInterfaceStyle.rawValue)), sheetViewTrait=\(sheet.view.traitCollection.userInterfaceStyle.rawValue), inWindow=\(sheet.view.window === window))"
+            )
         }
 
         // System -> Light -> System
