@@ -372,7 +372,7 @@ final class AppThemeTests: XCTestCase {
     }
     #else
     @MainActor
-    func testAppearanceOverrideResetsToSystemWithoutPinningHostingController() throws {
+    func testAppearanceOverrideResetsPresentedSheetToSystem() throws {
         XCTAssertEqual(AppAppearance.system.uiUserInterfaceStyle, .unspecified)
         XCTAssertEqual(AppAppearance.light.uiUserInterfaceStyle, .light)
         XCTAssertEqual(AppAppearance.dark.uiUserInterfaceStyle, .dark)
@@ -383,36 +383,53 @@ final class AppThemeTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let store = ThemeStore(defaults: defaults, catalog: themes, updatesGlobalSnapshot: false)
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
-        let hosting = UIHostingController(rootView: Text("Settings").appTheme(store: store))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 768, height: 1024))
+        let hosting = UIHostingController(rootView: Text("Main").appTheme(store: store))
         window.rootViewController = hosting
-        hosting.loadViewIfNeeded()
-        hosting.view.frame = window.bounds
+        window.isHidden = false
+        window.layoutIfNeeded()
         hosting.view.layoutIfNeeded()
 
-        store.setting.appearance = .light
-        store.applyAppearance(to: [window])
-        hosting.view.layoutIfNeeded()
-        XCTAssertEqual(window.overrideUserInterfaceStyle, .light)
-        XCTAssertEqual(hosting.overrideUserInterfaceStyle, .unspecified)
+        let sheet = UIHostingController(rootView: Text("Settings"))
+        sheet.modalPresentationStyle = .formSheet
+        hosting.present(sheet, animated: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        defer {
+            hosting.dismiss(animated: false)
+            window.isHidden = true
+            window.rootViewController = nil
+        }
 
-        store.setting.appearance = .system
-        store.applyAppearance(to: [window])
-        hosting.view.layoutIfNeeded()
-        XCTAssertEqual(window.overrideUserInterfaceStyle, .unspecified)
-        XCTAssertEqual(hosting.overrideUserInterfaceStyle, .unspecified)
+        XCTAssertTrue(hosting.presentedViewController === sheet)
+        let systemStyle = window.traitCollection.userInterfaceStyle
+        XCTAssertEqual(hosting.traitCollection.userInterfaceStyle, systemStyle)
+        XCTAssertEqual(sheet.traitCollection.userInterfaceStyle, systemStyle)
 
-        store.setting.appearance = .dark
-        store.applyAppearance(to: [window])
-        hosting.view.layoutIfNeeded()
-        XCTAssertEqual(window.overrideUserInterfaceStyle, .dark)
-        XCTAssertEqual(hosting.overrideUserInterfaceStyle, .unspecified)
+        func applyAndVerify(
+            _ appearance: AppAppearance,
+            expectedOverride: UIUserInterfaceStyle,
+            expectedTrait: UIUserInterfaceStyle
+        ) {
+            store.setting.appearance = appearance
+            store.applyAppearance(to: [window])
+            window.layoutIfNeeded()
+            hosting.view.layoutIfNeeded()
+            sheet.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            XCTAssertEqual(window.overrideUserInterfaceStyle, expectedOverride)
+            XCTAssertEqual(hosting.overrideUserInterfaceStyle, .unspecified)
+            XCTAssertEqual(sheet.overrideUserInterfaceStyle, .unspecified)
+            XCTAssertEqual(hosting.traitCollection.userInterfaceStyle, expectedTrait)
+            XCTAssertEqual(sheet.traitCollection.userInterfaceStyle, expectedTrait)
+        }
 
-        store.setting.appearance = .system
-        store.applyAppearance(to: [window])
-        hosting.view.layoutIfNeeded()
-        XCTAssertEqual(window.overrideUserInterfaceStyle, .unspecified)
-        XCTAssertEqual(hosting.overrideUserInterfaceStyle, .unspecified)
+        // System -> Light -> System
+        applyAndVerify(.light, expectedOverride: .light, expectedTrait: .light)
+        applyAndVerify(.system, expectedOverride: .unspecified, expectedTrait: systemStyle)
+
+        // System -> Dark -> System (covers the opposite polarity on a Light simulator)
+        applyAndVerify(.dark, expectedOverride: .dark, expectedTrait: .dark)
+        applyAndVerify(.system, expectedOverride: .unspecified, expectedTrait: systemStyle)
     }
     #endif
 }

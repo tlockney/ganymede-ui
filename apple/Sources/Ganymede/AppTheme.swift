@@ -620,9 +620,7 @@ final class ThemeStore {
         }
         #else
         let style = setting.appearance.uiUserInterfaceStyle
-        if UIWindow.appearance().overrideUserInterfaceStyle != style {
-            UIWindow.appearance().overrideUserInterfaceStyle = style
-        }
+        UIWindow.appearance().overrideUserInterfaceStyle = style
         for scene in UIApplication.shared.connectedScenes {
             guard let windowScene = scene as? UIWindowScene else { continue }
             applyAppearance(to: windowScene.windows)
