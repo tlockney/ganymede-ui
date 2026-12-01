@@ -105,10 +105,11 @@ import {
 import { setWrapCodeEnabled, wrapCodeEnabled } from './lib/wrap-code';
 import { setTypeErrorsEnabled, typeErrorsEnabled } from './lib/type-errors';
 import { CommandPalette } from './components/CommandPalette';
+import { VariableModal } from './components/VariableModal';
 import { VariablesPanel } from './components/VariablesPanel';
 import { useKernelMemory } from './lib/kernel-usage';
-import { findVariableNode, nodeAt, useVariables } from './lib/useVariables';
-import { isSyntheticVariablePath } from './lib/variables';
+import { type VariableNode, findVariableNode, nodeAt, useVariables } from './lib/useVariables';
+import { type InspectorCapabilities, isSyntheticVariablePath } from './lib/variables';
 import { copyIntoFolder, useFileDrop } from './lib/file-drop';
 import {
   type Mount,
@@ -437,6 +438,13 @@ export function App() {
   const [watchMemory, setWatchMemory] = useState(false);
   /** The app's inspector shows its Variables view (#249): the page reads them for it. */
   const [appVariables, setAppVariables] = useState(false);
+  /** Expanded full-window Variable modal (#1105), opened from web VariablesPanel or native Inspector. */
+  const [expandedVariable, setExpandedVariable] = useState<{
+    variable: VariableNode;
+    rootPath: string[];
+    capabilities: InspectorCapabilities;
+  }>();
+  const closeExpandedVariable = useCallback(() => setExpandedVariable(undefined), []);
   const otherSheetShown = useRef(false);
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -1072,6 +1080,19 @@ export function App() {
         if (!id || vars.state.kind !== 'ready') return false;
         return vars.unpinExpression(id);
       }
+      case 'expand-variable': {
+        const path = variablePath(arg);
+        const vars = appVariablesRef.current;
+        if (!path || vars.state.kind !== 'ready') return false;
+        const node = findVariableNode(vars.state, path);
+        if (!node) return false;
+        setExpandedVariable({
+          variable: node,
+          rootPath: path,
+          capabilities: vars.state.capabilities,
+        });
+        return true;
+      }
       case 'connect':
         openConnect();
         return true;
@@ -1445,15 +1466,25 @@ export function App() {
   // Esc on a sheet opened from the sidebar closes the sheet, not the sidebar.
   // Notebook Access or Publish.
   const notebookSheetOpen = !!accessFor || !!publishFor || !!runFor;
+  useEffect(() => {
+    setExpandedVariable(undefined);
+  }, [shownPath, shown?.kernel]);
+
   const sheetShown =
     sheetOpen ||
     !!blockedClose ||
     shortcutsOpen ||
     settingsOpen ||
     notebookSheetOpen ||
-    paletteOpen;
+    paletteOpen ||
+    !!expandedVariable;
   otherSheetShown.current =
-    sheetOpen || !!blockedClose || shortcutsOpen || settingsOpen || notebookSheetOpen;
+    sheetOpen ||
+    !!blockedClose ||
+    shortcutsOpen ||
+    settingsOpen ||
+    notebookSheetOpen ||
+    !!expandedVariable;
   useEffect(() => {
     if (!sidebarFloats || sheetShown) return;
     const onKey = (e: KeyboardEvent) => {
@@ -1665,6 +1696,9 @@ export function App() {
                 kernel={shown?.kernel}
                 status={shown?.status}
                 onClose={() => setVariablesOpen(false)}
+                onExpandVariable={(node, caps) =>
+                  setExpandedVariable({ variable: node, rootPath: node.path, capabilities: caps })
+                }
               />
             )}
             {
@@ -1831,6 +1865,17 @@ export function App() {
             );
           }}
           onClose={closeRun}
+        />
+      )}
+      {expandedVariable && (
+        <VariableModal
+          kernel={shown?.kernel}
+          tableKernel={shown?.kernel ? () => shown.kernel : undefined}
+          capabilities={expandedVariable.capabilities}
+          variable={expandedVariable.variable}
+          rootPath={expandedVariable.rootPath}
+          trusted={shown?.trusted ?? false}
+          onClose={closeExpandedVariable}
         />
       )}
     </>

@@ -1218,6 +1218,7 @@ describe('App', () => {
     mocks.controller = {
       dirty: false,
       save: vi.fn(async () => true),
+      discard: vi.fn(),
       kernelName: 'python3',
       kernel,
     };
@@ -1351,6 +1352,23 @@ describe('App', () => {
         JSON.stringify({ path: [`\u0001pin:${pinId}`], start: 25, count: 25 }),
       ),
     ).toBe(true);
+
+    // Phase 4 expand-variable opens the full-window VariableModal for regular and synthetic paths.
+    expect(await run('expand-variable', 'not-json')).toBe(false);
+    expect(await run('expand-variable', JSON.stringify(['missing']))).toBe(false);
+    expect(await run('expand-variable', JSON.stringify(['a']))).toBe(true);
+    expect(await screen.findByRole('dialog', { name: 'a' })).toBeInTheDocument();
+    expect(await run('expand-variable', JSON.stringify(['\u0001eval']))).toBe(true);
+    expect(await screen.findByRole('dialog', { name: 'Object.keys(a)' })).toBeInTheDocument();
+    expect(await run('expand-variable', JSON.stringify([`\u0001pin:${pinId}`]))).toBe(true);
+    expect(await screen.findByRole('dialog', { name: 'Object.keys(a)' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    // Closing the notebook auto-closes an open VariableModal.
+    expect(await run('expand-variable', JSON.stringify(['a']))).toBe(true);
+    expect(await screen.findByRole('dialog', { name: 'a' })).toBeInTheDocument();
+
     expect(await run('unpin-variable', pinId!)).toBe(true);
     expect(await run('dismiss-eval-variable')).toBe(true);
     await waitFor(() => {
@@ -1358,6 +1376,9 @@ describe('App', () => {
       expect(vars?.evalResult).toBeUndefined();
       expect(vars?.pinned).toBeUndefined();
     });
+
+    expect(await run('close')).toBe(true);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'a' })).toBeNull());
 
     expect(await run('inspect-variables', 'off')).toBe(true);
     await waitFor(() => expect(states.at(-1)?.variables).toBeNull());

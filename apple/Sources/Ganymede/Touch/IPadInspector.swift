@@ -111,7 +111,13 @@ private struct IPadInspectorBody: View {
             Divider()
             switch inspector.tab {
             case .variables:
-                VariablesInspector(page: page)
+                VariablesInspector(page: page, onExpandModal: {
+                    if isSheet {
+                        onClose()
+                    } else if fills {
+                        onToggleFill()
+                    }
+                })
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

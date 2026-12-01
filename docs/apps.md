@@ -348,8 +348,10 @@ The inspector on the window's right, shown with View > Show Inspector
 cells defined (compact single-line rows with syntax-tinted values, count
 badges, inline 50-item paging, context-menu copy actions, Focus drill-in
 breadcrumbs, filter and sort controls with a sticky `ƒ` functions toggle
-(off by default), pinned watch expressions, and a capability-gated read-only
-expression bar),
+(off by default), pinned watch expressions, a capability-gated read-only
+expression bar, and **Open in Modal** (`⤢` on hover/header or via context menu)
+to inspect any variable, pinned watch, or expression result in the full-window
+Table/Tree/Raw modal viewer),
 read again after each run from a kernel that speaks the debugger protocol.
 Drag its left edge to resize it. The window keeps whether it shows and its
 width. Command Palette's **Show or Hide Variables** toggles the native
@@ -370,8 +372,8 @@ notebook.
 > Command Palette's **Show or Hide Variables** to the native inspector,
 > pausing variable updates while the inspector is folded, and compact
 > Variables rows with paging, Focus drill-in, filter/sort controls, sticky
-> function hiding, pinned watches, and the read-only expression bar are not
-> in the latest release.
+> function hiding, pinned watches, the read-only expression bar, and the
+> expanded full-window variable modal viewer are not in the latest release.
 
 ### Status bar
 
@@ -1134,8 +1136,11 @@ Variables** (which toggles the native inspector instead of opening a
 separate web panel), shows **Variables** (compact single-line rows with
 syntax-tinted values, count badges, inline 50-item paging, Focus drill-in
 breadcrumbs, filter/sort controls with a sticky `ƒ` functions toggle (off by
-default), pinned watch expressions, and a capability-gated read-only expression
-bar from a kernel that speaks the debugger protocol). The built-in agent tab
+default), pinned watch expressions, a capability-gated read-only expression
+bar, and **Open in Modal** via context menu or breadcrumb/eval expand button
+— automatically dismissing the portrait sheet or exiting column fill so the
+full-window Table/Tree/Raw viewer is immediately visible — from a kernel that
+speaks the debugger protocol). The built-in agent tab
 joins later ([#123](https://github.com/tlockney/ganymede-ui/issues/123)).
 
 - **Landscape (wide):** opens as a trailing column beside the notebook

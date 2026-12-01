@@ -153,6 +153,7 @@ export const PAGE_COMMANDS = {
   'dismiss-eval-variable': '',
   'pin-variable': 'arg',
   'unpin-variable': 'arg',
+  'expand-variable': 'arg',
   'review-recovery': '',
 } as const;
 
