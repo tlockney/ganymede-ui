@@ -198,25 +198,85 @@ describe('markdown-math', () => {
     expect(extractMarkdownMath('```a`b\n$x$').entries.map(e => e.raw)).toEqual(['$x$']);
     // Escaped opening backtick does not start a code span.
     expect(extractMarkdownMath('\\`$x$\\`').entries.map(e => e.raw)).toEqual(['$x$']);
-    // HTML comment, autolink, unquoted attr, and nested/angle/escaped link destinations.
+    // HTML comment, autolink, unquoted attr, and nested/angle/escaped/titled link destinations.
     const markup = [
       '<!-- $a$ -->',
       '<https://example.com/$b/$c>',
       '<a href=https://example.com/$d/$e>x</a>',
+      '<a title = "$m$ and $n$">y</a>',
       '[p](https://en.wikipedia.org/wiki/Foo_(bar)/$f/$g)',
-      '[q](<https://example.com/$h/$i>)',
+      '[q](<https://example.com/a)b/$h/$i>)',
       '[r](https://example.com/a\\)$j/$k)',
+      '[t1](https://example.com "$o$ ) $p$")',
+      "[t2](https://example.com '$q$ ) $r$')",
+      '[t3](https://example.com ($s$ $t$))',
       'escaped \\]($ok$)',
     ].join(' ');
     expect(extractMarkdownMath(markup).entries.map(e => e.raw)).toEqual(['$ok$']);
-    // Escaped backslash before `$` and nested LaTeX environments.
+
+    // Non-link `](...)` prose with spaces and HTML-like prose with quotes outside attr values still render math.
+    expect(extractMarkdownMath('See [1](where $x + 1$ holds).').entries.map(e => e.raw)).toEqual([
+      '$x + 1$',
+    ]);
+    expect(
+      extractMarkdownMath("See [A](it's $x$ and that's $y$).").entries.map(e => e.raw),
+    ).toEqual(['$x$', '$y$']);
+    expect(
+      extractMarkdownMath('For x <y where "a = $z$" and w > 0').entries.map(e => e.raw),
+    ).toEqual(['$z$']);
+
+    // Escaped backslash before `$` and both distinct-name and same-name nested LaTeX environments.
     expect(
       extractMarkdownMath(
         '\\\\$z$ and \\begin{equation}\\begin{aligned}x &= 1\\end{aligned}\\end{equation}',
       ).entries.map(e => e.raw),
     ).toEqual(['$z$', '\\begin{equation}\\begin{aligned}x &= 1\\end{aligned}\\end{equation}']);
-    // Unbalanced brace fallback before blank line.
+    expect(
+      extractMarkdownMath(
+        '\\begin{aligned}a \\\\ \\begin{aligned}b\\end{aligned}\\end{aligned}',
+      ).entries.map(e => e.raw),
+    ).toEqual(['\\begin{aligned}a \\\\ \\begin{aligned}b\\end{aligned}\\end{aligned}']);
+
+    // Unbalanced brace fallback rewinds skipCursor (never leaking code spans) and resumes at EOF too.
     expect(extractMarkdownMath('Val ${a$ tail\n\nnext').entries.map(e => e.raw)).toEqual(['${a$']);
+    expect(extractMarkdownMath('Val ${a$ and `$b$` then\n\nnext').entries.map(e => e.raw)).toEqual([
+      '${a$',
+    ]);
+    expect(extractMarkdownMath('$${a$$ `$b$`\n\nnext').entries.map(e => e.raw)).toEqual(['$${a$$']);
+    expect(extractMarkdownMath('Val ${a$ and $$y$$').entries.map(e => e.raw)).toEqual([
+      '${a$',
+      '$$y$$',
+    ]);
+    expect(extractMarkdownMath('Val ${a$ and `$b$` and $$y$$').entries.map(e => e.raw)).toEqual([
+      '${a$',
+      '$$y$$',
+    ]);
+
+    // Stray backtick before a code fence must not swallow math after the fence.
+    const strayTick = [
+      'Use a stray ` backtick',
+      '```js',
+      'const s = `hi`;',
+      '```',
+      'Formula $y$ and `code`',
+    ].join('\n');
+    expect(extractMarkdownMath(strayTick).entries.map(e => e.raw)).toEqual(['$y$']);
+
+    // Indented code block `$$` does not bleed into the following paragraph, while list continuation still renders math.
+    expect(extractMarkdownMath('    const a = "$$";\nNormal **bold** and $$').entries).toEqual([]);
+    expect(
+      extractMarkdownMath('1. First para\n\n    Second para $x + 1$').entries.map(e => e.raw),
+    ).toEqual(['$x + 1$']);
+
+    // Reference link definitions keep `$` in their URL untouched, while prose `[note]: costs $x$` still renders math.
+    const refLinks = [
+      '[1]: ./dir/$a/$b.md',
+      '[img]: attachment:fig$a$b.png "title $c$"',
+      '',
+      '[note]: costs $x$ and $y$',
+    ].join('\n');
+    expect(extractMarkdownMath(refLinks).entries.map(e => e.raw)).toEqual(['$x$', '$y$']);
+
     // `$$$` resets an earlier unclosed `$`.
     expect(extractMarkdownMath('Price $10 $$$ $y$').entries.map(e => e.raw)).toEqual(['$y$']);
   });

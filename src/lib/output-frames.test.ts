@@ -13,6 +13,7 @@ const { createRendermime } = await import('./jupyterlab');
 const {
   FRAME_CSP,
   MAX_HEIGHT,
+  SanitizedMarkdown,
   forgetFrame,
   frameDocument,
   javascriptBody,
@@ -248,9 +249,12 @@ describe('output frames', () => {
       );
       expect(typesetCalls).toEqual(['$E=mc^2$', '$x < y$', '$$a^2$$']);
       expect(renderer.node.querySelectorAll('mjx-container')).toHaveLength(3);
-      expect(renderer.node.querySelector('h2')?.getAttribute('data-jupyter-id')).toBe(
-        'Cost-$E=mc^2$',
-      );
+      const heading = renderer.node.querySelector('h2');
+      expect(heading?.getAttribute('data-jupyter-id')).toBe('Cost-$E=mc^2$');
+      const headerAnchor = heading?.querySelector<HTMLAnchorElement>('a.jp-InternalAnchorLink');
+      expect(headerAnchor).not.toBeNull();
+      expect(headerAnchor?.getAttribute('href')).toBe('#Cost-$E=mc^2$');
+      expect(headerAnchor?.target).toBe('_self');
       expect(renderer.node.textContent).toContain('Price $10');
       expect(renderer.node.textContent).toContain('or $20');
     } finally {
@@ -432,6 +436,165 @@ describe('output frames', () => {
       if (renderer.isAttached) Widget.detach(renderer);
       host.remove();
     }
+  });
+
+  it('guards stale parses, stale URL resolution, onAfterAttach races, anchor hardening, allowNamedProperties, and null parser', async () => {
+    // 1. Stale render superseded during `markdownParser.render` must not overwrite newer render.
+    let releaseParse1!: (html: string) => void;
+    const parser: IRenderMime.IMarkdownParser = {
+      render: (src: string) =>
+        src.includes('Slow1')
+          ? new Promise<string>(resolve => {
+              releaseParse1 = resolve;
+            })
+          : Promise.resolve(`<p>${src}</p>`),
+    };
+    const parseHost = document.createElement('div');
+    document.body.appendChild(parseHost);
+    const parseRenderer = rendermime
+      .clone({ markdownParser: parser })
+      .createRenderer('text/markdown');
+    renderers.push(parseRenderer);
+    try {
+      Widget.attach(parseRenderer, parseHost);
+      const r1 = parseRenderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': 'Slow1' }, trusted: true }),
+      );
+      const r2 = parseRenderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': 'Fast2' }, trusted: true }),
+      );
+      await r2;
+      releaseParse1('<p>Stale1</p>');
+      await r1;
+      expect(parseRenderer.node.textContent).toBe('Fast2');
+    } finally {
+      if (parseRenderer.isAttached) Widget.detach(parseRenderer);
+      parseHost.remove();
+    }
+
+    // 2. Stale render superseded during `renderHTML` URL resolution + `onAfterAttach` detach guard.
+    let releaseResolve1: ((url: string) => void) | undefined;
+    const slowResolver: IRenderMime.IResolver = {
+      resolveUrl: (url: string) =>
+        url === 'slow.png'
+          ? new Promise<string>(resolve => {
+              releaseResolve1 = resolve;
+            })
+          : Promise.resolve(url),
+      getDownloadUrl: async (url: string) => `/files/${url}`,
+      isLocal: (url: string) => !url.startsWith('http'),
+    };
+    const typesetCalls: string[] = [];
+    const anchorTypesetter: IRenderMime.ILatexTypesetter = {
+      typeset: async (el: HTMLElement) => {
+        typesetCalls.push(el.textContent ?? '');
+        const a = document.createElement('a');
+        a.href = 'https://example.com';
+        a.textContent = el.textContent ?? '';
+        el.replaceChildren(a);
+      },
+    };
+    const resolveHost = document.createElement('div');
+    document.body.appendChild(resolveHost);
+    const resolveRenderer = rendermime
+      .clone({ resolver: slowResolver, latexTypesetter: anchorTypesetter })
+      .createRenderer('text/markdown');
+    renderers.push(resolveRenderer);
+    try {
+      // Wait until render 1 actually enters `renderHTML`'s async `resolveUrl` before superseding.
+      const detachedRender = resolveRenderer.renderModel(
+        new MimeModel({
+          data: { 'text/markdown': '![alt](slow.png) $stale$' },
+          trusted: true,
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(releaseResolve1).toBeTypeOf('function');
+      });
+      // Attach and immediately detach so `onAfterAttach`'s queued callback sees `!isAttached`.
+      Widget.attach(resolveRenderer, resolveHost);
+      Widget.detach(resolveRenderer);
+      // Supersede with a fast attached render that also tests `hardenAnchorLinks` on typeset math anchors,
+      // reference link URL preservation with `$`, and (via heading) that stale render 1 does not run
+      // post-`renderHTML` hydration/header-anchoring on top of render 2.
+      Widget.attach(resolveRenderer, resolveHost);
+      await resolveRenderer.renderModel(
+        new MimeModel({
+          data: { 'text/markdown': '## Fresh $fresh$ and [ref][1]\n\n[1]: ./dir/$a/$b.md' },
+          trusted: true,
+        }),
+      );
+      releaseResolve1!('slow.png');
+      await detachedRender;
+      // Flush microtasks for any queued `onAfterAttach` callbacks.
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(typesetCalls).toEqual(['$fresh$']);
+      expect(resolveRenderer.node.querySelectorAll('a.jp-InternalAnchorLink')).toHaveLength(1);
+      const mathAnchor = resolveRenderer.node.querySelector<HTMLAnchorElement>('.gn-math a');
+      expect(mathAnchor?.target).toBe('_blank');
+      expect(mathAnchor?.rel).toBe('noopener');
+      const refAnchor = resolveRenderer.node.querySelector<HTMLAnchorElement>('a[href*="$a/$b"]');
+      expect(refAnchor?.getAttribute('href')).toContain('/files/./dir/$a/$b.md');
+    } finally {
+      if (resolveRenderer.isAttached) Widget.detach(resolveRenderer);
+      resolveHost.remove();
+    }
+
+    // 2b. `onAfterAttach` must not typeset if detached before its `.then` microtask runs.
+    const detachCalls: string[] = [];
+    const detachTypesetter: IRenderMime.ILatexTypesetter = {
+      typeset: async (el: HTMLElement) => {
+        detachCalls.push(el.textContent ?? '');
+      },
+    };
+    const detachHost = document.createElement('div');
+    document.body.appendChild(detachHost);
+    const detachRenderer = rendermime
+      .clone({ latexTypesetter: detachTypesetter })
+      .createRenderer('text/markdown');
+    renderers.push(detachRenderer);
+    try {
+      await detachRenderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': 'Detached $x$' }, trusted: true }),
+      );
+      Widget.attach(detachRenderer, detachHost);
+      Widget.detach(detachRenderer);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(detachCalls).toEqual([]);
+    } finally {
+      if (detachRenderer.isAttached) Widget.detach(detachRenderer);
+      detachHost.remove();
+    }
+
+    // 3. `allowNamedProperties: true` sets `header.id` directly, and `markdownParser: null` renders safe `<pre>`.
+    const namedSanitizer: IRenderMime.ISanitizer = {
+      allowNamedProperties: true,
+      sanitize: (dirty: string) => dirty,
+    };
+    const namedRenderer = rendermime
+      .clone({ sanitizer: namedSanitizer })
+      .createRenderer('text/markdown');
+    renderers.push(namedRenderer);
+    await namedRenderer.renderModel(
+      new MimeModel({ data: { 'text/markdown': '## Named Title' }, trusted: true }),
+    );
+    expect(namedRenderer.node.querySelector('h2')?.id).toBe('Named-Title');
+
+    const noParser = new SanitizedMarkdown({
+      mimeType: 'text/markdown',
+      sanitizer: namedSanitizer,
+      resolver: null,
+      linkHandler: null,
+      latexTypesetter: null,
+      markdownParser: null,
+    });
+    renderers.push(noParser);
+    await noParser.renderModel(
+      new MimeModel({ data: { 'text/markdown': '# Raw <script>pwned=1</script>' }, trusted: true }),
+    );
+    expect(noParser.node.querySelector('script')).toBeNull();
+    expect(noParser.node.querySelector('pre')?.textContent).toBe('# Raw <script>pwned=1</script>');
   });
 
   it("sizes a frame from its own window's messages only", async () => {

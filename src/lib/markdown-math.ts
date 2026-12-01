@@ -145,9 +145,9 @@ function lineQuotePrefix(
   return { depth, contentStart: j };
 }
 
-function quoteDepthAtPos(text: string, pos: number, scanFrom: number, scanTo: number): number {
+function quoteDepthAtPos(text: string, pos: number, scanTo: number): number {
   let lineStart = pos;
-  while (lineStart > scanFrom && text.charCodeAt(lineStart - 1) !== 10) {
+  while (lineStart > 0 && text.charCodeAt(lineStart - 1) !== 10) {
     lineStart--;
   }
   return lineQuotePrefix(text, lineStart, scanTo).depth;
@@ -291,6 +291,7 @@ function skipHtmlOrAutolinkAt(text: string, i: number, scanTo: number): number {
     return -1;
   }
   let quote = 0;
+  let expectAttrValue = false;
   let inAttrValue = false;
   while (j < scanTo) {
     const c = text.charCodeAt(j);
@@ -301,10 +302,24 @@ function skipHtmlOrAutolinkAt(text: string, i: number, scanTo: number): number {
       } else if (c === 10 && j + 1 < scanTo && text.charCodeAt(j + 1) === 10) {
         return -1;
       }
+    } else if (expectAttrValue) {
+      if (isAsciiSpace(c)) {
+        if (c === 10 && j + 1 < scanTo && text.charCodeAt(j + 1) === 10) return -1;
+      } else if (c === 34 /* '"' */ || c === 39 /* "'" */) {
+        expectAttrValue = false;
+        quote = c;
+      } else if (c === 62 /* '>' */ || c === 60 /* '<' */ || c === 61 /* '=' */) {
+        return -1;
+      } else {
+        expectAttrValue = false;
+        inAttrValue = true;
+      }
     } else {
-      if (c === 34 /* '"' */ || c === 39 /* "'" */) quote = c;
-      else if (c === 61 /* '=' */) inAttrValue = true;
-      else if (isAsciiSpace(c)) {
+      if (c === 34 /* '"' */ || c === 39 /* "'" */) return -1;
+      else if (c === 61 /* '=' */) {
+        expectAttrValue = true;
+        inAttrValue = false;
+      } else if (isAsciiSpace(c)) {
         if (c === 10 && j + 1 < scanTo && text.charCodeAt(j + 1) === 10) return -1;
         inAttrValue = false;
       } else if (c === 36 /* '$' */ && !inAttrValue) return -1;
@@ -316,9 +331,99 @@ function skipHtmlOrAutolinkAt(text: string, i: number, scanTo: number): number {
   return -1;
 }
 
+/** Skip spaces/tabs and at most one newline (never crossing a blank line). */
+function skipLinkWhitespace(text: string, i: number, scanTo: number): number {
+  let j = i;
+  let sawNewline = false;
+  while (j < scanTo) {
+    const c = text.charCodeAt(j);
+    if (c === 32 || c === 9) {
+      j++;
+    } else if (c === 10 && !sawNewline) {
+      sawNewline = true;
+      j++;
+    } else {
+      break;
+    }
+  }
+  return j;
+}
+
+/** Scan a CommonMark link destination (`<...>` or bare non-space with balanced parens). */
+function scanLinkDestination(
+  text: string,
+  i: number,
+  scanTo: number,
+  stopAtParen: boolean,
+): number {
+  if (i >= scanTo) return -1;
+  if (text.charCodeAt(i) === 60 /* '<' */) {
+    let j = i + 1;
+    while (j < scanTo) {
+      const c = text.charCodeAt(j);
+      if (c === 92 /* '\\' */ && j + 1 < scanTo) {
+        j += 2;
+        continue;
+      }
+      if (c === 62 /* '>' */) return j + 1;
+      if (c === 10 || c === 13 || c === 60) return -1;
+      j++;
+    }
+    return -1;
+  }
+  let j = i;
+  let parenDepth = 0;
+  while (j < scanTo) {
+    const c = text.charCodeAt(j);
+    if (c === 92 /* '\\' */ && j + 1 < scanTo) {
+      j += 2;
+      continue;
+    }
+    if (c <= 32 || c === 127) break;
+    if (c === 40 /* '(' */) {
+      parenDepth++;
+    } else if (c === 41 /* ')' */) {
+      if (parenDepth === 0) {
+        if (stopAtParen) break;
+        return -1;
+      }
+      parenDepth--;
+    }
+    j++;
+  }
+  return j > i && parenDepth === 0 ? j : -1;
+}
+
+/** Scan a CommonMark delimited link title (`"..."`, `'...'`, or `(...)`). */
+function scanLinkTitle(text: string, i: number, scanTo: number): number {
+  if (i >= scanTo) return -1;
+  const open = text.charCodeAt(i);
+  const close =
+    open === 34 /* '"' */ ? 34 : open === 39 /* "'" */ ? 39 : open === 40 /* '(' */ ? 41 : 0;
+  if (close === 0) return -1;
+  let j = i + 1;
+  while (j < scanTo) {
+    const c = text.charCodeAt(j);
+    if (c === 92 /* '\\' */ && j + 1 < scanTo) {
+      j += 2;
+      continue;
+    }
+    if (c === close) return j + 1;
+    if (open === 40 && c === 40) return -1;
+    if (c === 10) {
+      let k = j + 1;
+      while (k < scanTo && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k++;
+      if (k < scanTo && text.charCodeAt(k) === 10) return -1;
+    }
+    j++;
+  }
+  return -1;
+}
+
 /**
- * If `text` at `i` is `](` (start of a Markdown inline link/image destination),
- * return the index immediately past the matching `)`; otherwise `-1`.
+ * If `text` at `i` is `](` starting a valid CommonMark §6.3 inline link/image
+ * destination (and optional delimited title), return the index immediately past
+ * the closing `)`; otherwise `-1`.
  */
 function skipLinkDestinationAt(text: string, i: number, scanTo: number): number {
   if (
@@ -329,48 +434,171 @@ function skipLinkDestinationAt(text: string, i: number, scanTo: number): number 
   ) {
     return -1;
   }
-  let j = i + 2;
-  let parenDepth = 1;
-  let inAngle = false;
-  let quote = 0;
+  let j = skipLinkWhitespace(text, i + 2, scanTo);
+  if (j < scanTo && text.charCodeAt(j) === 41 /* ')' */) return j + 1;
+
+  const afterDest = scanLinkDestination(text, j, scanTo, true);
+  if (afterDest === -1) return -1;
+
+  j = skipLinkWhitespace(text, afterDest, scanTo);
+  if (j < scanTo && text.charCodeAt(j) === 41 /* ')' */) return j + 1;
+
+  // An optional title requires at least one whitespace separator after the destination.
+  if (j === afterDest) return -1;
+  const afterTitle = scanLinkTitle(text, j, scanTo);
+  if (afterTitle === -1) return -1;
+
+  j = skipLinkWhitespace(text, afterTitle, scanTo);
+  return j < scanTo && text.charCodeAt(j) === 41 /* ')' */ ? j + 1 : -1;
+}
+
+/**
+ * If `text` at `lineStart` begins a CommonMark §4.7 link reference definition
+ * (`[label]: destination ["title"]`), return the index past the line; else `-1`.
+ */
+function skipRefLinkDefAt(text: string, lineStart: number, scanTo: number): number {
+  const { contentStart } = lineQuotePrefix(text, lineStart, scanTo);
+  let j = contentStart;
+  let spaces = 0;
+  while (j < scanTo && spaces < 3 && text.charCodeAt(j) === 32) {
+    spaces++;
+    j++;
+  }
+  if (j >= scanTo || text.charCodeAt(j) !== 91 /* '[' */) return -1;
+  j++;
+  let hasNonSpace = false;
   while (j < scanTo) {
     const c = text.charCodeAt(j);
     if (c === 92 /* '\\' */ && j + 1 < scanTo) {
+      hasNonSpace = true;
       j += 2;
       continue;
     }
+    if (c === 93 /* ']' */) break;
+    if (c === 91 /* '[' */) return -1;
     if (c === 10) {
       let k = j + 1;
       while (k < scanTo && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k++;
       if (k < scanTo && text.charCodeAt(k) === 10) return -1;
-    }
-    if (quote !== 0) {
-      if (c === quote) quote = 0;
-    } else if (inAngle) {
-      if (c === 62 /* '>' */) inAngle = false;
-      else if (c === 10) return -1;
-    } else {
-      if (c === 60 /* '<' */ && j === i + 2) inAngle = true;
-      else if (c === 34 /* '"' */ || c === 39 /* "'" */) quote = c;
-      else if (c === 40 /* '(' */) parenDepth++;
-      else if (c === 41 /* ')' */) {
-        parenDepth--;
-        if (parenDepth === 0) return j + 1;
-      }
+    } else if (!isAsciiSpace(c)) {
+      hasNonSpace = true;
     }
     j++;
+  }
+  if (
+    !hasNonSpace ||
+    j + 1 >= scanTo ||
+    text.charCodeAt(j) !== 93 ||
+    text.charCodeAt(j + 1) !== 58 /* ':' */
+  ) {
+    return -1;
+  }
+  j = skipLinkWhitespace(text, j + 2, scanTo);
+  const afterDest = scanLinkDestination(text, j, scanTo, false);
+  if (afterDest === -1) return -1;
+
+  // Destination must be followed by optional spaces to EOL/EOF, or whitespace + title + optional spaces to EOL/EOF.
+  let tail = afterDest;
+  while (tail < scanTo && (text.charCodeAt(tail) === 32 || text.charCodeAt(tail) === 9)) tail++;
+  if (tail >= scanTo || text.charCodeAt(tail) === 10) {
+    return tail < scanTo ? tail + 1 : scanTo;
+  }
+  const titleStart = skipLinkWhitespace(text, afterDest, scanTo);
+  if (titleStart === afterDest) return -1;
+  const afterTitle = scanLinkTitle(text, titleStart, scanTo);
+  if (afterTitle === -1) return -1;
+  let end = afterTitle;
+  while (end < scanTo && (text.charCodeAt(end) === 32 || text.charCodeAt(end) === 9)) end++;
+  if (end >= scanTo || text.charCodeAt(end) === 10) {
+    return end < scanTo ? end + 1 : scanTo;
   }
   return -1;
 }
 
+/** Match a CommonMark fenced code opener at `lineStart`. */
+function matchCodeFenceStart(
+  text: string,
+  lineStart: number,
+  len: number,
+): { openDepth: number; fenceChar: number; fenceLen: number; eol: number } | null {
+  const { depth: openDepth, contentStart } = lineQuotePrefix(text, lineStart, len);
+  let j = contentStart;
+  let spaces = 0;
+  while (j < len && spaces < 3 && text.charCodeAt(j) === 32) {
+    spaces++;
+    j++;
+  }
+  const ch = j < len ? text.charCodeAt(j) : -1;
+  if (ch !== 96 /* '`' */ && ch !== 126 /* '~' */) return null;
+  let k = j;
+  while (k < len && text.charCodeAt(k) === ch) k++;
+  const fenceLen = k - j;
+  if (fenceLen < 3) return null;
+  let eol = text.indexOf('\n', k);
+  if (eol === -1) eol = len;
+  // Backtick fence info strings cannot contain backticks (CommonMark §4.5).
+  if (ch === 96 && text.slice(k, eol).includes('`')) return null;
+  return { openDepth, fenceChar: ch, fenceLen, eol };
+}
+
+function isIndentedCodeLine(
+  text: string,
+  lineStart: number,
+  len: number,
+): { isIndented: boolean; isBlank: boolean; depth: number } {
+  const { depth, contentStart } = lineQuotePrefix(text, lineStart, len);
+  let j = contentStart;
+  let col = 0;
+  while (j < len) {
+    const c = text.charCodeAt(j);
+    if (c === 32) {
+      col++;
+      j++;
+    } else if (c === 9) {
+      col += 4 - (col % 4);
+      j++;
+    } else {
+      break;
+    }
+  }
+  const isBlank = j >= len || text.charCodeAt(j) === 10;
+  return { isIndented: !isBlank && col >= 4, isBlank, depth };
+}
+
+function startsWithListMarker(text: string, contentStart: number, len: number): boolean {
+  let j = contentStart;
+  let spaces = 0;
+  while (j < len && spaces < 3 && text.charCodeAt(j) === 32) {
+    spaces++;
+    j++;
+  }
+  if (j >= len) return false;
+  const ch = text.charCodeAt(j);
+  if (ch === 45 || ch === 42 || ch === 43) {
+    const next = j + 1 < len ? text.charCodeAt(j + 1) : 10;
+    return isAsciiSpace(next);
+  }
+  if (isAsciiDigit(ch)) {
+    let k = j;
+    while (k < len && k - j < 9 && isAsciiDigit(text.charCodeAt(k))) k++;
+    if (k < len && (text.charCodeAt(k) === 46 || text.charCodeAt(k) === 41)) {
+      const after = k + 1 < len ? text.charCodeAt(k + 1) : 10;
+      return isAsciiSpace(after);
+    }
+  }
+  return false;
+}
+
 /**
- * Collect fenced code blocks and inline code spans in normalized Markdown
- * (`\n` line endings) in linear time.
+ * Collect fenced code blocks, indented code blocks, and inline code spans in
+ * normalized Markdown (`\n` line endings) in linear time.
  */
 export function collectMarkdownCodeSkips(text: string): TextSpan[] {
   const skips: TextSpan[] = [];
   const len = text.length;
   let i = 0;
+  let prevWasBlankOrStart = true;
+  let inListBlock = false;
 
   // Paragraph-bounded cache of backtick run lengths known to have no closing match.
   const unmatchedUntil = new Map<number, number>();
@@ -378,66 +606,85 @@ export function collectMarkdownCodeSkips(text: string): TextSpan[] {
   while (i < len) {
     const atLineStart = i === 0 || text.charCodeAt(i - 1) === 10;
     if (atLineStart) {
-      const { depth: openDepth, contentStart } = lineQuotePrefix(text, i, len);
-      let j = contentStart;
-      let spaces = 0;
-      while (j < len && spaces < 3 && text.charCodeAt(j) === 32) {
-        spaces++;
-        j++;
-      }
-      const ch = j < len ? text.charCodeAt(j) : -1;
-      if (ch === 96 /* '`' */ || ch === 126 /* '~' */) {
-        let k = j;
-        while (k < len && text.charCodeAt(k) === ch) k++;
-        const fenceLen = k - j;
-        if (fenceLen >= 3) {
-          let eol = text.indexOf('\n', k);
-          if (eol === -1) eol = len;
-          const info = text.slice(k, eol);
-          // Backtick fence info strings cannot contain backticks (CommonMark §4.5).
-          if (ch !== 96 || !info.includes('`')) {
-            let line = eol < len ? eol + 1 : len;
-            let fenceEnd = len;
-            while (line < len) {
-              const { depth: curDepth, contentStart: curContent } = lineQuotePrefix(
-                text,
-                line,
-                len,
-              );
-              if (curDepth < openDepth) {
-                fenceEnd = line;
-                break;
-              }
-              let p = curContent;
-              let sp = 0;
-              while (p < len && sp < 3 && text.charCodeAt(p) === 32) {
-                sp++;
-                p++;
-              }
-              let q = p;
-              while (q < len && text.charCodeAt(q) === ch) q++;
-              let lineEnd = text.indexOf('\n', line);
-              if (lineEnd === -1) lineEnd = len;
-              if (q - p >= fenceLen) {
-                let tail = q;
-                while (
-                  tail < lineEnd &&
-                  (text.charCodeAt(tail) === 32 || text.charCodeAt(tail) === 9)
-                ) {
-                  tail++;
-                }
-                if (tail === lineEnd) {
-                  fenceEnd = lineEnd < len ? lineEnd + 1 : len;
-                  break;
-                }
-              }
-              line = lineEnd < len ? lineEnd + 1 : len;
+      const fence = matchCodeFenceStart(text, i, len);
+      if (fence) {
+        let line = fence.eol < len ? fence.eol + 1 : len;
+        let fenceEnd = len;
+        while (line < len) {
+          const { depth: curDepth, contentStart: curContent } = lineQuotePrefix(text, line, len);
+          if (curDepth < fence.openDepth) {
+            fenceEnd = line;
+            break;
+          }
+          let p = curContent;
+          let sp = 0;
+          while (p < len && sp < 3 && text.charCodeAt(p) === 32) {
+            sp++;
+            p++;
+          }
+          let q = p;
+          while (q < len && text.charCodeAt(q) === fence.fenceChar) q++;
+          let lineEnd = text.indexOf('\n', line);
+          if (lineEnd === -1) lineEnd = len;
+          if (q - p >= fence.fenceLen) {
+            let tail = q;
+            while (
+              tail < lineEnd &&
+              (text.charCodeAt(tail) === 32 || text.charCodeAt(tail) === 9)
+            ) {
+              tail++;
             }
-            skips.push({ from: i, to: fenceEnd });
-            i = fenceEnd;
-            continue;
+            if (tail === lineEnd) {
+              fenceEnd = lineEnd < len ? lineEnd + 1 : len;
+              break;
+            }
+          }
+          line = lineEnd < len ? lineEnd + 1 : len;
+        }
+        skips.push({ from: i, to: fenceEnd });
+        prevWasBlankOrStart = true;
+        inListBlock = false;
+        i = fenceEnd;
+        continue;
+      }
+
+      const lineInfo = isIndentedCodeLine(text, i, len);
+      if (lineInfo.isBlank) {
+        prevWasBlankOrStart = true;
+      } else if (lineInfo.isIndented && prevWasBlankOrStart && !inListBlock) {
+        // CommonMark §4.4 indented code block: consume consecutive indented or blank lines.
+        let line = i;
+        let lastCodeEnd = i;
+        while (line < len) {
+          const cur = isIndentedCodeLine(text, line, len);
+          let lineEnd = text.indexOf('\n', line);
+          if (lineEnd === -1) lineEnd = len;
+          const nextLine = lineEnd < len ? lineEnd + 1 : len;
+          if (cur.depth === lineInfo.depth && cur.isIndented) {
+            lastCodeEnd = nextLine;
+            line = nextLine;
+          } else if (cur.depth === lineInfo.depth && cur.isBlank) {
+            line = nextLine;
+          } else {
+            break;
           }
         }
+        skips.push({ from: i, to: lastCodeEnd });
+        prevWasBlankOrStart = false;
+        i = lastCodeEnd;
+        continue;
+      } else {
+        const { contentStart } = lineQuotePrefix(text, i, len);
+        if (startsWithListMarker(text, contentStart, len)) {
+          inListBlock = true;
+        } else if (!lineInfo.isIndented) {
+          let leading = 0;
+          while (contentStart + leading < len && text.charCodeAt(contentStart + leading) === 32) {
+            leading++;
+          }
+          if (leading < 2) inListBlock = false;
+        }
+        prevWasBlankOrStart = false;
       }
     }
 
@@ -450,7 +697,7 @@ export function collectMarkdownCodeSkips(text: string): TextSpan[] {
         i = runEnd;
         continue;
       }
-      // Search for an exact `tickLen` run of backticks before a blank line.
+      // Search for an exact `tickLen` run of backticks before a blank line or code fence.
       let j = runEnd;
       let matchedEnd = -1;
       let stopPos = len;
@@ -459,7 +706,7 @@ export function collectMarkdownCodeSkips(text: string): TextSpan[] {
         if (c === 10) {
           let k = j + 1;
           while (k < len && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k++;
-          if (k < len && text.charCodeAt(k) === 10) {
+          if ((k < len && text.charCodeAt(k) === 10) || matchCodeFenceStart(text, j + 1, len)) {
             stopPos = j;
             break;
           }
@@ -566,253 +813,278 @@ export function findMathRanges(
   };
 
   let i = scanFrom;
-  while (i < scanTo) {
-    const skippedTo = skipIndexFor(i, mergedSkips, skipCursor);
-    if (skippedTo !== null) {
-      if (openPos !== -1 && hasBlankLineBreak(text, openPos, Math.min(skippedTo, scanTo))) {
-        const resumed = flushFallback();
-        if (resumed !== null) {
-          i = resumed;
+  const rewindTo = (pos: number) => {
+    i = pos;
+    while (skipCursor.idx > 0 && mergedSkips[skipCursor.idx - 1]!.to > i) {
+      skipCursor.idx--;
+    }
+  };
+
+  for (;;) {
+    while (i < scanTo) {
+      const skippedTo = skipIndexFor(i, mergedSkips, skipCursor);
+      if (skippedTo !== null) {
+        if (openPos !== -1 && hasBlankLineBreak(text, openPos, Math.min(skippedTo, scanTo))) {
+          const resumed = flushFallback();
+          if (resumed !== null) {
+            rewindTo(resumed);
+            continue;
+          }
+        }
+        i = Math.max(i + 1, skippedTo);
+        continue;
+      }
+
+      const ch = text.charCodeAt(i);
+
+      if (openPos !== -1 && openKind !== null) {
+        if (ch === 10 /* '\n' */) {
+          if (openKind === '$') {
+            if (isInlineMathLineBreakBoundary(text, i + 1, scanTo, openQuoteDepth)) {
+              const resumed = flushFallback();
+              if (resumed !== null) rewindTo(resumed);
+              else i = i + 1;
+              continue;
+            }
+          } else {
+            let j = i + 1;
+            while (j < scanTo && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9)) j++;
+            if (j < scanTo && text.charCodeAt(j) === 10) {
+              const resumed = flushFallback();
+              if (resumed !== null) rewindTo(resumed);
+              else i = j + 1;
+              continue;
+            }
+          }
+        }
+
+        if (ch === 123 /* '{' */ && !isEscaped(text, i)) {
+          braces++;
+          i++;
           continue;
         }
-      }
-      i = Math.max(i + 1, skippedTo);
-      continue;
-    }
-
-    const ch = text.charCodeAt(i);
-
-    if (openPos !== -1 && openKind !== null) {
-      if (ch === 10 /* '\n' */) {
-        if (openKind === '$') {
-          if (isInlineMathLineBreakBoundary(text, i + 1, scanTo, openQuoteDepth)) {
-            const resumed = flushFallback();
-            i = resumed !== null ? resumed : i + 1;
-            continue;
-          }
-        } else {
-          let j = i + 1;
-          while (j < scanTo && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9)) j++;
-          if (j < scanTo && text.charCodeAt(j) === 10) {
-            const resumed = flushFallback();
-            i = resumed !== null ? resumed : j + 1;
-            continue;
-          }
+        if (ch === 125 /* '}' */ && !isEscaped(text, i) && braces > 0) {
+          braces--;
+          i++;
+          continue;
         }
-      }
 
-      if (ch === 123 /* '{' */ && !isEscaped(text, i)) {
-        braces++;
-        i++;
-        continue;
-      }
-      if (ch === 125 /* '}' */ && !isEscaped(text, i) && braces > 0) {
-        braces--;
-        i++;
-        continue;
-      }
-
-      if (openKind === '$' || openKind === '$$') {
-        if (ch === 36 /* '$' */ && !isEscaped(text, i)) {
-          let runEnd = i + 1;
-          while (runEnd < scanTo && text.charCodeAt(runEnd) === 36) runEnd++;
-          const runLen = runEnd - i;
-          // 3+ consecutive `$` (e.g. `$$$`) is never a valid math delimiter.
-          if (runLen >= 3) {
-            if (openKind === '$' && braces === 0) {
-              reset();
+        if (openKind === '$' || openKind === '$$') {
+          if (ch === 36 /* '$' */ && !isEscaped(text, i)) {
+            let runEnd = i + 1;
+            while (runEnd < scanTo && text.charCodeAt(runEnd) === 36) runEnd++;
+            const runLen = runEnd - i;
+            // 3+ consecutive `$` (e.g. `$$$`) is never a valid math delimiter.
+            if (runLen >= 3) {
+              if (openKind === '$' && braces === 0) {
+                reset();
+              }
+              i = runEnd;
+              continue;
             }
-            i = runEnd;
-            continue;
-          }
-          if (openKind === '$$') {
+            if (openKind === '$$') {
+              if (runLen === 2) {
+                const closeEnd = i + 2;
+                if (braces > 0) {
+                  lastValidClose = closeEnd;
+                  lastValidCloseDelimLen = 2;
+                } else {
+                  emit(openPos, closeEnd, '$$', 2, 2);
+                  reset();
+                  i = closeEnd;
+                  continue;
+                }
+              }
+              i = runEnd;
+              continue;
+            }
+            // openKind === '$'
             if (runLen === 2) {
-              const closeEnd = i + 2;
+              // An unescaped `$$` at brace depth 0 cannot occur inside inline `$...$`;
+              // abandon the unclosed `$` and let `$$` open display math.
+              if (braces === 0) {
+                reset();
+                continue;
+              }
+              i = runEnd;
+              continue;
+            }
+            // runLen === 1
+            const canClose = canCloseInlineDollar(text, i, openPos + 1, scanTo);
+            if (canClose) {
+              const closeEnd = i + 1;
               if (braces > 0) {
                 lastValidClose = closeEnd;
-                lastValidCloseDelimLen = 2;
+                lastValidCloseDelimLen = 1;
               } else {
-                emit(openPos, closeEnd, '$$', 2, 2);
+                emit(openPos, closeEnd, '$', 1, 1);
                 reset();
                 i = closeEnd;
                 continue;
               }
-            }
-            i = runEnd;
-            continue;
-          }
-          // openKind === '$'
-          if (runLen === 2) {
-            // An unescaped `$$` at brace depth 0 cannot occur inside inline `$...$`;
-            // abandon the unclosed `$` and let `$$` open display math.
-            if (braces === 0) {
+            } else if (braces === 0) {
+              // Unescaped `$` at brace depth 0 cannot appear inside TeX inline math.
+              // Abandon the earlier candidate (e.g. `$10`) and restart here if valid (e.g. `$x$`).
               reset();
-              continue;
+              if (canOpenInlineDollar(text, i, scanTo)) {
+                openPos = i;
+                openKind = '$';
+                openDelimLen = 1;
+                openQuoteDepth = quoteDepthAtPos(text, i, scanTo);
+              }
             }
             i = runEnd;
             continue;
           }
-          // runLen === 1
-          const canClose = canCloseInlineDollar(text, i, openPos + 1, scanTo);
-          if (canClose) {
-            const closeEnd = i + 1;
+        } else if (openKind === '\\(' || openKind === '\\[') {
+          const closeChar = openKind === '\\(' ? 41 /* ')' */ : 93; /* ']' */
+          if (
+            ch === 92 /* '\\' */ &&
+            i + 2 < scanTo &&
+            text.charCodeAt(i + 1) === 92 &&
+            text.charCodeAt(i + 2) === closeChar &&
+            !isEscaped(text, i)
+          ) {
+            const closeEnd = i + 3;
             if (braces > 0) {
               lastValidClose = closeEnd;
-              lastValidCloseDelimLen = 1;
+              lastValidCloseDelimLen = 3;
             } else {
-              emit(openPos, closeEnd, '$', 1, 1);
+              emit(openPos, closeEnd, openKind, 3, 3);
               reset();
               i = closeEnd;
               continue;
             }
-          } else if (braces === 0) {
-            // Unescaped `$` at brace depth 0 cannot appear inside TeX inline math.
-            // Abandon the earlier candidate (e.g. `$10`) and restart here if valid (e.g. `$x$`).
-            reset();
-            if (canOpenInlineDollar(text, i, scanTo)) {
-              openPos = i;
-              openKind = '$';
-              openDelimLen = 1;
-              openQuoteDepth = quoteDepthAtPos(text, i, scanFrom, scanTo);
-            }
-          }
-          i = runEnd;
-          continue;
-        }
-      } else if (openKind === '\\(' || openKind === '\\[') {
-        const closeChar = openKind === '\\(' ? 41 /* ')' */ : 93; /* ']' */
-        if (
-          ch === 92 /* '\\' */ &&
-          i + 2 < scanTo &&
-          text.charCodeAt(i + 1) === 92 &&
-          text.charCodeAt(i + 2) === closeChar &&
-          !isEscaped(text, i)
-        ) {
-          const closeEnd = i + 3;
-          if (braces > 0) {
-            lastValidClose = closeEnd;
-            lastValidCloseDelimLen = 3;
-          } else {
-            emit(openPos, closeEnd, openKind, 3, 3);
-            reset();
             i = closeEnd;
             continue;
           }
-          i = closeEnd;
-          continue;
-        }
-      } else if (openKind === 'env') {
-        if (ch === 92 /* '\\' */ && !isEscaped(text, i)) {
-          if (text.startsWith('\\begin{', i)) {
-            const m = BEGIN_ENV_RE.exec(text.slice(i, Math.min(scanTo, i + 64)));
-            if (m) {
-              if (m[1]!.toLowerCase() === envName) envDepth++;
-              i += m[0].length;
-              continue;
-            }
-          } else if (text.startsWith('\\end{', i)) {
-            const m = END_ENV_RE.exec(text.slice(i, Math.min(scanTo, i + 64)));
-            if (m) {
-              const endEnd = i + m[0].length;
-              if (m[1]!.toLowerCase() === envName) {
-                envDepth--;
-                if (envDepth === 0) {
-                  if (braces > 0) {
-                    lastValidClose = endEnd;
-                    lastValidCloseDelimLen = m[0].length;
-                    envDepth = 1;
-                  } else {
-                    emit(openPos, endEnd, 'env', openDelimLen, m[0].length);
-                    reset();
-                    i = endEnd;
-                    continue;
+        } else if (openKind === 'env') {
+          if (ch === 92 /* '\\' */ && !isEscaped(text, i)) {
+            if (text.startsWith('\\begin{', i)) {
+              const m = BEGIN_ENV_RE.exec(text.slice(i, Math.min(scanTo, i + 64)));
+              if (m) {
+                if (m[1]!.toLowerCase() === envName) envDepth++;
+                i += m[0].length;
+                continue;
+              }
+            } else if (text.startsWith('\\end{', i)) {
+              const m = END_ENV_RE.exec(text.slice(i, Math.min(scanTo, i + 64)));
+              if (m) {
+                const endEnd = i + m[0].length;
+                if (m[1]!.toLowerCase() === envName) {
+                  envDepth--;
+                  if (envDepth === 0) {
+                    if (braces > 0) {
+                      lastValidClose = endEnd;
+                      lastValidCloseDelimLen = m[0].length;
+                      envDepth = 1;
+                    } else {
+                      emit(openPos, endEnd, 'env', openDelimLen, m[0].length);
+                      reset();
+                      i = endEnd;
+                      continue;
+                    }
                   }
                 }
+                i = endEnd;
+                continue;
               }
-              i = endEnd;
-              continue;
             }
+          }
+        }
+
+        i++;
+        continue;
+      }
+
+      // Outside any open math span.
+      if (skipInlineMarkup) {
+        const atLineStart = i === 0 || text.charCodeAt(i - 1) === 10;
+        if (atLineStart) {
+          const afterRef = skipRefLinkDefAt(text, i, scanTo);
+          if (afterRef !== -1) {
+            i = afterRef;
+            continue;
+          }
+        }
+        if (ch === 60 /* '<' */) {
+          const afterTag = skipHtmlOrAutolinkAt(text, i, scanTo);
+          if (afterTag !== -1) {
+            i = afterTag;
+            continue;
+          }
+        } else if (ch === 93 /* ']' */) {
+          const afterDest = skipLinkDestinationAt(text, i, scanTo);
+          if (afterDest !== -1) {
+            i = afterDest;
+            continue;
+          }
+        }
+      }
+
+      if (ch === 36 /* '$' */ && !isEscaped(text, i)) {
+        let runEnd = i + 1;
+        while (runEnd < scanTo && text.charCodeAt(runEnd) === 36) runEnd++;
+        const runLen = runEnd - i;
+        if (runLen === 2) {
+          openPos = i;
+          openKind = '$$';
+          openDelimLen = 2;
+          braces = 0;
+          lastValidClose = -1;
+        } else if (runLen === 1 && canOpenInlineDollar(text, i, scanTo)) {
+          openPos = i;
+          openKind = '$';
+          openDelimLen = 1;
+          openQuoteDepth = quoteDepthAtPos(text, i, scanTo);
+          braces = 0;
+          lastValidClose = -1;
+        }
+        i = runEnd;
+        continue;
+      }
+
+      if (allowLatexDelimiters && ch === 92 /* '\\' */ && !isEscaped(text, i)) {
+        if (
+          i + 2 < scanTo &&
+          text.charCodeAt(i + 1) === 92 &&
+          (text.charCodeAt(i + 2) === 40 /* '(' */ || text.charCodeAt(i + 2) === 91) /* '[' */
+        ) {
+          openPos = i;
+          openKind = text.charCodeAt(i + 2) === 40 ? '\\(' : '\\[';
+          openDelimLen = 3;
+          braces = 0;
+          lastValidClose = -1;
+          i += 3;
+          continue;
+        }
+        if (text.startsWith('\\begin{', i)) {
+          const m = BEGIN_ENV_RE.exec(text.slice(i, Math.min(scanTo, i + 64)));
+          if (m) {
+            openPos = i;
+            openKind = 'env';
+            openDelimLen = m[0].length;
+            envName = m[1]!.toLowerCase();
+            envDepth = 1;
+            braces = 0;
+            lastValidClose = -1;
+            i += m[0].length;
+            continue;
           }
         }
       }
 
       i++;
+    }
+
+    const resumed = flushFallback();
+    if (resumed !== null && resumed < scanTo) {
+      rewindTo(resumed);
       continue;
     }
-
-    // Outside any open math span.
-    if (skipInlineMarkup) {
-      if (ch === 60 /* '<' */) {
-        const afterTag = skipHtmlOrAutolinkAt(text, i, scanTo);
-        if (afterTag !== -1) {
-          i = afterTag;
-          continue;
-        }
-      } else if (ch === 93 /* ']' */) {
-        const afterDest = skipLinkDestinationAt(text, i, scanTo);
-        if (afterDest !== -1) {
-          i = afterDest;
-          continue;
-        }
-      }
-    }
-
-    if (ch === 36 /* '$' */ && !isEscaped(text, i)) {
-      let runEnd = i + 1;
-      while (runEnd < scanTo && text.charCodeAt(runEnd) === 36) runEnd++;
-      const runLen = runEnd - i;
-      if (runLen === 2) {
-        openPos = i;
-        openKind = '$$';
-        openDelimLen = 2;
-        braces = 0;
-        lastValidClose = -1;
-      } else if (runLen === 1 && canOpenInlineDollar(text, i, scanTo)) {
-        openPos = i;
-        openKind = '$';
-        openDelimLen = 1;
-        openQuoteDepth = quoteDepthAtPos(text, i, scanFrom, scanTo);
-        braces = 0;
-        lastValidClose = -1;
-      }
-      i = runEnd;
-      continue;
-    }
-
-    if (allowLatexDelimiters && ch === 92 /* '\\' */ && !isEscaped(text, i)) {
-      if (
-        i + 2 < scanTo &&
-        text.charCodeAt(i + 1) === 92 &&
-        (text.charCodeAt(i + 2) === 40 /* '(' */ || text.charCodeAt(i + 2) === 91) /* '[' */
-      ) {
-        openPos = i;
-        openKind = text.charCodeAt(i + 2) === 40 ? '\\(' : '\\[';
-        openDelimLen = 3;
-        braces = 0;
-        lastValidClose = -1;
-        i += 3;
-        continue;
-      }
-      if (text.startsWith('\\begin{', i)) {
-        const m = BEGIN_ENV_RE.exec(text.slice(i, Math.min(scanTo, i + 64)));
-        if (m) {
-          openPos = i;
-          openKind = 'env';
-          openDelimLen = m[0].length;
-          envName = m[1]!.toLowerCase();
-          envDepth = 1;
-          braces = 0;
-          lastValidClose = -1;
-          i += m[0].length;
-          continue;
-        }
-      }
-    }
-
-    i++;
+    break;
   }
 
-  flushFallback();
   return out;
 }
 

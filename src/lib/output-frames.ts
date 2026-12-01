@@ -323,12 +323,6 @@ export class SanitizedMarkdown extends RenderedMarkdown {
       .catch(console.warn);
   }
 
-  override dispose(): void {
-    this._renderSeq++;
-    this._pendingMath = [];
-    super.dispose();
-  }
-
   private async _renderSanitized(source: string, seq: number): Promise<void> {
     this._pendingMath = [];
     if (!source) {

@@ -674,6 +674,19 @@ describe('follow-up enhancements and review coverage (#673)', () => {
     v.destroy();
   });
 
+  it('renders multi-line inline math inside blockquotes in live preview', async () => {
+    setLiveMarkdownEnabled(true);
+    const { typesetter, calls } = fakeTypesetter();
+    const doc = ['start', '', '> Sum $a +', '> b$ done.', '', 'end'].join('\n');
+    const v = makeView(doc, 0, { latexTypesetter: typesetter });
+
+    await vi.waitFor(() => {
+      expect(v.dom.querySelectorAll('mjx-container').length).toBe(1);
+    });
+    expect(calls).toEqual(['$a +\n> b$']);
+    v.destroy();
+  });
+
   it('renders safe inline images (external, attachment, relative resolver) and blocks unsafe URLs', async () => {
     setLiveMarkdownEnabled(true);
     const pngBase64 = 'iVBORw0KGgo=';
