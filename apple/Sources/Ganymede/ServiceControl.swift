@@ -91,12 +91,22 @@ enum ServiceControlStatus: String, Codable, Equatable, Sendable {
     }
 }
 
+/// Non-secret configuration summary read from `ganymede.toml` (via `GanymedeFFI`
+/// inside `Ganymede.app`) and returned by `Ganymede --service-control` so
+/// `GanymedeMenuBar.app` stays free of `GanymedeFFI` and never parses TOML (#1092).
+struct ServiceControlConfigSummary: Equatable, Sendable {
+    var mcpMode: MCPMode
+    var tailnetShare: Bool
+}
+
 /// Structured JSON output printed by `Ganymede --service-control <action>`.
 struct ServiceControlResponse: Codable, Equatable, Sendable {
     var action: String
     var ok: Bool
     var server: ServiceControlStatus
     var menubar: ServiceControlStatus
+    var mcpMode: MCPMode?
+    var tailnetShare: Bool?
     var error: String?
 
     init(
@@ -104,12 +114,16 @@ struct ServiceControlResponse: Codable, Equatable, Sendable {
         ok: Bool,
         server: ServiceControlStatus,
         menubar: ServiceControlStatus,
+        mcpMode: MCPMode? = nil,
+        tailnetShare: Bool? = nil,
         error: String? = nil
     ) {
         self.action = action
         self.ok = ok
         self.server = server
         self.menubar = menubar
+        self.mcpMode = mcpMode
+        self.tailnetShare = tailnetShare
         self.error = error
     }
 }
@@ -226,7 +240,8 @@ enum ServiceControlCLI {
         notify: () -> Void = postStatusChangedNotification,
         recordMenuBarOptOut: () -> Void = {
             UserDefaults.standard.set(true, forKey: MenuBarAgent.didAutoRegisterKey)
-        }
+        },
+        readConfig: () -> ServiceControlConfigSummary? = { nil }
     ) -> (exitCode: Int32, response: ServiceControlResponse) {
         switch parsed {
         case .invalid(let message):
@@ -264,6 +279,7 @@ enum ServiceControlCLI {
                 if action.isMutating {
                     notify()
                 }
+                let config = readConfig()
                 return (
                     exitCode: 0,
                     response: ServiceControlResponse(
@@ -271,10 +287,13 @@ enum ServiceControlCLI {
                         ok: true,
                         server: ServiceControlStatus(backend.status(for: .server)),
                         menubar: ServiceControlStatus(backend.status(for: .menubar)),
+                        mcpMode: config?.mcpMode,
+                        tailnetShare: config?.tailnetShare,
                         error: nil
                     )
                 )
             } catch {
+                let config = readConfig()
                 return (
                     exitCode: 1,
                     response: ServiceControlResponse(
@@ -282,6 +301,8 @@ enum ServiceControlCLI {
                         ok: false,
                         server: ServiceControlStatus(backend.status(for: .server)),
                         menubar: ServiceControlStatus(backend.status(for: .menubar)),
+                        mcpMode: config?.mcpMode,
+                        tailnetShare: config?.tailnetShare,
                         error: error.localizedDescription
                     )
                 )
@@ -585,6 +606,49 @@ final class CachedBackgroundServerService: BackgroundServerService, @unchecked S
 
     func openLoginItemsSettings() {
         SMAppService.openSystemSettingsLoginItems()
+    }
+}
+
+/// Snapshot of a bundle's `Info.plist` version and executable inode captured at
+/// process startup so `GanymedeMenuBar.app` can detect an in-place Sparkle
+/// replacement on disk and exit cleanly for `launchd` (`KeepAlive: true`) to
+/// relaunch the updated binary (#1092).
+struct MenuBarBundleIdentity: Equatable, Sendable {
+    var shortVersion: String?
+    var buildVersion: String?
+    var executableDevice: UInt64?
+    var executableInode: UInt64?
+
+    static func read(from bundleURL: URL = Bundle.main.bundleURL) -> MenuBarBundleIdentity? {
+        let infoURL = bundleURL.appendingPathComponent("Contents/Info.plist")
+        let info = NSDictionary(contentsOf: infoURL) as? [String: Any]
+        let shortVersion = info?["CFBundleShortVersionString"] as? String
+        let buildVersion = info?["CFBundleVersion"] as? String
+
+        let exeName = (info?["CFBundleExecutable"] as? String) ?? "GanymedeMenuBar"
+        let exeURL = bundleURL.appendingPathComponent("Contents/MacOS/\(exeName)")
+        var st = stat()
+        let hasStat = stat(exeURL.path, &st) == 0
+
+        guard shortVersion != nil || buildVersion != nil || hasStat else {
+            return nil
+        }
+        return MenuBarBundleIdentity(
+            shortVersion: shortVersion,
+            buildVersion: buildVersion,
+            executableDevice: hasStat ? UInt64(st.st_dev) : nil,
+            executableInode: hasStat ? UInt64(st.st_ino) : nil
+        )
+    }
+
+    /// Returns `true` when the bundle on disk at `bundleURL` now differs in
+    /// version or executable inode from this launch-time snapshot. Returns
+    /// `false` if the bundle is temporarily unreadable mid-replacement.
+    func hasChangedOnDisk(at bundleURL: URL = Bundle.main.bundleURL) -> Bool {
+        guard let current = Self.read(from: bundleURL) else {
+            return false
+        }
+        return current != self
     }
 }
 #endif

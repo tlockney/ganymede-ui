@@ -53,8 +53,9 @@ struct ServerEndpoint: Equatable, Sendable {
             token: token)
     }
 
-    /// Matches `Place.isValidMachineID`: `[A-Za-z0-9_-]{1,64}`.
-    private static func isValidMachineID(_ id: String) -> Bool {
+    /// What the server accepts as a machine id: `[A-Za-z0-9_-]{1,64}`.
+    /// Shared by `ServerEndpoint` and `Place` so the validator lives in one place.
+    static func isValidMachineID(_ id: String) -> Bool {
         guard (1...64).contains(id.utf8.count) else { return false }
         return id.utf8.allSatisfy { byte in
             (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5A)
@@ -80,5 +81,41 @@ struct ServerEndpoint: Equatable, Sendable {
             request.setValue("token \(token)", forHTTPHeaderField: "Authorization")
         }
         request.setValue(Self.clientHeader.value, forHTTPHeaderField: Self.clientHeader.name)
+    }
+}
+
+extension URL {
+    private static let maxResolvedSymlinkHops = 16
+
+    /// Returns this file URL with `.`, `..`, and symlinks resolved through the
+    /// deepest existing ancestor (including dangling symlinks), so two spellings
+    /// of one place (`/var` and `/private/var`) compare equal even for paths
+    /// that do not exist yet. Shared by `AppURL.resolvedURL` and
+    /// `BackgroundServer.selectPrimaryServer`.
+    func resolvedFileURL(
+        fileManager: FileManager = .default,
+        linksFollowed: Int = 0
+    ) -> URL {
+        var existing = standardizedFileURL
+        var missing: [String] = []
+        while existing.path != "/", !fileManager.fileExists(atPath: existing.path) {
+            if linksFollowed < Self.maxResolvedSymlinkHops,
+               let destination = try? fileManager.destinationOfSymbolicLink(atPath: existing.path)
+            {
+                let target = destination.hasPrefix("/")
+                    ? URL(fileURLWithPath: destination)
+                    : existing.deletingLastPathComponent().appendingPathComponent(destination)
+                var followed = target.resolvedFileURL(
+                    fileManager: fileManager, linksFollowed: linksFollowed + 1
+                )
+                for name in missing { followed.appendPathComponent(name) }
+                return followed
+            }
+            missing.insert(existing.lastPathComponent, at: 0)
+            existing = existing.deletingLastPathComponent()
+        }
+        var resolved = existing.resolvingSymlinksInPath()
+        for name in missing { resolved.appendPathComponent(name) }
+        return resolved
     }
 }

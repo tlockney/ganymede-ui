@@ -1,32 +1,41 @@
 #if os(macOS)
 import AppKit
+import Darwin
 import Foundation
 import Observation
 import ServiceManagement
 
-/// Version and bundle path of a running `GanymedeMenuBar.app` helper process
-/// observed by `Ganymede.app` on launch (#1092).
+/// Bundle path and process launch time of a running `GanymedeMenuBar.app`
+/// helper process observed by `Ganymede.app` on launch (#1092).
+///
+/// `launchDate` is fixed by LaunchServices when the helper process starts, so
+/// comparing it against the embedded helper's on-disk timestamp reliably
+/// detects an in-place Sparkle update (where `bundleURL` stays identical and
+/// the on-disk `Info.plist` already holds the new version).
 struct RunningMenuBarHelper: Equatable, Sendable {
     var pid: Int32
     var bundleURL: URL?
-    var shortVersion: String?
-    var buildVersion: String?
+    var launchDate: Date?
 }
 
-/// Expected version and canonical bundle path of the `GanymedeMenuBar.app`
-/// embedded inside the running `Ganymede.app` (#1092).
+/// Expected canonical bundle path, version metadata, and on-disk update
+/// timestamp of the `GanymedeMenuBar.app` embedded inside `Ganymede.app` (#1092).
 struct ExpectedMenuBarHelper: Equatable, Sendable {
     var bundleURL: URL
     var shortVersion: String?
     var buildVersion: String?
     var hasLaunchAgentPlist: Bool
+    /// Latest modification or inode status-change timestamp (`max(mtime, ctime)`)
+    /// across the embedded helper executable and its `Info.plist`.
+    var bundleUpdatedAt: Date?
 
     /// Reads metadata for `Contents/Helpers/GanymedeMenuBar.app` and
     /// `Contents/Library/LaunchAgents/com.ganymede-server.Ganymede.menubar.plist`
     /// inside `appBundleURL`. Returns `nil` if `GanymedeMenuBar.app` is absent.
     static func read(
         from appBundleURL: URL = Bundle.main.bundleURL,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        fileTimestamp: (URL) -> Date? = ExpectedMenuBarHelper.defaultFileUpdatedAt
     ) -> ExpectedMenuBarHelper? {
         let helperURL = appBundleURL
             .appendingPathComponent(MenuBarAgent.helperRelativePath, isDirectory: true)
@@ -38,25 +47,47 @@ struct ExpectedMenuBarHelper: Equatable, Sendable {
         let info = NSDictionary(contentsOf: infoURL) as? [String: Any]
         let shortVersion = info?["CFBundleShortVersionString"] as? String
         let buildVersion = info?["CFBundleVersion"] as? String
+        let exeName = (info?["CFBundleExecutable"] as? String) ?? "GanymedeMenuBar"
+        let exeURL = helperURL.appendingPathComponent("Contents/MacOS/\(exeName)")
+        let bundleUpdatedAt = [fileTimestamp(exeURL), fileTimestamp(infoURL)]
+            .compactMap { $0 }
+            .max()
         let plistURL = appBundleURL
             .appendingPathComponent("Contents/Library/LaunchAgents/\(MenuBarAgent.plistName)")
         return ExpectedMenuBarHelper(
             bundleURL: helperURL.resolvingSymlinksInPath().standardizedFileURL,
             shortVersion: shortVersion,
             buildVersion: buildVersion,
-            hasLaunchAgentPlist: fileManager.fileExists(atPath: plistURL.path)
+            hasLaunchAgentPlist: fileManager.fileExists(atPath: plistURL.path),
+            bundleUpdatedAt: bundleUpdatedAt
         )
     }
 
+    /// Returns `max(st_mtimespec, st_ctimespec)` for `url` via `stat(2)`.
+    /// Including `ctime` catches archive-extracted Sparkle replacements that
+    /// preserve an older build `mtime` while replacing the file on disk.
+    static func defaultFileUpdatedAt(_ url: URL) -> Date? {
+        var st = stat()
+        guard stat(url.path, &st) == 0 else { return nil }
+        let mtime = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000
+        let ctime = Double(st.st_ctimespec.tv_sec) + Double(st.st_ctimespec.tv_nsec) / 1_000_000_000
+        return Date(timeIntervalSince1970: max(mtime, ctime))
+    }
+
     /// Whether a running helper matches this embedded helper's canonical path
-    /// and bundle versions.
+    /// and launched on or after `bundleUpdatedAt`.
     func matches(_ running: RunningMenuBarHelper) -> Bool {
-        guard let runningURL = running.bundleURL?.resolvingSymlinksInPath().standardizedFileURL else {
+        guard let runningURL = running.bundleURL?.resolvingSymlinksInPath().standardizedFileURL,
+              runningURL == bundleURL
+        else {
             return false
         }
-        return runningURL == bundleURL
-            && running.shortVersion == shortVersion
-            && running.buildVersion == buildVersion
+        if let bundleUpdatedAt {
+            guard let launchDate = running.launchDate, launchDate >= bundleUpdatedAt else {
+                return false
+            }
+        }
+        return true
     }
 }
 
@@ -272,15 +303,10 @@ final class MenuBarAgentController {
 
     static func liveRunningHelpers() -> [RunningMenuBarHelper] {
         NSRunningApplication.runningApplications(withBundleIdentifier: MenuBarAgent.bundleIdentifier).map { app in
-            let url = app.bundleURL
-            let info = url
-                .map { $0.appendingPathComponent("Contents/Info.plist") }
-                .flatMap { NSDictionary(contentsOf: $0) as? [String: Any] }
-            return RunningMenuBarHelper(
+            RunningMenuBarHelper(
                 pid: app.processIdentifier,
-                bundleURL: url,
-                shortVersion: info?["CFBundleShortVersionString"] as? String,
-                buildVersion: info?["CFBundleVersion"] as? String
+                bundleURL: app.bundleURL,
+                launchDate: app.launchDate
             )
         }
     }

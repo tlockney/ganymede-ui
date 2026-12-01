@@ -37,7 +37,7 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private let runtimeDirectory: URL
     private let homeDirectory: URL
     private let logFileURL: URL
-    private let mainAppDefaults: UserDefaults?
+    private let launchBundleIdentity: MenuBarBundleIdentity?
 
     private var statusItem: NSStatusItem?
     private let menu = NSMenu()
@@ -46,6 +46,8 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     private var lastDiscovery = MenuBarDiscoveryResult()
     private var bundledVersion: String?
+    private var cachedMCPMode: MCPMode = .off
+    private var cachedTailnetShare = false
     private var isServerTransitioning = false
     private var serviceError: String?
 
@@ -55,7 +57,7 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private var processWatches: [Int32: DispatchSourceProcess] = [:]
     private var pollTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
-    private var pendingRefresh = false
+    private var refreshCoalescer = MenuBarRefreshCoalescer()
 
     override init() {
         self.controller = MenuBarController(service: cachedService)
@@ -63,7 +65,7 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         self.runtimeDirectory = AppMCP.runtimeDirectory()
         self.homeDirectory = FileManager.default.homeDirectoryForCurrentUser
         self.logFileURL = BackgroundServer.defaultLogFileURL(home: homeDirectory)
-        self.mainAppDefaults = UserDefaults(suiteName: MenuBarAgent.mainAppBundleIdentifier)
+        self.launchBundleIdentity = MenuBarBundleIdentity.read(from: Bundle.main.bundleURL)
         super.init()
     }
 
@@ -79,7 +81,7 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         installObservers()
         installRuntimeWatch()
         renderUI(forceMenuRebuild: true)
-        scheduleRefresh()
+        scheduleRefresh(.launch)
         startPollLoop()
     }
 
@@ -100,11 +102,13 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     func menuWillOpen(_ menu: NSMenu) {
         menuIsOpen = true
         renderUI(forceMenuRebuild: true)
-        scheduleRefresh()
+        scheduleRefresh(.menuOpen)
+        startPollLoop()
     }
 
     func menuDidClose(_ menu: NSMenu) {
         menuIsOpen = false
+        startPollLoop()
     }
 
     // MARK: Observers & Watches
@@ -138,10 +142,11 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     }
 
     @objc private func serviceStatusDidChange(_ notification: Notification) {
-        scheduleRefresh()
+        scheduleRefresh(.statusNotification)
     }
 
     @objc private func runningAppsDidChange(_ notification: Notification) {
+        if exitIfUpdatedOnDisk() { return }
         renderUI(forceMenuRebuild: false)
     }
 
@@ -191,7 +196,7 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         debounceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            self?.scheduleRefresh()
+            self?.scheduleRefresh(.runtimeDirectoryChange)
         }
     }
 
@@ -214,7 +219,7 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             source.setEventHandler { [weak self] in
                 MainActor.assumeIsolated {
                     self?.processWatches.removeValue(forKey: pid)?.cancel()
-                    self?.scheduleRefresh()
+                    self?.scheduleRefresh(.processExit)
                 }
             }
             source.resume()
@@ -224,72 +229,117 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     // MARK: Polling & Refresh
 
+    /// Exits cleanly when `GanymedeMenuBar.app` on disk was replaced in place
+    /// (e.g. a Sparkle update) while managed by `launchd` (`KeepAlive: true`
+    /// immediately relaunches the updated binary).
+    private func exitIfUpdatedOnDisk() -> Bool {
+        guard getppid() == 1,
+              let launchBundleIdentity,
+              launchBundleIdentity.hasChangedOnDisk(at: Bundle.main.bundleURL)
+        else {
+            return false
+        }
+        NSApp.terminate(nil)
+        return true
+    }
+
     private func startPollLoop() {
         pollTask?.cancel()
         pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                let interval: Duration = (self?.menuIsOpen == true) ? .seconds(2) : .seconds(5)
+                let hasRunningServers = !(self?.lastDiscovery.allServers.isEmpty ?? true)
+                let hasActiveKernels = self.map {
+                    !$0.controller.kernels.isEmpty
+                        || $0.controller.otherServers.contains { !$0.kernels.isEmpty }
+                } ?? false
+                let interval = MenuBarRefreshPolicy.pollInterval(
+                    menuIsOpen: self?.menuIsOpen == true,
+                    hasRunningServers: hasRunningServers,
+                    hasActiveKernels: hasActiveKernels
+                )
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled else { break }
-                self?.scheduleRefresh()
+                self?.scheduleRefresh(.timer)
             }
         }
     }
 
-    private func scheduleRefresh() {
-        guard refreshTask == nil else {
-            pendingRefresh = true
+    private func scheduleRefresh(_ trigger: MenuBarRefreshTrigger) {
+        guard let initialTrigger = refreshCoalescer.request(trigger) else {
             return
         }
-        pendingRefresh = false
         refreshTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.performRefresh()
-            self.refreshTask = nil
-            if self.pendingRefresh {
-                self.pendingRefresh = false
-                self.scheduleRefresh()
+            var current: MenuBarRefreshTrigger? = initialTrigger
+            while let next = current, !Task.isCancelled {
+                await self.performRefresh(trigger: next)
+                current = self.refreshCoalescer.finishCurrent()
             }
+            self.refreshTask = nil
         }
     }
 
-    private func performRefresh() async {
-        // 1. Refresh SMAppService status via enclosing Ganymede --service-control status.
-        do {
-            let response = try await serviceControl.run(.status)
-            let previousStatus = cachedService.status
-            cachedService.updateStatus(response.server.smStatus)
-            // Clear a stale service error only when the background server actually
-            // transitions to `.enabled` (never on an unchanged read-only status poll).
-            if previousStatus != .enabled && response.server == .enabled {
-                serviceError = nil
-            }
-        } catch {
-            // Keep the last known status if Ganymede.app couldn't be queried
-            // (for example when running standalone from Xcode during development).
+    private func applyServiceControlResponse(_ response: ServiceControlResponse) {
+        let previousStatus = cachedService.status
+        cachedService.updateStatus(response.server.smStatus)
+        if let mcpMode = response.mcpMode {
+            cachedMCPMode = mcpMode
         }
-        controller.refreshBackgroundStatus()
+        if let tailnetShare = response.tailnetShare {
+            cachedTailnetShare = tailnetShare
+        }
+        // Clear a stale service error only when the background server actually
+        // transitions to `.enabled` (never on an unchanged read-only status poll).
+        if previousStatus != .enabled && response.server == .enabled {
+            serviceError = nil
+        }
+    }
 
-        // 2. Scan ~/Library/Jupyter/runtime/ off the main thread.
-        let discovery = self.discovery
-        let runtimeDirectory = self.runtimeDirectory
-        let homeDirectory = self.homeDirectory
-        let scanned = await Task.detached(priority: .utility) {
-            let version = discovery.probe.bundledVersion
-            let result = discovery.scan(in: runtimeDirectory, homeDirectory: homeDirectory)
-            return (result, version)
-        }.value
+    private func performRefresh(trigger: MenuBarRefreshTrigger) async {
+        if exitIfUpdatedOnDisk() { return }
 
-        lastDiscovery = scanned.0
-        bundledVersion = scanned.1
-        updateProcessWatches(for: lastDiscovery)
+        // 1. Refresh SMAppService status and shared config via enclosing
+        // `Ganymede --service-control status` only on lifecycle/user events —
+        // never on the periodic background timer.
+        if trigger.queriesServiceControl {
+            do {
+                let response = try await serviceControl.run(.status)
+                applyServiceControlResponse(response)
+            } catch {
+                // Keep the last known status if Ganymede.app couldn't be queried
+                // (for example when running standalone from Xcode during development).
+            }
+            controller.refreshBackgroundStatus()
+        }
 
-        // 3. Refresh live kernels + recent executions for primary & other servers.
-        await controller.refresh(discovery: lastDiscovery)
+        // 2. Scan ~/Library/Jupyter/runtime/ off the main thread on lifecycle
+        // events (or once if the directory just appeared before a watch attached).
+        let runtimeJustAppeared = runtimeWatch == nil
+            && FileManager.default.fileExists(atPath: runtimeDirectory.path)
+        if trigger.scansDiscovery || runtimeJustAppeared {
+            if runtimeJustAppeared {
+                installRuntimeWatch()
+            }
+            let discovery = self.discovery
+            let runtimeDirectory = self.runtimeDirectory
+            let homeDirectory = self.homeDirectory
+            let needsBundledVersion = self.bundledVersion == nil
+            let scanned = await Task.detached(priority: .utility) {
+                let version = needsBundledVersion ? discovery.probe.bundledVersion : nil
+                let result = discovery.scan(in: runtimeDirectory, homeDirectory: homeDirectory)
+                return (result, version)
+            }.value
 
-        // Ensure runtime directory watch attaches once the directory exists.
-        if runtimeWatch == nil, FileManager.default.fileExists(atPath: runtimeDirectory.path) {
-            installRuntimeWatch()
+            lastDiscovery = scanned.0
+            if let version = scanned.1 {
+                bundledVersion = version
+            }
+            updateProcessWatches(for: lastDiscovery)
+        }
+
+        // 3. Refresh live kernels + recent executions for discovered servers.
+        if !lastDiscovery.allServers.isEmpty || trigger.scansDiscovery {
+            await controller.refresh(discovery: lastDiscovery)
         }
 
         renderUI(forceMenuRebuild: false)
@@ -298,17 +348,12 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     // MARK: Presentation & NSMenu Rendering
 
     private func currentPresentation() -> MenuBarPresentation {
-        let mcpMode = mainAppDefaults
-            .flatMap { $0.string(forKey: AppMCP.modeKey) }
-            .flatMap(MCPMode.init(rawValue:)) ?? .off
-        let tailnetShare = mainAppDefaults?.bool(forKey: AppTailnet.shareKey) ?? false
-
         let snapshot = controller.snapshot(
             backgroundRunning: lastDiscovery.primaryBackground != nil,
             embeddedRunning: false,
             embeddedError: serviceError,
-            mcpMode: mcpMode,
-            tailnetShare: tailnetShare,
+            mcpMode: cachedMCPMode,
+            tailnetShare: cachedTailnetShare,
             tailnetURL: nil,
             tailnetError: nil
         )
@@ -450,7 +495,7 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             let title = server.menuTitle(homeDirectory: homeDirectory)
             if confirmIfNeeded(action: .stop, serverTitle: title, kernels: kernels) {
                 await controller.stopServer(server, homeDirectory: homeDirectory)
-                scheduleRefresh()
+                scheduleRefresh(.postAction)
                 renderUI(forceMenuRebuild: true)
             }
 
@@ -468,12 +513,12 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         renderUI(forceMenuRebuild: true)
         defer {
             isServerTransitioning = false
-            scheduleRefresh()
+            scheduleRefresh(.postAction)
             renderUI(forceMenuRebuild: true)
         }
         do {
             let response = try await serviceControl.run(action)
-            cachedService.updateStatus(response.server.smStatus)
+            applyServiceControlResponse(response)
             controller.refreshBackgroundStatus()
         } catch {
             serviceError = error.localizedDescription

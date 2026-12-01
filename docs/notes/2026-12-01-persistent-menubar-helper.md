@@ -14,11 +14,15 @@ managed by `launchd` via `SMAppService` (Phase 2 of #1089):
   `Contents/Helpers/GanymedeMenuBar.app`). Added the `Aqua`-scoped `KeepAlive`
   LaunchAgent plist and runnable `GanymedeMenuBar` Xcode scheme.
 - **Headless `--service-control` entry point (`main.swift`,
-  `ServiceControl.swift`).** Replaced `@main` on `GanymedeApp` with explicit
-  `main.swift` handling `Ganymede --service-control` (`status`, `start-server`,
-  `stop-server`, `restart-server`, `start-menubar`, `stop-menubar`,
-  `restart-menubar`) across the two hardcoded allowlisted plists before AppKit
-  initializes (zero Dock bounce, zero window, JSON stdout). `Quit Menu Bar`
+  `ServiceControl.swift`, `SharedConfig.swift`).** Replaced `@main` on
+  `GanymedeApp` with explicit `main.swift` handling
+  `Ganymede --service-control` (`status`, `start-server`, `stop-server`,
+  `restart-server`, `start-menubar`, `stop-menubar`, `restart-menubar`) across
+  the two hardcoded allowlisted plists before AppKit initializes (zero Dock
+  bounce, zero window, JSON stdout). Status responses also carry non-secret
+  `mcpMode` (read-only from `ganymede.toml` via `SharedConfig.readOnlySettings`
+  and `GanymedeFFI`) and `tailnetShare` so `GanymedeMenuBar.app` reads migrated
+  MCP settings without linking `GanymedeFFI` or parsing TOML. `Quit Menu Bar`
   spawns `--service-control stop-menubar` detached in its own process group via
   `posix_spawn` (`POSIX_SPAWN_SETPGROUP`) so `launchd` teardown cannot race the
   unregister call and explicit opt-out is persisted in `UserDefaults`.
@@ -27,6 +31,8 @@ managed by `launchd` via `SMAppService` (Phase 2 of #1089):
   semantic status badges with Differentiate Without Color shapes and VoiceOver
   labels/values), `MenuBarMenuBuilder` (pure testable menu tree), runtime
   directory + PID exit watches, `NSMenuDelegate.menuWillOpen(_:)` refresh,
+  coalesced event-driven `--service-control status` refreshes (so the adaptive
+  background timer polls local HTTP kernels only with zero subprocess spawns),
   confirmation alerts via `MenuBarServerConfirmation` when stopping/restarting
   servers with active kernels, **Other Servers (N)** subtrees with **Open in
   Browser** and **Stop Server**, **Quit Ganymede**, and **Quit Menu Bar**.
@@ -36,7 +42,9 @@ managed by `launchd` via `SMAppService` (Phase 2 of #1089):
   (no duplicate icons), added `applicationShouldHandleReopen(_:hasVisibleWindows:)`,
   added Settings › General › **Show Ganymede in the menu bar** with
   `DistributedNotificationCenter` sync, one-time first-launch registration,
-  post-update helper reconciliation, and `-UITesting` isolation. Signed
-  `GanymedeMenuBar.app` innermost in `release-app.sh` and verified both the
-  helper bundle and `com.ganymede-server.Ganymede.menubar.plist` in
-  `check-app-bundle.sh`.
+  post-update helper reconciliation comparing `NSRunningApplication.launchDate`
+  against the embedded helper's on-disk `max(mtime, ctime)` (plus helper-side
+  `MenuBarBundleIdentity` inode/`Info.plist` self-exit on in-place Sparkle
+  updates), and `-UITesting` isolation. Signed `GanymedeMenuBar.app` innermost
+  in `release-app.sh` and verified both the helper bundle and
+  `com.ganymede-server.Ganymede.menubar.plist` in `check-app-bundle.sh`.

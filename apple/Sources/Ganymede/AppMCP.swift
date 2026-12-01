@@ -4,7 +4,7 @@ import Foundation
 /// (#304): Claude Code, Claude Desktop and other MCP clients edit and run
 /// the notebooks open in the app, and each change shows in the window as
 /// it lands, through the notebook's room. Off by default.
-enum MCPMode: String, CaseIterable, Identifiable, Sendable {
+enum MCPMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case off
     /// Reads notebooks; no edits, no runs (`mcp_read_only`).
     case readOnly

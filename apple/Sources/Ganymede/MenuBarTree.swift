@@ -234,4 +234,81 @@ enum MenuBarMenuBuilder {
         )
     }
 }
+
+/// What triggered a refresh inside `GanymedeMenuBar.app` (#1092).
+///
+/// Only lifecycle and user-driven triggers spawn `Ganymede --service-control status`
+/// or re-scan `~/Library/Jupyter/runtime/`. Periodic timer ticks refresh live
+/// HTTP kernel/execution state on already-discovered servers with zero
+/// subprocess launches.
+enum MenuBarRefreshTrigger: Equatable, Sendable {
+    case launch
+    case menuOpen
+    case statusNotification
+    case runtimeDirectoryChange
+    case processExit
+    case postAction
+    case timer
+
+    /// Whether this trigger invokes `Ganymede --service-control status`.
+    var queriesServiceControl: Bool {
+        self != .timer
+    }
+
+    /// Whether this trigger re-scans `~/Library/Jupyter/runtime/` for servers.
+    var scansDiscovery: Bool {
+        self != .timer
+    }
+}
+
+/// Coalesces overlapping refresh requests while a refresh is already running
+/// so a periodic `.timer` tick never drops or downgrades a pending trigger
+/// that needs `--service-control status` or runtime-directory discovery (#1092).
+struct MenuBarRefreshCoalescer: Equatable, Sendable {
+    private(set) var isRefreshing = false
+    private(set) var pending: MenuBarRefreshTrigger?
+
+    /// Returns `trigger` to run immediately if idle, or `nil` if a refresh is
+    /// already in flight (recording/upgrading `pending`).
+    mutating func request(_ trigger: MenuBarRefreshTrigger) -> MenuBarRefreshTrigger? {
+        if !isRefreshing {
+            isRefreshing = true
+            return trigger
+        }
+        if let existing = pending {
+            if !existing.queriesServiceControl && trigger.queriesServiceControl {
+                pending = trigger
+            }
+        } else {
+            pending = trigger
+        }
+        return nil
+    }
+
+    /// Marks the active refresh finished and returns the next coalesced trigger
+    /// to execute immediately, if any.
+    mutating func finishCurrent() -> MenuBarRefreshTrigger? {
+        if let next = pending {
+            pending = nil
+            return next
+        }
+        isRefreshing = false
+        return nil
+    }
+}
+
+/// Adaptive polling interval for `GanymedeMenuBar.app`'s lightweight HTTP-only
+/// background loop (#1092).
+enum MenuBarRefreshPolicy {
+    static func pollInterval(
+        menuIsOpen: Bool,
+        hasRunningServers: Bool,
+        hasActiveKernels: Bool
+    ) -> Duration {
+        if menuIsOpen { return .seconds(2) }
+        if hasActiveKernels { return .seconds(5) }
+        if hasRunningServers { return .seconds(15) }
+        return .seconds(30)
+    }
+}
 #endif

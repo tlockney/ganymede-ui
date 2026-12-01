@@ -57,35 +57,12 @@ enum BackgroundServer {
         return verified.min(by: { $0.root.standardizedFileURL.path.count < $1.root.standardizedFileURL.path.count })
     }
 
-    private static let maxSymlinkHops = 16
-
     /// Canonicalizes `url` by resolving `.`, `..`, and symlinks through the
-    /// deepest existing ancestor (including dangling symlinks), matching
-    /// `AppURL.resolvedURL(_:)` without importing `DeviceBridge` (#1091, #1092).
+    /// deepest existing ancestor (including dangling symlinks).
     static func resolvedFileURL(
         _ url: URL, fileManager: FileManager = .default, linksFollowed: Int = 0
     ) -> URL {
-        var existing = url.standardizedFileURL
-        var missing: [String] = []
-        while existing.path != "/", !fileManager.fileExists(atPath: existing.path) {
-            if linksFollowed < maxSymlinkHops,
-               let destination = try? fileManager.destinationOfSymbolicLink(atPath: existing.path)
-            {
-                let target = destination.hasPrefix("/")
-                    ? URL(fileURLWithPath: destination)
-                    : existing.deletingLastPathComponent().appendingPathComponent(destination)
-                var followed = resolvedFileURL(
-                    target, fileManager: fileManager, linksFollowed: linksFollowed + 1
-                )
-                for name in missing { followed.appendPathComponent(name) }
-                return followed
-            }
-            missing.insert(existing.lastPathComponent, at: 0)
-            existing = existing.deletingLastPathComponent()
-        }
-        var resolved = existing.resolvingSymlinksInPath().standardizedFileURL
-        for name in missing { resolved.appendPathComponent(name) }
-        return resolved.standardizedFileURL
+        url.resolvedFileURL(fileManager: fileManager, linksFollowed: linksFollowed)
     }
 }
 

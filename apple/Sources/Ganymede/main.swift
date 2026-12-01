@@ -7,7 +7,13 @@ import SwiftUI
 // query or toggle `Ganymede.app`'s bundled `SMAppService` LaunchAgents with
 // zero Dock bounce and zero GUI window.
 if let parsed = ServiceControlCLI.parse(arguments: CommandLine.arguments) {
-    let result = ServiceControlCLI.execute(parsed)
+    let result = ServiceControlCLI.execute(parsed, readConfig: {
+        let settings = SharedConfig.readOnlySettings(defaults: .standard)
+        return ServiceControlConfigSummary(
+            mcpMode: settings.mcpMode,
+            tailnetShare: UserDefaults.standard.bool(forKey: AppTailnet.shareKey)
+        )
+    })
     let output = ServiceControlCLI.encode(result.response)
     try? FileHandle.standardOutput.write(contentsOf: output)
     fflush(stdout)

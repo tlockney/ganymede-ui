@@ -420,46 +420,108 @@ final class MenuBarHelperTests: XCTestCase {
 
     // MARK: MenuBarAgentController & ExpectedMenuBarHelper
 
-    func testExpectedMenuBarHelperReadAndMatchingWithSymlinks() throws {
+    func testExpectedMenuBarHelperReadAndMatchingWithSymlinksAndInPlaceUpdate() throws {
         let appURL = directory.appendingPathComponent("Ganymede.app", isDirectory: true)
         let helperURL = appURL.appendingPathComponent("Contents/Helpers/GanymedeMenuBar.app", isDirectory: true)
         let helperContents = helperURL.appendingPathComponent("Contents", isDirectory: true)
+        let helperMacOS = helperContents.appendingPathComponent("MacOS", isDirectory: true)
         let launchAgents = appURL.appendingPathComponent("Contents/Library/LaunchAgents", isDirectory: true)
-        try FileManager.default.createDirectory(at: helperContents, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: helperMacOS, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: launchAgents, withIntermediateDirectories: true)
 
+        let exeURL = helperMacOS.appendingPathComponent("GanymedeMenuBar")
+        try Data("#!/bin/sh\n".utf8).write(to: exeURL)
+
         // Write Info.plist without LaunchAgent plist first -> hasLaunchAgentPlist == false.
+        let infoURL = helperContents.appendingPathComponent("Info.plist")
         let plistDict: NSDictionary = [
+            "CFBundleExecutable": "GanymedeMenuBar",
             "CFBundleShortVersionString": "0.19.0",
             "CFBundleVersion": "42",
         ]
-        XCTAssertTrue(plistDict.write(to: helperContents.appendingPathComponent("Info.plist"), atomically: true))
+        XCTAssertTrue(plistDict.write(to: infoURL, atomically: true))
         let withoutAgent = try XCTUnwrap(ExpectedMenuBarHelper.read(from: appURL))
         XCTAssertFalse(withoutAgent.hasLaunchAgentPlist)
+        XCTAssertNotNil(withoutAgent.bundleUpdatedAt)
 
         // Add LaunchAgent plist -> hasLaunchAgentPlist == true.
         try Data("<plist/>".utf8).write(to: launchAgents.appendingPathComponent(MenuBarAgent.plistName))
-        let expected = try XCTUnwrap(ExpectedMenuBarHelper.read(from: appURL))
+        let installedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let expected = try XCTUnwrap(ExpectedMenuBarHelper.read(
+            from: appURL,
+            fileTimestamp: { _ in installedAt }
+        ))
         XCTAssertTrue(expected.hasLaunchAgentPlist)
         XCTAssertEqual(expected.shortVersion, "0.19.0")
         XCTAssertEqual(expected.buildVersion, "42")
+        XCTAssertEqual(expected.bundleUpdatedAt, installedAt)
 
-        // Matches through a symlinked bundle path.
+        // Matches through a symlinked bundle path when launched after install.
         let alias = directory.appendingPathComponent("HelperAlias.app")
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: helperURL)
         XCTAssertTrue(expected.matches(RunningMenuBarHelper(
-            pid: 100, bundleURL: alias, shortVersion: "0.19.0", buildVersion: "42"
+            pid: 100, bundleURL: alias, launchDate: installedAt.addingTimeInterval(5)
         )))
-        // Different build number, short version, or path does not match.
+        XCTAssertTrue(expected.matches(RunningMenuBarHelper(
+            pid: 100, bundleURL: helperURL, launchDate: installedAt
+        )))
+
+        // In-place update (same path, helper launched BEFORE bundle was updated) -> mismatch.
         XCTAssertFalse(expected.matches(RunningMenuBarHelper(
-            pid: 100, bundleURL: helperURL, shortVersion: "0.19.0", buildVersion: "41"
+            pid: 100, bundleURL: helperURL, launchDate: installedAt.addingTimeInterval(-1)
         )))
+        // Missing launchDate fails closed when bundleUpdatedAt is known.
         XCTAssertFalse(expected.matches(RunningMenuBarHelper(
-            pid: 100, bundleURL: helperURL, shortVersion: "0.18.0", buildVersion: "42"
+            pid: 100, bundleURL: helperURL, launchDate: nil
         )))
+        // Different bundle path (moved app) -> mismatch even with newer launchDate.
         XCTAssertFalse(expected.matches(RunningMenuBarHelper(
-            pid: 100, bundleURL: directory, shortVersion: "0.19.0", buildVersion: "42"
+            pid: 100, bundleURL: directory, launchDate: installedAt.addingTimeInterval(100)
         )))
+    }
+
+    func testMenuBarBundleIdentityDetectsInPlaceReplacementOnDisk() throws {
+        let helperURL = directory.appendingPathComponent("GanymedeMenuBar.app", isDirectory: true)
+        let contentsURL = helperURL.appendingPathComponent("Contents", isDirectory: true)
+        let macOSURL = contentsURL.appendingPathComponent("MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: macOSURL, withIntermediateDirectories: true)
+
+        let infoURL = contentsURL.appendingPathComponent("Info.plist")
+        let exeURL = macOSURL.appendingPathComponent("GanymedeMenuBar")
+        let v1Plist: NSDictionary = [
+            "CFBundleExecutable": "GanymedeMenuBar",
+            "CFBundleShortVersionString": "0.20.0",
+            "CFBundleVersion": "20",
+        ]
+        XCTAssertTrue(v1Plist.write(to: infoURL, atomically: true))
+        try Data("binary-v1".utf8).write(to: exeURL)
+
+        let launched = try XCTUnwrap(MenuBarBundleIdentity.read(from: helperURL))
+        XCTAssertEqual(launched.shortVersion, "0.20.0")
+        XCTAssertEqual(launched.buildVersion, "20")
+        XCTAssertNotNil(launched.executableInode)
+        XCTAssertFalse(launched.hasChangedOnDisk(at: helperURL))
+
+        // Atomic in-place executable replacement (same version, new inode) -> detected.
+        let replacementExe = directory.appendingPathComponent("GanymedeMenuBar-new")
+        try Data("binary-v2".utf8).write(to: replacementExe)
+        _ = try FileManager.default.replaceItemAt(exeURL, withItemAt: replacementExe)
+        XCTAssertTrue(launched.hasChangedOnDisk(at: helperURL))
+
+        // Recapture after relaunch, then bump Info.plist version in place -> detected.
+        let relaunched = try XCTUnwrap(MenuBarBundleIdentity.read(from: helperURL))
+        XCTAssertFalse(relaunched.hasChangedOnDisk(at: helperURL))
+        let v2Plist: NSDictionary = [
+            "CFBundleExecutable": "GanymedeMenuBar",
+            "CFBundleShortVersionString": "0.21.0",
+            "CFBundleVersion": "21",
+        ]
+        XCTAssertTrue(v2Plist.write(to: infoURL, atomically: true))
+        XCTAssertTrue(relaunched.hasChangedOnDisk(at: helperURL))
+
+        // Temporarily missing bundle mid-swap returns false rather than crashing/exiting prematurely.
+        try FileManager.default.removeItem(at: helperURL)
+        XCTAssertFalse(relaunched.hasChangedOnDisk(at: helperURL))
     }
 
     @MainActor
@@ -543,18 +605,34 @@ final class MenuBarHelperTests: XCTestCase {
     }
 
     @MainActor
-    func testMenuBarAgentReconcileOnLaunchFirstLaunchOptOutUpdateAndUITesting() {
-        let helperURL = URL(fileURLWithPath: "/Applications/Ganymede.app/Contents/Helpers/GanymedeMenuBar.app")
-        let expected = ExpectedMenuBarHelper(
-            bundleURL: helperURL, shortVersion: "0.19.0", buildVersion: "42", hasLaunchAgentPlist: true
-        )
+    func testMenuBarAgentReconcileOnLaunchFirstLaunchOptOutUpdateAndUITesting() throws {
+        let appURL = directory.appendingPathComponent("Ganymede.app", isDirectory: true)
+        let helperURL = appURL.appendingPathComponent("Contents/Helpers/GanymedeMenuBar.app", isDirectory: true)
+        let helperContents = helperURL.appendingPathComponent("Contents", isDirectory: true)
+        let helperMacOS = helperContents.appendingPathComponent("MacOS", isDirectory: true)
+        let launchAgents = appURL.appendingPathComponent("Contents/Library/LaunchAgents", isDirectory: true)
+        try FileManager.default.createDirectory(at: helperMacOS, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: launchAgents, withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: helperMacOS.appendingPathComponent("GanymedeMenuBar"))
+        try Data("<plist/>".utf8).write(to: launchAgents.appendingPathComponent(MenuBarAgent.plistName))
+        let v1Info: NSDictionary = [
+            "CFBundleExecutable": "GanymedeMenuBar",
+            "CFBundleShortVersionString": "0.20.0",
+            "CFBundleVersion": "20",
+        ]
+        XCTAssertTrue(v1Info.write(to: helperContents.appendingPathComponent("Info.plist"), atomically: true))
+
+        var bundleTimestamp = Date(timeIntervalSince1970: 1_700_000_000)
+        let readExpected: () -> ExpectedMenuBarHelper? = {
+            ExpectedMenuBarHelper.read(from: appURL, fileTimestamp: { _ in bundleTimestamp })
+        }
 
         // 1. Under -UITesting: skipped completely without touching service or defaults.
         let uiTestService = FakeService()
         let uiTestController = MenuBarAgentController(
             service: uiTestService,
             defaults: defaults,
-            expectedHelper: { expected },
+            expectedHelper: readExpected,
             runningHelpers: { [] },
             restartHelper: { XCTFail("must not restart under -UITesting") },
             notifyStatusChanged: { XCTFail("must not notify under -UITesting") },
@@ -572,7 +650,7 @@ final class MenuBarHelperTests: XCTestCase {
         let unsignedController = MenuBarAgentController(
             service: unsignedService,
             defaults: defaults,
-            expectedHelper: { expected },
+            expectedHelper: readExpected,
             runningHelpers: { [] },
             restartHelper: {},
             notifyStatusChanged: {},
@@ -596,7 +674,7 @@ final class MenuBarHelperTests: XCTestCase {
         let controller = MenuBarAgentController(
             service: service,
             defaults: defaults,
-            expectedHelper: { expected },
+            expectedHelper: readExpected,
             runningHelpers: { running },
             restartHelper: {
                 restartCalls += 1
@@ -615,14 +693,23 @@ final class MenuBarHelperTests: XCTestCase {
         XCTAssertEqual(controller.reconcileOnLaunch(), .noChange)
         XCTAssertEqual(service.registerCalls, 1)
 
-        // 5. Enabled with matching running helper -> no restart.
+        // 5. Enabled with running helper launched AFTER bundle install -> no restart.
+        let helperLaunchDate = bundleTimestamp.addingTimeInterval(30)
         service.status = .enabled
-        running = [RunningMenuBarHelper(pid: 500, bundleURL: helperURL, shortVersion: "0.19.0", buildVersion: "42")]
+        running = [RunningMenuBarHelper(pid: 500, bundleURL: helperURL, launchDate: helperLaunchDate)]
         XCTAssertEqual(controller.reconcileOnLaunch(), .noChange)
         XCTAssertEqual(restartCalls, 0)
 
-        // 6. Enabled with outdated running helper (Sparkle update) -> restarts helper and notifies.
-        running = [RunningMenuBarHelper(pid: 500, bundleURL: helperURL, shortVersion: "0.18.0", buildVersion: "41")]
+        // 6. Simulate an in-place Sparkle update at the EXACT SAME PATH (0.20 -> 0.21):
+        // the old helper's bundleURL is unchanged and its launchDate stays at helperLaunchDate,
+        // while the on-disk bundle is updated at helperLaunchDate + 120s.
+        let v2Info: NSDictionary = [
+            "CFBundleExecutable": "GanymedeMenuBar",
+            "CFBundleShortVersionString": "0.21.0",
+            "CFBundleVersion": "21",
+        ]
+        XCTAssertTrue(v2Info.write(to: helperContents.appendingPathComponent("Info.plist"), atomically: true))
+        bundleTimestamp = helperLaunchDate.addingTimeInterval(120)
         XCTAssertEqual(controller.reconcileOnLaunch(), .restartedForUpdate)
         XCTAssertEqual(restartCalls, 1)
         XCTAssertEqual(notifyCalls, 2)
@@ -891,6 +978,143 @@ final class MenuBarHelperTests: XCTestCase {
         } else {
             XCTFail("expected broken Other Server submenu")
         }
+    }
+
+    // MARK: Shared Config MCP Mode, Refresh Coalescer & Shared Validators
+
+    private final class FakeConfigStore: GanymedeConfigStore, @unchecked Sendable {
+        var config: [String: Any]
+        var setCalls = 0
+        init(_ config: [String: Any]) { self.config = config }
+        func read() throws -> [String: Any] { config }
+        func set(_ patch: [String: Any]) throws { setCalls += 1 }
+    }
+
+    func testServiceControlStatusReadsMigratedMCPModeFromGanymedeConfig() throws {
+        // Simulate a migrated install (#995): UserDefaults has NO AppMCP.modeKey
+        // and migratedKey == true, while ganymede.toml has mcp_enabled = true.
+        defaults.set(true, forKey: SharedConfig.migratedKey)
+        defaults.removeObject(forKey: AppMCP.modeKey)
+        defaults.set(true, forKey: AppTailnet.shareKey)
+
+        let store = FakeConfigStore(["mcp_enabled": true])
+        let backend = FakeBackend()
+        backend.setStatus(.enabled, for: .server)
+        backend.setStatus(.enabled, for: .menubar)
+
+        let result = ServiceControlCLI.execute(
+            .action(.status),
+            backend: backend,
+            notify: {},
+            recordMenuBarOptOut: {},
+            readConfig: {
+                let settings = SharedConfig.readOnlySettings(defaults: self.defaults, store: store)
+                return ServiceControlConfigSummary(
+                    mcpMode: settings.mcpMode,
+                    tailnetShare: self.defaults.bool(forKey: AppTailnet.shareKey)
+                )
+            }
+        )
+
+        XCTAssertEqual(result.exitCode, 0)
+        XCTAssertEqual(store.setCalls, 0, "readOnlySettings must never write ganymede.toml")
+        XCTAssertEqual(result.response.mcpMode, .full)
+        XCTAssertEqual(result.response.tailnetShare, true)
+
+        // Round-trip through JSON codec and MenuBarMenuBuilder.
+        let decoded = try XCTUnwrap(ServiceControlCLI.decode(ServiceControlCLI.encode(result.response)))
+        XCTAssertEqual(decoded.mcpMode, .full)
+        let snapshot = MenuBarSnapshot.make(
+            backgroundStatus: decoded.server.smStatus,
+            backgroundRunning: true,
+            embeddedRunning: false,
+            embeddedError: nil,
+            mcpMode: decoded.mcpMode ?? .off,
+            tailnetShare: decoded.tailnetShare ?? false,
+            tailnetURL: nil,
+            tailnetError: nil,
+            kernels: []
+        )
+        let items = MenuBarMenuBuilder.build(from: MenuBarPresentation(snapshot: snapshot))
+        XCTAssertTrue(items.contains(.info("MCP: Edit and run")))
+
+        // Read-only and edit-only modes map cleanly too.
+        store.config = ["mcp_enabled": true, "mcp_read_only": true]
+        XCTAssertEqual(SharedConfig.readOnlySettings(defaults: defaults, store: store).mcpMode, .readOnly)
+        store.config = ["mcp_enabled": true, "mcp_no_execute": true]
+        XCTAssertEqual(SharedConfig.readOnlySettings(defaults: defaults, store: store).mcpMode, .editOnly)
+        store.config = ["mcp_enabled": false]
+        XCTAssertEqual(SharedConfig.readOnlySettings(defaults: defaults, store: store).mcpMode, .off)
+
+        // Unmigrated fallback reads UserDefaults when ganymede.toml has no mcp_* keys.
+        defaults.set(false, forKey: SharedConfig.migratedKey)
+        defaults.set(MCPMode.editOnly.rawValue, forKey: AppMCP.modeKey)
+        store.config = [:]
+        XCTAssertEqual(SharedConfig.readOnlySettings(defaults: defaults, store: store).mcpMode, .editOnly)
+    }
+
+    func testRefreshTriggerCoalescerAndPollPolicy() {
+        // Periodic timer never spawns Ganymede --service-control or re-scans discovery.
+        XCTAssertFalse(MenuBarRefreshTrigger.timer.queriesServiceControl)
+        XCTAssertFalse(MenuBarRefreshTrigger.timer.scansDiscovery)
+
+        // Every lifecycle/user trigger queries service control and scans discovery.
+        let fullTriggers: [MenuBarRefreshTrigger] = [
+            .launch, .menuOpen, .statusNotification, .runtimeDirectoryChange, .processExit, .postAction,
+        ]
+        for trigger in fullTriggers {
+            XCTAssertTrue(trigger.queriesServiceControl, "\(trigger) must query service control")
+            XCTAssertTrue(trigger.scansDiscovery, "\(trigger) must scan discovery")
+        }
+
+        // Coalescer upgrades pending .timer to .menuOpen and never downgrades .menuOpen to .timer.
+        var coalescer = MenuBarRefreshCoalescer()
+        XCTAssertEqual(coalescer.request(.launch), .launch)
+        XCTAssertTrue(coalescer.isRefreshing)
+        XCTAssertNil(coalescer.request(.timer))
+        XCTAssertEqual(coalescer.pending, .timer)
+        XCTAssertNil(coalescer.request(.menuOpen))
+        XCTAssertEqual(coalescer.pending, .menuOpen)
+        XCTAssertNil(coalescer.request(.timer))
+        XCTAssertEqual(coalescer.pending, .menuOpen)
+        XCTAssertEqual(coalescer.finishCurrent(), .menuOpen)
+        XCTAssertNil(coalescer.pending)
+        XCTAssertTrue(coalescer.isRefreshing)
+        XCTAssertNil(coalescer.finishCurrent())
+        XCTAssertFalse(coalescer.isRefreshing)
+
+        // Adaptive HTTP poll intervals.
+        XCTAssertEqual(
+            MenuBarRefreshPolicy.pollInterval(menuIsOpen: true, hasRunningServers: false, hasActiveKernels: false),
+            .seconds(2)
+        )
+        XCTAssertEqual(
+            MenuBarRefreshPolicy.pollInterval(menuIsOpen: false, hasRunningServers: true, hasActiveKernels: true),
+            .seconds(5)
+        )
+        XCTAssertEqual(
+            MenuBarRefreshPolicy.pollInterval(menuIsOpen: false, hasRunningServers: true, hasActiveKernels: false),
+            .seconds(15)
+        )
+        XCTAssertEqual(
+            MenuBarRefreshPolicy.pollInterval(menuIsOpen: false, hasRunningServers: false, hasActiveKernels: false),
+            .seconds(30)
+        )
+    }
+
+    func testSharedValidatorsMatchAcrossAppAndHelperTargets() throws {
+        for sample in ["valid_id-1", "a", "", "../escape", "bad/slash", String(repeating: "x", count: 65)] {
+            XCTAssertEqual(Place.isValidMachineID(sample), ServerEndpoint.isValidMachineID(sample))
+        }
+        let target = directory.appendingPathComponent("real-dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let link = directory.appendingPathComponent("link-dir")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let missingChild = link.appendingPathComponent("future.ipynb")
+        XCTAssertEqual(
+            AppURL.resolvedURL(missingChild).path,
+            BackgroundServer.resolvedFileURL(missingChild).path
+        )
     }
 }
 #endif

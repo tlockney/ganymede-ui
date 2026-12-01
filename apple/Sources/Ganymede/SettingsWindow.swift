@@ -447,7 +447,10 @@ private struct MCPSettings: View {
         Section {
             Picker("Agents may", selection: Binding(
                 get: { model.mcpMode },
-                set: { model.setMCP($0, images: model.mcpImages) }
+                set: {
+                    model.setMCP($0, images: model.mcpImages)
+                    ServiceControlCLI.postStatusChangedNotification()
+                }
             )) {
                 ForEach(MCPMode.allCases) { Text($0.title).tag($0) }
             }
@@ -508,7 +511,10 @@ private struct TailnetSettings: View {
             }
             Toggle("Share on my tailnet", isOn: Binding(
                 get: { model.tailnetShare },
-                set: { model.setTailnet(share: $0, allow: allow) }
+                set: {
+                    model.setTailnet(share: $0, allow: allow)
+                    ServiceControlCLI.postStatusChangedNotification()
+                }
             ))
             .disabled(model.backgroundOwnsTailnet || (!model.tailnetShare && allow.isEmpty))
             if !model.backgroundOwnsTailnet && !model.tailnetShare && allow.isEmpty {
@@ -564,6 +570,7 @@ private struct TailnetSettings: View {
         model.setTailnet(share: model.tailnetShare && !list.isEmpty, allow: list)
         if model.tailnetConfigError == nil {
             allowText = list.joined(separator: ", ")
+            ServiceControlCLI.postStatusChangedNotification()
         }
     }
 }

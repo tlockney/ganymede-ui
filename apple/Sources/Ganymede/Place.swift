@@ -23,11 +23,7 @@ enum Place: Hashable, Codable {
 
     /// What the server accepts as a machine id: `[A-Za-z0-9_-]{1,64}`.
     static func isValidMachineID(_ id: String) -> Bool {
-        guard (1...64).contains(id.utf8.count) else { return false }
-        return id.utf8.allSatisfy { byte in
-            (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5A)
-                || (byte >= 0x61 && byte <= 0x7A) || byte == 0x5F || byte == 0x2D
-        }
+        ServerEndpoint.isValidMachineID(id)
     }
 
     /// The machine with this id; nil when the id is malformed, so a path is
