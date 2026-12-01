@@ -267,7 +267,7 @@ final class IPadTabStoreTests: XCTestCase {
         XCTAssertEqual(reusedID, initialID)
         XCTAssertEqual(initialTab.target, .notebook(path: "Ganymede/reused.ipynb", place: .thisDevice))
         XCTAssertEqual(initialTab.loadedTarget, .blank(place: .thisDevice, folder: nil))
-        XCTAssertTrue(initialTab.page.pendingCommands.contains { $0.contains("open") && $0.contains("Ganymede/reused.ipynb") })
+        XCTAssertTrue(initialTab.page.pendingCommands.contains(PageCommand.script("open", arg: "Ganymede/reused.ipynb")))
 
         // On WebContent termination of an active/dirty tab, prepareTabForReload refreshes loadedTarget.
         store.prepareTabForReload(tabID: reusedID)
@@ -276,7 +276,7 @@ final class IPadTabStoreTests: XCTestCase {
         // Open a new notebook on a fresh tab and simulate the server naming it.
         let createdID = store.openNewNotebook(in: "Ganymede", place: .thisDevice)
         let createdTab = store.session(id: createdID)!.pageTab!
-        XCTAssertTrue(createdTab.page.pendingCommands.contains { $0.contains("new-notebook") && $0.contains("Ganymede") })
+        XCTAssertTrue(createdTab.page.pendingCommands.contains(PageCommand.script("new-notebook", arg: "Ganymede")))
         createdTab.page.update(makeState(path: "Ganymede/Untitled.ipynb", title: "Untitled"))
 
         // Server restart refreshes loadedTarget for all tabs and resets PageModel readiness.
@@ -401,8 +401,11 @@ final class IPadTabStoreTests: XCTestCase {
         let liveTab = store.session(id: first)!.pageTab!
         store.handleFileMoved(from: "Ganymede/renamed.ipynb", to: "Ganymede/final.ipynb", in: .thisDevice)
         XCTAssertEqual(liveTab.target, .notebook(path: "Ganymede/final.ipynb", place: .thisDevice))
-        XCTAssertTrue(liveTab.page.pendingCommands.contains { $0.contains("file-moved") })
-        XCTAssertTrue(liveTab.page.pendingCommands.contains { $0.contains("open") && $0.contains("Ganymede/final.ipynb") })
+        XCTAssertTrue(liveTab.page.pendingCommands.contains(PageCommand.script(
+            "file-moved",
+            arg: PageState.fileMoved(from: "Ganymede/renamed.ipynb", to: "Ganymede/final.ipynb")
+        )))
+        XCTAssertTrue(liveTab.page.pendingCommands.contains(PageCommand.script("open", arg: "Ganymede/final.ipynb")))
 
         // Deleting removes matching notebook and editor tabs.
         store.handleFileMoved(from: "Ganymede/final.ipynb", to: nil, in: .thisDevice)

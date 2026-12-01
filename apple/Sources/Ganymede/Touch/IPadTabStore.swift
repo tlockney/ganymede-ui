@@ -457,7 +457,7 @@ final class IPadTabStore {
     static func shouldRegisterOpenTabHandler(
         isPhone: Bool,
         drawsNativeChrome: Bool,
-        handlerNames: Set<String>
+        handlerNames: [String]
     ) -> Bool {
         !isPhone && drawsNativeChrome && handlerNames.contains("openFile")
     }
