@@ -730,6 +730,56 @@ final class MenuBarTests: XCTestCase {
             kernelspecsData: nil
         )
         XCTAssertEqual(withoutSpecs.map(\.id), ["k-node", "k-pyodide", "k-py3"])
+
+        // A session kernel excluded via `"provider": true` does not sneak back in
+        // from `/api/kernels` even when `/api/kernels` omits `"provider"`.
+        let kernelsWithoutProviderFlag = """
+        [
+          { "id": "k-prov", "name": "custom-in-app", "execution_state": "idle" },
+          { "id": "k-node", "name": "cdp-node", "execution_state": "busy" }
+        ]
+        """
+        let deduped = MenuBarSnapshot.parseKernels(
+            sessionsData: Data(sessionsJSON.utf8),
+            kernelsData: Data(kernelsWithoutProviderFlag.utf8),
+            kernelspecsData: Data(pyodideSpecsJSON.utf8)
+        )
+        XCTAssertEqual(deduped.map(\.id), ["k-node", "k-py3"])
+    }
+
+    func testInAppSpecNamesIsolatedEmptyArgvDisplayNameGatewayAndMissingSpec() {
+        let specsJSON = """
+        {
+          "kernelspecs": {
+            "remote-py": {
+              "name": "remote-py",
+              "gateway": true,
+              "spec": { "display_name": "Remote Python", "language": "python", "argv": [] }
+            },
+            "malformed-entry": {
+              "name": "malformed-entry"
+            },
+            "empty-argv-only": {
+              "name": "empty-argv-only",
+              "spec": { "display_name": "Custom Provider Kernel", "language": "ruby", "argv": [] }
+            },
+            "display-name-only": {
+              "name": "display-name-only",
+              "spec": { "display_name": "Python (Pyodide, in app)", "language": "python", "argv": ["/usr/bin/env", "python"] }
+            },
+            "os-python": {
+              "name": "os-python",
+              "spec": { "display_name": "Python 3", "language": "python", "argv": ["/usr/bin/python3", "-m", "ipykernel_launcher"] }
+            }
+          }
+        }
+        """
+        let names = MenuBarKernelFilter.inAppSpecNames(from: Data(specsJSON.utf8))
+        XCTAssertFalse(names.contains("remote-py"), "gateway specs with empty argv must be preserved")
+        XCTAssertFalse(names.contains("malformed-entry"), "entries missing spec must not be classified as in-app")
+        XCTAssertFalse(names.contains("os-python"))
+        XCTAssertTrue(names.contains("empty-argv-only"), "empty argv alone classifies a non-gateway spec as in-app")
+        XCTAssertTrue(names.contains("display-name-only"), "in-app display_name alone classifies a spec as in-app")
     }
 
     func testLoadKernelsFetchesKernelspecsToFilterPyodide() async throws {
@@ -797,6 +847,55 @@ final class MenuBarTests: XCTestCase {
         )
         let insideURL = try XCTUnwrap(insideAbs.openNotebookURL(serverRoot: root))
         XCTAssertEqual(try AppURL(insideURL).command, .open(path: "/Users/me/work/sub/inside.ipynb"))
+    }
+
+    func testOpenNotebookURLBlocksSymlinkEscapesAndHandlesSymlinkedRoot() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("menubar-open-url-\(UUID().uuidString)", isDirectory: true)
+        let realRoot = base.appendingPathComponent("root", isDirectory: true)
+        let outside = base.appendingPathComponent("outside", isDirectory: true)
+        let notesDir = realRoot.appendingPathComponent("notes", isDirectory: true)
+        try FileManager.default.createDirectory(at: notesDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let outsideFile = outside.appendingPathComponent("secret.ipynb")
+        try Data("{}".utf8).write(to: outsideFile)
+        let insideFile = notesDir.appendingPathComponent("ok.ipynb")
+        try Data("{}".utf8).write(to: insideFile)
+
+        // Symlink inside serverRoot pointing outside -> blocked.
+        let escapeLink = realRoot.appendingPathComponent("escape")
+        try FileManager.default.createSymbolicLink(at: escapeLink, withDestinationURL: outside)
+        let escapeKernel = MenuBarKernel(
+            id: "k-esc", name: "python3", notebook: "secret",
+            sessionPath: "escape/secret.ipynb", state: "idle"
+        )
+        XCTAssertNil(escapeKernel.openNotebookURL(serverRoot: realRoot))
+
+        // Dangling symlink inside serverRoot pointing outside -> blocked.
+        let danglingLink = realRoot.appendingPathComponent("dangling.ipynb")
+        try FileManager.default.createSymbolicLink(
+            at: danglingLink,
+            withDestinationURL: outside.appendingPathComponent("future.ipynb")
+        )
+        let danglingKernel = MenuBarKernel(
+            id: "k-dang", name: "python3", notebook: "dangling",
+            sessionPath: "dangling.ipynb", state: "idle"
+        )
+        XCTAssertNil(danglingKernel.openNotebookURL(serverRoot: realRoot))
+
+        // Symlinked serverRoot (like /var -> /private/var) still allows resolved
+        // absolute paths inside the real root.
+        let rootAlias = base.appendingPathComponent("root-alias", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: rootAlias, withDestinationURL: realRoot)
+        let resolvedInsidePath = insideFile.resolvingSymlinksInPath().path
+        let aliasedKernel = MenuBarKernel(
+            id: "k-ok", name: "python3", notebook: "ok",
+            sessionPath: resolvedInsidePath, state: "idle"
+        )
+        let aliasedURL = try XCTUnwrap(aliasedKernel.openNotebookURL(serverRoot: rootAlias))
+        XCTAssertEqual(try AppURL(aliasedURL).command, .open(path: resolvedInsidePath))
     }
 
     // MARK: Icon status states & tooltips (#1091)
@@ -883,6 +982,37 @@ final class MenuBarTests: XCTestCase {
         )
         XCTAssertEqual(allStopped.iconState, .stopped)
         XCTAssertEqual(allStopped.statusTooltip, "Ganymede — Server stopped")
+
+        // 6. Background running with idle primary kernel + busy Other Server kernels:
+        // iconState turns `.runningBusy` and busy counts stay paired with their own server.
+        let busyKernel2 = MenuBarKernel(id: "k3", name: "python3", notebook: "c", state: "busy")
+        let otherTwoBusy = MenuBarServerInstance(server: otherServer, kernels: [busyKernel, busyKernel2])
+        let idlePrimaryBusyOther = MenuBarSnapshot.make(
+            backgroundStatus: .enabled, backgroundRunning: true,
+            embeddedRunning: false, embeddedError: nil,
+            mcpMode: .off, tailnetShare: false, tailnetURL: nil, tailnetError: nil,
+            kernels: [idleKernel],
+            otherServers: [otherTwoBusy]
+        )
+        XCTAssertEqual(idlePrimaryBusyOther.iconState, .runningBusy)
+        XCTAssertEqual(
+            idlePrimaryBusyOther.statusTooltip,
+            "Ganymede — Background server running · 1 kernel · 1 other server (2 busy)"
+        )
+
+        // 7. Background running with 0 primary kernels + 1 busy Other Server kernel.
+        let emptyPrimaryBusyOther = MenuBarSnapshot.make(
+            backgroundStatus: .enabled, backgroundRunning: true,
+            embeddedRunning: false, embeddedError: nil,
+            mcpMode: .off, tailnetShare: false, tailnetURL: nil, tailnetError: nil,
+            kernels: [],
+            otherServers: [otherBusy]
+        )
+        XCTAssertEqual(emptyPrimaryBusyOther.iconState, .runningBusy)
+        XCTAssertEqual(
+            emptyPrimaryBusyOther.statusTooltip,
+            "Ganymede — Background server running · 1 other server (1 busy)"
+        )
     }
 
     // MARK: Active-kernel stop/restart confirmation prompts (#1091)
@@ -958,7 +1088,7 @@ final class MenuBarTests: XCTestCase {
     }
 
     @MainActor
-    func testControllerRefreshesMultiServerDiscoveryAndStopsOtherServer() async {
+    func testControllerRefreshesMultiServerDiscoveryAndStopsOtherServer() async throws {
         let service = FakeService()
         service.status = .enabled
 
@@ -1000,20 +1130,46 @@ final class MenuBarTests: XCTestCase {
         )
 
         let signals = SignalRecorder()
+        let listeningBox = ListenerState()
+        listeningBox.isListening = true
+        let executionsRequested = EndpointRecorder()
+        let otherKernelsBox = KernelState(kernels: [
+            MenuBarKernel(
+                id: "ok1", name: "cdp-node", notebook: "bridge", state: "busy",
+                endpoint: otherHealthy.endpoint
+            ),
+        ])
+        let primaryKernel = MenuBarKernel(
+            id: "pk1", name: "python3", notebook: "main", state: "idle",
+            endpoint: primary.endpoint
+        )
+        let actionRecorder = ActionRecorder()
+
         let controller = MenuBarController(
             service: service,
             fetchKernels: { endpoints in
                 guard let base = endpoints.first?.base.absoluteString else { return [] }
                 if base == primary.url.absoluteString {
-                    return [MenuBarKernel(id: "pk1", name: "python3", notebook: "main", state: "idle")]
+                    return [primaryKernel]
                 }
                 if base == otherHealthy.url.absoluteString {
-                    return [MenuBarKernel(id: "ok1", name: "cdp-node", notebook: "bridge", state: "busy")]
+                    return otherKernelsBox.current
                 }
                 throw FakeError(message: "connection refused")
             },
-            fetchExecutions: { _ in .unsupported },
-            sendSignal: { pid in try signals.send(pid) }
+            fetchExecutions: { endpoints in
+                executionsRequested.record(endpoints)
+                return .unsupported
+            },
+            performAction: { request in
+                try actionRecorder.record(request)
+                otherKernelsBox.current = []
+            },
+            sendSignal: { pid in try signals.send(pid) },
+            verifyListening: { pid, port, host in
+                listeningBox.record(pid: pid, port: port, host: host)
+                return listeningBox.isListening
+            }
         )
 
         let discovery = MenuBarDiscoveryResult(
@@ -1031,8 +1187,36 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(controller.otherServers[1].kernels, [])
         XCTAssertEqual(controller.otherServers[1].kernelsError, "connection refused")
 
-        // Stopping a verified other server sends SIGTERM via the injected signaler.
+        // Acting on an Other Server kernel refreshes ONLY that Other Server
+        // without overwriting primary kernels or querying executions on it.
+        let otherKernel = try XCTUnwrap(controller.otherServers[0].kernels.first)
+        await controller.perform(.shutDown, on: otherKernel)
+        XCTAssertNil(controller.actionError)
+        XCTAssertEqual(controller.kernels.map(\.id), ["pk1"])
+        XCTAssertEqual(controller.otherServers[0].kernels, [])
+        XCTAssertEqual(executionsRequested.calls, [[primary.endpoint]])
+
+        // Refuses to raw-signal the primary background LaunchAgent server.
         let home = URL(fileURLWithPath: "/Users/me", isDirectory: true)
+        await controller.stopServer(primary, homeDirectory: home)
+        XCTAssertEqual(signals.pids, [])
+        XCTAssertEqual(
+            controller.actionError,
+            "Couldn’t stop ~ (:8888): stop the background server via LaunchAgent controls."
+        )
+
+        // When re-verification finds the PID no longer owns the loopback socket
+        // (already stopped or PID recycled), no signal is sent.
+        listeningBox.isListening = false
+        await controller.stopServer(otherHealthy, homeDirectory: home)
+        XCTAssertEqual(signals.pids, [])
+        XCTAssertNil(controller.actionError)
+        XCTAssertEqual(listeningBox.lastChecked?.pid, 2002)
+        XCTAssertEqual(listeningBox.lastChecked?.port, 8891)
+        XCTAssertEqual(listeningBox.lastChecked?.host, "127.0.0.1")
+
+        // Stopping a verified other server sends SIGTERM via the injected signaler.
+        listeningBox.isListening = true
         await controller.stopServer(otherHealthy, homeDirectory: home)
         XCTAssertEqual(signals.pids, [2002])
         XCTAssertNil(controller.actionError)
@@ -1041,6 +1225,125 @@ final class MenuBarTests: XCTestCase {
         signals.nextError = FakeError(message: "Operation not permitted")
         await controller.stopServer(otherHealthy, homeDirectory: home)
         XCTAssertEqual(controller.actionError, "Couldn’t stop fremont (:8891): Operation not permitted")
+    }
+
+    private final class ListenerState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _isListening = true
+        private var _lastChecked: (pid: Int32, port: Int, host: String)?
+
+        var isListening: Bool {
+            get { lock.lock(); defer { lock.unlock() }; return _isListening }
+            set { lock.lock(); defer { lock.unlock() }; _isListening = newValue }
+        }
+
+        var lastChecked: (pid: Int32, port: Int, host: String)? {
+            lock.lock(); defer { lock.unlock() }; return _lastChecked
+        }
+
+        func record(pid: Int32, port: Int, host: String) {
+            lock.lock(); defer { lock.unlock() }
+            _lastChecked = (pid, port, host)
+        }
+    }
+
+    private final class EndpointRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _calls: [[ServerEndpoint]] = []
+        var calls: [[ServerEndpoint]] { lock.lock(); defer { lock.unlock() }; return _calls }
+        func record(_ endpoints: [ServerEndpoint]) {
+            lock.lock(); defer { lock.unlock() }; _calls.append(endpoints)
+        }
+    }
+
+    private final class KernelState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _current: [MenuBarKernel]
+        init(kernels: [MenuBarKernel]) { _current = kernels }
+        var current: [MenuBarKernel] {
+            get { lock.lock(); defer { lock.unlock() }; return _current }
+            set { lock.lock(); defer { lock.unlock() }; _current = newValue }
+        }
+    }
+
+    @MainActor
+    func testRefreshDiscoveryCancellationDoesNotTruncateOtherServers() async {
+        let service = FakeService()
+        let server1 = MenuBarDiscoveredServer(
+            pid: 2001, url: URL(string: "http://127.0.0.1:8891/")!, token: "t1",
+            root: URL(fileURLWithPath: "/Users/me/src/one", isDirectory: true),
+            version: "0.18.0", role: nil, kind: .otherLocal,
+            isVerifiedBundled: false, isVersionMismatched: false, openHTMLURL: nil
+        )
+        let server2 = MenuBarDiscoveredServer(
+            pid: 2002, url: URL(string: "http://127.0.0.1:8892/")!, token: "t2",
+            root: URL(fileURLWithPath: "/Users/me/src/two", isDirectory: true),
+            version: "0.18.0", role: nil, kind: .otherLocal,
+            isVerifiedBundled: false, isVersionMismatched: false, openHTMLURL: nil
+        )
+        let discovery = MenuBarDiscoveryResult(primaryBackground: nil, otherServers: [server1, server2])
+
+        let gate = CancelGate()
+        let controller = MenuBarController(
+            service: service,
+            fetchKernels: { endpoints in
+                if gate.shouldPause, endpoints.first?.base == server2.url {
+                    await gate.waitForCancel()
+                }
+                return []
+            },
+            fetchExecutions: { _ in .unsupported }
+        )
+
+        // Initial refresh populates both other servers.
+        await controller.refresh(discovery: discovery)
+        XCTAssertEqual(controller.otherServers.map(\.server.pid), [2001, 2002])
+
+        // Cancelling mid-refresh must preserve the existing list instead of truncating to [2001].
+        gate.shouldPause = true
+        let task = Task { await controller.refresh(discovery: discovery) }
+        await gate.waitUntilEntered()
+        task.cancel()
+        await task.value
+        XCTAssertEqual(controller.otherServers.map(\.server.pid), [2001, 2002])
+    }
+
+    private final class CancelGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _shouldPause = false
+        private var entered = false
+        private var enteredContinuation: CheckedContinuation<Void, Never>?
+
+        var shouldPause: Bool {
+            get { lock.lock(); defer { lock.unlock() }; return _shouldPause }
+            set { lock.lock(); defer { lock.unlock() }; _shouldPause = newValue }
+        }
+
+        func waitUntilEntered() async {
+            await withCheckedContinuation { cont in
+                let shouldResume = lock.withLock { () -> Bool in
+                    if entered { return true }
+                    enteredContinuation = cont
+                    return false
+                }
+                if shouldResume {
+                    cont.resume()
+                }
+            }
+        }
+
+        func waitForCancel() async {
+            let cont = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                entered = true
+                let pending = enteredContinuation
+                enteredContinuation = nil
+                return pending
+            }
+            cont?.resume()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
     }
 }
 #endif

@@ -32,11 +32,15 @@ enum MenuBarKernelFilter {
         var names: Set<String> = []
         for (key, value) in specs {
             guard let entry = value as? [String: Any] else { continue }
-            let spec = entry["spec"] as? [String: Any]
+            // Remote gateway kernelspecs (`"gateway": true` from `ganymede serve --gateway`
+            // or Jupyter Kernel/Enterprise Gateway) can carry empty `argv`; never classify
+            // them as in-app WKWebView kernels (#1091).
+            if strictBool(entry["gateway"]) == true { continue }
+            guard let spec = entry["spec"] as? [String: Any] else { continue }
             let rawName = (entry["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? key
             let lowered = rawName.lowercased()
-            let argv = spec?["argv"] as? [Any]
-            let displayName = (spec?["display_name"] as? String)?.lowercased()
+            let argv = spec["argv"] as? [Any]
+            let displayName = (spec["display_name"] as? String)?.lowercased()
             let hasEmptyArgv = (argv == nil) || (argv?.isEmpty == true)
             let matchesInAppDisplay = displayName.map { inAppDisplayNames.contains($0) } ?? false
             if hasEmptyArgv || matchesInAppDisplay {
@@ -123,22 +127,25 @@ struct MenuBarKernel: Equatable, Identifiable, Sendable {
 
     /// Builds `ganymede://open?path=<absolutePath>` for launching or focusing
     /// this kernel's notebook in `Ganymede.app` (#1091). Resolves `sessionPath`
-    /// against `serverRoot` and rejects paths that traverse outside `serverRoot`.
-    func openNotebookURL(serverRoot: URL) -> URL? {
+    /// against `serverRoot` (resolving symlinks through the deepest existing
+    /// ancestor on both paths) and rejects any path or symlink target that
+    /// escapes `serverRoot`.
+    func openNotebookURL(serverRoot: URL, fileManager: FileManager = .default) -> URL? {
         guard let sessionPath else { return nil }
         let trimmed = sessionPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        let standardizedRoot = serverRoot.standardizedFileURL
-        let candidate: URL
+        let resolvedRoot = Self.resolvedFileURL(serverRoot, fileManager: fileManager)
+        let rawCandidate: URL
         if trimmed.hasPrefix("/") {
-            candidate = URL(fileURLWithPath: trimmed).standardizedFileURL
+            rawCandidate = URL(fileURLWithPath: trimmed)
         } else {
-            candidate = standardizedRoot.appendingPathComponent(trimmed).standardizedFileURL
+            rawCandidate = resolvedRoot.appendingPathComponent(trimmed)
         }
+        let resolvedCandidate = Self.resolvedFileURL(rawCandidate, fileManager: fileManager)
 
-        let rootPath = standardizedRoot.path
-        let candidatePath = candidate.path
+        let rootPath = resolvedRoot.path
+        let candidatePath = resolvedCandidate.path
         let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
         guard candidatePath != rootPath, candidatePath.hasPrefix(prefix) else {
             return nil
@@ -149,6 +156,35 @@ struct MenuBarKernel: Equatable, Identifiable, Sendable {
         components.host = "open"
         components.queryItems = [URLQueryItem(name: "path", value: candidatePath)]
         return components.url
+    }
+
+    private static let maxSymlinkHops = 16
+
+    /// Canonicalizes `url` by resolving `.`, `..`, and symlinks through the
+    /// deepest existing ancestor (including dangling symlinks), matching
+    /// `AppURL.resolvedURL(_:)` without importing `DeviceBridge` (#1091).
+    private static func resolvedFileURL(
+        _ url: URL, fileManager: FileManager = .default, linksFollowed: Int = 0
+    ) -> URL {
+        var existing = url.standardizedFileURL
+        var missing: [String] = []
+        while existing.path != "/", !fileManager.fileExists(atPath: existing.path) {
+            if linksFollowed < maxSymlinkHops,
+               let destination = try? fileManager.destinationOfSymbolicLink(atPath: existing.path)
+            {
+                let target = destination.hasPrefix("/")
+                    ? URL(fileURLWithPath: destination)
+                    : existing.deletingLastPathComponent().appendingPathComponent(destination)
+                var followed = resolvedFileURL(target, fileManager: fileManager, linksFollowed: linksFollowed + 1)
+                for name in missing { followed.appendPathComponent(name) }
+                return followed
+            }
+            missing.insert(existing.lastPathComponent, at: 0)
+            existing = existing.deletingLastPathComponent()
+        }
+        var resolved = existing.resolvingSymlinksInPath().standardizedFileURL
+        for name in missing { resolved.appendPathComponent(name) }
+        return resolved.standardizedFileURL
     }
 }
 
@@ -545,22 +581,23 @@ struct MenuBarSnapshot: Equatable {
     var accessibilityValue: String {
         let primaryBusy = kernels.filter(\.isBusy).count
         let otherBusy = otherServers.reduce(0) { $0 + $1.busyKernelCount }
-        let totalBusy = primaryBusy + otherBusy
 
         switch serverMode {
         case .backgroundRunning:
             return Self.runningSummary(
                 prefix: "Background server running",
                 kernelCount: kernels.count,
-                busyCount: totalBusy,
-                otherServerCount: otherServers.count
+                primaryBusyCount: primaryBusy,
+                otherServerCount: otherServers.count,
+                otherBusyCount: otherBusy
             )
         case .embeddedRunning:
             return Self.runningSummary(
                 prefix: "Embedded server running",
                 kernelCount: kernels.count,
-                busyCount: totalBusy,
-                otherServerCount: otherServers.count
+                primaryBusyCount: primaryBusy,
+                otherServerCount: otherServers.count,
+                otherBusyCount: otherBusy
             )
         case .backgroundNeedsApproval:
             return "Background server needs approval in System Settings › Login Items"
@@ -671,6 +708,7 @@ struct MenuBarSnapshot: Equatable {
             ? Set<String>()
             : MenuBarKernelFilter.inAppSpecNames(from: kernelspecsData)
         var byID: [String: MenuBarKernel] = [:]
+        var excludedIDs: Set<String> = []
 
         if let sessionsData,
            let sessions = try? JSONSerialization.jsonObject(with: sessionsData) as? [[String: Any]] {
@@ -685,6 +723,7 @@ struct MenuBarSnapshot: Equatable {
                        name: name, isProvider: isProvider, inAppSpecNames: inAppSpecs
                    )
                 {
+                    excludedIDs.insert(id)
                     continue
                 }
                 let rawSessionPath = (session["path"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -708,6 +747,7 @@ struct MenuBarSnapshot: Equatable {
             for kernel in kernels {
                 guard let id = kernel["id"] as? String, !id.isEmpty,
                       byID[id] == nil,
+                      !excludedIDs.contains(id),
                       let name = kernel["name"] as? String, !name.isEmpty
                 else { continue }
                 let isProvider = MenuBarKernelFilter.strictBool(kernel["provider"])
@@ -746,23 +786,26 @@ struct MenuBarSnapshot: Equatable {
     private static func runningSummary(
         prefix: String,
         kernelCount: Int,
-        busyCount: Int,
-        otherServerCount: Int
+        primaryBusyCount: Int,
+        otherServerCount: Int,
+        otherBusyCount: Int
     ) -> String {
         var parts = [prefix]
         if kernelCount > 0 {
             let kernelText = kernelCount == 1 ? "1 kernel" : "\(kernelCount) kernels"
-            if busyCount > 0 {
-                parts.append("\(kernelText) (\(busyCount) busy)")
+            if primaryBusyCount > 0 {
+                parts.append("\(kernelText) (\(primaryBusyCount) busy)")
             } else {
                 parts.append(kernelText)
             }
-        } else if busyCount > 0 {
-            parts.append("\(busyCount) busy")
         }
         if otherServerCount > 0 {
             let otherText = otherServerCount == 1 ? "1 other server" : "\(otherServerCount) other servers"
-            parts.append(otherText)
+            if otherBusyCount > 0 {
+                parts.append("\(otherText) (\(otherBusyCount) busy)")
+            } else {
+                parts.append(otherText)
+            }
         }
         return parts.joined(separator: " · ")
     }
@@ -791,6 +834,7 @@ final class MenuBarController {
     typealias ActionPerformer = @Sendable (URLRequest) async throws -> Void
     typealias HTTPTransport = @Sendable (URLRequest) async throws -> (Data, Int)
     typealias SignalPerformer = @Sendable (Int32) throws -> Void
+    typealias SocketVerifier = @Sendable (Int32, Int, String) -> Bool
 
     struct HTTPFailure: LocalizedError, Equatable {
         let statusCode: Int
@@ -825,6 +869,7 @@ final class MenuBarController {
     @ObservationIgnored private let fetchExecutions: ExecutionFetcher
     @ObservationIgnored private let performAction: ActionPerformer
     @ObservationIgnored private let sendSignal: SignalPerformer
+    @ObservationIgnored private let verifyListening: SocketVerifier
     @ObservationIgnored private var poller: Task<Void, Never>?
     @ObservationIgnored private var endpointsProvider: () -> [ServerEndpoint] = { [] }
 
@@ -839,13 +884,17 @@ final class MenuBarController {
             )
         },
         performAction: @escaping ActionPerformer = { try await MenuBarController.sendAction($0) },
-        sendSignal: @escaping SignalPerformer = { try MenuBarController.terminateProcess($0) }
+        sendSignal: @escaping SignalPerformer = { try MenuBarController.terminateProcess($0) },
+        verifyListening: @escaping SocketVerifier = { pid, port, host in
+            SystemThisMacProbe(bundledTool: nil).isListening(pid: pid, port: port, host: host)
+        }
     ) {
         self.service = service
         self.fetchKernels = fetchKernels
         self.fetchExecutions = fetchExecutions
         self.performAction = performAction
         self.sendSignal = sendSignal
+        self.verifyListening = verifyListening
         backgroundStatus = service.status
     }
 
@@ -932,8 +981,10 @@ final class MenuBarController {
         var refreshedOthers: [MenuBarServerInstance] = []
         refreshedOthers.reserveCapacity(discovery.otherServers.count)
         for server in discovery.otherServers {
+            if Task.isCancelled { return }
             do {
                 let serverKernels = try await fetchKernels([server.endpoint])
+                if Task.isCancelled { return }
                 refreshedOthers.append(MenuBarServerInstance(
                     server: server,
                     kernels: serverKernels,
@@ -941,16 +992,16 @@ final class MenuBarController {
                     canStop: true
                 ))
             } catch {
-                if !Task.isCancelled {
-                    refreshedOthers.append(MenuBarServerInstance(
-                        server: server,
-                        kernels: [],
-                        kernelsError: error.localizedDescription,
-                        canStop: true
-                    ))
-                }
+                if Task.isCancelled { return }
+                refreshedOthers.append(MenuBarServerInstance(
+                    server: server,
+                    kernels: [],
+                    kernelsError: error.localizedDescription,
+                    canStop: true
+                ))
             }
         }
+        guard !Task.isCancelled else { return }
         otherServers = refreshedOthers
     }
 
@@ -962,11 +1013,14 @@ final class MenuBarController {
         }
     }
 
-    /// Sends Interrupt, Restart, or Shut Down for `kernel`, refreshes state
-    /// immediately on success, and surfaces any error in `actionError` without
-    /// dropping it (#953).
+    /// Sends Interrupt, Restart, or Shut Down for `kernel`, refreshes the
+    /// owning server's state immediately on success (updating the matching
+    /// **Other Server** entry without overwriting primary state when acting on
+    /// an Other Server kernel), and surfaces any error in `actionError` without
+    /// dropping it (#953, #1091).
     func perform(_ action: MenuBarKernelAction, on kernel: MenuBarKernel) async {
-        guard let endpoint = kernel.endpoint ?? endpointsProvider().first else {
+        let fallbackEndpoint = endpointsProvider().first ?? primaryServer?.endpoint
+        guard let endpoint = kernel.endpoint ?? fallbackEndpoint else {
             actionError = "\(action.failurePrefix) \(kernel.displayTitle): no active server."
             return
         }
@@ -976,22 +1030,69 @@ final class MenuBarController {
             )
             try await performAction(request)
             actionError = nil
-            await refresh(endpoints: endpointsProvider().isEmpty ? [endpoint] : endpointsProvider())
+            await refreshAfterKernelAction(for: endpoint)
         } catch {
             actionError = "\(action.failurePrefix) \(kernel.displayTitle): \(error.localizedDescription)"
         }
     }
 
-    /// Sends `SIGTERM` to a verified local Ganymede server process (used for
+    private func refreshAfterKernelAction(for endpoint: ServerEndpoint) async {
+        if let index = otherServers.firstIndex(where: { $0.server.endpoint == endpoint }) {
+            let instance = otherServers[index]
+            do {
+                let updatedKernels = try await fetchKernels([endpoint])
+                guard !Task.isCancelled else { return }
+                if let currentIndex = otherServers.firstIndex(where: { $0.id == instance.id }) {
+                    otherServers[currentIndex].kernels = updatedKernels
+                    otherServers[currentIndex].kernelsError = nil
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                if let currentIndex = otherServers.firstIndex(where: { $0.id == instance.id }) {
+                    otherServers[currentIndex].kernels = []
+                    otherServers[currentIndex].kernelsError = error.localizedDescription
+                }
+            }
+            return
+        }
+
+        let configured = endpointsProvider()
+        if !configured.isEmpty {
+            await refresh(endpoints: configured)
+        } else if let primary = primaryServer {
+            await refresh(endpoints: [primary.endpoint])
+        } else {
+            await refresh(endpoints: [endpoint])
+        }
+    }
+
+    /// Sends `SIGTERM` to a standalone local Ganymede server process (used for
     /// **Stop Server** on **Other Servers** after confirmation when kernels are
-    /// running, #1091), surfacing any failure in `actionError`.
+    /// running, #1091). Refuses `.primaryBackground` (which must be stopped via
+    /// `SMAppService` so `launchd` does not respawn it) and re-verifies that
+    /// `server.pid` still owns the expected loopback listening socket right
+    /// before signaling so a recycled PID can never be signaled.
     func stopServer(
         _ server: MenuBarDiscoveredServer,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) async {
         let title = server.menuTitle(homeDirectory: homeDirectory)
-        guard server.pid > 0 else {
-            actionError = "Couldn’t stop \(title): invalid process identifier."
+        guard server.kind != .primaryBackground else {
+            actionError = "Couldn’t stop \(title): stop the background server via LaunchAgent controls."
+            return
+        }
+        guard server.pid > 0,
+              let port = server.port,
+              let host = server.url.host,
+              ThisMacServer.isTrustedAddress(host)
+        else {
+            actionError = "Couldn’t stop \(title): invalid server target."
+            return
+        }
+        // Re-verify right before signaling in case the server exited while the
+        // confirmation dialog was open and its PID was recycled.
+        guard verifyListening(server.pid, port, host) else {
+            actionError = nil
             return
         }
         do {

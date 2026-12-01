@@ -240,6 +240,7 @@ struct MenuBarServerDiscovery: Sendable {
         let files = probe.infoFiles(in: directory)
         var rejected: [MenuBarDiscoveryRejection] = []
         var cleanFiles: [URL] = []
+        var validatedData: [URL: Data] = [:]
         var parsedCandidates: [ParsedCandidate] = []
 
         for file in files {
@@ -252,16 +253,20 @@ struct MenuBarServerDiscovery: Sendable {
                     rejected.append(MenuBarDiscoveryRejection(file: file, reason: reason))
                 case .success(let candidate):
                     cleanFiles.append(file)
+                    validatedData[file] = data
                     parsedCandidates.append(candidate)
                 }
             }
         }
 
-        // Run `ThisMacVerifier` only across hygiene-passing files so it reuses
-        // its exact team/helper/path/signature/version checks and single
-        // `bundledVersion` read without ever reading rejected files.
+        // Run `ThisMacVerifier` only across hygiene-passing files using the
+        // already-validated bytes from `MenuBarFileSystem` (no TOCTOU disk
+        // re-read, and works identically with in-memory fake file systems).
         let filteredProbe = FilteredInfoFilesProbe(base: probe, allowedFiles: cleanFiles)
-        let thisMacScan = ThisMacVerifier(probe: filteredProbe).scan(in: directory)
+        let thisMacScan = ThisMacVerifier(probe: filteredProbe).scan(
+            in: directory,
+            readFile: { validatedData[$0] }
+        )
 
         let verifiedKeys = Set(thisMacScan.verified.map { ServerKey(pid: $0.pid, url: $0.url) })
         let mismatchedKeys = Set(thisMacScan.mismatched.map { ServerKey(pid: $0.pid, url: $0.url) })
@@ -359,7 +364,7 @@ struct MenuBarServerDiscovery: Sendable {
               let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return .failure(.invalidJSON) }
 
-        if fields[AppMCP.appMarker] as? Bool == true {
+        if MenuBarKernelFilter.strictBool(fields[AppMCP.appMarker]) == true {
             return .failure(.appEmbeddedServer)
         }
 
@@ -376,7 +381,7 @@ struct MenuBarServerDiscovery: Sendable {
               components.password == nil,
               components.query == nil,
               components.fragment == nil,
-              let pidInt = fields["pid"] as? Int,
+              let pidInt = Self.strictInt(fields["pid"]),
               let pid = Int32(exactly: pidInt), pid > 0,
               let rootPath = fields["root_dir"] as? String, !rootPath.isEmpty
         else { return .failure(.incompleteServerInfo) }
@@ -384,8 +389,10 @@ struct MenuBarServerDiscovery: Sendable {
         guard let port = url.port, (1...65535).contains(port) else {
             return .failure(.incompleteServerInfo)
         }
-        if let declaredPort = fields["port"] as? Int, declaredPort != port {
-            return .failure(.incompleteServerInfo)
+        if let rawDeclaredPort = fields["port"] {
+            guard let declaredPort = Self.strictInt(rawDeclaredPort), declaredPort == port else {
+                return .failure(.incompleteServerInfo)
+            }
         }
 
         let hostname = (fields["hostname"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -483,6 +490,16 @@ struct MenuBarServerDiscovery: Sendable {
         // a terminal shell): keep them in Other Servers rather than falsely
         // claiming the persistent LaunchAgent background server is running.
         return nil
+    }
+
+    private static func strictInt(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              !CFNumberIsFloatType(number)
+        else { return nil }
+        let int64 = number.int64Value
+        guard number.doubleValue == Double(int64) else { return nil }
+        return Int(exactly: int64)
     }
 
     private func companionOpenHTML(for infoFile: URL, pid: Int32) -> URL? {

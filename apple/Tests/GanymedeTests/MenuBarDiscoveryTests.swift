@@ -169,8 +169,9 @@ final class MenuBarDiscoveryTests: XCTestCase {
         let embedded = try writeInfo(pid: 2002, port: 8882, extra: [AppMCP.appMarker: true])
         // Dead PID -> .deadProcess.
         let dead = try writeInfo(pid: 2003, port: 8883)
-        // Wildcard hostname -> .wildcardBind.
-        let wildcardHost = try writeInfo(pid: 2004, port: 8884, url: "http://localhost:8884/", hostname: "0.0.0.0")
+        // Wildcard hostname even when URL and listening socket are 127.0.0.1 -> .wildcardBind
+        // (proves the hostname/url wildcard pre-check independently of socket inspection).
+        let wildcardHost = try writeInfo(pid: 2004, port: 8884, url: "http://127.0.0.1:8884/", hostname: "0.0.0.0")
         // Wildcard listening socket -> .wildcardBind.
         let wildcardSocket = try writeInfo(pid: 2005, port: 8885)
         // Non-loopback IP -> .nonLoopbackAddress.
@@ -181,18 +182,24 @@ final class MenuBarDiscoveryTests: XCTestCase {
         let userinfo = try writeInfo(pid: 2008, port: 8888, url: "http://user:pass@127.0.0.1:8888/")
         // URL omitting explicit port -> .incompleteServerInfo.
         let missingURLPort = try writeInfo(pid: 2009, port: 8889, url: "http://127.0.0.1/")
+        // Non-wildcard `localhost` name (must be literal 127.0.0.1 or ::1) -> .nonLoopbackAddress.
+        let localhostNonWildcard = try writeInfo(pid: 2010, port: 8890, url: "http://localhost:8890/", hostname: "localhost")
+        // JSON boolean `pid: true` must not coerce to pid 1 -> .incompleteServerInfo.
+        let booleanPID = try writeInfo(pid: 2011, port: 8891, extra: ["pid": true], name: "jpserver-2011.json")
 
         var probe = FakeProbe()
-        probe.running = [2001, 2002, 2004, 2005, 2006, 2007, 2008, 2009]
+        probe.running = [1, 2001, 2002, 2004, 2005, 2006, 2007, 2008, 2009, 2010]
         probe.listeners = [
+            1: [("127.0.0.1", 8891)],
             2001: [("127.0.0.1", 8881)],
             2002: [("127.0.0.1", 8882)],
-            2004: [("0.0.0.0", 8884)],
+            2004: [("127.0.0.1", 8884)],
             2005: [("0.0.0.0", 8885)],
             2006: [("192.168.1.10", 8886)],
             2007: [("127.0.0.1", 9999)],
             2008: [("127.0.0.1", 8888)],
             2009: [("127.0.0.1", 8889)],
+            2010: [("127.0.0.1", 8890)],
         ]
 
         let result = MenuBarServerDiscovery(probe: probe).scan(in: directory, homeDirectory: home)
@@ -211,6 +218,8 @@ final class MenuBarDiscoveryTests: XCTestCase {
         XCTAssertEqual(reasons[notListening.lastPathComponent], .notListening)
         XCTAssertEqual(reasons[userinfo.lastPathComponent], .incompleteServerInfo)
         XCTAssertEqual(reasons[missingURLPort.lastPathComponent], .incompleteServerInfo)
+        XCTAssertEqual(reasons[localhostNonWildcard.lastPathComponent], .nonLoopbackAddress)
+        XCTAssertEqual(reasons[booleanPID.lastPathComponent], .incompleteServerInfo)
     }
 
     // MARK: Primary LaunchAgent vs Other Servers disambiguation
@@ -376,6 +385,160 @@ final class MenuBarDiscoveryTests: XCTestCase {
         XCTAssertEqual(SystemThisMacProbe.enclosingAppBundledTool(for: appRoot), cli.standardizedFileURL)
         XCTAssertEqual(SystemThisMacProbe.enclosingAppBundledTool(for: helperApp), cli.standardizedFileURL)
         XCTAssertNil(SystemThisMacProbe.enclosingAppBundledTool(for: directory))
+    }
+
+    func testSystemProbeBundledVersionCachesPerToolPathAndReturnsNilForMissingTool() throws {
+        let toolA = directory.appendingPathComponent("ganymede-a")
+        let toolB = directory.appendingPathComponent("ganymede-b")
+        try Data("#!/bin/sh\necho 'ganymede 0.18.1'\n".utf8).write(to: toolA)
+        try Data("#!/bin/sh\necho 'ganymede 0.19.2'\n".utf8).write(to: toolB)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: toolA.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: toolB.path)
+
+        XCTAssertEqual(SystemThisMacProbe(bundledTool: toolA).bundledVersion, "0.18.1")
+        XCTAssertEqual(SystemThisMacProbe(bundledTool: toolB).bundledVersion, "0.19.2")
+        XCTAssertNil(SystemThisMacProbe(bundledTool: nil).bundledVersion)
+    }
+
+    func testThisMacVerifierReadAndScanPreserveRole() throws {
+        let file = try writeInfo(pid: 7501, port: 8896, rootDir: "/Users/me", role: "background")
+        XCTAssertEqual(ThisMacVerifier.read(file)?.role, "background")
+
+        var probe = FakeProbe()
+        probe.running = [7501]
+        probe.paths = [7501: helperPath]
+        probe.signatures = [7501: (team, helper)]
+        probe.listeners = [7501: [("127.0.0.1", 8896)]]
+        let scan = ThisMacVerifier(probe: probe).scan(in: directory)
+        XCTAssertEqual(scan.verified.first?.role, "background")
+    }
+
+    private struct InMemoryFileSystem: MenuBarFileSystem {
+        var files: [URL: Result<Data, MenuBarInfoFileRejection>]
+        var companions: [URL: URL] = [:]
+
+        func readPrivateInfoFile(at url: URL) -> Result<Data, MenuBarInfoFileRejection> {
+            files[url] ?? .failure(.unreadable)
+        }
+
+        func privateCompanionFile(at url: URL) -> URL? {
+            companions[url]
+        }
+    }
+
+    private struct VirtualFilesProbe: ThisMacProbe {
+        var listedFiles: [URL]
+        var base: FakeProbe
+
+        func infoFiles(in directory: URL) -> [URL] { listedFiles }
+        var teamIdentifier: String? { base.teamIdentifier }
+        var helperIdentifier: String? { base.helperIdentifier }
+        var helperPath: String? { base.helperPath }
+        var bundledVersion: String? { base.bundledVersion }
+        func isRunning(_ pid: Int32) -> Bool { base.isRunning(pid) }
+        func executablePath(of pid: Int32) -> String? { base.executablePath(of: pid) }
+        func hasSignature(pid: Int32, team: String, identifier: String) -> Bool {
+            base.hasSignature(pid: pid, team: team, identifier: identifier)
+        }
+        func isListening(pid: Int32, port: Int, host: String) -> Bool {
+            base.isListening(pid: pid, port: port, host: host)
+        }
+        func isListeningOnWildcard(pid: Int32, port: Int) -> Bool {
+            base.isListeningOnWildcard(pid: pid, port: port)
+        }
+        func parentPID(of pid: Int32) -> Int32? { base.parentPID(of: pid) }
+    }
+
+    /// Proves `MenuBarServerDiscovery` passes already-validated bytes into
+    /// `ThisMacVerifier.scan(in:readFile:)` (never re-reading from disk) and
+    /// never forwards rejected files to `ThisMacVerifier`.
+    func testDiscoveryWithInMemoryFileSystemVerifiesPrimaryWithoutDiskReadsAndFiltersRejectedFiles() throws {
+        // Real 0644 file on disk that MUST be rejected by hygiene and never
+        // reach `ThisMacVerifier.scan` (proving `FilteredInfoFilesProbe`).
+        let rejectedDiskFile = try writeInfo(pid: 8002, port: 8899, rootDir: "/Users/me", permissions: 0o644)
+
+        // Purely virtual URL (does not exist on disk) served by InMemoryFileSystem.
+        let virtualDir = URL(fileURLWithPath: "/nonexistent-virtual-runtime-\(UUID().uuidString)", isDirectory: true)
+        let virtualPrimaryFile = virtualDir.appendingPathComponent("jpserver-8001.json")
+        let primaryJSON = try JSONSerialization.data(withJSONObject: [
+            "url": "http://127.0.0.1:8898/",
+            "hostname": "127.0.0.1",
+            "port": 8898,
+            "token": "in-mem-token",
+            "root_dir": "/Users/me",
+            "pid": 8001,
+            "ganymede_version": "0.18.0",
+            "role": "background",
+            "ganymede_app": 1, // numeric 1 is not JSON boolean true
+        ])
+
+        let fakeFS = InMemoryFileSystem(files: [
+            virtualPrimaryFile: .success(primaryJSON),
+            rejectedDiskFile: .failure(.insecurePermissions),
+        ])
+        var base = FakeProbe()
+        base.running = [8001, 8002]
+        base.paths = [8001: helperPath, 8002: helperPath]
+        base.signatures = [8001: (team, helper), 8002: (team, helper)]
+        base.listeners = [
+            8001: [("127.0.0.1", 8898)],
+            8002: [("127.0.0.1", 8899)],
+        ]
+        base.parentPIDs = [8001: 1, 8002: 1]
+
+        let probe = VirtualFilesProbe(listedFiles: [virtualPrimaryFile, rejectedDiskFile], base: base)
+        let result = MenuBarServerDiscovery(probe: probe, fileSystem: fakeFS)
+            .scan(in: virtualDir, homeDirectory: home)
+
+        XCTAssertEqual(result.primaryBackground?.pid, 8001)
+        XCTAssertEqual(result.primaryBackground?.isVerifiedBundled, true)
+        XCTAssertEqual(result.otherServers, [])
+        // Only the hygiene-passing file was evaluated by ThisMacVerifier.
+        XCTAssertEqual(result.thisMacScan.entries.count, 1)
+        XCTAssertEqual(result.thisMacScan.verified.map(\.pid), [8001])
+        XCTAssertEqual(result.rejected, [
+            MenuBarDiscoveryRejection(file: rejectedDiskFile, reason: .insecurePermissions),
+        ])
+    }
+
+    func testPrivateCompanionFileRejectsSymlinkDirectoryWrongOwnerEmptyAndOversize() throws {
+        let fs = SystemMenuBarFileSystem()
+
+        // Valid 0600 companion file -> accepted.
+        let valid = directory.appendingPathComponent("valid-open.html")
+        try Data("<html>ok</html>".utf8).write(to: valid)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: valid.path)
+        XCTAssertEqual(fs.privateCompanionFile(at: valid), valid)
+
+        // Symlink to valid 0600 companion -> rejected.
+        let symlink = directory.appendingPathComponent("symlink-open.html")
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: valid)
+        XCTAssertNil(fs.privateCompanionFile(at: symlink))
+
+        // Directory with 0700 permissions -> rejected (`S_IFREG` check).
+        let dir = directory.appendingPathComponent("dir-open.html")
+        try FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        XCTAssertNil(fs.privateCompanionFile(at: dir))
+
+        // Empty (0-byte) 0600 file -> rejected (`st_size > 0` check).
+        let empty = directory.appendingPathComponent("empty-open.html")
+        try Data().write(to: empty)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: empty.path)
+        XCTAssertNil(fs.privateCompanionFile(at: empty))
+
+        // Oversize (>64 KiB) 0600 file -> rejected (`st_size <= maxBytes` check).
+        let oversize = directory.appendingPathComponent("oversize-open.html")
+        try Data(repeating: UInt8(ascii: "a"), count: Int(MenuBarServerDiscovery.maxInfoFileBytes) + 1)
+            .write(to: oversize)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: oversize.path)
+        XCTAssertNil(fs.privateCompanionFile(at: oversize))
+
+        // Wrong owner UID -> rejected (`st_uid == expectedUID` check).
+        let wrongOwnerFS = SystemMenuBarFileSystem(expectedUID: getuid() &+ 1)
+        XCTAssertNil(wrongOwnerFS.privateCompanionFile(at: valid))
     }
 }
 #endif

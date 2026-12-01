@@ -7,13 +7,15 @@ discovery and view-model layer ready to be shared with the standalone
 
 - **Hygiene-checked multi-server discovery (`MenuBarDiscovery.swift`).**
   `MenuBarServerDiscovery` scans `~/Library/Jupyter/runtime/jpserver-*.json`
-  through `SystemMenuBarFileSystem`, using `open(..., O_RDONLY | O_NOFOLLOW |
-  O_NONBLOCK)` + `fstat` to reject symlinks, FIFOs/directories, non-user-owned
-  files, permissions looser than `0600`, and files larger than 64 KiB. It
-  ignores plain `jupyter_server` files (no `ganymede_version`) and
-  `Ganymede.app`'s embedded info file (`ganymede_app: true`), validates live
-  PIDs and literal loopback listening sockets (`127.0.0.1` / `::1`) via
-  `ThisMacProbe`, and validates companion `jpserver-<pid>-open.html` files.
+  through `SystemMenuBarFileSystem`, using
+  `open(..., O_RDONLY | O_NOFOLLOW | O_NONBLOCK)` + `fstat` to reject symlinks,
+  FIFOs/directories, non-user-owned files, permissions looser than `0600`, and
+  files larger than 64 KiB, and passes the validated bytes into
+  `ThisMacVerifier.scan(in:readFile:)` without re-reading from disk. It ignores
+  plain `jupyter_server` files (no `ganymede_version`) and `Ganymede.app`'s
+  embedded info file (`ganymede_app: true`), validates live PIDs and literal
+  loopback listening sockets (`127.0.0.1` / `::1`) via `ThisMacProbe`, and
+  validates companion `jpserver-<pid>-open.html` files.
 - **LaunchAgent vs Other Servers disambiguation (`ThisMacVerifier.swift`,
   `Place.swift`).** `ThisMacProbe` adds `parentPID(of:)` (implemented via
   `proc_pidinfo(PROC_PIDTBSDINFO)`) and `ThisMacServer` preserves optional
