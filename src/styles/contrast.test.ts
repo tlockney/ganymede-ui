@@ -885,6 +885,61 @@ describe('variables inspector (#1085)', () => {
             `${theme.id} ${scheme} .inspector-crumb (${label})`,
           ).toBeGreaterThanOrEqual(AA);
         }
+
+        const controlBg = over(color(resolve('var(--control-bg)', vars)), page);
+        const evalRunBg = over(
+          color(resolve(decl(app, '.inspector-eval-run', 'background', scheme)!, vars)),
+          page,
+        );
+        const evalRunFg = color(resolve(decl(app, '.inspector-eval-run', 'color', scheme)!, vars));
+        expect(
+          contrast(over(evalRunFg, evalRunBg), evalRunBg),
+          `${theme.id} ${scheme} .inspector-eval-run`,
+        ).toBeGreaterThanOrEqual(AA);
+
+        const fnActiveBg = over(
+          color(resolve(decl(app, '.inspector-fn-toggle.is-active', 'background', scheme)!, vars)),
+          page,
+        );
+        const fnActiveFg = color(
+          resolve(decl(app, '.inspector-fn-toggle.is-active', 'color', scheme)!, vars),
+        );
+        expect(
+          contrast(over(fnActiveFg, fnActiveBg), fnActiveBg),
+          `${theme.id} ${scheme} .inspector-fn-toggle.is-active`,
+        ).toBeGreaterThanOrEqual(AA);
+
+        const linkHover = over(
+          color(resolve(decl(app, '.inspector-link-btn:hover', 'background', scheme)!, vars)),
+          page,
+        );
+        const linkFg = color(resolve(decl(app, '.inspector-link-btn', 'color', scheme)!, vars));
+        for (const [label, bg] of [
+          ['resting', page],
+          ['hover', linkHover],
+        ] as const) {
+          expect(
+            contrast(over(linkFg, bg), bg),
+            `${theme.id} ${scheme} .inspector-link-btn (${label})`,
+          ).toBeGreaterThanOrEqual(AA);
+        }
+
+        for (const [selector, bg] of [
+          ['.inspector-filter-input', controlBg],
+          ['.inspector-sort-select', controlBg],
+          ['.inspector-fn-toggle', page],
+          ['.inspector-fallback-note', controlBg],
+          ['.inspector-section-label', page],
+          ['.inspector-eval-error', page],
+          ['.inspector-eval-hint', page],
+          ['.inspector-eval-unsupported', controlBg],
+        ] as const) {
+          const fg = color(resolve(decl(app, selector, 'color', scheme)!, vars));
+          expect(
+            contrast(over(fg, bg), bg),
+            `${theme.id} ${scheme} ${selector}`,
+          ).toBeGreaterThanOrEqual(AA);
+        }
       });
     }
   }

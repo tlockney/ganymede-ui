@@ -1181,13 +1181,31 @@ describe('App', () => {
       },
     });
     const kernel = debugKernel({
+      debugInfo: { supportsVariablePaging: true, supportsPureEvaluate: true },
       inspectVariables: {
         variables: [
           { name: 'a', value: '{…}', type: 'object', variablesReference: 4 },
           { name: 'b', value: '2', type: 'number', variablesReference: 0 },
+          {
+            name: 'fn',
+            value: 'ƒ fn()',
+            type: 'function',
+            variablesReference: 0,
+            collectionKind: 'function',
+          },
         ],
       },
-      variables: { variables: [{ name: 'x', value: '1', type: 'number', variablesReference: 0 }] },
+      variables: (args: Record<string, unknown>) =>
+        args.variablesReference === 9
+          ? { variables: [{ name: '0', value: '"ev"', type: 'string', variablesReference: 0 }] }
+          : { variables: [{ name: 'x', value: '1', type: 'number', variablesReference: 0 }] },
+      evaluate: {
+        result: 'Array(1)',
+        type: 'Array',
+        variablesReference: 9,
+        indexedVariables: 1,
+        collectionKind: 'array',
+      },
     });
     mocks.controller = {
       dirty: false,
@@ -1240,6 +1258,53 @@ describe('App', () => {
     await waitFor(() => expect(names()).toEqual(['a', 'x', 'b']));
     expect(await run('toggle-variable', JSON.stringify(['a']))).toBe(true);
     await waitFor(() => expect(names()).toEqual(['a', 'b']));
+
+    // Phase 3 commands: query-variables, eval-variable, toggle on eval, reject synthetic focus, pin/unpin, dismiss.
+    expect(await run('query-variables', '{}')).toBe(false);
+    expect(
+      await run('query-variables', JSON.stringify({ hideFunctions: false, rootSort: 'name-desc' })),
+    ).toBe(true);
+    await waitFor(() => expect(names()).toEqual(['fn', 'b', 'a']));
+    expect(
+      await run('query-variables', JSON.stringify({ hideFunctions: true, rootSort: 'name-asc' })),
+    ).toBe(true);
+    await waitFor(() => expect(names()).toEqual(['a', 'b']));
+
+    expect(await run('eval-variable', '   ')).toBe(false);
+    expect(await run('eval-variable', 'Object.keys(a)')).toBe(true);
+    await waitFor(() =>
+      expect(states.at(-1)?.variables).toMatchObject({
+        evalResult: { kind: 'result', expression: 'Object.keys(a)' },
+      }),
+    );
+    expect(await run('focus-variable', JSON.stringify(['\u0001eval']))).toBe(false);
+    expect(await run('toggle-variable', JSON.stringify(['\u0001eval']))).toBe(true);
+    await waitFor(() =>
+      expect(states.at(-1)?.variables).toMatchObject({
+        evalResult: {
+          rows: [
+            { path: ['\u0001eval'], expanded: true },
+            { name: '0', value: '"ev"' },
+          ],
+        },
+      }),
+    );
+    expect(await run('pin-variable', 'Object.keys(a)')).toBe(true);
+    await waitFor(() =>
+      expect(states.at(-1)?.variables).toMatchObject({
+        pinned: [{ expression: 'Object.keys(a)' }],
+      }),
+    );
+    const pinId = (states.at(-1)?.variables as { pinned?: { id: string }[] })?.pinned?.[0]?.id;
+    expect(pinId).toBeTruthy();
+    expect(await run('unpin-variable', pinId!)).toBe(true);
+    expect(await run('dismiss-eval-variable')).toBe(true);
+    await waitFor(() => {
+      const vars = states.at(-1)?.variables as Record<string, unknown> | null;
+      expect(vars?.evalResult).toBeUndefined();
+      expect(vars?.pinned).toBeUndefined();
+    });
+
     expect(await run('inspect-variables', 'off')).toBe(true);
     await waitFor(() => expect(states.at(-1)?.variables).toBeNull());
   });
