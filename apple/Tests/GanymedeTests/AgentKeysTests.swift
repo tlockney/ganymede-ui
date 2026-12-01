@@ -143,6 +143,9 @@ final class AgentKeysTests: XCTestCase {
         XCTAssertEqual(panel.current?.needsBaseUrl, true)
 
         // An unknown provider, or the same one, changes nothing.
+        XCTAssertFalse(panel.canPick("elsewhere"))
+        XCTAssertFalse(panel.canPick("local"))
+        XCTAssertTrue(panel.canPick("anthropic"))
         panel.model = "mistral"
         panel.pick("elsewhere")
         panel.pick("local")
@@ -165,6 +168,43 @@ final class AgentKeysTests: XCTestCase {
         XCTAssertEqual(
             AgentModelChoice.selection(model: "claude-sonnet-5-5", known: known, customSelected: true),
             .custom
+        )
+
+        // Loading a non-empty catalog latches customSelected for a saved custom
+        // ID so backspacing across a known prefix doesn't collapse the field.
+        let latched = AgentModelChoice.customSelectedAfterLoading(
+            model: "claude-sonnet-5-5-20260501",
+            known: known,
+            wasCustomSelected: false
+        )
+        XCTAssertTrue(latched)
+        XCTAssertEqual(
+            AgentModelChoice.selection(model: "claude-sonnet-5-5", known: known, customSelected: latched),
+            .custom
+        )
+
+        // Known saved model does not latch customSelected, nor does an empty catalog.
+        XCTAssertFalse(
+            AgentModelChoice.customSelectedAfterLoading(
+                model: "claude-sonnet-5-5",
+                known: known,
+                wasCustomSelected: false
+            )
+        )
+        XCTAssertFalse(
+            AgentModelChoice.customSelectedAfterLoading(
+                model: "llama3.1",
+                known: [],
+                wasCustomSelected: false
+            )
+        )
+        // Already-latched customSelected stays true across catalog reloads (e.g. iOS pop-back).
+        XCTAssertTrue(
+            AgentModelChoice.customSelectedAfterLoading(
+                model: "claude-sonnet-5-5",
+                known: known,
+                wasCustomSelected: true
+            )
         )
     }
 

@@ -83,6 +83,19 @@ enum AgentModelChoice: Hashable {
         }
         return .known(model)
     }
+
+    /// Whether custom-edit mode should be latched on when a provider's model
+    /// catalog finishes loading. Preserves an already-latched `true` and
+    /// latches `true` whenever a non-empty catalog does not contain `model`,
+    /// so editing a saved custom ID across a known prefix never collapses the
+    /// `Model ID` field mid-typing.
+    static func customSelectedAfterLoading(
+        model: String,
+        known models: [String],
+        wasCustomSelected: Bool
+    ) -> Bool {
+        wasCustomSelected || (!models.isEmpty && !models.contains(model))
+    }
 }
 
 /// The agent's settings as the app's Settings screen edits them (#210):
@@ -139,10 +152,15 @@ struct AgentPanel: Equatable {
 
     var current: Provider? { providers.first { $0.id == provider } }
 
+    /// Whether `id` is a different, known provider in `providers`.
+    func canPick(_ id: String) -> Bool {
+        id != provider && providers.contains(where: { $0.id == id })
+    }
+
     /// Picks a provider, with its default model (and default server URL when
     /// it takes one), as the page's sheet does.
     mutating func pick(_ id: String) {
-        guard id != provider, let next = providers.first(where: { $0.id == id }) else { return }
+        guard canPick(id), let next = providers.first(where: { $0.id == id }) else { return }
         provider = id
         model = next.defaultModel
         if next.needsBaseUrl {

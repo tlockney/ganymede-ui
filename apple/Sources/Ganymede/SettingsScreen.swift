@@ -342,7 +342,7 @@ struct AgentSettingsView: View {
                 if choice == .custom {
                     TextField(
                         "Model ID",
-                        text: binding(\.model),
+                        text: customModelTextBinding(),
                         prompt: modelPrompt(for: panel)
                     )
                     .plainTextInput()
@@ -364,6 +364,18 @@ struct AgentSettingsView: View {
                 Text(footer)
             }
         }
+    }
+
+    private func customModelTextBinding() -> Binding<String> {
+        Binding(
+            get: { panel?.model ?? "" },
+            set: {
+                customModel = true
+                panel?.model = $0
+                changed = true
+                stopTest()
+            }
+        )
     }
 
     private func modelPickerBinding() -> Binding<AgentModelChoice> {
@@ -428,6 +440,7 @@ struct AgentSettingsView: View {
                 if field as AnyKeyPath == \AgentPanel.enabled, let panel {
                     savedKeys = hasSavedKeys(panel)
                     if !panel.enabled {
+                        models = []
                         customModel = false
                         customModelFocused = false
                     }
@@ -453,6 +466,7 @@ struct AgentSettingsView: View {
     }
 
     private func pick(_ provider: String) {
+        guard panel?.canPick(provider) == true else { return }
         // The key typed so far is the old provider's.
         saveKey()
         panel?.pick(provider)
@@ -512,6 +526,11 @@ struct AgentSettingsView: View {
         let fetched = (try? await page.call("agent-models", arg: panel.provider)) as? [String] ?? []
         guard !Task.isCancelled, self.panel?.provider == panel.provider else { return }
         models = fetched
+        customModel = AgentModelChoice.customSelectedAfterLoading(
+            model: self.panel?.model ?? "",
+            known: fetched,
+            wasCustomSelected: customModel
+        )
     }
 
     private func test(_ panel: AgentPanel) async {

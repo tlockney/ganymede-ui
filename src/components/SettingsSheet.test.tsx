@@ -119,8 +119,10 @@ describe('SettingsSheet', () => {
     await userEvent.selectOptions(provider, 'openai-compatible');
     const model = screen.getByRole('combobox', { name: 'Model' });
     expect(model).toHaveValue('');
+    expect(model).toHaveAttribute('placeholder', 'e.g. anthropic/claude-sonnet-4');
     const server = screen.getByRole('textbox', { name: 'Server' });
     expect(server).toHaveValue('');
+    expect(server).toHaveAttribute('placeholder', 'https://openrouter.ai/api/v1');
     // Blank model/server cannot be tested before being filled in.
     await userEvent.click(screen.getByRole('button', { name: 'Test' }));
     expect(models.testModel).not.toHaveBeenCalled();
@@ -129,9 +131,10 @@ describe('SettingsSheet', () => {
     await userEvent.type(server, 'https://openrouter.ai/api/v1');
     // Switching to local resets Server to localhost; switching back clears it again.
     await userEvent.selectOptions(provider, 'local');
-    expect(screen.getByRole('textbox', { name: 'Server' })).toHaveValue(
-      'http://localhost:11434/v1',
-    );
+    const localServer = screen.getByRole('textbox', { name: 'Server' });
+    expect(localServer).toHaveValue('http://localhost:11434/v1');
+    expect(localServer).toHaveAttribute('placeholder', 'http://localhost:11434/v1');
+    expect(screen.getByRole('combobox', { name: 'Model' })).not.toHaveAttribute('placeholder');
     await userEvent.selectOptions(provider, 'openai-compatible');
     expect(screen.getByRole('textbox', { name: 'Server' })).toHaveValue('');
     expect(screen.getByRole('combobox', { name: 'Model' })).toHaveValue('');

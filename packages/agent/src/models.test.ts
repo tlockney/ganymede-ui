@@ -107,7 +107,10 @@ describe('testModel', () => {
       chatStream('OK', 'anthropic/claude-sonnet-4'),
     );
     vi.stubGlobal('fetch', fetch);
-    const result = await testModel(openAICompatible, keyOnly('openai-compatible', 'sk-or'));
+    const result = await testModel(
+      { ...openAICompatible, model: '  anthropic/claude-sonnet-4  ' },
+      keyOnly('openai-compatible', 'sk-or'),
+    );
     expect(result).toEqual({ ok: true, message: 'anthropic/claude-sonnet-4 answered.' });
     const [url, init] = fetch.mock.calls[0]!;
     expect(String(url instanceof Request ? url.url : url)).toBe(
