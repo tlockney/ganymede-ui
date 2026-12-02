@@ -1862,7 +1862,7 @@ What it checks against: the ES libraries and what a cell in a Worker
 reaches for (`console`, timers, `fetch`, `URL` and so on), and `jupyter`'s
 own types. The DOM's types aren't loaded, since cells run in a Worker. For
 imported packages (`npm:`, `jsr:`, bare CDN names and HTTP(S) URLs),
-cdp-kernel 0.17.0's language Worker fetches declaration files over HTTP
+cdp-kernel's language Worker (since 0.17.0) fetches declaration files over HTTP
 (from `esm.sh`'s `X-TypeScript-Types` header, direct TypeScript URLs, or
 the package's `package.json` on the CDN) and caches them in IndexedDB
 (`cdp-kernel-types-v1`) so previously fetched packages stay typed offline;
