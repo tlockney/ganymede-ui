@@ -1239,6 +1239,18 @@ describe('useVariableModal (#1105)', () => {
     act(() => result.current.jumpToBreadcrumb(0));
     await waitFor(() => expect(result.current.trail).toHaveLength(1));
     expect(result.current.pendingScroll).toEqual({ top: 0, anchor: '105' });
+
+    // Switching to Table keeps the open branch, but Table shows no nested rows, so the
+    // saved offset is exact there and is used instead of the anchor.
+    act(() => result.current.setView('table'));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(() => result.current.toggleTreeNode(result.current.items[2]!));
+    act(() => result.current.setView('table'));
+    act(() => result.current.drillInto(result.current.items[5]!, 640));
+    await waitFor(() => expect(result.current.trail).toHaveLength(2));
+    expect(result.current.levelStates[0]).toMatchObject({ view: 'table', branchesOpen: false });
+    act(() => result.current.jumpToBreadcrumb(0));
+    expect(result.current.pendingScroll).toEqual({ top: 640, anchor: null });
   });
 
   it('drops a pending scroll when the person pages, filters, sorts, refreshes or opens another variable (#1135)', async () => {
