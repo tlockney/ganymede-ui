@@ -20,6 +20,7 @@ const FIELD_VARIABLES: Record<string, string> = {
   builtin: '--jp-mirror-editor-builtin-color',
   property: '--jp-mirror-editor-property-color',
   punctuation: '--jp-mirror-editor-punctuation-color',
+  bracket: '--jp-mirror-editor-bracket-color',
   operatorColor: '--jp-mirror-editor-operator-color',
   comment: '--jp-mirror-editor-comment-color',
   string: '--jp-mirror-editor-string-color',

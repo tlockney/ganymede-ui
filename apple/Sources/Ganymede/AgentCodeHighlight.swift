@@ -19,7 +19,7 @@ enum AgentCodeHighlighter {
     /// The last few colored results, by (language, code), with the palette
     /// they were colored with, so a re-render of an unchanged block reuses
     /// them instead of rebuilding the attributed text.
-    private static var rendered: [String: (palette: NotebookSyntaxPalette, text: AttributedString)] = [:]
+    private static var rendered: [String: (palette: NotebookSyntaxPalette, boldFont: Font?, text: AttributedString)] = [:]
     private static var renderedOrder: [String] = []
 
     /// Each language's grammar and compiled highlights query, loaded once.
@@ -41,12 +41,13 @@ enum AgentCodeHighlighter {
     static func highlight(
         _ code: String,
         language: TextLanguage,
-        palette: NotebookSyntaxPalette
+        palette: NotebookSyntaxPalette,
+        boldFont: Font? = nil
     ) -> AttributedString? {
         let key = "\(language.rawValue)\u{0}\(code)"
-        if let hit = rendered[key], hit.palette == palette { return hit.text }
+        if let hit = rendered[key], hit.palette == palette, hit.boldFont == boldFont { return hit.text }
         guard let spans = spans(code, language: language),
-              let text = palette.attributedString(code, spans: spans)
+              let text = palette.attributedString(code, spans: spans, boldFont: boldFont)
         else { return nil }
         if rendered[key] == nil {
             renderedOrder.append(key)
@@ -54,7 +55,7 @@ enum AgentCodeHighlighter {
                 rendered.removeValue(forKey: renderedOrder.removeFirst())
             }
         }
-        rendered[key] = (palette, text)
+        rendered[key] = (palette, boldFont, text)
         return text
     }
 
@@ -84,7 +85,8 @@ enum AgentCodeHighlighter {
                     grandparentType: capture.node.parent?.parent?.nodeType,
                     text: text.substring(with: capture.range)
                 )
-                spans.append(AgentCodeHighlightSpan(range: capture.range, name: refined))
+                spans.append(
+                    AgentCodeHighlightSpan(range: capture.range, name: refined, pattern: match.patternIndex))
             }
         }
         // An empty result is cached too, so a fence with nothing to color
@@ -113,6 +115,8 @@ enum AgentCodeHighlighter {
     /// - `this` and `self` are `t.self` in Lezer (variable-2), not builtins.
     /// - `true`/`false` are `t.bool` in Lezer (keyword color, bold), where
     ///   the queries say `constant.builtin`.
+    /// - Parentheses are `t.paren`, which a cell leaves uncolored; `=>` is
+    ///   punctuation there.
     static func refinedName(
         _ name: String,
         parentType: String?,
@@ -121,7 +125,8 @@ enum AgentCodeHighlighter {
     ) -> String {
         let head = name.split(separator: ".").first.map(String.init) ?? name
         switch head {
-        case "function", "method":
+        case "function" where name == "function" || name == "function.method",
+             "method" where name == "method":
             if let parentType, callTypes.contains(parentType) { return "function.call" }
             if let parentType, memberTypes.contains(parentType),
                let grandparentType, callTypes.contains(grandparentType) {
@@ -132,6 +137,12 @@ enum AgentCodeHighlighter {
             return text == "this" || text == "self" ? "variable.self" : name
         case "constant" where ["true", "false", "True", "False"].contains(text):
             return "boolean"
+        case "punctuation" where text == "(" || text == ")":
+            // `t.paren` is uncolored in a cell; `[]` and `{}` are brackets.
+            return "punctuation.paren"
+        case "operator" where text == "=>":
+            // Lezer tags the arrow `t.function(t.punctuation)`.
+            return "punctuation.arrow"
         default:
             return name
         }
@@ -181,6 +192,10 @@ extension TextLanguage {
 struct AgentCodeHighlightSpan: Equatable {
     let range: NSRange
     let name: String
+    /// The query pattern that made the capture. On the same text, a later
+    /// pattern wins over an earlier one, as the queries are written for
+    /// (`(identifier) @variable` comes first and specific patterns refine it).
+    var pattern: Int = 0
 }
 
 /// Fence or tool-card code in the notebook's colors (#1139). One view for
@@ -201,7 +216,8 @@ struct AgentHighlightedCodeView: View {
                let highlighted = AgentCodeHighlighter.highlight(
                    code,
                    language: editorLanguage,
-                   palette: NotebookSyntaxPalette.palette(for: colorScheme, theme: appTheme)
+                   palette: NotebookSyntaxPalette.palette(for: colorScheme, theme: appTheme),
+                   boldFont: font.weight(.bold)
                )
             {
                 Text(highlighted)
@@ -232,6 +248,7 @@ struct NotebookSyntaxPalette: Equatable {
     let builtin: SidebarRGB
     let property: SidebarRGB
     let punctuation: SidebarRGB
+    let bracket: SidebarRGB
     let operatorColor: SidebarRGB
     let comment: SidebarRGB
     let string: SidebarRGB
@@ -256,6 +273,7 @@ struct NotebookSyntaxPalette: Equatable {
             builtin: color("#008000"), // --jp-mirror-editor-builtin-color
             property: color("#0055aa"), // --jp-mirror-editor-property-color (#05a)
             punctuation: color("#0055aa"), // --jp-mirror-editor-punctuation-color (#05a)
+            bracket: color("#999977"), // --jp-mirror-editor-bracket-color (#997)
             operatorColor: color("#7800c2"), // --jp-mirror-editor-operator-color
             comment: color("#408080"), // --jp-mirror-editor-comment-color
             string: color("#ba2121"), // --jp-mirror-editor-string-color
@@ -280,6 +298,7 @@ struct NotebookSyntaxPalette: Equatable {
             builtin: color("#43a047"), // --jp-mirror-editor-builtin-color (var(--md-green-600, #43a047))
             property: color("#42a5f5"), // --jp-mirror-editor-property-color (var(--md-blue-400, #42a5f5))
             punctuation: color("#42a5f5"), // --jp-mirror-editor-punctuation-color (var(--md-blue-400, #42a5f5))
+            bracket: color("#999977"), // --jp-mirror-editor-bracket-color (#997)
             operatorColor: color("#d48fff"), // --jp-mirror-editor-operator-color
             comment: color("#408080"), // --jp-mirror-editor-comment-color
             string: color("#ff7070"), // --jp-mirror-editor-string-color
@@ -322,12 +341,16 @@ struct NotebookSyntaxPalette: Equatable {
             // colors as a keyword (its last rule), so match that.
             return keyword
         case "function", "method":
-            // Calls: a plain call is uncolored in a cell, a member call takes
-            // the property color, and Lezer has no builtin-function tag.
-            if name == "function.call" || name == "function.builtin" { return nil }
+            // Calls: a plain call is uncolored in a cell and a member call
+            // takes the property color. Python builtins (`print`, `sum`) are
+            // `t.standard(t.variableName)` in Lezer: the builtin color.
+            if name == "function.call" { return nil }
+            if name == "function.builtin" { return builtin }
             if name == "method.call" { return property }
             return definition
         case "type", "class", "constructor", "namespace", "module":
+            // Predefined types (`number`, `string`) are plain in a cell.
+            if name == "type.builtin" { return nil }
             return variable3
         case "variable":
             if name == "variable.parameter" { return variable2 }
@@ -341,6 +364,10 @@ struct NotebookSyntaxPalette: Equatable {
         case "operator":
             return operatorColor
         case "punctuation", "bracket":
+            // Lezer: `,` `;` `.` are separators and parentheses `t.paren`, both
+            // uncolored; `[]` `{}` take the bracket color.
+            if name == "punctuation.paren" || name.hasPrefix("punctuation.delimiter") { return nil }
+            if name.hasPrefix("punctuation.bracket") || components.first == "bracket" { return bracket }
             return punctuation
         case "comment":
             return comment
@@ -375,7 +402,16 @@ struct NotebookSyntaxPalette: Equatable {
     /// walked once by character and appended in runs of one style. A
     /// character takes the style of its first UTF-16 unit, so a capture that
     /// starts inside an emoji pair never splits it.
-    func attributedString(_ code: String, spans: [AgentCodeHighlightSpan]) -> AttributedString? {
+    ///
+    /// Bold runs carry `.stronglyEmphasized`, or `boldFont` instead when
+    /// given (the intent would override it): SwiftUI can't embolden the
+    /// caption-size monospaced font the agent panel uses from the intent, so
+    /// the view passes its own font at bold weight.
+    func attributedString(
+        _ code: String,
+        spans: [AgentCodeHighlightSpan],
+        boldFont: Font? = nil
+    ) -> AttributedString? {
         let length = code.utf16.count
         var colors = [SidebarRGB?](repeating: nil, count: length)
         var italic = [Bool](repeating: false, count: length)
@@ -410,7 +446,11 @@ struct NotebookSyntaxPalette: Equatable {
             if let runColor { piece.foregroundColor = runColor.color }
             var intent: InlinePresentationIntent = []
             if runItalic { intent.insert(.emphasized) }
-            if runBold { intent.insert(.stronglyEmphasized) }
+            if runBold {
+                // The intent overrides a run font, so with `boldFont` set only
+                // the font is applied; without it, fall back to the intent.
+                if let boldFont { piece.font = boldFont } else { intent.insert(.stronglyEmphasized) }
+            }
             if !intent.isEmpty { piece.inlinePresentationIntent = intent }
             result.append(piece)
             run = ""
@@ -444,8 +484,12 @@ struct NotebookSyntaxPalette: Equatable {
         }
     }
 
-    /// Tree-sitter order: by start, then fewer name components first, so
-    /// `string` applies before `string.special` over the same text.
+    /// Paint order: by start, then fewer name components first, so `string`
+    /// applies before `string.special` over the same text, then by query
+    /// pattern, so a later pattern wins (`(identifier) @variable` comes first
+    /// in the queries and `function_definition name: @function` refines it).
+    /// The query cursor's own order follows where a match starts, not the
+    /// pattern, so it can't be relied on for this.
     private static func sorted(_ spans: [AgentCodeHighlightSpan]) -> [AgentCodeHighlightSpan] {
         spans.enumerated()
             .sorted { lhs, rhs in
@@ -455,6 +499,9 @@ struct NotebookSyntaxPalette: Equatable {
                 let lhsParts = lhs.element.name.split(separator: ".").count
                 let rhsParts = rhs.element.name.split(separator: ".").count
                 if lhsParts != rhsParts { return lhsParts < rhsParts }
+                if lhs.element.pattern != rhs.element.pattern {
+                    return lhs.element.pattern < rhs.element.pattern
+                }
                 return lhs.offset < rhs.offset
             }
             .map(\.element)

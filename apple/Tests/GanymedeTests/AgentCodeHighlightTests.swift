@@ -51,12 +51,18 @@ final class AgentCodeHighlightTests: XCTestCase {
         // Only definitions take the definition color: a plain call is
         // uncolored in a cell, a member call takes the property color.
         XCTAssertNil(palette.rgb(forCapture: "function.call", text: "solve"))
-        XCTAssertNil(palette.rgb(forCapture: "function.builtin", text: "print"))
+        // Python builtins are `t.standard(t.variableName)` in a cell.
+        XCTAssertEqual(palette.rgb(forCapture: "function.builtin", text: "print"), palette.builtin)
+        // `number` is plain in a cell; parentheses and `,` too; `[]` `{}` are brackets.
+        XCTAssertNil(palette.rgb(forCapture: "type.builtin", text: "number"))
+        XCTAssertNil(palette.rgb(forCapture: "punctuation.paren", text: "("))
+        XCTAssertNil(palette.rgb(forCapture: "punctuation.delimiter", text: ","))
+        XCTAssertEqual(palette.rgb(forCapture: "punctuation.bracket", text: "["), palette.bracket)
         XCTAssertEqual(palette.rgb(forCapture: "method.call", text: "log"), palette.property)
         XCTAssertEqual(palette.rgb(forCapture: "variable.parameter", text: "x"), palette.variable2)
         XCTAssertEqual(palette.rgb(forCapture: "property", text: "name"), palette.property)
         XCTAssertEqual(palette.rgb(forCapture: "string.special", text: "`"), palette.string2)
-        XCTAssertEqual(palette.rgb(forCapture: "punctuation.bracket", text: "("), palette.punctuation)
+        XCTAssertEqual(palette.rgb(forCapture: "punctuation.special", text: "${"), palette.punctuation)
         XCTAssertEqual(palette.rgb(forCapture: "comment", text: "// hi"), palette.comment)
         XCTAssertEqual(palette.rgb(forCapture: "function", text: "solve"), palette.definition)
         XCTAssertEqual(palette.rgb(forCapture: "type", text: "string"), palette.variable3)
@@ -153,8 +159,13 @@ final class AgentCodeHighlightTests: XCTestCase {
             return XCTFail(grammarFailure("Python"))
         }
         XCTAssertEqual(color(of: "f(", in: attributed), palette.definition.color)
-        XCTAssertNotEqual(color(of: "print", in: attributed), palette.definition.color)
-        XCTAssertNotEqual(color(of: "len", in: attributed), palette.definition.color)
+        XCTAssertEqual(color(of: "print", in: attributed), palette.builtin.color)
+        XCTAssertEqual(color(of: "len", in: attributed), palette.builtin.color)
+        // A call to a function that is not a builtin stays plain.
+        guard let call = AgentCodeHighlighter.highlight("go(1)", language: .python, palette: palette) else {
+            return XCTFail(grammarFailure("Python"))
+        }
+        XCTAssertNotEqual(color(of: "go", in: call), palette.definition.color)
         XCTAssertEqual(color(of: "True", in: attributed), palette.keyword.color)
         XCTAssertTrue(isBold("True", in: attributed))
     }
@@ -184,6 +195,12 @@ final class AgentCodeHighlightTests: XCTestCase {
             AgentCodeHighlighter.refinedName("function", parentType: "function_declaration", grandparentType: nil, text: "f"),
             "function")
         XCTAssertEqual(
+            AgentCodeHighlighter.refinedName("function.builtin", parentType: "call", grandparentType: nil, text: "len"),
+            "function.builtin")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName("punctuation.bracket", parentType: nil, grandparentType: nil, text: "("),
+            "punctuation.paren")
+        XCTAssertEqual(
             AgentCodeHighlighter.refinedName("variable.builtin", parentType: nil, grandparentType: nil, text: "this"),
             "variable.self")
         XCTAssertEqual(
@@ -192,6 +209,38 @@ final class AgentCodeHighlightTests: XCTestCase {
         XCTAssertEqual(
             AgentCodeHighlighter.refinedName("constant.builtin", parentType: nil, grandparentType: nil, text: "null"),
             "constant.builtin")
+    }
+
+    func testBoldRunsTakeTheViewsBoldFont() {
+        // SwiftUI drops `.stronglyEmphasized` for the panel's caption
+        // monospaced font, so bold runs carry an explicit font.
+        let bold = Font.system(.caption, design: .monospaced).weight(.bold)
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        guard let attributed = AgentCodeHighlighter.highlight(
+            "const x = 1", language: .typescript, palette: palette, boldFont: bold)
+        else { return XCTFail(grammarFailure("TypeScript")) }
+        XCTAssertEqual(font(of: "const", in: attributed), bold)
+        XCTAssertNil(font(of: "x", in: attributed))
+        // The arrow is punctuation in a cell.
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName("operator", parentType: nil, grandparentType: nil, text: "=>"),
+            "punctuation.arrow")
+        XCTAssertEqual(palette.rgb(forCapture: "punctuation.arrow", text: "=>"), palette.punctuation)
+    }
+
+    func testLaterQueryPatternWinsOnTheSameText() {
+        // `(identifier) @variable` is the queries' first pattern; the
+        // definition pattern that refines it comes later, even when the
+        // cursor reports the definition's match first.
+        let code = "f"
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        let range = NSRange(location: 0, length: 1)
+        let spans = [
+            AgentCodeHighlightSpan(range: range, name: "function", pattern: 9),
+            AgentCodeHighlightSpan(range: range, name: "variable", pattern: 0),
+        ]
+        guard let attributed = palette.attributedString(code, spans: spans) else { return XCTFail("no colored text") }
+        XCTAssertEqual(color(of: "f", in: attributed), palette.definition.color)
     }
 
     func testPartialFenceHighlightsWithoutCrashing() {
@@ -243,6 +292,11 @@ final class AgentCodeHighlightTests: XCTestCase {
         return attributed[range].runs.contains {
             $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
         }
+    }
+
+    private func font(of needle: String, in attributed: AttributedString) -> Font? {
+        guard let range = characterRange(of: needle, in: attributed) else { return nil }
+        return attributed[range].runs.first?.font
     }
 
     private func characterRange(of needle: String, in attributed: AttributedString) -> Range<AttributedString.Index>? {

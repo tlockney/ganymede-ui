@@ -39,9 +39,18 @@ than inside JSON.
   tagged `@function` becomes `function.call` (uncolored, as a plain call is
   in a cell) and a member callee `method.call` (property color); only
   definitions take the definition color. `console` and other
-  `variable.builtin` captures stay uncolored, `this`/`self` take variable-2,
-  and `true`/`false` are booleans. Keywords, operators and booleans are bold,
-  as `jupyterHighlightStyle` makes them.
+  `variable.builtin` captures stay uncolored, Python builtins (`print`,
+  `sum`) take the builtin color, `this`/`self` take variable-2, `true`/`false`
+  are booleans, predefined types (`number`) and parentheses and `,` stay
+  uncolored, and `[]` `{}` take the bracket color. Keywords, operators and
+  booleans are bold, as `jupyterHighlightStyle` makes them; SwiftUI ignores
+  `.stronglyEmphasized` for the panel's caption-size monospaced font, so bold
+  runs carry the view's font at bold weight instead (a run's intent overrides
+  its font). `=>` takes the punctuation
+  color, as Lezer tags it. Where two captures
+  cover the same text, the later query pattern wins: the cursor reports
+  matches in the order they start, so `def f`'s definition match came before
+  the `(identifier) @variable` match and lost to it.
 - **Tool cards:** `kernel_execute` shows its `code` argument highlighted in the
   open notebook's kernel language, and `shell_run` shows `command` as Bash.
   Other arguments stay in a pretty-printed JSON block without the code key:
