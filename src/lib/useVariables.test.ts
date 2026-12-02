@@ -1836,10 +1836,12 @@ describe('useVariables', () => {
       result.current.state.kind === 'ready' ? (result.current.state.pinned ?? []) : [];
     const refresh = async () => {
       const before = plan.length;
+      const entry = pinnedOf()[0];
       rerender({ status: 'busy' });
       rerender({ status: 'idle' });
       await waitFor(() => expect(plan.length).toBe(before - 1));
-      await waitFor(() => expect(pinnedOf()[0]?.loading).toBeFalsy());
+      // `load()` commits a new pinned entry (and deletes the pin's sequence entry).
+      await waitFor(() => expect(pinnedOf()[0]).not.toBe(entry));
     };
 
     // The first pin fails, and an idle refresh re-evaluates it (and fails).
@@ -1967,5 +1969,92 @@ describe('useVariables', () => {
     const finalEval = result.current.state.kind === 'ready' ? result.current.state.evalState : null;
     expect(finalEval?.kind).toBe('result');
     expect(finalEval?.kind === 'result' && finalEval.node.variablesReference).toBe(92);
+  });
+
+  it('keeps a pin retry result that commits while an older idle refresh is in flight (#1101)', async () => {
+    const plan: Array<'fail' | 'hold' | 'fresh'> = ['fail', 'hold', 'fresh'];
+    let resolveHeld!: (v: unknown) => void;
+    const requestDebug = vi.fn(
+      (content: { command: string; arguments?: Record<string, unknown> }) => {
+        if (content.command === 'debugInfo') {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: { supportsVariablePaging: true, supportsPureEvaluate: true },
+              },
+            }),
+          };
+        }
+        if (content.command === 'inspectVariables') {
+          return { done: Promise.resolve({ content: { success: true, body: { variables: [] } } }) };
+        }
+        if (content.command === 'evaluate') {
+          const step = plan.shift();
+          if (step === 'hold') {
+            return {
+              done: new Promise(resolve => {
+                resolveHeld = resolve;
+              }),
+            };
+          }
+          if (step === 'fresh') {
+            return {
+              done: Promise.resolve({
+                content: {
+                  success: true,
+                  body: { result: 'fresh', type: 'string', variablesReference: 0 },
+                },
+              }),
+            };
+          }
+          return {
+            done: Promise.resolve({
+              content: { success: false, message: 'ReferenceError: w is not defined' },
+            }),
+          };
+        }
+        return { done: Promise.resolve({ content: { success: true, body: { variables: [] } } }) };
+      },
+    );
+    const kernel = {
+      requestDebug,
+      info: Promise.resolve({ debugger: true }),
+    } as unknown as DebugKernel;
+
+    const { result, rerender } = renderHook(({ status }) => useVariables(kernel, status, true), {
+      initialProps: { status: 'idle' },
+    });
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    const pinnedOf = () =>
+      result.current.state.kind === 'ready' ? (result.current.state.pinned ?? []) : [];
+
+    await act(async () => {
+      await result.current.pinExpression('w');
+    });
+    expect(pinnedOf()[0]?.error).toBeDefined();
+
+    // An idle refresh sends its evaluation of the pin and waits.
+    rerender({ status: 'busy' });
+    rerender({ status: 'idle' });
+    await waitFor(() => expect(resolveHeld).toBeDefined());
+
+    // A retry sent after it commits a fresh value first.
+    await act(async () => {
+      expect(await result.current.pinExpression('w')).toBe(true);
+    });
+    expect(pinnedOf()[0]?.node?.value).toBe('fresh');
+
+    // The refresh's older failure arrives and must not replace it.
+    await act(async () => {
+      resolveHeld({ content: { success: false, message: 'ReferenceError: w is not defined' } });
+      await Promise.resolve();
+    });
+    // Let `load()` finish its commit before checking.
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(pinnedOf()[0]?.error).toBeUndefined();
+    expect(pinnedOf()[0]?.node?.value).toBe('fresh');
   });
 });

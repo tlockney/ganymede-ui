@@ -365,8 +365,8 @@ export function useVariables(
   const evalSeqRef = useRef(0);
   const pinIdRef = useRef(0);
   const pinSeqRef = useRef<Map<string, number>>(new Map());
-  // Monotonic across pins and refreshes, so a stale reply never matches a newer
-  // request after `load()` or an unpin deletes the pin's entry (#1101).
+  // Monotonic, so a stale pin reply never matches a newer request after `load()`
+  // deletes the pin's entry (#1101).
   const nextPinSeqRef = useRef(0);
 
   const cancelCollectionFilterTimer = useCallback(() => {
@@ -604,9 +604,13 @@ export function useVariables(
 
       // Auto-re-evaluate pinned watch expressions on kernel idle refresh (#1087).
       const refreshedById = new Map<string, PinnedExpression>();
+      // Each pin's request number when its refresh was sent: a retry sent after
+      // that may commit first, and the older refresh must not overwrite it.
+      const pinSeqAtRefresh = new Map<string, number | undefined>();
       if (capabilities.pureEvaluate && pinnedRef.current.length > 0) {
         const snapshot = pinnedRef.current.map(p => ({ id: p.id, expression: p.expression }));
         for (const item of snapshot) {
+          pinSeqAtRefresh.set(item.id, pinSeqRef.current.get(item.id));
           const res = await evaluateReadOnly(kernel, item.expression);
           if (mine !== generation.current) return;
           if (res.ok) {
@@ -659,6 +663,10 @@ export function useVariables(
       }
 
       // Reconcile with live pinnedRef so unpins/adds during `load()` are never clobbered.
+      // A pin retried since its refresh was sent keeps the retry's result.
+      for (const id of [...refreshedById.keys()]) {
+        if (pinSeqRef.current.get(id) !== pinSeqAtRefresh.get(id)) refreshedById.delete(id);
+      }
       const mergedPinned = pinnedRef.current.map(live => refreshedById.get(live.id) ?? live);
       pinnedRef.current = mergedPinned;
       for (const id of refreshedById.keys()) pinSeqRef.current.delete(id);
