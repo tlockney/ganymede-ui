@@ -65,11 +65,17 @@ final class AgentCodeHighlightTests: XCTestCase {
         XCTAssertEqual(palette.rgb(forCapture: "punctuation.special", text: "${"), palette.punctuation)
         XCTAssertEqual(palette.rgb(forCapture: "comment", text: "// hi"), palette.comment)
         XCTAssertEqual(palette.rgb(forCapture: "function", text: "solve"), palette.definition)
-        XCTAssertEqual(palette.rgb(forCapture: "type", text: "string"), palette.variable3)
+        // A cell has no rule for type or class names.
+        XCTAssertNil(palette.rgb(forCapture: "type", text: "Point"))
+        XCTAssertNil(palette.rgb(forCapture: "constructor", text: "Math"))
+        XCTAssertNil(palette.rgb(forCapture: "constant", text: "MAX_SIZE"))
+        XCTAssertNil(palette.rgb(forCapture: "constant.undefined", text: "undefined"))
+        XCTAssertEqual(palette.rgb(forCapture: "definition", text: "total"), palette.definition)
         XCTAssertEqual(palette.rgb(forCapture: "text.title", text: "# Hi"), palette.header)
         XCTAssertEqual(palette.rgb(forCapture: "text.uri", text: "https://"), palette.link)
 
-        // Constants, including `null` and `None`, take the atom color.
+        // Builtin constants take the atom color; `refinedName` turns
+        // booleans, `null` and `None` into keywords and `undefined` plain first.
         XCTAssertEqual(palette.rgb(forCapture: "constant.builtin", text: "false"), palette.atom)
         XCTAssertEqual(palette.rgb(forCapture: "constant.builtin", text: "undefined"), palette.atom)
         XCTAssertEqual(palette.rgb(forCapture: "constant.builtin", text: "null"), palette.atom)
@@ -208,7 +214,62 @@ final class AgentCodeHighlightTests: XCTestCase {
             "boolean")
         XCTAssertEqual(
             AgentCodeHighlighter.refinedName("constant.builtin", parentType: nil, grandparentType: nil, text: "null"),
-            "constant.builtin")
+            "boolean")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName("constant.builtin", parentType: nil, grandparentType: nil, text: "undefined"),
+            "constant.undefined")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName(
+                "variable", parentType: "variable_declarator", grandparentType: nil, field: "name", text: "total"),
+            "definition")
+        // The value side of a declaration is not a definition.
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName(
+                "variable", parentType: "variable_declarator", grandparentType: nil, field: nil, text: "other"),
+            "variable")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName(
+                "variable.parameter", parentType: "required_parameter", grandparentType: nil, field: "pattern", text: "a"),
+            "definition")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName("punctuation.special", parentType: nil, grandparentType: nil, text: "${"),
+            "punctuation.bracket")
+    }
+
+    func testDeclarationsTypesAndNullMatchCells() {
+        let code = """
+        interface Point { x: number }
+        const total = (a: number, b) => a ?? null
+        let p: Point = new Point(Math.max(1, 2), undefined)
+        """
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        guard let attributed = AgentCodeHighlighter.highlight(code, language: .typescript, palette: palette) else {
+            return XCTFail(grammarFailure("TypeScript"))
+        }
+        // Declared names and parameters take the definition color.
+        XCTAssertEqual(color(of: "Point {", in: attributed), palette.definition.color)
+        XCTAssertEqual(color(of: "total", in: attributed), palette.definition.color)
+        XCTAssertEqual(color(of: "a:", in: attributed), palette.definition.color)
+        XCTAssertEqual(color(of: "b)", in: attributed), palette.definition.color)
+        XCTAssertEqual(color(of: "p:", in: attributed), palette.definition.color)
+        // Type and class names in use are not green.
+        XCTAssertNotEqual(color(of: "Point =", in: attributed), palette.variable3.color)
+        XCTAssertNotEqual(color(of: "Point(", in: attributed), palette.variable3.color)
+        XCTAssertNotEqual(color(of: "Math", in: attributed), palette.variable3.color)
+        // `null` is a bold keyword; `undefined` is not an atom.
+        XCTAssertEqual(color(of: "null", in: attributed), palette.keyword.color)
+        XCTAssertNotEqual(color(of: "undefined", in: attributed), palette.atom.color)
+    }
+
+    func testPythonNoneAndSelfMatchCells() {
+        let code = "class Box:\n    def get(self):\n        return None"
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        guard let attributed = AgentCodeHighlighter.highlight(code, language: .python, palette: palette) else {
+            return XCTFail(grammarFailure("Python"))
+        }
+        XCTAssertEqual(color(of: "Box", in: attributed), palette.definition.color)
+        XCTAssertEqual(color(of: "None", in: attributed), palette.keyword.color)
+        XCTAssertNotEqual(color(of: "self", in: attributed), palette.variable2.color)
     }
 
     func testBoldRunsTakeTheViewsBoldFont() {

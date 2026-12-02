@@ -83,6 +83,7 @@ enum AgentCodeHighlighter {
                     name,
                     parentType: capture.node.parent?.nodeType,
                     grandparentType: capture.node.parent?.parent?.nodeType,
+                    field: field(of: capture.node),
                     text: text.substring(with: capture.range)
                 )
                 spans.append(
@@ -99,7 +100,26 @@ enum AgentCodeHighlighter {
         return spans.isEmpty ? nil : spans
     }
 
+    /// The parent's field (`name`, `parameter` or `pattern`) that `node`
+    /// fills, if any: enough to tell a declaration's name from its value.
+    private static func field(of node: Node) -> String? {
+        guard let parent = node.parent else { return nil }
+        for field in ["name", "parameter", "pattern"] {
+            if let child = parent.child(byFieldName: field), child.range == node.range { return field }
+        }
+        return nil
+    }
+
     private static let callTypes: Set<String> = ["call", "call_expression", "new_expression"]
+    /// Declarations whose `name` a cell colors as a definition
+    /// (`t.definition(t.name)`).
+    private static let declarationTypes: Set<String> = [
+        "variable_declarator", "class_declaration", "abstract_class_declaration", "class",
+        "interface_declaration", "type_alias_declaration", "enum_declaration", "class_definition",
+    ]
+    /// Heads of the identifier captures a declaration name or parameter can
+    /// carry (`@variable`, `@constant`, `@type`, `@constructor`).
+    private static let identifierHeads: Set<String> = ["variable", "constant", "type", "constructor"]
     private static let memberTypes: Set<String> = ["member_expression", "attribute"]
 
     /// Capture names refined where tree-sitter's queries are coarser than
@@ -117,13 +137,29 @@ enum AgentCodeHighlighter {
     ///   the queries say `constant.builtin`.
     /// - Parentheses are `t.paren`, which a cell leaves uncolored; `=>` is
     ///   punctuation there.
+    /// - Declared names (`const total`, `interface Point`, `class Foo`) and
+    ///   JS/TS parameters are `t.definition(...)` in a cell: the definition
+    ///   color. The queries only say `@variable`, `@variable.parameter`,
+    ///   `@type` or `@constructor` there, so they become `definition`.
+    /// - `null` and `None` are keyword-colored and bold in a cell, like
+    ///   booleans; `undefined` is plain; `super` is an atom.
     static func refinedName(
         _ name: String,
         parentType: String?,
         grandparentType: String?,
+        field: String? = nil,
         text: String
     ) -> String {
         let head = name.split(separator: ".").first.map(String.init) ?? name
+        if identifierHeads.contains(head), name != "constant.builtin", name != "variable.builtin",
+           let parentType {
+            if field == "name", declarationTypes.contains(parentType) { return "definition" }
+            if parentType == "formal_parameters" { return "definition" }
+            if field == "pattern", parentType == "required_parameter" || parentType == "optional_parameter" {
+                return "definition"
+            }
+            if field == "parameter", parentType == "arrow_function" { return "definition" }
+        }
         switch head {
         case "function" where name == "function" || name == "function.method",
              "method" where name == "method":
@@ -134,9 +170,16 @@ enum AgentCodeHighlighter {
             }
             return name
         case "variable" where name == "variable.builtin":
-            return text == "this" || text == "self" ? "variable.self" : name
-        case "constant" where ["true", "false", "True", "False"].contains(text):
+            if text == "this" { return "variable.self" }
+            if text == "super" { return "atom" }
+            return name
+        case "constant" where ["true", "false", "True", "False", "null", "None"].contains(text):
             return "boolean"
+        case "constant" where text == "undefined":
+            return "constant.undefined"
+        case "punctuation" where name.hasPrefix("punctuation.special"):
+            // Template `${` `}` are brackets in a cell.
+            return "punctuation.bracket"
         case "punctuation" where text == "(" || text == ")":
             // `t.paren` is uncolored in a cell; `[]` and `{}` are brackets.
             return "punctuation.paren"
@@ -332,8 +375,13 @@ struct NotebookSyntaxPalette: Equatable {
             return keyword
         case "atom":
             return atom
+        case "definition":
+            // A declared name or parameter (see `refinedName`).
+            return definition
         case "constant":
-            return atom
+            // `undefined` and `MAX_SIZE`-style `@constant` names are plain in
+            // a cell; other builtin constants are atoms.
+            return name == "constant.builtin" ? atom : nil
         case "number", "float":
             return number
         case "boolean":
@@ -348,13 +396,15 @@ struct NotebookSyntaxPalette: Equatable {
             if name == "function.builtin" { return builtin }
             if name == "method.call" { return property }
             return definition
-        case "type", "class", "constructor", "namespace", "module":
-            // Predefined types (`number`, `string`) are plain in a cell.
-            if name == "type.builtin" { return nil }
+        case "type", "constructor":
+            // A cell has no rule for type or class names (`Point`, `number`,
+            // `Math`, `new Point()`); a declared one is a `definition`.
+            return nil
+        case "class", "namespace", "module":
             return variable3
         case "variable":
             if name == "variable.parameter" { return variable2 }
-            // `this`/`self` are `t.self` in Lezer; other builtins (`console`)
+            // `this` is `t.self` in Lezer; other builtins (`console`)
             // have no tag there, so they stay uncolored as in a cell.
             if name == "variable.self" { return variable2 }
             if name == "variable.builtin" { return nil }
