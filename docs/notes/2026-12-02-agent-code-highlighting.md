@@ -34,7 +34,14 @@ than inside JSON.
   `--jp-mirror-editor-*` colors (numbers from the app theme's
   `--editor-number`, as in `jupyter.css`). `AgentHighlightedCodeView` renders
   the attributed text and is shared by `AgentMarkdownCodeBlockView` and the
-  tool cards.
+  tool cards. Tree-sitter's queries are coarser than CodeMirror's tags, so
+  `AgentCodeHighlighter.refinedName` looks at the capture's node: a callee
+  tagged `@function` becomes `function.call` (uncolored, as a plain call is
+  in a cell) and a member callee `method.call` (property color); only
+  definitions take the definition color. `console` and other
+  `variable.builtin` captures stay uncolored, `this`/`self` take variable-2,
+  and `true`/`false` are booleans. Keywords, operators and booleans are bold,
+  as `jupyterHighlightStyle` makes them.
 - **Tool cards:** `kernel_execute` shows its `code` argument highlighted in the
   open notebook's kernel language, and `shell_run` shows `command` as Bash.
   Other arguments stay in a pretty-printed JSON block without the code key:
@@ -44,7 +51,10 @@ than inside JSON.
   The kernel language rides on the agent snapshot as an optional
   `kernelLanguage` (`metadata.language_info.name`, else
   `metadata.kernelspec.language`, lowercased), so older pages still decode;
-  an unknown language falls back to plain text.
+  an unknown language falls back to plain text. The snapshot reads the two
+  keys with `getMetadata`, since a YNotebook's `.metadata` getter deep-copies
+  the whole map on every streamed update. An empty `code` (arguments still
+  streaming) shows no code block.
 - **Colors:** Light and dark values are copied from
   `@jupyterlab/theme-{light,dark}-extension/style/variables.css`. A vitest
   drift test (`src/lib/notebook-syntax-palette.test.ts`) reads the Swift file

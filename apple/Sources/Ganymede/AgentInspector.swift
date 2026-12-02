@@ -239,7 +239,9 @@ enum AgentToolCodeArguments {
         default:
             return nil
         }
-        guard let code = arguments[key]?.stringValue else { return nil }
+        // An empty string (a call still streaming its arguments) is not a code
+        // block yet: the card shows the arguments as it does for other tools.
+        guard let code = arguments[key]?.stringValue, !code.isEmpty else { return nil }
         var rest = arguments
         rest.removeValue(forKey: key)
         var restText = ""

@@ -26,6 +26,27 @@ function runsInto(runs: readonly HighlightRun[]): ReactNode {
   );
 }
 
+/** `runs` cut to their first `length` characters. */
+function trimRuns(runs: readonly HighlightRun[], length: number): HighlightRun[] {
+  const out: HighlightRun[] = [];
+  let used = 0;
+  for (const run of runs) {
+    if (used >= length) break;
+    const text = run.text.slice(0, length - used);
+    out.push(text === run.text ? run : { text, className: run.className });
+    used += text.length;
+  }
+  return out;
+}
+
+/** Length of the shared start of `a` and `b`. */
+function commonPrefixLength(a: string, b: string): number {
+  const max = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < max && a.charCodeAt(i) === b.charCodeAt(i)) i++;
+  return i;
+}
+
 /**
  * A fenced code block's `<code>` contents, highlighted with the notebook's
  * own grammar and theme (#1139). The first render is plain text; when the
@@ -35,8 +56,8 @@ function runsInto(runs: readonly HighlightRun[]): ReactNode {
  * While a streaming fence grows, the previous run set stays on screen as its
  * unchanged prefix and the new tail renders after it as plain text, so the
  * block does not flash unhighlighted on every chunk. The previous runs are
- * only ever shown for text they actually cover; a result computed for other
- * code is discarded.
+ * only ever shown over the text they share with the current code (its
+ * common start); a result with nothing in common is discarded.
  *
  * Renders text and spans — never `innerHTML` — so a streaming reply cannot
  * inject markup through a fence. The highlighter loads with the grammar, so
@@ -69,13 +90,20 @@ export function AgentHighlightedCode({ code, info }: Props) {
   if (result && result.code === code && result.info === info) {
     return <code>{result.runs ? runsInto(result.runs) : code}</code>;
   }
-  if (result?.runs && result.info === info && code.startsWith(result.code)) {
-    return (
-      <code>
-        {runsInto(result.runs)}
-        {code.slice(result.code.length)}
-      </code>
-    );
+  if (result?.runs && result.info === info) {
+    // Usually the old code is a prefix of the new. It can also be longer:
+    // a closing fence arriving in pieces is briefly part of the code, then
+    // dropped. Either way, reuse the runs over the shared start.
+    const shared = commonPrefixLength(result.code, code);
+    if (shared > 0) {
+      const runs = shared === result.code.length ? result.runs : trimRuns(result.runs, shared);
+      return (
+        <code>
+          {runsInto(runs)}
+          {code.slice(shared)}
+        </code>
+      );
+    }
   }
   return <code>{code}</code>;
 }

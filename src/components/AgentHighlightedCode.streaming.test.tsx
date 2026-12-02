@@ -61,6 +61,23 @@ describe('AgentHighlightedCode streaming', () => {
     expect(container.querySelector('code')?.textContent).toBe(next);
   });
 
+  it('keeps the shared runs when the code gets shorter (closing fence in pieces)', async () => {
+    // Lezer briefly counts a half-arrived closing fence as code.
+    const first = 'const x = 1;\n``';
+    const { container, rerender } = render(<AgentHighlightedCode code={first} info="ts" />);
+    await waitFor(() => expect(pending).toHaveLength(1));
+    await act(async () =>
+      pending.shift()!([keywordRun('const'), { text: ' x = 1;\n``', className: '' }]),
+    );
+
+    rerender(<AgentHighlightedCode code={'const x = 1;'} info="ts" />);
+    await waitFor(() => expect(pending).toHaveLength(1));
+    const code = container.querySelector('code')!;
+    expect(code.textContent).toBe('const x = 1;');
+    expect(code.querySelector('span')?.textContent).toBe('const');
+    await act(async () => pending.shift()!(null));
+  });
+
   it('shows plain text when the pending code does not extend the old result', async () => {
     const first = 'const x = 1;';
     const { container, rerender } = render(<AgentHighlightedCode code={first} info="ts" />);

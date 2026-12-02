@@ -62,7 +62,7 @@ enum AgentCodeHighlighter {
     static func spans(_ code: String, language: TextLanguage) -> [AgentCodeHighlightSpan]? {
         guard !code.isEmpty, code.utf16.count <= maxLength else { return nil }
         let key = "\(language.rawValue)\u{0}\(code)"
-        if let cached = cache[key] { return cached }
+        if let cached = cache[key] { return cached.isEmpty ? nil : cached }
         guard let configuration = configuration(for: language),
               let query = configuration.queries[.highlights]
         else { return nil }
@@ -74,19 +74,67 @@ enum AgentCodeHighlighter {
         }
         guard let tree = parser.parse(code) else { return nil }
         var spans: [AgentCodeHighlightSpan] = []
+        let text = code as NSString
         for match in query.execute(in: tree).resolve(with: Predicate.Context(string: code)) {
             for capture in match.captures {
                 guard let name = capture.name, name != "none" else { continue }
-                spans.append(AgentCodeHighlightSpan(range: capture.range, name: name))
+                let refined = refinedName(
+                    name,
+                    parentType: capture.node.parent?.nodeType,
+                    grandparentType: capture.node.parent?.parent?.nodeType,
+                    text: text.substring(with: capture.range)
+                )
+                spans.append(AgentCodeHighlightSpan(range: capture.range, name: refined))
             }
         }
-        guard !spans.isEmpty else { return nil }
+        // An empty result is cached too, so a fence with nothing to color
+        // is not parsed again on every re-render.
         cache[key] = spans
         order.append(key)
         if order.count > cacheLimit {
             cache.removeValue(forKey: order.removeFirst())
         }
-        return spans
+        return spans.isEmpty ? nil : spans
+    }
+
+    private static let callTypes: Set<String> = ["call", "call_expression", "new_expression"]
+    private static let memberTypes: Set<String> = ["member_expression", "attribute"]
+
+    /// Capture names refined where tree-sitter's queries are coarser than
+    /// CodeMirror's tags, so a fence is colored like the same code in a cell:
+    ///
+    /// - The queries tag call sites `@function` / `@function.method`, like
+    ///   definitions. Lezer tags a plain call `t.function(t.variableName)`,
+    ///   which `jupyterHighlightStyle` leaves uncolored, and a member call
+    ///   `t.function(t.propertyName)`, which takes the property color. Only
+    ///   definitions take the definition color. So a capture whose node is
+    ///   the callee becomes `function.call`, and a member callee
+    ///   `method.call`.
+    /// - `this` and `self` are `t.self` in Lezer (variable-2), not builtins.
+    /// - `true`/`false` are `t.bool` in Lezer (keyword color, bold), where
+    ///   the queries say `constant.builtin`.
+    static func refinedName(
+        _ name: String,
+        parentType: String?,
+        grandparentType: String?,
+        text: String
+    ) -> String {
+        let head = name.split(separator: ".").first.map(String.init) ?? name
+        switch head {
+        case "function", "method":
+            if let parentType, callTypes.contains(parentType) { return "function.call" }
+            if let parentType, memberTypes.contains(parentType),
+               let grandparentType, callTypes.contains(grandparentType) {
+                return "method.call"
+            }
+            return name
+        case "variable" where name == "variable.builtin":
+            return text == "this" || text == "self" ? "variable.self" : name
+        case "constant" where ["true", "false", "True", "False"].contains(text):
+            return "boolean"
+        default:
+            return name
+        }
     }
 }
 
@@ -274,12 +322,19 @@ struct NotebookSyntaxPalette: Equatable {
             // colors as a keyword (its last rule), so match that.
             return keyword
         case "function", "method":
+            // Calls: a plain call is uncolored in a cell, a member call takes
+            // the property color, and Lezer has no builtin-function tag.
+            if name == "function.call" || name == "function.builtin" { return nil }
+            if name == "method.call" { return property }
             return definition
         case "type", "class", "constructor", "namespace", "module":
             return variable3
         case "variable":
             if name == "variable.parameter" { return variable2 }
-            if name == "variable.builtin" { return builtin }
+            // `this`/`self` are `t.self` in Lezer; other builtins (`console`)
+            // have no tag there, so they stay uncolored as in a cell.
+            if name == "variable.self" { return variable2 }
+            if name == "variable.builtin" { return nil }
             return variable
         case "property":
             return property
@@ -324,6 +379,7 @@ struct NotebookSyntaxPalette: Equatable {
         let length = code.utf16.count
         var colors = [SidebarRGB?](repeating: nil, count: length)
         var italic = [Bool](repeating: false, count: length)
+        var bold = [Bool](repeating: false, count: length)
         var colored = false
         for span in Self.sorted(spans) {
             let lower = span.range.location
@@ -333,9 +389,11 @@ struct NotebookSyntaxPalette: Equatable {
             else { continue }
             // CodeMirror's comment rule is italic as well as colored.
             let isComment = span.name == "comment" || span.name.hasPrefix("comment.")
+            let isBold = Self.isBold(capture: span.name)
             for unit in lower..<upper {
                 colors[unit] = color
                 italic[unit] = isComment
+                bold[unit] = isBold
             }
             colored = true
         }
@@ -345,11 +403,15 @@ struct NotebookSyntaxPalette: Equatable {
         var run = ""
         var runColor: SidebarRGB?
         var runItalic = false
+        var runBold = false
         func flush() {
             guard !run.isEmpty else { return }
             var piece = AttributedString(run)
             if let runColor { piece.foregroundColor = runColor.color }
-            if runItalic { piece.inlinePresentationIntent = .emphasized }
+            var intent: InlinePresentationIntent = []
+            if runItalic { intent.insert(.emphasized) }
+            if runBold { intent.insert(.stronglyEmphasized) }
+            if !intent.isEmpty { piece.inlinePresentationIntent = intent }
             result.append(piece)
             run = ""
         }
@@ -357,16 +419,29 @@ struct NotebookSyntaxPalette: Equatable {
         for character in code {
             let color = colors[unit]
             let isItalic = italic[unit]
-            if color != runColor || isItalic != runItalic {
+            let isBold = bold[unit]
+            if color != runColor || isItalic != runItalic || isBold != runBold {
                 flush()
                 runColor = color
                 runItalic = isItalic
+                runBold = isBold
             }
             run.append(character)
             unit += character.utf16.count
         }
         flush()
         return result
+    }
+
+    /// `jupyterHighlightStyle` makes keywords, operators and booleans bold.
+    static func isBold(capture name: String) -> Bool {
+        switch name.split(separator: ".").first.map(String.init) {
+        case "keyword", "conditional", "repeat", "include", "exception", "storageclass",
+             "boolean", "operator":
+            return true
+        default:
+            return false
+        }
     }
 
     /// Tree-sitter order: by start, then fewer name components first, so

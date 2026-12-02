@@ -30,7 +30,9 @@ export function splitToolCode(
 ): { code: ToolCodeBlock | null; rest: string } {
   const spec = CODE_ARGUMENTS[name];
   const value = spec ? args[spec.key] : undefined;
-  if (!spec || typeof value !== 'string') return { code: null, rest: '' };
+  // An empty string (a call whose arguments are still streaming) is not a
+  // code block yet: the card renders as it does for other tools.
+  if (!spec || typeof value !== 'string' || value === '') return { code: null, rest: '' };
   const rest = { ...args };
   delete rest[spec.key];
   let restText = '';

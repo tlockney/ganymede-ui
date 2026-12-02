@@ -1234,6 +1234,7 @@ describe('notebookKernelLanguage', () => {
   it('carries the notebook language in the controller snapshot', () => {
     const notebook = YNotebook.create();
     notebook.setMetadata('language_info', { name: 'Python' });
+    const metadata = vi.spyOn(notebook, 'metadata', 'get');
     const settings = settingsHarness();
     const faux = fauxEnv();
     const controller = new AgentSessionController({
@@ -1245,5 +1246,7 @@ describe('notebookKernelLanguage', () => {
       settingsSource: settings.source,
     });
     expect(controller.snapshot.kernelLanguage).toBe('python');
+    // The snapshot reads only the two keys; `.metadata` deep-copies the map.
+    expect(metadata).not.toHaveBeenCalled();
   });
 });

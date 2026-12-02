@@ -45,7 +45,14 @@ final class AgentCodeHighlightTests: XCTestCase {
         XCTAssertEqual(palette.rgb(forCapture: "number", text: "42"), number)
         XCTAssertEqual(palette.rgb(forCapture: "float", text: "1.5"), number)
         XCTAssertEqual(palette.rgb(forCapture: "variable", text: "x"), palette.variable)
-        XCTAssertEqual(palette.rgb(forCapture: "variable.builtin", text: "self"), palette.builtin)
+        // Lezer has no tag for builtins like `console`; `this`/`self` are `t.self`.
+        XCTAssertNil(palette.rgb(forCapture: "variable.builtin", text: "console"))
+        XCTAssertEqual(palette.rgb(forCapture: "variable.self", text: "self"), palette.variable2)
+        // Only definitions take the definition color: a plain call is
+        // uncolored in a cell, a member call takes the property color.
+        XCTAssertNil(palette.rgb(forCapture: "function.call", text: "solve"))
+        XCTAssertNil(palette.rgb(forCapture: "function.builtin", text: "print"))
+        XCTAssertEqual(palette.rgb(forCapture: "method.call", text: "log"), palette.property)
         XCTAssertEqual(palette.rgb(forCapture: "variable.parameter", text: "x"), palette.variable2)
         XCTAssertEqual(palette.rgb(forCapture: "property", text: "name"), palette.property)
         XCTAssertEqual(palette.rgb(forCapture: "string.special", text: "`"), palette.string2)
@@ -126,6 +133,67 @@ final class AgentCodeHighlightTests: XCTestCase {
         XCTAssertEqual(color(of: "\"s\"", in: attributed), palette.string.color)
     }
 
+    func testCallSitesAreColoredLikeNotebookCells() {
+        let code = "function solve() { return console.log(1) }\nrun()"
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        guard let attributed = AgentCodeHighlighter.highlight(code, language: .typescript, palette: palette) else {
+            return XCTFail(grammarFailure("TypeScript"))
+        }
+        XCTAssertEqual(color(of: "solve", in: attributed), palette.definition.color)
+        // A call keeps at most the plain `@variable` color, as in a cell.
+        XCTAssertNotEqual(color(of: "run", in: attributed), palette.definition.color)
+        XCTAssertNotEqual(color(of: "console", in: attributed), palette.builtin.color)
+        XCTAssertEqual(color(of: "log", in: attributed), palette.property.color)
+    }
+
+    func testPythonCallsAndBooleansMatchCells() {
+        let code = "def f(): return print(len(x), True)"
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        guard let attributed = AgentCodeHighlighter.highlight(code, language: .python, palette: palette) else {
+            return XCTFail(grammarFailure("Python"))
+        }
+        XCTAssertEqual(color(of: "f(", in: attributed), palette.definition.color)
+        XCTAssertNotEqual(color(of: "print", in: attributed), palette.definition.color)
+        XCTAssertNotEqual(color(of: "len", in: attributed), palette.definition.color)
+        XCTAssertEqual(color(of: "True", in: attributed), palette.keyword.color)
+        XCTAssertTrue(isBold("True", in: attributed))
+    }
+
+    func testKeywordsAndOperatorsAreBoldLikeCells() {
+        let code = "const x = 1 // hi"
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        guard let attributed = AgentCodeHighlighter.highlight(code, language: .typescript, palette: palette) else {
+            return XCTFail(grammarFailure("TypeScript"))
+        }
+        XCTAssertTrue(isBold("const", in: attributed))
+        XCTAssertTrue(isBold("=", in: attributed))
+        XCTAssertFalse(isBold("1", in: attributed))
+        XCTAssertFalse(isBold("// hi", in: attributed))
+        XCTAssertTrue(isItalic("// hi", in: attributed))
+    }
+
+    func testRefinedNamesFollowTheSyntaxTree() {
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName("function", parentType: "call_expression", grandparentType: nil, text: "f"),
+            "function.call")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName(
+                "function.method", parentType: "member_expression", grandparentType: "call_expression", text: "log"),
+            "method.call")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName("function", parentType: "function_declaration", grandparentType: nil, text: "f"),
+            "function")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName("variable.builtin", parentType: nil, grandparentType: nil, text: "this"),
+            "variable.self")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName("constant.builtin", parentType: nil, grandparentType: nil, text: "false"),
+            "boolean")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName("constant.builtin", parentType: nil, grandparentType: nil, text: "null"),
+            "constant.builtin")
+    }
+
     func testPartialFenceHighlightsWithoutCrashing() {
         let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 0, green: 0, blue: 0))
         let partial = AgentCodeHighlighter.highlight("function f(", language: .typescript, palette: palette)
@@ -167,6 +235,13 @@ final class AgentCodeHighlightTests: XCTestCase {
         guard let range = characterRange(of: needle, in: attributed) else { return false }
         return attributed[range].runs.contains {
             $0.inlinePresentationIntent?.contains(.emphasized) == true
+        }
+    }
+
+    private func isBold(_ needle: String, in attributed: AttributedString) -> Bool {
+        guard let range = characterRange(of: needle, in: attributed) else { return false }
+        return attributed[range].runs.contains {
+            $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
         }
     }
 

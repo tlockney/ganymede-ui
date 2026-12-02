@@ -31,6 +31,12 @@ describe('splitToolCode', () => {
     expect(split.rest).toBe('');
   });
 
+  it('shows no code block while the code argument is still empty', () => {
+    const split = splitToolCode('kernel_execute', { code: '' }, 'python');
+    expect(split.code).toBeNull();
+    expect(split.rest).toBe('');
+  });
+
   it('ignores a code argument that is not a string', () => {
     const split = splitToolCode('kernel_execute', { code: 42 }, 'python');
     expect(split.code).toBeNull();

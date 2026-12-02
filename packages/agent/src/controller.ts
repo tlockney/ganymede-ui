@@ -872,7 +872,15 @@ export class AgentSessionController {
     }
 
     const untrusted = !this.isTargetTrusted();
-    const kernelLanguage = notebookKernelLanguage(this.options.target.notebook()?.metadata);
+    // Read the two keys, not `.metadata`: on a YNotebook that getter deep-copies
+    // the whole map, and this runs on every streamed update.
+    const notebook = this.options.target.notebook();
+    const kernelLanguage = notebook
+      ? notebookKernelLanguage({
+          language_info: notebook.getMetadata('language_info') as { name?: unknown } | undefined,
+          kernelspec: notebook.getMetadata('kernelspec') as { language?: unknown } | undefined,
+        })
+      : undefined;
     const firstApproval = this.approvalQueue[0]?.item;
 
     return {

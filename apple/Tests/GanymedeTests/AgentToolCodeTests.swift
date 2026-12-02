@@ -39,6 +39,17 @@ final class AgentToolCodeTests: XCTestCase {
         XCTAssertNil(empty.language)
     }
 
+    func testEmptyCodeIsNotACodeBlockYet() {
+        // A kernel_execute call whose arguments are still streaming.
+        XCTAssertNil(
+            AgentToolCodeArguments.split(
+                name: "kernel_execute",
+                arguments: ["code": .string("")],
+                kernelLanguage: "python"
+            )
+        )
+    }
+
     func testShellRunCommandsAreBash() throws {
         let split = try XCTUnwrap(
             AgentToolCodeArguments.split(

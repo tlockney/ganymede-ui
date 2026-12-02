@@ -421,7 +421,12 @@ describe('AgentPanel', () => {
           text: '',
           toolCalls: [
             { id: 'tc-a', name: 'shell_run', arguments: { command: bash }, status: 'done' },
-            { id: 'tc-b', name: 'kernel_execute', arguments: { code: 'x' }, status: 'done' },
+            {
+              id: 'tc-b',
+              name: 'kernel_execute',
+              arguments: { code: 'const x = 1' },
+              status: 'done',
+            },
           ],
         },
       ],
@@ -433,7 +438,8 @@ describe('AgentPanel', () => {
     // The Bash command is colored; the unknown kernel language renders plain.
     const codes = container.querySelectorAll('.agent-tool-body code');
     expect(codes[0]?.textContent).toBe(bash);
-    expect(codes[1]?.textContent).toBe('x');
+    // A keyword, so the block would have spans if `nonsuch` resolved.
+    expect(codes[1]?.textContent).toBe('const x = 1');
     expect(codes[1]?.querySelectorAll('span')).toHaveLength(0);
   });
 });
