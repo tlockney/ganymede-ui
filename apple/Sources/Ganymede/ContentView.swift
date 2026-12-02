@@ -1437,25 +1437,15 @@ struct ContentView: View {
     /// ⌘N, so a folder rerouted onto the background server gets that
     /// server's root-relative path instead of a `/`-relative one (#1115).
     private func newNotebookFromSidebar(_ serverPath: String) {
-        let destination = tabController.resolveNewNotebookDestination(
+        tabController.openNewNotebookTab(
             requestedFolder: serverPath,
             defaultRoot: model.root,
             placeResolver: { model.place(for: $0) },
             startFolder: { model.startFolder(for: $0) },
-            routeLocal: { model.routeLocalTarget($0) }
+            routeLocal: { model.routeLocalTarget($0) },
+            machineName: { $0.machineID.flatMap(model.machineName(_:)) },
+            thisMacRoot: { model.thisMacRoot(for: $0)?.path }
         )
-        let resolvedPlace = model.place(for: destination.target)
-        let resolvedMachine = resolvedPlace.machineID.flatMap(model.machineName(_:))
-        let id = tabController.addPageTab(
-            target: destination.target,
-            place: resolvedPlace,
-            machineName: resolvedMachine,
-            thisMacRoot: model.thisMacRoot(for: resolvedPlace)?.path,
-            reuseExisting: false
-        )
-        if let page = tabController.sessions.first(where: { $0.id == id })?.pageTab?.page {
-            page.run("new-notebook", arg: destination.serverFolder)
-        }
     }
 
     /// Updates the active tab's sidebar folder when stepping up to a machine

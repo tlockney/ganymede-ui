@@ -512,7 +512,10 @@ final class WorkspaceTabController {
     /// Resolves the target and server-relative folder for opening a new
     /// notebook tab in this window when `New Notebook` (`⌘N`) runs without a
     /// focused page (from an editor/terminal tab or a non-workspace window
-    /// such as Settings).
+    /// such as Settings), and for the sidebar's New Notebook and New Notebook
+    /// Here (#1115). `requestedFolder` is the caller's server path: on this
+    /// device it is `/`-relative, and when the base folder is rerouted onto
+    /// the background server it is rerouted too.
     func resolveNewNotebookDestination(
         requestedFolder: String?,
         defaultRoot: URL,
@@ -540,7 +543,9 @@ final class WorkspaceTabController {
             // Here) is rerouted too, so a subfolder under the background
             // server's root is kept (#1115); one outside it falls back to the
             // rerouted base folder.
-            if let requestedFolder, basePlace == .thisDevice {
+            // `routeLocal` only reroutes a local `.folder`, so the base place
+            // is this device and `requestedFolder` is `/`-relative here.
+            if let requestedFolder {
                 let requestedURL = URL(fileURLWithPath: "/" + requestedFolder, isDirectory: true)
                 let requestedTarget = WindowTarget.folder(requestedURL)
                 let routedRequest = routeLocal(requestedTarget)
@@ -557,6 +562,40 @@ final class WorkspaceTabController {
             serverFolder = FolderEntry.serverPath(baseFolder)
         }
         return NewNotebookDestination(target: routedTarget, serverFolder: serverFolder)
+    }
+
+    /// Opens a new page tab at `resolveNewNotebookDestination`'s target and
+    /// runs `new-notebook` in its folder: shared by ⌘N without a focused
+    /// page and the sidebar's New Notebook / New Notebook Here (#1115).
+    @discardableResult
+    func openNewNotebookTab(
+        requestedFolder: String?,
+        defaultRoot: URL,
+        placeResolver: (WindowTarget) -> Place,
+        startFolder: (Place) -> String?,
+        routeLocal: (WindowTarget) -> WindowTarget,
+        machineName: (Place) -> String?,
+        thisMacRoot: (Place) -> String?
+    ) -> UUID {
+        let destination = resolveNewNotebookDestination(
+            requestedFolder: requestedFolder,
+            defaultRoot: defaultRoot,
+            placeResolver: placeResolver,
+            startFolder: startFolder,
+            routeLocal: routeLocal
+        )
+        let place = placeResolver(destination.target)
+        let id = addPageTab(
+            target: destination.target,
+            place: place,
+            machineName: machineName(place),
+            thisMacRoot: thisMacRoot(place),
+            reuseExisting: false
+        )
+        if let page = sessions.first(where: { $0.id == id })?.pageTab?.page {
+            page.run("new-notebook", arg: destination.serverFolder)
+        }
+        return id
     }
 
     var descriptors: [WorkspaceTabDescriptor] {
