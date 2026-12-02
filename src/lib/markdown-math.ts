@@ -258,11 +258,9 @@ function isSetextUnderlineStart(text: string, contentStart: number, scanTo: numb
     spaces++;
     j++;
   }
-  const first = j;
   const ch = j < scanTo ? text.charCodeAt(j) : -1;
   if (ch !== 61 /* '=' */ && ch !== 45 /* '-' */) return false;
   while (j < scanTo && text.charCodeAt(j) === ch) j++;
-  if (j === first) return false;
   while (j < scanTo && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9)) j++;
   return j >= scanTo || text.charCodeAt(j) === 10 || text.charCodeAt(j) === 13;
 }
