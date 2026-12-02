@@ -1725,7 +1725,19 @@ final class MenuBarTests: XCTestCase {
             )
         )
 
-        // Transport failure or invalid JSON returns nil cleanly without throwing.
+        // First endpoint throws a transport error -> falls through to second endpoint and succeeds.
+        let throwFallthrough = ActionRecorder()
+        let recovered = await MenuBarController.loadServerStatus(from: [ep1, ep2]) { req in
+            try throwFallthrough.record(req)
+            if req.url?.port == 42001 {
+                throw FakeError(message: "connection refused")
+            }
+            return (Data("{\"mcp_mode\":\"full\"}".utf8), 200)
+        }
+        XCTAssertEqual(throwFallthrough.requests.count, 2)
+        XCTAssertEqual(recovered?.mcpMode, .full)
+
+        // Transport failure on every endpoint or invalid JSON returns nil cleanly without throwing.
         let transportFailed = await MenuBarController.loadServerStatus(from: [ep1]) { _ in
             throw FakeError(message: "connection refused")
         }
@@ -1735,6 +1747,63 @@ final class MenuBarTests: XCTestCase {
             (Data("not-json".utf8), 200)
         }
         XCTAssertNil(badJSON)
+
+        // Cancellation stops immediately without touching remaining endpoints:
+        // (a) pre-cancelled task makes zero transport calls.
+        let preCancelled = ActionRecorder()
+        let preCancelTask = Task<MenuBarLiveServerStatus?, Never> {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await MenuBarController.loadServerStatus(from: [ep1, ep2]) { req in
+                try preCancelled.record(req)
+                return (Data("{\"mcp_mode\":\"full\"}".utf8), 200)
+            }
+        }
+        let preCancelResult = await preCancelTask.value
+        XCTAssertNil(preCancelResult)
+        XCTAssertEqual(preCancelled.requests.count, 0)
+
+        // (b) `CancellationError` thrown by ep1 stops without querying ep2.
+        let cancelErrRequests = ActionRecorder()
+        let cancelErrResult = await MenuBarController.loadServerStatus(from: [ep1, ep2]) { req in
+            try cancelErrRequests.record(req)
+            throw CancellationError()
+        }
+        XCTAssertNil(cancelErrResult)
+        XCTAssertEqual(cancelErrRequests.requests.count, 1)
+
+        // (c) cancellation during ep1 returning 200 discards result and stops before ep2.
+        let cancelDuringSuccess = ActionRecorder()
+        let gateSuccess = CancelGate()
+        gateSuccess.arm(.returnEmptyOnCancel)
+        let cancelSuccessTask = Task<MenuBarLiveServerStatus?, Never> {
+            await MenuBarController.loadServerStatus(from: [ep1, ep2]) { req in
+                try cancelDuringSuccess.record(req)
+                await gateSuccess.waitForCancel()
+                return (Data("{\"mcp_mode\":\"full\"}".utf8), 200)
+            }
+        }
+        await gateSuccess.waitUntilEntered()
+        cancelSuccessTask.cancel()
+        let cancelSuccessResult = await cancelSuccessTask.value
+        XCTAssertNil(cancelSuccessResult)
+        XCTAssertEqual(cancelDuringSuccess.requests.count, 1)
+
+        // (d) cancellation during ep1 throwing a non-CancellationError stops before ep2.
+        let cancelDuringError = ActionRecorder()
+        let gateError = CancelGate()
+        gateError.arm(.throwOnCancel)
+        let cancelErrorTask = Task<MenuBarLiveServerStatus?, Never> {
+            await MenuBarController.loadServerStatus(from: [ep1, ep2]) { req in
+                try cancelDuringError.record(req)
+                await gateError.waitForCancel()
+                throw FakeError(message: "cancelled io")
+            }
+        }
+        await gateError.waitUntilEntered()
+        cancelErrorTask.cancel()
+        let cancelErrorResult = await cancelErrorTask.value
+        XCTAssertNil(cancelErrorResult)
+        XCTAssertEqual(cancelDuringError.requests.count, 1)
     }
 
     func testSnapshotPrefersLiveServerStatusWhenBackgroundRunningAndFallsBackCleanly() {
@@ -1845,10 +1914,11 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(notRunning.mcpMode, .readOnly)
         XCTAssertEqual(notRunning.tailnet, .backgroundManaged)
 
-        // Embedded mode (background not registered) ignores liveServerStatus.tailscale.
+        // Embedded mode (background not registered) ignores liveServerStatus for BOTH
+        // mcpMode and tailscale — even if a stale `backgroundRunning == true` is passed.
         let embedded = MenuBarSnapshot.make(
             backgroundStatus: .notRegistered,
-            backgroundRunning: false,
+            backgroundRunning: true,
             embeddedRunning: true,
             embeddedError: nil,
             mcpMode: .readOnly,
@@ -1858,6 +1928,7 @@ final class MenuBarTests: XCTestCase {
             kernels: [],
             liveServerStatus: liveFull
         )
+        XCTAssertEqual(embedded.serverMode, .embeddedRunning)
         XCTAssertEqual(embedded.mcpMode, .readOnly)
         XCTAssertEqual(embedded.tailnet, .shared("mac.tail1234.ts.net"))
     }

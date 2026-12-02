@@ -564,7 +564,9 @@ struct MenuBarSnapshot: Equatable, Sendable {
             serverMode = .stopped
         }
 
-        let effectiveMCPMode = backgroundRunning ? (liveServerStatus?.mcpMode ?? mcpMode) : mcpMode
+        let effectiveMCPMode = (serverMode == .backgroundRunning)
+            ? (liveServerStatus?.mcpMode ?? mcpMode)
+            : mcpMode
 
         let tailnet: TailnetStatus
         if BackgroundServer.backgroundOwnsTailnet(backgroundStatus) {
@@ -1299,13 +1301,18 @@ final class MenuBarController {
         transport: HTTPTransport = { try await MenuBarController.performHTTP($0) }
     ) async -> MenuBarLiveServerStatus? {
         for endpoint in endpoints {
+            if Task.isCancelled { return nil }
             do {
                 let (data, status) = try await transport(endpoint.request("api/status"))
+                if Task.isCancelled { return nil }
                 guard (200..<300).contains(status),
                       let parsed = MenuBarLiveServerStatus.parse(json: data)
                 else { continue }
                 return parsed
+            } catch is CancellationError {
+                return nil
             } catch {
+                if Task.isCancelled { return nil }
                 continue
             }
         }
