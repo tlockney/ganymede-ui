@@ -1,7 +1,5 @@
 import XCTest
 
-@testable import Ganymede
-
 /// Splitting a tool call's arguments into the code it runs and the JSON of
 /// everything else, for the tool cards and approval card (#1139).
 final class AgentToolCodeTests: XCTestCase {

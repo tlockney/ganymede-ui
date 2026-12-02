@@ -1,8 +1,6 @@
 import SwiftUI
 import XCTest
 
-@testable import Ganymede
-
 /// The agent code fence's highlighting (#1139): the language a fence names,
 /// the colors its captures get, and the UTF-16 to character offsets that let
 /// `AttributedString` color it.
