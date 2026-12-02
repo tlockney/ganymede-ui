@@ -824,8 +824,23 @@ describe('VariableModal (#1105)', () => {
       expect(screen.queryByRole('navigation', { name: 'Variable path' })).toBeNull();
       const restored = document.querySelector('.variable-modal-table-wrap') as HTMLDivElement;
       await waitFor(() => expect(restored.scrollTop).toBe(310));
+
+      // With a Tree branch open the list is shorter on return, so the drilled row is
+      // scrolled into view instead.
+      const scrolled: string[] = [];
+      HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+        scrolled.push(this.dataset.path ?? '');
+      };
+      await userEvent.click(screen.getByRole('button', { name: 'Tree' }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Expand 112' }));
+      await waitFor(() => expect(screen.getByText('"x"')).toBeInTheDocument());
+      await userEvent.click(screen.getByRole('button', { name: 'Drill into 115' }));
+      const path2 = await screen.findByRole('navigation', { name: 'Variable path' });
+      await userEvent.click(within(path2).getByRole('button', { name: /^records/ }));
+      await waitFor(() => expect(scrolled).toEqual(['115']));
     } finally {
       delete proto.scrollTop;
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollIntoView;
     }
   });
 });

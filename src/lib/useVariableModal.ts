@@ -55,7 +55,17 @@ export type ModalLevelState = {
   sortDir: SortDir;
   view: VariableModalView;
   scrollTop: number;
+  /**
+   * The row (its path key) that was drilled from, at this level's top. When Tree branches
+   * were open, the restored list is shorter, so the restore scrolls this row into view
+   * instead of applying `scrollTop`.
+   */
+  anchor: string | null;
+  branchesOpen: boolean;
 };
+
+/** Where to put the list once a restored level's page has rendered. */
+export type ModalPendingScroll = { top: number; anchor: string | null };
 
 type FetchPageResult = {
   children: VariableNode[];
@@ -298,7 +308,7 @@ export function useVariableModal({
   // Saved state per trail level, indexed like `trail`; the active (last) level has none.
   const [levelStates, setLevelStatesState] = useState<ModalLevelState[]>([]);
   // Scroll offset to apply once a restored level's page has rendered.
-  const [pendingScrollTop, setPendingScrollTop] = useState<number | null>(null);
+  const [pendingScroll, setPendingScroll] = useState<ModalPendingScroll | null>(null);
 
   const active = trail[trail.length - 1] ?? initialVariable;
   const activeRef = useRef(active);
@@ -522,7 +532,7 @@ export function useVariableModal({
     setLoading(Boolean(kernel && initialVariable.variablesReference > 0));
     setTrail([initialVariable]);
     setLevelStates([]);
-    setPendingScrollTop(null);
+    setPendingScroll(null);
     const initialView = defaultModalView(initialVariable);
     setView(initialView);
     setRichContent(extractRichContent(null, initialVariable.value));
@@ -612,7 +622,15 @@ export function useVariableModal({
       setItems([]);
       setPage(null);
       setTrail(nextTrail);
-      setPendingScrollTop(restore && restore.scrollTop > 0 ? restore.scrollTop : null);
+      setPendingScroll(
+        !restore
+          ? null
+          : restore.branchesOpen && restore.anchor
+            ? { top: 0, anchor: restore.anchor }
+            : restore.scrollTop > 0
+              ? { top: restore.scrollTop, anchor: null }
+              : null,
+      );
       const nextView = restore?.view ?? defaultModalView(target);
       setView(nextView);
       setRichContent(extractRichContent(null, target.value));
@@ -642,6 +660,7 @@ export function useVariableModal({
       const level = trailRef.current.length - 1;
       const current = pageRef.current;
       const start = current?.start ?? 0;
+      const childPath = (child as Partial<VariableNode>).path;
       const saved: ModalLevelState = {
         start,
         pageSize: pageSizeRef.current,
@@ -651,6 +670,8 @@ export function useVariableModal({
         sortDir: sortDirRef.current,
         view: viewRef.current,
         scrollTop: Math.max(0, scrollTop),
+        anchor: childPath && childPath.length > 0 ? key(childPath.slice(0, 1)) : null,
+        branchesOpen: expandedRef.current.size > 0,
       };
       const states = levelStatesRef.current.slice(0, level);
       states[level] = saved;
@@ -670,12 +691,12 @@ export function useVariableModal({
     [navigateTo, setLevelStates],
   );
 
-  const consumePendingScroll = useCallback(() => setPendingScrollTop(null), []);
+  const consumePendingScroll = useCallback(() => setPendingScroll(null), []);
 
   const setFilter = useCallback(
     (next: string) => {
       cancelFilterTimer();
-      setPendingScrollTop(null);
+      setPendingScroll(null);
       filterRef.current = next;
       setFilterState(next);
       if (!capabilities.filter || activeRef.current.variablesReference <= 0) return;
@@ -700,7 +721,7 @@ export function useVariableModal({
   const setSort = useCallback(
     (by: CollectionSortBy, dir: SortDir = 'asc') => {
       cancelFilterTimer();
-      setPendingScrollTop(null);
+      setPendingScroll(null);
       sortByRef.current = by;
       sortDirRef.current = dir;
       setSortByState(by);
@@ -735,7 +756,7 @@ export function useVariableModal({
   const goToPage = useCallback(
     (nextStart: number, nextSize?: number) => {
       cancelFilterTimer();
-      setPendingScrollTop(null);
+      setPendingScroll(null);
       const size = Math.max(1, Math.floor(nextSize ?? pageSizeRef.current));
       const start =
         nextSize !== undefined && size !== pageSizeRef.current ? 0 : Math.max(0, nextStart);
@@ -845,7 +866,7 @@ export function useVariableModal({
     setRefreshing(true);
     setError(null);
     setNotice(null);
-    setPendingScrollTop(null);
+    setPendingScroll(null);
 
     const current = activeRef.current;
     let resolved: Variable | null = null;
@@ -1062,7 +1083,7 @@ export function useVariableModal({
     drillInto,
     jumpToBreadcrumb,
     levelStates,
-    pendingScrollTop,
+    pendingScroll,
     consumePendingScroll,
     goToPage,
     toggleTreeNode,

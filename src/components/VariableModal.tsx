@@ -175,6 +175,7 @@ function ModalTreeBranch({
             <div
               className="variable-row"
               role="row"
+              data-path={node.path.join('\u0000')}
               aria-level={depth + 1}
               aria-expanded={expandable ? isOpen : undefined}
               style={{ paddingLeft: `${8 + depth * 14}px` }}
@@ -329,7 +330,7 @@ export function VariableModal({
     drillInto: drillIntoAt,
     jumpToBreadcrumb,
     levelStates,
-    pendingScrollTop,
+    pendingScroll,
     consumePendingScroll,
     goToPage,
     toggleTreeNode,
@@ -341,10 +342,20 @@ export function VariableModal({
 
   // Back at a level via its breadcrumb: put the list where it was once the page renders.
   useLayoutEffect(() => {
-    if (pendingScrollTop === null || loading) return;
-    if (scrollRef.current && items.length > 0) scrollRef.current.scrollTop = pendingScrollTop;
+    if (pendingScroll === null || loading) return;
+    const list = scrollRef.current;
+    if (list && items.length > 0) {
+      if (pendingScroll.anchor !== null) {
+        const row = Array.from(list.querySelectorAll<HTMLElement>('[data-path]')).find(
+          el => el.dataset.path === pendingScroll.anchor,
+        );
+        row?.scrollIntoView?.({ block: 'center' });
+      } else {
+        list.scrollTop = pendingScroll.top;
+      }
+    }
     consumePendingScroll();
-  }, [pendingScrollTop, loading, items, consumePendingScroll]);
+  }, [pendingScroll, loading, items, consumePendingScroll]);
 
   useEffect(
     () => () => {
@@ -725,6 +736,7 @@ export function VariableModal({
                       return (
                         <tr
                           key={row.path.join('\u0000')}
+                          data-path={row.path.join('\u0000')}
                           className={rowExpandable ? 'is-expandable' : undefined}
                           onDoubleClick={() => {
                             if (rowExpandable) drillInto(row);

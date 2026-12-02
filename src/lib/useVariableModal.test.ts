@@ -1095,8 +1095,9 @@ describe('useVariableModal (#1105)', () => {
     pureDfHook.unmount();
   });
 
-  it('returns to the page, filter, sort, view and scroll a breadcrumb was left at (#1135)', async () => {
-    const kernel = debugKernel({
+  // A 260-item array of objects; each object has one `id` field.
+  function rowsKernel() {
+    return debugKernel({
       evaluate: (args: Record<string, unknown>) =>
         args.expression === 'rows'
           ? {
@@ -1137,30 +1138,41 @@ describe('useVariableModal (#1105)', () => {
         };
       },
     });
-    const rows: Variable = {
-      name: 'rows',
-      value: 'Array(260)',
-      type: 'Array',
-      variablesReference: 70,
-      indexedVariables: 260,
-      collectionKind: 'array',
-      evaluateName: 'rows',
-    };
-    const { result } = renderHook(() =>
-      useVariableModal({
-        kernel,
-        capabilities: fullCaps,
-        initialVariable: rows,
-        rootPath: ['rows'],
-      }),
-    );
-    await waitFor(() => expect(result.current.items).toHaveLength(100));
+  }
 
+  const rowsVar: Variable = {
+    name: 'rows',
+    value: 'Array(260)',
+    type: 'Array',
+    variablesReference: 70,
+    indexedVariables: 260,
+    collectionKind: 'array',
+    evaluateName: 'rows',
+  };
+
+  async function openRowsAtPage(start: number, size: number) {
+    const kernel = rowsKernel();
+    const hook = renderHook(
+      ({ variable }: { variable: Variable }) =>
+        useVariableModal({
+          kernel,
+          capabilities: fullCaps,
+          initialVariable: variable,
+          rootPath: [variable.name],
+        }),
+      { initialProps: { variable: rowsVar } },
+    );
+    await waitFor(() => expect(hook.result.current.items).toHaveLength(100));
+    act(() => hook.result.current.goToPage(0, size));
+    await waitFor(() => expect(hook.result.current.page?.pageSize).toBe(size));
+    act(() => hook.result.current.goToPage(start));
+    await waitFor(() => expect(hook.result.current.items[0]?.name).toBe(String(start)));
+    return hook;
+  }
+
+  it('returns to the page, page size, filter, sort, view and scroll a breadcrumb was left at (#1135)', async () => {
+    const { result } = await openRowsAtPage(150, 50);
     act(() => result.current.setView('tree'));
-    act(() => result.current.goToPage(0, 50));
-    await waitFor(() => expect(result.current.page?.pageSize).toBe(50));
-    act(() => result.current.goToPage(150));
-    await waitFor(() => expect(result.current.items[0]?.name).toBe('150'));
     expect(result.current.levelStates).toEqual([]);
 
     act(() => result.current.drillInto(result.current.items[3]!, 420));
@@ -1176,20 +1188,27 @@ describe('useVariableModal (#1105)', () => {
         sortDir: 'asc',
         view: 'tree',
         scrollTop: 420,
+        anchor: '153',
+        branchesOpen: false,
       },
     ]);
-    expect(result.current.pendingScrollTop).toBeNull();
+    expect(result.current.pendingScroll).toBeNull();
+
+    // A different page size at the child level doesn't leak back to the parent.
+    act(() => result.current.goToPage(0, 250));
+    await waitFor(() => expect(result.current.pageSize).toBe(250));
 
     act(() => result.current.jumpToBreadcrumb(0));
     await waitFor(() => expect(result.current.trail.map(t => t.name)).toEqual(['rows']));
     await waitFor(() => expect(result.current.items[0]?.name).toBe('150'));
     expect(result.current.page?.start).toBe(150);
     expect(result.current.pageSize).toBe(50);
+    expect(result.current.page?.pageSize).toBe(50);
     expect(result.current.view).toBe('tree');
     expect(result.current.levelStates).toEqual([]);
-    expect(result.current.pendingScrollTop).toBe(420);
+    expect(result.current.pendingScroll).toEqual({ top: 420, anchor: null });
     act(() => result.current.consumePendingScroll());
-    expect(result.current.pendingScrollTop).toBeNull();
+    expect(result.current.pendingScroll).toBeNull();
 
     // Filter and sort come back too.
     act(() => result.current.setSort('key', 'desc'));
@@ -1205,6 +1224,60 @@ describe('useVariableModal (#1105)', () => {
     expect(result.current.sortBy).toBe('key');
     expect(result.current.sortDir).toBe('desc');
     // No scroll to restore when the list was at the top.
-    expect(result.current.pendingScrollTop).toBeNull();
+    expect(result.current.pendingScroll).toBeNull();
+  });
+
+  it('anchors on the drilled row instead of the offset when Tree branches were open (#1135)', async () => {
+    const { result } = await openRowsAtPage(100, 100);
+    act(() => result.current.setView('tree'));
+    await act(() => result.current.toggleTreeNode(result.current.items[2]!));
+    await waitFor(() => expect(result.current.items[2]?.children).toHaveLength(1));
+    const nested = result.current.items[5]!;
+    act(() => result.current.drillInto(nested, 900));
+    await waitFor(() => expect(result.current.trail).toHaveLength(2));
+    expect(result.current.levelStates[0]).toMatchObject({ anchor: '105', branchesOpen: true });
+    act(() => result.current.jumpToBreadcrumb(0));
+    await waitFor(() => expect(result.current.trail).toHaveLength(1));
+    expect(result.current.pendingScroll).toEqual({ top: 0, anchor: '105' });
+  });
+
+  it('drops a pending scroll when the person pages, filters, sorts, refreshes or opens another variable (#1135)', async () => {
+    const hook = await openRowsAtPage(100, 100);
+    const { result } = hook;
+    const leaveAndComeBack = async () => {
+      act(() => result.current.drillInto(result.current.items[0]!, 300));
+      await waitFor(() => expect(result.current.trail).toHaveLength(2));
+      act(() => result.current.jumpToBreadcrumb(0));
+      expect(result.current.pendingScroll).toEqual({ top: 300, anchor: null });
+    };
+
+    await leaveAndComeBack();
+    act(() => result.current.goToPage(200));
+    expect(result.current.pendingScroll).toBeNull();
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await leaveAndComeBack();
+    act(() => result.current.setFilter('2'));
+    expect(result.current.pendingScroll).toBeNull();
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await leaveAndComeBack();
+    act(() => result.current.setSort('key', 'desc'));
+    expect(result.current.pendingScroll).toBeNull();
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await leaveAndComeBack();
+    await act(() => result.current.refresh());
+    expect(result.current.pendingScroll).toBeNull();
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    // Leave a saved level and a pending scroll, then open another variable.
+    act(() => result.current.drillInto(result.current.items[0]!, 300));
+    await waitFor(() => expect(result.current.trail).toHaveLength(2));
+    expect(result.current.levelStates).toHaveLength(1);
+    hook.rerender({ variable: { ...rowsVar } });
+    expect(result.current.levelStates).toEqual([]);
+    expect(result.current.pendingScroll).toBeNull();
+    expect(result.current.trail).toHaveLength(1);
   });
 });

@@ -242,12 +242,12 @@ expressions without mutating runtime state (with `↑`/`↓` history, V8 rewrite
 hints when a side effect is blocked, and one-click pinning to a top **Pinned**
 watch section that refreshes after cell runs). Clicking the `⤢` expand action on
 any variable row, focused breadcrumb bar, or expression result opens a
-modal viewer over the notebook (full-window on a phone) with adaptive **Table** (sortable columns, or
-interactive DataResource grid for tables and pandas DataFrames), **Tree**, and
-**Raw** (sandboxed rich HTML, sanitized untrusted HTML, images, and wrapped
-JSON/text) views, wider `50`/`100`/`250` paging, and internal drill-in
-breadcrumbs that return to the page, filter, sort and scroll position you
-drilled in from. It works with kernels that speak the Jupyter debugger protocol or advertise
+modal viewer over the notebook (full-window on a phone) with adaptive
+**Table** (sortable columns, or interactive DataResource grid for tables and
+pandas DataFrames), **Tree**, and **Raw** (sandboxed rich HTML, sanitized
+untrusted HTML, images, and wrapped JSON/text) views, wider `50`/`100`/`250`
+paging, and internal drill-in breadcrumbs that return to the page, filter,
+sort and scroll position you drilled in from. It works with kernels that speak the Jupyter debugger protocol or advertise
 `variable_inspector` (cdp-kernel's Node, Deno, and `variable_inspector`-enabled
 targets, ipykernel, and in-app Python via Pyodide); others say they can't list
 variables.
