@@ -38,7 +38,7 @@ import {
   type AgentSettings,
 } from './settings';
 import { openAgent } from './index';
-import { ApprovalPolicy, scopeForTool } from './policy';
+import { ApprovalPolicy, isModeUpgrade, scopeForTool } from './policy';
 import { formatRunCellsSummary, type NotebookTarget, type ProposedEditRequest } from './tools';
 import type {
   AgentMessage,
@@ -372,12 +372,17 @@ export class AgentSessionController {
     }
   }
 
-  /** Overrides the approval mode for this session (e.g., header switcher or instant kill switch). */
+  /** Overrides the approval mode for this session (e.g., header switcher or clearing scopes). */
   setApprovalMode(mode: ApprovalMode): void {
     if (this.disposed) return;
+    const prevMode = this.policy.effectiveMode;
     this.policy.setSessionMode(mode);
-    this.drainEligibleApprovals();
-    this.drainEligibleEdits();
+    // Only strict mode upgrades may drain queued approvals/edits; clearing extra scopes
+    // or downgrading must never reset or bypass an active safety valve.
+    if (isModeUpgrade(prevMode, mode)) {
+      this.drainEligibleApprovals();
+      this.drainEligibleEdits();
+    }
     this.emit();
   }
 

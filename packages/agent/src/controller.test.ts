@@ -1086,6 +1086,86 @@ describe('AgentSessionController', () => {
     await controller.dispose();
   });
 
+  it('does not reset safety valves or drain queued approvals/edits when clearing extra scopes (#1121)', async () => {
+    const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'code', source: 'x = 1' });
+    const controller = new AgentSessionController({
+      storageKey: 'test:clear-scopes-preserves-valve',
+      target: { notebook: () => notebook, kernel: () => null },
+      openStorage: async () => new MemoryStorage(),
+      settingsSource: settingsHarness({
+        enabled: true,
+        approvalMode: 'notebook',
+        maxAutoRuns: 2,
+      }).source,
+    });
+
+    const internal = controller as unknown as {
+      policy: {
+        grantSessionScope(scope: 'shell'): void;
+        recordAutoRun(): void;
+        recordExecutionResult(ok: boolean): void;
+      };
+      requestApproval(call: {
+        name: string;
+        arguments: Record<string, unknown>;
+        safetyValve?: { reason: string; message: string; canContinueAuto: boolean };
+      }): Promise<string>;
+      requestEdit(edit: {
+        op: 'replace';
+        index: number;
+        cellType: 'code';
+        originalSource: string;
+        proposedSource: string;
+      }): Promise<string>;
+    };
+
+    // Simulate notebook mode + extra shell scope + tripped budget & error safety valves.
+    internal.policy.grantSessionScope('shell');
+    internal.policy.recordAutoRun();
+    internal.policy.recordAutoRun();
+    internal.policy.recordExecutionResult(false);
+    internal.policy.recordExecutionResult(false);
+    internal.policy.recordExecutionResult(false);
+
+    const approvalPromise = internal.requestApproval({
+      name: 'kernel_execute',
+      arguments: { code: 'danger()' },
+      safetyValve: {
+        reason: 'consecutive_errors',
+        message: 'Safety valve: 3 executions failed in a row.',
+        canContinueAuto: true,
+      },
+    });
+    const editPromise = internal.requestEdit({
+      op: 'replace',
+      index: 0,
+      cellType: 'code',
+      originalSource: 'x = 1',
+      proposedSource: 'x = 99',
+    });
+
+    expect(controller.snapshot.sessionScopes).toEqual(['shell']);
+    expect(controller.snapshot.pendingApproval?.safetyValve?.reason).toBe('consecutive_errors');
+    expect(controller.snapshot.pendingEdits).toHaveLength(1);
+
+    // Clicking "Clear session approvals" sends the current mode ('notebook').
+    // It must clear `shell` without resetting autoRunCount/errorStreak or draining the queues.
+    controller.setApprovalMode('notebook');
+    expect(controller.snapshot.approvalMode).toBe('notebook');
+    expect(controller.snapshot.sessionScopes).toEqual([]);
+    expect(controller.snapshot.autoRunCount).toBe(2);
+    expect(controller.snapshot.pendingApproval?.safetyValve?.reason).toBe('consecutive_errors');
+    expect(controller.snapshot.pendingEdits).toHaveLength(1);
+
+    // Cleanly reject queued items before dispose.
+    controller.resolveApproval(controller.snapshot.pendingApproval!.id, 'deny');
+    controller.resolveEdit(controller.snapshot.pendingEdits[0]!.id, 'reject');
+    expect(await approvalPromise).toBe('deny');
+    expect(await editPromise).toBe('reject');
+    await controller.dispose();
+  });
+
   it('normalizes waiting and sleeping Pi Durable tool slot states to running', () => {
     expect(normalizeToolSlotStatus('pending')).toBe('pending');
     expect(normalizeToolSlotStatus('running')).toBe('running');

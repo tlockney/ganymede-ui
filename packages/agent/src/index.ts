@@ -38,6 +38,7 @@ export type {
 export {
   ApprovalPolicy,
   detectDestructiveShellCommand,
+  isModeUpgrade,
   MAX_CONSECUTIVE_ERRORS,
   modeAllowsAutoEdit,
   modeAllowsScope,

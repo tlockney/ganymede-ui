@@ -38,12 +38,24 @@ export function modeAllowsScope(mode: ApprovalMode, scope: ApprovalScope): boole
   return false;
 }
 
+const MODE_RANK: Record<ApprovalMode, number> = {
+  ask: 0,
+  notebook: 1,
+  full: 2,
+};
+
+/** Whether changing from `prev` to `next` strictly increases automatic permissions. */
+export function isModeUpgrade(prev: ApprovalMode, next: ApprovalMode): boolean {
+  return MODE_RANK[next] > MODE_RANK[prev];
+}
+
 /** Whether `mode` permits auto-applying `notebook_edit` without inline Accept/Reject (before safety valves). */
 export function modeAllowsAutoEdit(mode: ApprovalMode): boolean {
   return mode === 'notebook' || mode === 'full';
 }
 
 const MAX_SHELL_INSPECT_DEPTH = 6;
+const MAX_PARSE_NESTING = 32;
 const MAX_WRAPPER_UNWRAP = 16;
 
 interface ShellSegment {
@@ -56,12 +68,16 @@ interface ParsedShell {
   substitutions: string[];
 }
 
-function readBalancedSubshell(input: string, start: number): { content: string; end: number } {
-  let depth = 1;
+function readBalancedSubshell(
+  input: string,
+  start: number,
+  nesting = 0,
+): { content: string; end: number } {
+  let parenDepth = 1;
   let i = start;
   let inSingle = false;
   let inDouble = false;
-  while (i < input.length && depth > 0) {
+  while (i < input.length && parenDepth > 0) {
     const ch = input[i]!;
     if (inSingle) {
       if (ch === "'") inSingle = false;
@@ -73,13 +89,18 @@ function readBalancedSubshell(input: string, start: number): { content: string; 
         i += 2;
         continue;
       }
-      if (ch === '"') inDouble = false;
-      else if (ch === '$' && input[i + 1] === '(') {
-        depth++;
-        i += 2;
-        continue;
+      if (ch === '"') {
+        inDouble = false;
+        i++;
+      } else if (ch === '$' && input[i + 1] === '(' && nesting < MAX_PARSE_NESTING) {
+        const inner = readBalancedSubshell(input, i + 2, nesting + 1);
+        i = inner.end;
+      } else if (ch === '`') {
+        const inner = readBacktick(input, i + 1);
+        i = inner.end;
+      } else {
+        i++;
       }
-      i++;
       continue;
     }
     if (ch === '\\' && i + 1 < input.length) {
@@ -92,15 +113,18 @@ function readBalancedSubshell(input: string, start: number): { content: string; 
     } else if (ch === '"') {
       inDouble = true;
       i++;
-    } else if (ch === '$' && input[i + 1] === '(') {
-      depth++;
-      i += 2;
+    } else if (ch === '$' && input[i + 1] === '(' && nesting < MAX_PARSE_NESTING) {
+      const inner = readBalancedSubshell(input, i + 2, nesting + 1);
+      i = inner.end;
+    } else if (ch === '`') {
+      const inner = readBacktick(input, i + 1);
+      i = inner.end;
     } else if (ch === '(') {
-      depth++;
+      parenDepth++;
       i++;
     } else if (ch === ')') {
-      depth--;
-      if (depth === 0) return { content: input.slice(start, i), end: i + 1 };
+      parenDepth--;
+      if (parenDepth === 0) return { content: input.slice(start, i), end: i + 1 };
       i++;
     } else {
       i++;
@@ -313,9 +337,16 @@ function parseShellPipelines(input: string): ParsedShell {
         i++;
       }
       if (input[i] === '&') {
-        // FD duplication such as `2>&1` or `>&-`, not a file path target.
         i++;
-        while (i < input.length && /[0-9-]/.test(input[i]!)) i++;
+        // FD duplication (`2>&1`, `>&2`, `>&-`) vs bash stdout+stderr file redirect (`>& /etc/hosts`, `>&/etc/hosts`).
+        const fdDup = /^(?:[0-9]+|-)(?:$|[ \t\r\n;|&()])/.exec(input.slice(i));
+        if (fdDup) {
+          i +=
+            fdDup[0].length -
+            (fdDup[0].length > 0 && /[ \t\r\n;|&()]/.test(fdDup[0].at(-1)!) ? 1 : 0);
+        } else {
+          expectRedirectTarget = true;
+        }
       } else {
         expectRedirectTarget = true;
       }
@@ -394,18 +425,36 @@ const GIT_FLAG_OPTIONS = new Set([
   '--no-optional-locks',
 ]);
 
+const SHELL_CONTROL_KEYWORDS = new Set([
+  'if',
+  'then',
+  'elif',
+  'else',
+  'do',
+  'while',
+  'until',
+  '{',
+  '!',
+  'coproc',
+]);
+
 type UnwrapResult =
   | { kind: 'destructive'; reason: string }
   | { kind: 'noop' }
   | { kind: 'command'; cmd: string; args: string[]; extraScripts: string[] };
 
-/** Strips leading env assignments and transparent command wrappers (path, env, nice, timeout, xargs, ...). */
+/** Strips leading shell control keywords, env assignments, and transparent wrappers (path, env, nice, timeout, xargs, ...). */
 function unwrapCommandWords(words: string[]): UnwrapResult {
   const extraScripts: string[] = [];
   let i = 0;
 
   for (let steps = 0; steps < MAX_WRAPPER_UNWRAP && i < words.length; steps++) {
-    while (i < words.length && isEnvAssignment(words[i]!)) i++;
+    while (
+      i < words.length &&
+      (SHELL_CONTROL_KEYWORDS.has(words[i]!) || isEnvAssignment(words[i]!))
+    ) {
+      i++;
+    }
     if (i >= words.length) return { kind: 'noop' };
 
     const cmd = baseCommand(words[i]!);
@@ -505,6 +554,11 @@ function unwrapCommandWords(words: string[]): UnwrapResult {
           i += 2;
           continue;
         }
+        if (tok.startsWith('-S') && tok.length > 2) {
+          extraScripts.push(tok.slice(2));
+          i++;
+          continue;
+        }
         if (tok.startsWith('--split-string=')) {
           extraScripts.push(tok.slice('--split-string='.length));
           i++;
@@ -514,7 +568,7 @@ function unwrapCommandWords(words: string[]): UnwrapResult {
           i += 2;
           continue;
         }
-        if (tok.startsWith('-') && tok !== '-') {
+        if (tok.startsWith('-')) {
           i++;
           continue;
         }
@@ -552,22 +606,13 @@ function unwrapCommandWords(words: string[]): UnwrapResult {
         i++;
         if (flag === '--') break;
         if (
-          (flag === '-n' ||
-            flag === '-P' ||
-            flag === '-L' ||
-            flag === '-I' ||
-            flag === '-J' ||
-            flag === '-s' ||
-            flag === '-d' ||
-            flag === '-E' ||
-            flag === '-e' ||
-            flag === '-a' ||
-            flag === '--max-args' ||
+          (flag === '--max-args' ||
             flag === '--max-procs' ||
             flag === '--replace' ||
             flag === '--delimiter' ||
             flag === '--eof' ||
-            flag === '--arg-file') &&
+            flag === '--arg-file' ||
+            /^-[0a-zA-Z]*[nPLIJsdEea]$/.test(flag)) &&
           i < words.length
         ) {
           i++;
@@ -585,19 +630,36 @@ function unwrapCommandWords(words: string[]): UnwrapResult {
 }
 
 function extractShellInlineScript(args: string[]): string | null {
-  for (let i = 0; i < args.length; i++) {
+  let hasC = false;
+  let i = 0;
+  while (i < args.length) {
     const arg = args[i]!;
-    if (arg === '--') return null;
-    if (!arg.startsWith('-') && !arg.startsWith('+')) return null;
-    if (/^-[a-zA-Z]*c$/.test(arg)) {
-      return args[i + 1] ?? null;
+    if (arg === '--' || arg === '-') {
+      i++;
+      break;
     }
-    // Options like `-o pipefail`, `-euo pipefail`, `+o errexit`, or `--rcfile path` take one argument.
-    if (/^[-+][a-zA-Z]*o$/.test(arg) || arg === '--rcfile' || arg === '--init-file') {
+    if (!arg.startsWith('-') && !arg.startsWith('+')) {
+      break;
+    }
+    if (arg === '--rcfile' || arg === '--init-file') {
+      i += 2;
+      continue;
+    }
+    if (arg.startsWith('--')) {
+      i++;
+      continue;
+    }
+    if (arg.startsWith('-') && arg.includes('c')) {
+      hasC = true;
+    }
+    i++;
+    // Short option clusters containing `o` (`-o pipefail`, `-co pipefail`, `-euo pipefail`, `+o errexit`)
+    // consume the following option-name token.
+    if (/^[-+][a-zA-Z]*o/.test(arg) && i < args.length) {
       i++;
     }
   }
-  return null;
+  return hasC ? (args[i] ?? null) : null;
 }
 
 function isForceKill(args: string[]): boolean {
@@ -660,11 +722,9 @@ function isDestructiveGit(args: string[]): boolean {
     return subArgs.some(a => a === '--force' || /^-[a-zA-Z]*f/.test(a));
   }
   if (sub === 'branch') {
-    return (
-      subArgs.includes('-D') ||
-      (subArgs.some(a => a === '-d' || a === '--delete') &&
-        subArgs.some(a => a === '-f' || a === '--force'))
-    );
+    const hasDelete = subArgs.some(a => a === '--delete' || /^-[a-zA-Z]*d/.test(a));
+    const hasForce = subArgs.some(a => a === '--force' || /^-[a-zA-Z]*f/.test(a));
+    return subArgs.some(a => /^-[a-zA-Z]*D/.test(a)) || (hasDelete && hasForce);
   }
   if (sub === 'checkout') {
     return subArgs.some(a => a === '--' || a === '.' || a === '--force' || /^-[a-zA-Z]*f/.test(a));
@@ -703,8 +763,11 @@ function inspectCommandWords(
   }
 
   if (cmd === 'eval' && args.length > 0) {
-    const nested = inspectShellCommand(args.join(' '), depth + 1);
-    if (nested) return { reason: nested, cmd };
+    const evalArgs = args[0] === '--' ? args.slice(1) : args;
+    if (evalArgs.length > 0) {
+      const nested = inspectShellCommand(evalArgs.join(' '), depth + 1);
+      if (nested) return { reason: nested, cmd };
+    }
   }
 
   if (DELETE_COMMANDS.has(cmd)) {
@@ -987,15 +1050,17 @@ export class ApprovalPolicy {
     this.sessionScopes.add(scope);
   }
 
-  /** Overrides the approval mode for the current session (e.g., from the header mode pill). */
+  /**
+   * Overrides the approval mode for the current session (e.g., header switcher or clearing scopes).
+   * Preserves `autoRuns` and `errorStreak` so clearing scopes or switching modes never silently
+   * resets an active `budget_exceeded` or `consecutive_errors` safety valve.
+   */
   setSessionMode(mode: ApprovalMode): void {
     this.sessionModeOverride = mode;
     this.sessionScopes.clear();
-    this.autoRuns = 0;
-    this.errorStreak = 0;
   }
 
-  /** Syncs default mode and auto-run budget after Settings change. */
+  /** Syncs default mode and auto-run budget after Settings change without resetting active safety valves. */
   syncSettings(
     next: Pick<AgentSettings, 'approvalMode' | 'maxAutoRuns'>,
     previous?: Pick<AgentSettings, 'approvalMode' | 'maxAutoRuns'>,
@@ -1005,8 +1070,6 @@ export class ApprovalPolicy {
     if (previous && next.approvalMode !== previous.approvalMode) {
       this.sessionModeOverride = undefined;
       this.sessionScopes.clear();
-      this.autoRuns = 0;
-      this.errorStreak = 0;
     }
   }
 

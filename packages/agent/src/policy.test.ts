@@ -45,16 +45,46 @@ describe('detectDestructiveShellCommand', () => {
     ['\\rm -rf x', 'deletes files'],
     ['"r"m -rf x', 'deletes files'],
     ['bash -c "rm -rf ~/x"', 'deletes files'],
+    ['bash -ce "rm -rf x"', 'deletes files'],
+    ["sh -cu 'rm -rf x'", 'deletes files'],
+    ['bash -cl "rm -rf x"', 'deletes files'],
+    ['bash -c -- "rm -rf x"', 'deletes files'],
+    ['bash -c -e "rm -rf x"', 'deletes files'],
+    ['bash -co pipefail "rm -rf x"', 'deletes files'],
+    ['bash --rcfile /dev/null -c "rm -rf x"', 'deletes files'],
     ["sh -c 'rm -rf build'", 'deletes files'],
     ["/bin/zsh -euo pipefail -c 'rm -rf dist'", 'deletes files'],
+    ['if [ -d build ]; then rm -rf build; fi', 'deletes files'],
+    ['for f in *.tmp; do rm -f "$f"; done', 'deletes files'],
+    ['{ rm -rf build; }', 'deletes files'],
+    ['! rm -rf build', 'deletes files'],
+    ['if rm -rf build; then echo gone; fi', 'deletes files'],
+    ['while true; do rm -rf x; done', 'deletes files'],
     ['timeout 5 rm -rf x', 'deletes files'],
     ['timeout -s TERM 10 /bin/rm -rf x', 'deletes files'],
     ['nice rm -rf x', 'deletes files'],
     ['nice -n 10 /bin/rm -rf x', 'deletes files'],
     ['nohup env FOO=1 rm -rf x', 'deletes files'],
+    ['env - rm -rf x', 'deletes files'],
+    ['env -S"rm -rf x"', 'deletes files'],
     ['time command rm -rf x', 'deletes files'],
     ['eval "rm -rf build"', 'deletes files'],
+    ['eval -- "rm -rf build"', 'deletes files'],
     ['echo $(rm -rf tmp)', 'deletes files'],
+    ['echo "$(rm -rf tmp)"', 'deletes files'],
+    ['echo "$(echo "$(echo hi)")" && rm -rf build', 'deletes files'],
+    ['echo "$(echo "$(echo "a")")" && rm -rf build', 'deletes files'],
+    ["echo $(echo ')' && echo ok) && rm -rf tmp", 'deletes files'],
+    ['echo $(echo \\) && echo ok) && rm -rf tmp', 'deletes files'],
+    ['echo $(echo "ok \\" )" && echo ok) && rm -rf tmp', 'deletes files'],
+    ['echo $( (echo ok) ) && rm -rf tmp', 'deletes files'],
+    ['echo $(echo `echo ")"`) && rm -rf tmp', 'deletes files'],
+    ['echo $(echo "x `echo ")"`") && rm -rf tmp', 'deletes files'],
+    ['echo `rm -rf tmp`', 'deletes files'],
+    ['echo "`rm -rf tmp`"', 'deletes files'],
+    ['echo `echo \\`hi\\`` && rm -rf tmp', 'deletes files'],
+    ['echo "hello \\\\" && rm -rf tmp', 'deletes files'],
+    ['echo ok # safe\nrm -rf build', 'deletes files'],
     ['echo ok && rm -rf build/', 'deletes files'],
     ['rmdir old_dir', 'deletes files'],
     ['truncate -s 0 important.db', 'truncates or overwrites files'],
@@ -62,6 +92,8 @@ describe('detectDestructiveShellCommand', () => {
     ['find . -name "*.tmp" -exec /bin/rm -f {} \\;', 'deletes files'],
     ['find . -name "*.log" | xargs rm', 'deletes files'],
     ['find . -name "*.log" -print0 | xargs -0 -P 4 /bin/rm -f', 'deletes files'],
+    ['find . -name "*.log" -print0 | xargs -0n 1 rm', 'deletes files'],
+    ['find . -name "*.log" -print0 | xargs -0I {} rm {}', 'deletes files'],
     ['sudo apt-get update', 'elevates privileges'],
     ['/usr/bin/sudo ls', 'elevates privileges'],
     ['dd if=/dev/zero of=disk.img', 'writes raw disk or device data'],
@@ -82,6 +114,8 @@ describe('detectDestructiveShellCommand', () => {
     ['git clean -fd', 'performs a destructive or remote git operation'],
     ['git rm foo.py', 'performs a destructive or remote git operation'],
     ['git branch -D feature', 'performs a destructive or remote git operation'],
+    ['git branch -df feature', 'performs a destructive or remote git operation'],
+    ['git branch -fd feature', 'performs a destructive or remote git operation'],
     ['git checkout .', 'performs a destructive or remote git operation'],
     ['git -C repo checkout .', 'performs a destructive or remote git operation'],
     ['git checkout -- .', 'performs a destructive or remote git operation'],
@@ -101,6 +135,10 @@ describe('detectDestructiveShellCommand', () => {
     ['chmod -R 777 .', 'changes permissions or ownership recursively'],
     ['echo hi >> /etc/hosts', 'writes to system or dotfile paths'],
     ['echo hi >/etc/hosts', 'writes to system or dotfile paths'],
+    ['echo hi &> /etc/hosts', 'writes to system or dotfile paths'],
+    ['echo hi &>>/etc/hosts', 'writes to system or dotfile paths'],
+    ['echo hi >& /etc/hosts', 'writes to system or dotfile paths'],
+    ['echo hi >&/etc/hosts', 'writes to system or dotfile paths'],
     ['echo export X=1 | tee -a ~/.bashrc', 'writes to system or dotfile paths'],
   ])('flags %s', (command, expectedReason) => {
     expect(detectDestructiveShellCommand(command)).toBe(expectedReason);
@@ -109,11 +147,18 @@ describe('detectDestructiveShellCommand', () => {
   it.each([
     'ls -la',
     'ls foo 2>/dev/null',
+    'ls foo 2>&1 | head -n 5',
+    'ls foo >&/dev/null',
     'pwd',
     'cat data.csv | head -n 20',
     'python3 farm.py',
     'echo "confirm rm format"',
     'echo "rm -rf foo > /etc/hosts"',
+    'echo "hello \\" && rm -rf tmp"',
+    'echo ok # rm -rf build',
+    'echo $(echo "ok ) still safe")',
+    "echo $(echo 'ok ) still safe')",
+    'echo $(echo \\) still safe)',
     'command -v rm',
     'bash -c "echo hello && ls -la"',
     'git status',
@@ -276,5 +321,37 @@ describe('ApprovalPolicy', () => {
       { approvalMode: 'notebook', maxAutoRuns: 15 },
     );
     expect(policy.effectiveMode).toBe('full');
+  });
+
+  it('preserves safety-valve counters when clearing extra scopes or changing modes (#1121)', () => {
+    const policy = new ApprovalPolicy({ approvalMode: 'notebook', maxAutoRuns: 2 });
+    policy.grantSessionScope('shell');
+    policy.recordAutoRun();
+    policy.recordAutoRun();
+    for (let i = 0; i < MAX_CONSECUTIVE_ERRORS; i++) {
+      policy.recordExecutionResult(false);
+    }
+
+    // Re-applying current mode clears extra scopes without resetting safety valves.
+    policy.setSessionMode('notebook');
+    expect(policy.scopes()).toEqual([]);
+    expect(policy.autoRunCount).toBe(2);
+    expect(policy.consecutiveErrors).toBe(MAX_CONSECUTIVE_ERRORS);
+    expect(policy.canAutoApproveEdit(trusted)).toBe(false);
+    expect(policy.evaluateTool('kernel_execute', { code: '1' }, trusted)).toMatchObject({
+      autoApprove: false,
+      safetyValve: { reason: 'consecutive_errors', canContinueAuto: true },
+    });
+
+    // Upgrading mode or syncing Settings approvalMode also preserves active safety valves.
+    policy.setSessionMode('full');
+    expect(policy.autoRunCount).toBe(2);
+    expect(policy.consecutiveErrors).toBe(MAX_CONSECUTIVE_ERRORS);
+    policy.syncSettings(
+      { approvalMode: 'full', maxAutoRuns: 2 },
+      { approvalMode: 'notebook', maxAutoRuns: 2 },
+    );
+    expect(policy.autoRunCount).toBe(2);
+    expect(policy.consecutiveErrors).toBe(MAX_CONSECUTIVE_ERRORS);
   });
 });
