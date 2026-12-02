@@ -536,7 +536,19 @@ final class WorkspaceTabController {
         if routedTarget != rawTarget {
             // `routeLocal` rerouted a local `.folder` onto the background
             // server's mount (`.machineFolder`), whose root differs from `/`.
-            serverFolder = FolderEntry.serverPath(routedTarget.folder)
+            // A requested `/`-relative folder (the sidebar's New Notebook
+            // Here) is rerouted too, so a subfolder under the background
+            // server's root is kept (#1115); one outside it falls back to the
+            // rerouted base folder.
+            if let requestedFolder, basePlace == .thisDevice {
+                let requestedURL = URL(fileURLWithPath: "/" + requestedFolder, isDirectory: true)
+                let requestedTarget = WindowTarget.folder(requestedURL)
+                let routedRequest = routeLocal(requestedTarget)
+                serverFolder = FolderEntry.serverPath(
+                    routedRequest != requestedTarget ? routedRequest.folder : routedTarget.folder)
+            } else {
+                serverFolder = FolderEntry.serverPath(routedTarget.folder)
+            }
         } else if !FolderEntry.isLocation(baseFolder, in: basePlace) {
             serverFolder = FolderEntry.serverPath(routedTarget.folder)
         } else if let requestedFolder {
