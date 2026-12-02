@@ -253,13 +253,18 @@ final class AgentMarkdownTests: XCTestCase {
 
     func testResolvesReferenceStyleLinksAndPreservesNonURLBracketNotes() {
         let markdown = """
-        See [Full][docs], [docs][], [docs], and `[docs]` in code.
+        See [Full][docs], [docs][], [docs], `[docs]`, ![Diagram][docs], \\[docs], and [docs](https://other.example.com).
 
         [Note]: this is plain prose, not a link definition.
 
         ```md
         [fenced]: https://ignored.example.com
         ```
+
+        1. Example:
+            ```md
+        [listfenced]: https://ignored-in-list.example.com
+            ```
 
         [docs]: https://docs.ganymede-server.com/guide
         """
@@ -269,10 +274,19 @@ final class AgentMarkdownTests: XCTestCase {
             blocks,
             [
                 .paragraph(
-                    "See [Full](https://docs.ganymede-server.com/guide), [docs](https://docs.ganymede-server.com/guide), [docs](https://docs.ganymede-server.com/guide), and `[docs]` in code."
+                    "See [Full](https://docs.ganymede-server.com/guide), [docs](https://docs.ganymede-server.com/guide), [docs](https://docs.ganymede-server.com/guide), `[docs]`, ![Diagram][docs], \\[docs], and [docs](https://other.example.com)."
                 ),
                 .paragraph("[Note]: this is plain prose, not a link definition."),
                 .codeBlock(language: "md", code: "[fenced]: https://ignored.example.com"),
+                .list([
+                    AgentMarkdownListItem(
+                        orderedNumber: 1,
+                        taskChecked: nil,
+                        indent: 0,
+                        text: "Example:"
+                    ),
+                ]),
+                .codeBlock(language: "md", code: "[listfenced]: https://ignored-in-list.example.com"),
             ]
         )
     }

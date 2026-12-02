@@ -720,21 +720,48 @@ enum AgentMarkdownParser {
         var defs: [String: String] = [:]
         var remaining: [String] = []
         remaining.reserveCapacity(lines.count)
-        var openFence: FenceOpen?
+        var openFence: (fence: FenceOpen, allowIndentedClose: Bool)?
+        var inList = false
 
         for line in lines {
-            if let fence = openFence {
+            if let open = openFence {
                 remaining.append(line)
-                if isFenceClose(line, char: fence.char, minLength: fence.length) {
+                if isFenceClose(
+                    line,
+                    char: open.fence.char,
+                    minLength: open.fence.length,
+                    allowAnyIndent: open.allowIndentedClose
+                ) {
                     openFence = nil
                 }
                 continue
             }
-            if let fence = parseFenceOpen(line) {
-                openFence = fence
+
+            if inList, leadingIndentWidth(line) >= 2,
+               let fence = parseFenceOpen(line, allowAnyIndent: true)
+            {
+                openFence = (fence, true)
                 remaining.append(line)
                 continue
             }
+
+            if let fence = parseFenceOpen(line) {
+                openFence = (fence, false)
+                inList = false
+                remaining.append(line)
+                continue
+            }
+
+            if parseListItem(line) != nil {
+                inList = true
+                remaining.append(line)
+                continue
+            }
+
+            if !line.trimmingCharacters(in: .whitespaces).isEmpty, leadingIndentWidth(line) < 2 {
+                inList = false
+            }
+
             if let def = parseLinkReferenceDefinition(line) {
                 if defs[def.label] == nil {
                     defs[def.label] = def.destination

@@ -182,7 +182,7 @@ describe('AgentMarkdown', () => {
       'Setext Two',
       '---',
       '',
-      'Use *italic*, ~~deleted~~, <https://ganymede-server.com>, <user@example.com>, and [docs][].',
+      'Use *italic*, ~~deleted~~, <https://ganymede-server.com>, <mailto:direct@example.com>, <https://unpkg.com/@codemirror/lang-markdown/dist/index.js>, <user@example.com>, and [docs][].',
       '',
       '> `line1',
       '> line2`',
@@ -203,6 +203,11 @@ describe('AgentMarkdown', () => {
     const links = Array.from(container.querySelectorAll('a'));
     expect(links.map(a => [a.textContent, a.getAttribute('href')])).toEqual([
       ['https://ganymede-server.com', 'https://ganymede-server.com/'],
+      ['mailto:direct@example.com', 'mailto:direct@example.com'],
+      [
+        'https://unpkg.com/@codemirror/lang-markdown/dist/index.js',
+        'https://unpkg.com/@codemirror/lang-markdown/dist/index.js',
+      ],
       ['user@example.com', 'mailto:user@example.com'],
       ['docs', 'https://docs.ganymede-server.com/guide'],
     ]);
@@ -217,6 +222,7 @@ describe('AgentMarkdown', () => {
     const markdown = [
       'Visit www.example.com and [Local](http://localhost:8888/nb).',
       '[PathOnly](http:/api/contents) [NoSlashes](http:secret.ipynb) [Backslash](http:\\\\secret.ipynb) [HttpsPath](https:/api/contents)',
+      '<javascript:alert(1)@evil.com> <http:/api/contents@foo.bar>',
       '[EmptyMail](mailto:) [QueryMail](mailto:?subject=hi) [Data](data:text/html,hi) [Proto](//evil.example) [Ctrl](https://example.com/\x00bad)',
     ].join('\n');
 
@@ -226,6 +232,8 @@ describe('AgentMarkdown', () => {
       ['www.example.com', 'https://www.example.com/'],
       ['Local', 'http://localhost:8888/nb'],
     ]);
+    expect(container.textContent).toContain('<javascript:alert(1)@evil.com>');
+    expect(container.textContent).toContain('<http:/api/contents@foo.bar>');
     for (const label of [
       'PathOnly',
       'NoSlashes',

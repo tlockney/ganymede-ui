@@ -33,7 +33,7 @@ const NAMED_ENTITIES: Record<string, string> = {
   rarr: '\u2192',
 };
 
-const EMAIL_AUTOLINK_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+const EMAIL_AUTOLINK_RE = /^[a-zA-Z0-9.!#$%&'*+=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/;
 
 /**
  * Validate a link target URL inside an assistant reply.
