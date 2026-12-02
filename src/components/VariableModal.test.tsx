@@ -713,4 +713,119 @@ describe('VariableModal (#1105)', () => {
       vi.resetModules();
     }
   }, 15_000);
+
+  it('shows a dialog over the notebook that closes on a backdrop click but not a click inside (#1134)', async () => {
+    const onClose = vi.fn();
+    const n: Variable = { name: 'n', value: '42', type: 'number', variablesReference: 0 };
+    render(
+      <VariableModal
+        kernel={undefined}
+        capabilities={basicCaps}
+        variable={n}
+        rootPath={['n']}
+        trusted={true}
+        onClose={onClose}
+      />,
+    );
+    const dialog = screen.getByRole('dialog', { name: 'n' });
+    const backdrop = screen.getByTestId('variable-modal-backdrop');
+    // A sibling under the dialog, so a click inside or a selection dragged out of the
+    // dialog never reaches it.
+    expect(dialog.previousElementSibling).toBe(backdrop);
+    expect(dialog.contains(backdrop)).toBe(false);
+
+    await userEvent.click(dialog);
+    expect(onClose).not.toHaveBeenCalled();
+
+    await userEvent.click(backdrop);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('labels a breadcrumb with the page it returns to and restores the scroll position (#1135)', async () => {
+    const proto = HTMLDivElement.prototype as unknown as Record<string, unknown>;
+    const scrolls = new WeakMap<object, number>();
+    Object.defineProperty(proto, 'scrollTop', {
+      configurable: true,
+      get(this: object) {
+        return scrolls.get(this) ?? 0;
+      },
+      set(this: object, v: number) {
+        scrolls.set(this, v);
+      },
+    });
+    try {
+      const kernel = debugKernel({
+        evaluate: () => ({
+          result: 'Array(130)',
+          type: 'Array',
+          variablesReference: 40,
+          indexedVariables: 130,
+          collectionKind: 'array',
+        }),
+        variables: (args: Record<string, unknown>) => {
+          if (Number(args.variablesReference) >= 500) {
+            return {
+              variables: [{ name: 'id', value: '"x"', type: 'string', variablesReference: 0 }],
+              total: 1,
+            };
+          }
+          const start = Number(args.start ?? 0);
+          const count = Number(args.count ?? 100);
+          return {
+            variables: Array.from(
+              { length: Math.min(count, Math.max(0, 130 - start)) },
+              (_, i) => ({
+                name: String(start + i),
+                value: '{…}',
+                type: 'Object',
+                variablesReference: 500 + start + i,
+                namedVariables: 1,
+                collectionKind: 'object',
+                entryKind: 'index',
+                evaluateName: `records[${start + i}]`,
+              }),
+            ),
+            total: 130,
+          };
+        },
+      });
+      const records: Variable = {
+        name: 'records',
+        value: 'Array(130)',
+        type: 'Array',
+        variablesReference: 4,
+        indexedVariables: 130,
+        collectionKind: 'array',
+        evaluateName: 'records',
+      };
+      render(
+        <VariableModal
+          kernel={kernel}
+          capabilities={fullCaps}
+          variable={records}
+          rootPath={['records']}
+          trusted={true}
+          onClose={() => {}}
+        />,
+      );
+      await waitFor(() => expect(screen.getByText('1–100 of 130')).toBeInTheDocument());
+      await userEvent.click(screen.getByRole('button', { name: 'Next page of records' }));
+      await waitFor(() => expect(screen.getByText('101–130 of 130')).toBeInTheDocument());
+
+      const list = document.querySelector('.variable-modal-table-wrap') as HTMLDivElement;
+      list.scrollTop = 310;
+      await userEvent.click(screen.getByRole('button', { name: 'Drill into 112' }));
+      const path = await screen.findByRole('navigation', { name: 'Variable path' });
+      await waitFor(() => expect(screen.getByText('"x"')).toBeInTheDocument());
+
+      const crumb = within(path).getByRole('button', { name: /^records\s*·\s*101–130$/ });
+      await userEvent.click(crumb);
+      await waitFor(() => expect(screen.getByText('101–130 of 130')).toBeInTheDocument());
+      expect(screen.queryByRole('navigation', { name: 'Variable path' })).toBeNull();
+      const restored = document.querySelector('.variable-modal-table-wrap') as HTMLDivElement;
+      await waitFor(() => expect(restored.scrollTop).toBe(310));
+    } finally {
+      delete proto.scrollTop;
+    }
+  });
 });

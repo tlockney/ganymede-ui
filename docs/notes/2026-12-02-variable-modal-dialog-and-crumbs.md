@@ -1,0 +1,11 @@
+## 2026-12-02, Variables viewer: a dialog over the notebook, and breadcrumbs that keep your place (#1135)
+
+Two problems Thomas hit in the Mac app with the expanded Variables viewer from #1105; this entry covers #1134 too.
+
+**The viewer hid the notebook (#1134).** It used the shared `.expanded-view` shell, which is `position: fixed; inset: 0` with an opaque background, so it read as a new page over the whole notebook tab. Wider than 600px it is now a dialog: inset 24px from the window (or the safe area), at most 1100 × 860, with a border, rounded corners and the sheet shadow, over a dimmed backdrop. Clicking the backdrop closes it, as Escape and Close do. The backdrop is a sibling just under the dialog rather than its parent, so a click inside the dialog or a text selection dragged out of it never reaches it. Phones keep the full-window layout and have no backdrop. Focus handling, `role="dialog"` and Escape are unchanged.
+
+**Drill in lost the page (#1135).** `useVariableModal` reset page, filter, sort and view on every move, so a breadcrumb always went back to the first page. `drillInto(child, scrollTop)` now saves the level it leaves (`ModalLevelState`: page start and size, the end of the shown range, filter, sort, view, and the list's scroll offset) in `levelStates`, indexed like `trail`. `jumpToBreadcrumb` passes that state to `navigateTo`, which loads the saved page with the saved filter and sort, and sets `pendingScrollTop`. `VariableModal` applies it to the Table or Tree list once the page has rendered, then clears it. A breadcrumb whose level was past its first page shows the range it returns to, such as `epicorCustomers · 1,001–1,100`. Opening a variable, Refresh, paging, filtering and sorting clear any pending scroll. Expanded Tree branches at the restored level are not reopened.
+
+Tests: `returns to the page, filter, sort, view and scroll a breadcrumb was left at (#1135)` in `useVariableModal.test.ts`; `shows a dialog over the notebook that closes on a backdrop click but not a click inside (#1134)` and `labels a breadcrumb with the page it returns to and restores the scroll position (#1135)` in `VariableModal.test.tsx`.
+
+Commands: `npm ci`, `npm run check`, `npm test`, `npm run build`, and screenshots from the web build against a local server with cdp-kernel.

@@ -1094,4 +1094,117 @@ describe('useVariableModal (#1105)', () => {
     expect(pureDfHook.result.current.active.collectionKind).toBe('object');
     pureDfHook.unmount();
   });
+
+  it('returns to the page, filter, sort, view and scroll a breadcrumb was left at (#1135)', async () => {
+    const kernel = debugKernel({
+      evaluate: (args: Record<string, unknown>) =>
+        args.expression === 'rows'
+          ? {
+              result: 'Array(260)',
+              type: 'Array',
+              variablesReference: 700,
+              indexedVariables: 260,
+              collectionKind: 'array',
+            }
+          : {
+              result: 'Object',
+              type: 'Object',
+              variablesReference: 900,
+              namedVariables: 1,
+              collectionKind: 'object',
+            },
+      variables: (args: Record<string, unknown>) => {
+        if (Number(args.variablesReference) >= 800) {
+          return {
+            variables: [{ name: 'id', value: '"x"', type: 'string', variablesReference: 0 }],
+            total: 1,
+          };
+        }
+        const start = Number(args.start ?? 0);
+        const count = Number(args.count ?? 100);
+        return {
+          variables: Array.from({ length: Math.min(count, Math.max(0, 260 - start)) }, (_, i) => ({
+            name: String(start + i),
+            value: '{…}',
+            type: 'Object',
+            variablesReference: 800 + start + i,
+            namedVariables: 1,
+            collectionKind: 'object',
+            entryKind: 'index',
+            evaluateName: `rows[${start + i}]`,
+          })),
+          total: 260,
+        };
+      },
+    });
+    const rows: Variable = {
+      name: 'rows',
+      value: 'Array(260)',
+      type: 'Array',
+      variablesReference: 70,
+      indexedVariables: 260,
+      collectionKind: 'array',
+      evaluateName: 'rows',
+    };
+    const { result } = renderHook(() =>
+      useVariableModal({
+        kernel,
+        capabilities: fullCaps,
+        initialVariable: rows,
+        rootPath: ['rows'],
+      }),
+    );
+    await waitFor(() => expect(result.current.items).toHaveLength(100));
+
+    act(() => result.current.setView('tree'));
+    act(() => result.current.goToPage(0, 50));
+    await waitFor(() => expect(result.current.page?.pageSize).toBe(50));
+    act(() => result.current.goToPage(150));
+    await waitFor(() => expect(result.current.items[0]?.name).toBe('150'));
+    expect(result.current.levelStates).toEqual([]);
+
+    act(() => result.current.drillInto(result.current.items[3]!, 420));
+    await waitFor(() => expect(result.current.trail.map(t => t.name)).toEqual(['rows', '153']));
+    await waitFor(() => expect(result.current.items[0]?.name).toBe('id'));
+    expect(result.current.levelStates).toEqual([
+      {
+        start: 150,
+        pageSize: 50,
+        end: 200,
+        filter: '',
+        sortBy: 'natural',
+        sortDir: 'asc',
+        view: 'tree',
+        scrollTop: 420,
+      },
+    ]);
+    expect(result.current.pendingScrollTop).toBeNull();
+
+    act(() => result.current.jumpToBreadcrumb(0));
+    await waitFor(() => expect(result.current.trail.map(t => t.name)).toEqual(['rows']));
+    await waitFor(() => expect(result.current.items[0]?.name).toBe('150'));
+    expect(result.current.page?.start).toBe(150);
+    expect(result.current.pageSize).toBe(50);
+    expect(result.current.view).toBe('tree');
+    expect(result.current.levelStates).toEqual([]);
+    expect(result.current.pendingScrollTop).toBe(420);
+    act(() => result.current.consumePendingScroll());
+    expect(result.current.pendingScrollTop).toBeNull();
+
+    // Filter and sort come back too.
+    act(() => result.current.setSort('key', 'desc'));
+    act(() => result.current.setFilter('1'));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    act(() => result.current.drillInto(result.current.items[0]!));
+    await waitFor(() => expect(result.current.trail).toHaveLength(2));
+    expect(result.current.filter).toBe('');
+    expect(result.current.sortBy).toBe('natural');
+    act(() => result.current.jumpToBreadcrumb(0));
+    await waitFor(() => expect(result.current.trail).toHaveLength(1));
+    expect(result.current.filter).toBe('1');
+    expect(result.current.sortBy).toBe('key');
+    expect(result.current.sortDir).toBe('desc');
+    // No scroll to restore when the list was at the top.
+    expect(result.current.pendingScrollTop).toBeNull();
+  });
 });
