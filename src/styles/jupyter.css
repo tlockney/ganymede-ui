@@ -53,10 +53,11 @@
 }
 
 /* JupyterLab colors numbers and keywords the same green; numbers take
- * the active theme's editor-number token instead, in cells and in the
- * DuckDB console (#708, #856). */
+ * the active theme's editor-number token instead, in cells, the DuckDB
+ * console and agent Markdown code blocks (#708, #856, #1139). */
 .notebook-page,
-.duck-console {
+.duck-console,
+.agent-md {
   --jp-mirror-editor-number-color: var(--editor-number);
 }
 
