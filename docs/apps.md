@@ -360,8 +360,8 @@ to inspect any variable, pinned watch, or expression result in the full-window
 Table/Tree/Raw modal viewer),
 read again after each run from a kernel that speaks the debugger protocol or
 advertises `variable_inspector` (such as `cdp-kernel`'s Node, Deno, and
-`variable_inspector`-enabled targets, `ipykernel`, and in-app Python via
-Pyodide).
+`variable_inspector`-enabled targets, the in-app TypeScript kernel,
+`ipykernel`, and in-app Python via Pyodide).
 Drag its left edge to resize it. The window keeps whether it shows, its
 tab and its width. Command Palette's **Show or Hide Variables** and
 **Show or Hide Agent** toggle the native inspector on their tabs instead
@@ -397,7 +397,9 @@ notebook.
 > drill-in, filter/sort controls, sticky function hiding, pinned watches,
 > the read-only expression bar, the expanded full-window variable modal
 > viewer, and in-app Python (Pyodide) / `variable_inspector` kernel support
-> are not in the latest release.
+> are not in the latest release. Variables for the in-app TypeScript kernel
+> and `cdp-kernel`'s browser, Bun, workerd and celld targets (read-only,
+> from cdp-kernel 0.18.0) are also not in the latest release.
 
 ### Status bar
 
@@ -406,7 +408,7 @@ save state on the left — `Saved on This Mac` (or the machine's name),
 `Edited`, `Saving`, `Offline edits`, `Save unconfirmed`,
 `Locked: changed on disk`, `Save needs attention`, or
 `Read-only` — and the running kernel's
-package and version (`cdp-kernel 0.17.0 · node 24.11.0`) and memory
+package and version (`cdp-kernel 0.18.0 · node 24.11.0`) and memory
 usage on the right when available. View > Show Status Bar (`⌘/`) toggles
 it and remembers your choice across launches. Tabs without an open
 notebook — consoles, folders, data files, and a machine tab with no
