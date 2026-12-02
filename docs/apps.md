@@ -183,8 +183,9 @@ Settings > Remotes.
 
   > [!NOTE]
   > **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
-  > states (and Retry Save in the kernel popover) are available only from a
-  > build of `main` (HEAD), not in the latest release.
+  > states, red warning emphasis for save warnings in the toolbar's save
+  > note, and warning details and **Retry Save** in the kernel popover are
+  > available only from a build of `main` (HEAD), not in the latest release.
 
 - The toolbar's controls stay in one order, so none moves under the
   pointer: the title and the kernel's button; Trust and Notebook Access, which
@@ -260,11 +261,13 @@ Settings > Remotes.
   "Python (Pyodide, in app)" rather than switching silently. Python's
   `open()` reads and writes files in the notebook's folder (including
   mounted folders on iPad and iPhone), and Interrupt stops running Python in
-  place via `SharedArrayBuffer` while preserving variables. The toolbar
-  shows **Starting** while Pyodide loads. Control whether `%pip` and
-  `micropip` may install unbundled packages from the internet in **Settings
-  › Kernels › Python (Pyodide)** on Mac or **Settings › Python (Pyodide)**
-  on iPad and iPhone.
+  place via `SharedArrayBuffer` while preserving variables. The Variables
+  inspector works with in-app Python out of the box (including paged
+  collections, server-side filter/sort, and rich DataFrame/HTML/image previews
+  in the expanded modal). The toolbar shows **Starting** while Pyodide loads.
+  Control whether `%pip` and `micropip` may install unbundled packages from the
+  internet in **Settings › Kernels › Python (Pyodide)** on Mac or **Settings ›
+  Python (Pyodide)** on iPad and iPhone.
 
   The Mac's kernel popover and Kernel > Change Kernel, Settings > Kernels,
   the iPad's kernel menu, and the browser's kernel pickers and Command
@@ -351,9 +354,14 @@ The inspector on the window's right, shown with View > Show Inspector
 cells defined (compact single-line rows with syntax-tinted values, count
 badges, inline 50-item paging, context-menu copy actions, Focus drill-in
 breadcrumbs, filter and sort controls with a sticky `ƒ` functions toggle
-(off by default), pinned watch expressions, and a capability-gated read-only
-expression bar),
-read again after each run from a kernel that speaks the debugger protocol.
+(off by default), pinned watch expressions, a capability-gated read-only
+expression bar, and **Open in Modal** (`⤢` on hover/header or via context menu)
+to inspect any variable, pinned watch, or expression result in the full-window
+Table/Tree/Raw modal viewer),
+read again after each run from a kernel that speaks the debugger protocol or
+advertises `variable_inspector` (such as `cdp-kernel`'s Node, Deno, and
+`variable_inspector`-enabled targets, `ipykernel`, and in-app Python via
+Pyodide).
 Drag its left edge to resize it. The window keeps whether it shows, its
 tab and its width. Command Palette's **Show or Hide Variables** and
 **Show or Hide Agent** toggle the native inspector on their tabs instead
@@ -393,7 +401,9 @@ notebook.
 > to the native inspector, pausing variable and agent updates while the
 > inspector is folded, and compact Variables rows with paging, Focus
 > drill-in, filter/sort controls, sticky function hiding, pinned watches,
-> and the read-only expression bar are not in the latest release.
+> the read-only expression bar, the expanded full-window variable modal
+> viewer, and in-app Python (Pyodide) / `variable_inspector` kernel support
+> are not in the latest release.
 
 ### Status bar
 
@@ -759,23 +769,66 @@ naming the reason.
 
 ### Menu bar
 
-The Mac app puts a Ganymede item in the system menu bar so you can check on
-the server and open or quit the app even when no window is open:
+> [!NOTE]
+> **Unreleased.** The standalone persistent menu bar helper
+> (`GanymedeMenuBar.app`), status-badge icon, Start/Restart/Stop Server
+> controls, **Other Servers** subtrees, **Quit Menu Bar**, and Settings ›
+> General › **Show Ganymede in the menu bar** toggle are available only from a
+> build of `main` (HEAD); the latest release shows an in-app menu bar item only
+> while `Ganymede.app` is open.
 
-- **Open Window** brings an open Ganymede window to the front, or opens a
-  new one on your default folder when none is open.
-- **Settings…** opens the Settings window.
-- **Server** reports whether the background LaunchAgent or the embedded
-  server is running, along with MCP mode and Tailnet sharing status.
-- **Running Kernels** lists active kernels (notebook, kernel name and
-  execution state) from the running server, refreshed automatically. Each
-  kernel's submenu offers **Interrupt**, **Restart**, and **Shut Down**,
-  refreshing immediately and showing any error inline.
+Ganymede ships a dedicated, lightweight menu bar helper app
+(`GanymedeMenuBar.app`, `LSUIElement = true`) bundled inside `Ganymede.app`
+at `Contents/Helpers/GanymedeMenuBar.app` and managed by `launchd` via
+`SMAppService` (`com.ganymede-server.Ganymede.menubar`,
+`LimitLoadToSessionType: Aqua`, `RunAtLoad`, `KeepAlive`). Because it runs outside `Ganymede.app`, it
+starts at login and stays in the menu bar after you quit `Ganymede.app` (`⌘Q`)
+with no Dock icon. On first launch of a build that bundles it, `Ganymede.app`
+registers the helper automatically and replaces any outdated running helper
+after an app update; Settings › General › **Show Ganymede in the menu bar** and
+**Quit Menu Bar** stay synchronized.
+
+The menu bar icon shows a status badge (with distinct shapes when
+Differentiate Without Color is enabled and full VoiceOver status values): a
+green dot when the background server is running idle, an accent dot when any
+kernel is busy, an amber triangle when approval is needed or an error occurred,
+a hollow ring when the background server is stopped while other local Ganymede
+servers are active, and a plain outline icon when all servers are stopped.
+
+- **Open Ganymede** brings an open Ganymede window to the front, opens a new
+  window when none is visible, or launches `Ganymede.app`.
+- **Settings…** opens Ganymede's Settings window (`ganymede://settings`).
+- **Background Server** reports status and provides **Start Server**,
+  **Restart Server**, **Stop Server** (prompting for confirmation whenever one
+  or more kernels are running on it), **Open Login Items…** (when approval is
+  needed), **View Server Log**, and MCP/Tailnet summary lines.
+- **Running Kernels** lists active non-in-app OS kernels on the primary
+  background server (excluding in-app WebView kernels such as `cdp-browser` and
+  Pyodide `python`), refreshed automatically and on menu open. Each kernel's
+  submenu offers **Open Notebook** (`ganymede://open?path=...`), **Interrupt**,
+  **Restart**, and **Shut Down**.
 - **Recent Executions** lists recent cell runs (`GET /api/executions`:
-  notebook, status, actor when known, and duration) from Ganymede servers
-  that expose execution history; servers without `/api/executions` omit
-  this section.
-- **Quit Ganymede** quits the app.
+  notebook, status, actor when known, and duration) from Ganymede servers that
+  expose execution history; servers without `/api/executions` omit this
+  section.
+- **Other Servers (N)** (hidden when empty) lists every other live local
+  Ganymede server discovered in `~/Library/Jupyter/runtime/` (for example,
+  manual CLI `ganymede serve`, Homebrew/`cargo` installs, or version-mismatched
+  bundled helpers) with its folder, port, version badge, per-kernel submenu,
+  **Open in Browser**, and **Stop Server** (`SIGTERM` after socket-ownership
+  re-verification, prompting when kernels are running). On signed Developer ID
+  builds while `Ganymede.app` is running with the background server stopped (or
+  bypassed) and its embedded server hosts at least one non-in-app OS kernel,
+  **Ganymede App (Embedded)** also appears here over an authenticated App Group
+  Unix domain socket bridge (same-UID + same-team `GanymedeMenuBar` code
+  signature; the embedded session token never leaves `Ganymede.app`), offering
+  per-kernel **Open Notebook**, **Interrupt**, **Restart**, and **Shut Down**
+  controls without exposing **Stop Server** (use **Quit Ganymede** to quit the
+  app).
+- **Quit Ganymede** (shown only while `Ganymede.app` is running) quits the main
+  app cleanly while leaving the menu bar helper and background server running.
+- **Quit Menu Bar** unregisters `com.ganymede-server.Ganymede.menubar` cleanly
+  (leaving the background server running) and updates Settings › General.
 
 ### Agents over MCP
 
@@ -1157,8 +1210,12 @@ on their tabs instead of opening a separate web panel), has two tabs:
 **Variables** (compact single-line rows with syntax-tinted values, count
 badges, inline 50-item paging, Focus drill-in breadcrumbs, filter/sort
 controls with a sticky `ƒ` functions toggle (off by default), pinned
-watch expressions, and a capability-gated read-only expression bar from
-a kernel that speaks the debugger protocol) and **Agent** (the optional
+watch expressions, a capability-gated read-only expression bar, and
+**Open in Modal** via context menu or breadcrumb/eval expand button —
+automatically dismissing the portrait sheet or exiting column fill so the
+full-window Table/Tree/Raw viewer is immediately visible — from a kernel
+that speaks the debugger protocol or advertises `variable_inspector`,
+including in-app Python via Pyodide) and **Agent** (the optional
 built-in agent, off by default in Settings › Agent until turned on,
 letting you chat about the open notebook, inspect workspace files, review
 inline **Accept / Reject** proposals for cell edits, and approve kernel

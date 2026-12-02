@@ -1,9 +1,18 @@
 import type { Kernel } from '@jupyterlab/services';
 import { Signal } from '@lumino/signaling';
+import type { TableResource } from './table-output';
+
+export const DATA_RESOURCE_MIME = 'application/vnd.dataresource+json';
 
 /** Default number of children fetched per page when expanding a container. */
 export const DEFAULT_PAGE_SIZE = 50;
 export const PAGE_SIZES = [25, 50, 100] as const;
+
+/** Default page size and choices for the expanded variable modal viewer (#1105). */
+export const MODAL_DEFAULT_PAGE_SIZE = 100;
+export const MODAL_PAGE_SIZES = [50, 100, 250] as const;
+
+export type VariableModalView = 'table' | 'tree' | 'raw';
 
 export type RootSort = 'name-asc' | 'name-desc' | 'type' | 'size';
 export type CollectionSortBy = 'natural' | 'key' | 'value';
@@ -91,12 +100,13 @@ export type ValueTone =
   'string' | 'number' | 'boolean' | 'null' | 'function' | 'container' | 'plain';
 
 /**
- * The Variables view (#242, #1085): what the cells defined, read with the
- * Jupyter debugger protocol's `inspectVariables` and, for an object's
- * members, `variables`. cdp-kernel (src/debugger.ts) and ipykernel answer
- * both without a debug session running. A kernel whose `kernel_info_reply`
- * sets neither `debugger: true` nor `supported_features: ["debugger"]`
- * can't list them.
+ * The Variables view (#242, #1085, #1119): what the cells defined, read with
+ * the Jupyter debugger protocol's `inspectVariables` and, for an object's
+ * members, `variables`. cdp-kernel, ipykernel, and the in-app Pyodide kernel
+ * answer both without a debug session running. A kernel whose
+ * `kernel_info_reply` sets neither `debugger: true` nor
+ * `supported_features: ["debugger"]` or `["variable_inspector"]` can't list
+ * them.
  */
 export type Variable = {
   name: string;
@@ -194,12 +204,14 @@ async function debugRequest(
   return content.body ?? {};
 }
 
-/** Whether the kernel says it speaks the debugger protocol. */
+/** Whether the kernel advertises variable inspection (full debugger or read-only `variable_inspector`). */
 export async function canListVariables(kernel: DebugKernel): Promise<boolean> {
   const info = (await kernel.info) as { debugger?: boolean; supported_features?: unknown };
   return (
     info.debugger === true ||
-    (Array.isArray(info.supported_features) && info.supported_features.includes('debugger'))
+    (Array.isArray(info.supported_features) &&
+      (info.supported_features.includes('debugger') ||
+        info.supported_features.includes('variable_inspector')))
   );
 }
 
@@ -353,7 +365,7 @@ export function variableBadge(
     (v.variablesReference > 0 &&
       kind !== 'function' &&
       kind !== 'map-entry' &&
-      lowerType !== 'function')
+      !isFunctionVariable(v))
   ) {
     if (formatted !== undefined) return `{${formatted}}`;
     if (v.type && lowerType !== 'object') return v.type;
@@ -376,7 +388,7 @@ export function valueTone(
   if (t === 'boolean' || t === 'bool') return 'boolean';
   if (t === 'null' || t === 'undefined' || t === 'nonetype' || t === 'empty' || t === 'getter')
     return 'null';
-  if (t === 'function') return 'function';
+  if (isFunctionVariable(v)) return 'function';
   if (v.variablesReference > 0) return 'container';
   return 'plain';
 }
@@ -435,9 +447,19 @@ export function pageRangeLabel(page: {
   return `${from.toLocaleString('en-US')}–${to.toLocaleString('en-US')} of ${total}${suffix}${filteredSuffix}`;
 }
 
+const FUNCTION_TYPE_NAMES = new Set([
+  'function',
+  'asyncfunction',
+  'generatorfunction',
+  'asyncgeneratorfunction',
+  'builtin_function_or_method',
+  'method',
+]);
+
 /** True when `v` represents a callable function (hidden at top level behind the `ƒ` toggle). Pure. */
 export function isFunctionVariable(v: Pick<Variable, 'type' | 'collectionKind'>): boolean {
-  return v.collectionKind === 'function' || v.type.toLowerCase() === 'function';
+  if (v.collectionKind) return v.collectionKind === 'function';
+  return FUNCTION_TYPE_NAMES.has(v.type.toLowerCase());
 }
 
 const compareText = (a: string, b: string) =>
@@ -679,4 +701,166 @@ export async function evaluateReadOnly(
     const msg = e instanceof Error ? e.message : String(e);
     return { ok: false, ...describeEvalError(trimmed, msg) };
   }
+}
+
+export type RichInspectBundle = {
+  data: Record<string, unknown>;
+  metadata: Record<string, unknown>;
+};
+
+export type ExtractedRichContent = {
+  tableResource?: TableResource;
+  html?: string;
+  imageSrc?: string;
+  imageMime?: 'image/png' | 'image/jpeg';
+  text: string;
+  textKind: 'json' | 'plain' | 'fallback';
+};
+
+/**
+ * Fetches a variable's rich MIME bundle via DAP `richInspectVariables` (#1105).
+ * Returns `null` if the kernel does not support it or the lookup fails.
+ */
+export async function richInspectVariable(
+  kernel: DebugKernel,
+  variableName: string,
+): Promise<RichInspectBundle | null> {
+  const trimmed = variableName.trim();
+  if (!trimmed) return null;
+  try {
+    const body = await debugRequest(kernel, 'richInspectVariables', { variableName: trimmed });
+    const data = body.data;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    const rawMeta = body.metadata;
+    const metadata =
+      rawMeta && typeof rawMeta === 'object' && !Array.isArray(rawMeta)
+        ? (rawMeta as Record<string, unknown>)
+        : {};
+    return { data: data as Record<string, unknown>, metadata };
+  } catch {
+    return null;
+  }
+}
+
+const TABULAR_COLLECTION_KINDS = new Set<CollectionKind>([
+  'table',
+  'map',
+  'array',
+  'typedarray',
+  'set',
+]);
+
+/**
+ * True when `variable` represents a tabular / DataFrame value that should open
+ * in Table view and eagerly query `richInspectVariables` (#1105). Pure.
+ */
+export function isTabularVariable(variable: Pick<Variable, 'type' | 'collectionKind'>): boolean {
+  return variable.collectionKind === 'table' || variable.type.toLowerCase() === 'dataframe';
+}
+
+/** Chooses the initial view mode when opening `variable` in the expanded modal (#1105). Pure. */
+export function defaultModalView(
+  variable: Pick<Variable, 'type' | 'variablesReference' | 'collectionKind'>,
+): VariableModalView {
+  if (isTabularVariable(variable)) return 'table';
+  if (variable.variablesReference <= 0) return 'raw';
+  if (variable.collectionKind && TABULAR_COLLECTION_KINDS.has(variable.collectionKind)) {
+    return 'table';
+  }
+  return 'tree';
+}
+
+/** Which modal view tabs are available for `variable` (#1105). Pure. */
+export function modalViewAvailability(
+  variable: Pick<Variable, 'variablesReference'>,
+  hasRichTable: boolean,
+): { table: boolean; tree: boolean; raw: boolean } {
+  const expandable = variable.variablesReference > 0;
+  return {
+    table: expandable || hasRichTable,
+    tree: expandable,
+    raw: true,
+  };
+}
+
+function joinMimeString(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value) && value.every(part => typeof part === 'string')) {
+    return value.join('');
+  }
+  return undefined;
+}
+
+const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+/**
+ * Extracts renderable rich representations and fallback text from a
+ * `richInspectVariables` MIME bundle (#1105). Pure.
+ */
+export function extractRichContent(
+  bundle: RichInspectBundle | null,
+  fallbackValue: string,
+): ExtractedRichContent {
+  const data = bundle?.data;
+  let tableResource: TableResource | undefined;
+  let html: string | undefined;
+  let imageSrc: string | undefined;
+  let imageMime: 'image/png' | 'image/jpeg' | undefined;
+  let text = fallbackValue;
+  let textKind: 'json' | 'plain' | 'fallback' = 'fallback';
+
+  if (data) {
+    const rawTable = data[DATA_RESOURCE_MIME];
+    if (rawTable && typeof rawTable === 'object' && !Array.isArray(rawTable)) {
+      tableResource = rawTable as TableResource;
+    }
+
+    const rawHtml = joinMimeString(data['text/html']);
+    if (rawHtml && rawHtml.trim()) {
+      html = rawHtml;
+    }
+
+    for (const mime of ['image/png', 'image/jpeg'] as const) {
+      const rawImg = joinMimeString(data[mime]);
+      if (!rawImg) continue;
+      const compact = rawImg.replace(/\s+/g, '');
+      if (compact.length > 0 && BASE64_RE.test(compact)) {
+        imageSrc = `data:${mime};base64,${compact}`;
+        imageMime = mime;
+        break;
+      }
+    }
+
+    if (data['application/json'] !== undefined) {
+      const rawJson = data['application/json'];
+      if (typeof rawJson === 'string') {
+        try {
+          text = JSON.stringify(JSON.parse(rawJson), null, 2);
+        } catch {
+          text = rawJson;
+        }
+      } else {
+        try {
+          text = JSON.stringify(rawJson, null, 2) ?? fallbackValue;
+        } catch {
+          text = fallbackValue;
+        }
+      }
+      textKind = 'json';
+    } else {
+      const rawPlain = joinMimeString(data['text/plain']);
+      if (rawPlain !== undefined) {
+        text = rawPlain;
+        textKind = 'plain';
+      }
+    }
+  }
+
+  return {
+    ...(tableResource ? { tableResource } : {}),
+    ...(html ? { html } : {}),
+    ...(imageSrc && imageMime ? { imageSrc, imageMime } : {}),
+    text,
+    textKind,
+  };
 }
