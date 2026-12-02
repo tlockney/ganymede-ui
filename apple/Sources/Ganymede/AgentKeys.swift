@@ -130,7 +130,7 @@ enum AgentApprovalMode: String, Codable, CaseIterable, Equatable, Hashable, Iden
         case .notebook:
             return "Auto-apply notebook edits and run cells/kernel code up to the safety-valve limit; still ask for workspace file writes and shell commands."
         case .full:
-            return "Also allow workspace file writes and non-destructive shell commands; still pause on destructive commands, untrusted notebooks, repeated failures, or the auto-run limit."
+            return "Also allow workspace file writes and non-destructive shell commands; pauses on best-effort destructive shell checks, untrusted notebooks, repeated failures, or the auto-run limit."
         }
     }
 }

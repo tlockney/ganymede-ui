@@ -118,19 +118,11 @@ export type Approve = (
   signal?: AbortSignal,
 ) => Promise<ApproveResult>;
 
-/** Legacy blanket per-session approval state; prefer `approvalPolicy` (#1121). */
-export interface SessionApprovalPolicy {
-  isAllowed(): boolean;
-  allowSession(): void;
-}
-
 export interface NotebookExtensionOptions {
-  /** Preferred scoped approval mode and safety-valve state (#1121). */
+  /** Scoped approval mode and safety-valve state (#1121). */
   approvalPolicy?: ApprovalPolicy;
   /** Optional callback whenever `approvalPolicy` state changes (e.g., auto-run count). */
   onPolicyChange?(): void;
-  /** Legacy blanket per-session approval state (kept for compatibility). */
-  sessionPolicy?: SessionApprovalPolicy;
   /** Default shell timeout in ms (override in tests). */
   shellTimeoutMs?: number;
 }
@@ -791,7 +783,6 @@ export function createNotebookExtension(
   options: NotebookExtensionOptions = {},
 ): Extension {
   const policy = options.approvalPolicy ?? new ApprovalPolicy();
-  const legacySessionPolicy = options.sessionPolicy;
   const recordResult = (ok: boolean) => {
     policy.recordExecutionResult(ok);
   };
@@ -980,9 +971,11 @@ export function createNotebookExtension(
           continue;
         }
         const exec = await execute(kernel!, cell.getSource(), context.abortSignal);
-        results.push({ index: idx, cellType: 'code', ok: exec.ok, output: exec.text });
-        if (!exec.ok) {
+        const cellOk = exec.ok && !context.abortSignal?.aborted;
+        results.push({ index: idx, cellType: 'code', ok: cellOk, output: exec.text });
+        if (!cellOk) {
           allOk = false;
+          if (context.abortSignal?.aborted) runError = 'Execution aborted.';
           break;
         }
       }
@@ -1294,9 +1287,6 @@ export function createNotebookExtension(
             options.onPolicyChange?.();
             return undefined;
           }
-          if (legacySessionPolicy?.isAllowed() && !evaluation.safetyValve) {
-            return undefined;
-          }
 
           const decision = await approve(
             {
@@ -1316,7 +1306,6 @@ export function createNotebookExtension(
               }
             } else if (evaluation.scope) {
               policy.grantSessionScope(evaluation.scope);
-              legacySessionPolicy?.allowSession();
               options.onPolicyChange?.();
             }
             return undefined;

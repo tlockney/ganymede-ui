@@ -327,7 +327,7 @@ struct AgentSettingsView: View {
         } footer: {
             Text(
                 currentMode.summary
-                + " Safety valves always pause on untrusted notebooks, destructive shell commands, 3 consecutive failures, or the auto-run limit. You can also switch modes per session in the Agent tab."
+                + " Safety valves pause on untrusted notebooks, 3 consecutive failures, the auto-run limit, and a best-effort destructive-command check on shell_run (auto-run kernel code and cells are not parsed). You can also switch modes per session in the Agent tab."
             )
         }
     }

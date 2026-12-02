@@ -545,10 +545,12 @@ covers tokens, cookies and cross-origin access on the server side.
 > (**Ask every time**, **Auto-run notebook**, or **Full auto (guarded)**)
 > and overridable per session from the Agent panel header; per-session
 > grants are scoped by tool class (`kernel`, `file_write`, `shell`), and
-> safety valves always pause on untrusted notebooks, destructive shell
-> commands, 3 consecutive failures, or the per-request auto-run limit
-> (default 8). Read-only notebooks refuse mutations and execution, and
-> conversations persist per notebook in IndexedDB.
+> safety valves pause on untrusted notebooks, 3 consecutive failures, the
+> per-request auto-run limit (default 8), and a best-effort
+> destructive-command pattern check on `shell_run` (auto-run kernel code
+> and notebook cells are not parsed and can still modify or delete files
+> through kernel APIs). Read-only notebooks refuse mutations and
+> execution, and conversations persist per notebook in IndexedDB.
 
 - **DuckDB:** once SQL, the DuckDB console, a Parquet file or Settings >
   Offline SQL has fetched it, DuckDB's wasm and worker stay in the

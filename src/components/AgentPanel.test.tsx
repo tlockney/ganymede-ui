@@ -109,6 +109,18 @@ describe('AgentPanel', () => {
     expect(onStop).toHaveBeenCalledOnce();
   });
 
+  it('clears extra session scopes without downgrading approvalMode (#1121)', async () => {
+    const { onSetApprovalMode } = renderPanel({
+      status: 'idle',
+      approvalMode: 'notebook',
+      sessionScopes: ['shell'],
+      sessionAllowed: true,
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: /Auto: shell/ }));
+    expect(onSetApprovalMode).toHaveBeenCalledWith('notebook');
+  });
+
   it('renders inline approval actions and pending edit cards', async () => {
     const { onApprove, onResolveEdit, onJumpToCell } = renderPanel({
       status: 'running',

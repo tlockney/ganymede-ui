@@ -217,12 +217,12 @@ export function AgentPanel({
               </option>
             ))}
           </select>
-          {snapshot.approvalMode === 'ask' && snapshot.sessionScopes.length > 0 && (
+          {snapshot.sessionScopes.length > 0 && (
             <button
               type="button"
               className="agent-session-badge"
-              title="Click to return to Ask mode and clear session auto-approvals"
-              onClick={() => onSetApprovalMode?.('ask')}
+              title="Click to clear session auto-approvals"
+              onClick={() => onSetApprovalMode?.(snapshot.approvalMode)}
             >
               Auto: {snapshot.sessionScopes.map(scopeLabel).join(', ')} ×
             </button>

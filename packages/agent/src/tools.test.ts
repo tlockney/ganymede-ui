@@ -17,6 +17,7 @@ import { MemoryStorage, ToolResultEntry } from '@earendil-works/pi-durable';
 import { describe, expect, it, vi } from 'vitest';
 import {
   ApprovalPolicy,
+  createNotebookExtension,
   openAgent,
   probeTerminalsAvailable,
   resolveWorkspacePath,
@@ -1108,6 +1109,115 @@ describe('notebook_run_cells and safety-valve enforcement (#1121)', () => {
     expect(results[0]!.text).toContain('--- cell 1 (ok) ---\nok');
     expect(results[0]!.text).toContain('--- cell 2 (error) ---\nError: boom');
     expect(results[0]!.text).not.toContain('cell 3');
+  });
+
+  it('interrupts the kernel and stops remaining cells when aborted mid-run in headless fallback', async () => {
+    const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'code', source: 'slow()' });
+    notebook.insertCell(1, { cell_type: 'code', source: 'later()' });
+
+    const makeSlowKernel = () => {
+      const ran: string[] = [];
+      let markCell0Started!: () => void;
+      const cell0Started = new Promise<void>(resolve => {
+        markCell0Started = resolve;
+      });
+      let resolveCell0!: (val: unknown) => void;
+      const interrupt = vi.fn(async () => {
+        resolveCell0({ content: { status: 'abort' } });
+      });
+      const kernel = {
+        requestExecute(content: { code: string }) {
+          ran.push(content.code);
+          const future: {
+            onIOPub?: (msg: KernelMessage.IIOPubMessage) => void;
+            done: Promise<unknown>;
+          } = {
+            done: new Promise(resolve => {
+              resolveCell0 = resolve;
+              queueMicrotask(() => {
+                future.onIOPub?.({
+                  header: { msg_type: 'stream' },
+                  content: { name: 'stdout', text: 'partial\n' },
+                } as unknown as KernelMessage.IIOPubMessage);
+                markCell0Started();
+              });
+            }),
+          };
+          return future;
+        },
+        interrupt,
+      } as unknown as Kernel.IKernelConnection;
+      return { kernel, ran, interrupt, cell0Started };
+    };
+
+    // Direct tool execution verifies `Execution aborted.` is formatted even after partial output.
+    const direct = makeSlowKernel();
+    const ext = createNotebookExtension(
+      { notebook: () => notebook, kernel: () => direct.kernel },
+      async () => 'allow_once',
+    );
+    const runCellsTool = ext.tools?.find(t => t.name === 'notebook_run_cells') as unknown as {
+      execute: (
+        args: { indices: number[] },
+        api: unknown,
+        ctx: { abortSignal: AbortSignal },
+      ) => Promise<{ isError?: boolean; output: { text: string }[] }>;
+    };
+    const ac = new AbortController();
+    const directPromise = runCellsTool.execute({ indices: [0, 1] }, {}, { abortSignal: ac.signal });
+    await direct.cell0Started;
+    ac.abort();
+    const directResult = await directPromise;
+    expect(direct.interrupt).toHaveBeenCalledTimes(1);
+    expect(direct.ran).toEqual(['slow()']);
+    expect(directResult.isError).toBe(true);
+    expect(directResult.output[0]?.text).toContain('Execution aborted.');
+    expect(directResult.output[0]?.text).not.toContain('cell 1');
+
+    // End-to-end harness abort also interrupts the kernel and skips remaining cells.
+    const e2e = makeSlowKernel();
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const model = faux.getModel();
+    faux.setResponses([
+      call('notebook_run_cells', { indices: [0, 1] }),
+      fauxAssistantMessage(fauxText('Stopped.')),
+    ]);
+
+    const { harness, root, context } = await openAgent({
+      storage: new MemoryStorage(),
+      models,
+      model: { provider: model.provider, modelId: model.id },
+      target: { notebook: () => notebook, kernel: () => e2e.kernel },
+      approve: async () => 'allow_once',
+    });
+
+    const handle = await root.submit({ type: 'input', content: 'run both' }, context);
+    await e2e.cell0Started;
+    await root.abort(context);
+    await handle.wait(context);
+
+    const page = await root.entries({ order: 'ascending' }, 100, undefined, context);
+    const toolResults = page.items
+      .filter(entry => ToolResultEntry.is(entry))
+      .map(entry => {
+        const m = entry.model?.[0] as {
+          toolName: string;
+          isError: boolean;
+          content: { text: string }[];
+        };
+        return { tool: m.toolName, error: m.isError, text: m.content[0]?.text ?? '' };
+      });
+    await harness.close(context);
+
+    expect(e2e.interrupt).toHaveBeenCalledTimes(1);
+    expect(e2e.ran).toEqual(['slow()']);
+    expect(toolResults).toHaveLength(1);
+    expect(toolResults[0]).toMatchObject({ tool: 'notebook_run_cells', error: true });
+    expect(toolResults[0]!.text).toMatch(/aborted/i);
+    expect(toolResults[0]!.text).not.toContain('cell 1');
   });
 
   it('blocks invalid or read-only notebook_run_cells calls before asking approval', async () => {

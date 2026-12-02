@@ -490,7 +490,7 @@ struct AgentInspectorView: View {
                 Button {
                     send(.setMode(mode))
                 } label: {
-                    if snapshot.approvalMode == mode && snapshot.sessionScopes.isEmpty {
+                    if snapshot.approvalMode == mode {
                         Label(mode.displayName, systemImage: "checkmark")
                     } else {
                         Text(mode.displayName)
@@ -500,7 +500,7 @@ struct AgentInspectorView: View {
             if !snapshot.sessionScopes.isEmpty {
                 Divider()
                 Button("Clear session approvals (\(scopesText))") {
-                    send(.setMode(.ask))
+                    send(.setMode(snapshot.approvalMode))
                 }
             }
         } label: {
@@ -540,7 +540,7 @@ struct AgentInspectorView: View {
         if snapshot.approvalMode == .ask {
             if !snapshot.sessionScopes.isEmpty {
                 let scopes = snapshot.sessionScopes.map(\.shortLabel).joined(separator: ", ")
-                return "Session auto-run active for: \(scopes). Choose Ask every time to clear."
+                return "Session auto-run active for: \(scopes). Open menu to clear."
             }
             return snapshot.approvalMode.summary
         }

@@ -5511,6 +5511,31 @@ describe('standard Jupyter server without jupyter-collaboration (#706)', () => {
         { index: 1, cellType: 'code', ok: true, output: 'ready\n' },
         { index: 2, cellType: 'code', ok: false, output: 'ValueError: bad' },
       ]);
+
+      // Aborting during cell 1 interrupts the kernel, skips cell 3, and reports Execution aborted.
+      executedIds.length = 0;
+      const interrupt = vi.fn(async () => {});
+      (fakes.sessions.at(-1) as { session: unknown }).session = {
+        kernel: {
+          interrupt,
+          anyMessage: { connect: vi.fn(), disconnect: vi.fn() },
+          info: Promise.resolve({}),
+        },
+      };
+      const ac = new AbortController();
+      runSpy.mockImplementationOnce(async (_notebook, cells) => {
+        const cell = cells[0]!;
+        executedIds.push(cell.model.id);
+        ac.abort();
+        return true;
+      });
+      const aborted = await ctrl.runCells!([1, 3], ac.signal);
+      expect(interrupt).toHaveBeenCalledTimes(1);
+      expect(executedIds).toEqual(['c1']);
+      expect(aborted.ok).toBe(false);
+      expect(aborted.error).toBe('Execution aborted.');
+      expect(aborted.results).toHaveLength(1);
+      expect(aborted.results[0]).toMatchObject({ index: 1, cellType: 'code', ok: false });
     } finally {
       runSpy.mockRestore();
       view.unmount();

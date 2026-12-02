@@ -435,9 +435,11 @@ export function SettingsSheet({
                   </label>
                 )}
                 <p className="hint">
-                  {approvalModeInfo(settings.approvalMode).description} Safety valves always pause
-                  on untrusted notebooks, destructive shell commands, 3 consecutive failures, or the
-                  auto-run limit. You can also switch modes per session in the Agent panel header.
+                  {approvalModeInfo(settings.approvalMode).description} Safety valves pause on
+                  untrusted notebooks, 3 consecutive failures, the auto-run limit, and a best-effort
+                  destructive-command check on <code>shell_run</code> (auto-run kernel code and
+                  cells are not parsed). You can also switch modes per session in the Agent panel
+                  header.
                 </p>
               </>
             )}

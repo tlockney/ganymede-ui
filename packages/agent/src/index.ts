@@ -32,7 +32,6 @@ export type {
   NotebookTarget,
   ProposedEditRequest,
   RunCellsResult,
-  SessionApprovalPolicy,
   ShellRunOptions,
   ShellRunResult,
 } from './tools';
@@ -78,7 +77,6 @@ export async function openAgent(options: AgentOptions) {
     createNotebookExtension(options.target, options.approve, {
       approvalPolicy: options.approvalPolicy,
       onPolicyChange: options.onPolicyChange,
-      sessionPolicy: options.sessionPolicy,
       shellTimeoutMs: options.shellTimeoutMs,
     }),
   );

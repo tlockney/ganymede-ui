@@ -373,9 +373,11 @@ panel.
 > approval mode (**Ask every time**, **Auto-run notebook**, or **Full
 > auto (guarded)**) and per-request auto-run safety-valve limit, with a
 > quick mode switcher in the Agent header, tool-scoped session grants,
-> and safety valves for untrusted notebooks, destructive shell commands,
-> and repeated failures. Cells authored or edited by the built-in agent
-> carry a subtle attribution mark in the cell gutter.
+> and safety valves for untrusted notebooks, repeated failures, the
+> auto-run limit, and a best-effort destructive-command check on
+> `shell_run` (auto-run kernel code and cells are not parsed). Cells
+> authored or edited by the built-in agent carry a subtle attribution
+> mark in the cell gutter.
 
 On the Mac the inspector is only for a tab that shows a notebook. A DuckDB
 console, a data file and the start screen have no Variables, so they show

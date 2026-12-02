@@ -36,7 +36,7 @@ export const APPROVAL_MODES: readonly ApprovalModeInfo[] = [
     name: 'Full auto (guarded)',
     shortName: 'Full auto',
     description:
-      'Also allow workspace file writes and non-destructive shell commands; still pause on destructive commands, untrusted notebooks, repeated failures, or the auto-run limit.',
+      'Also allow workspace file writes and non-destructive shell commands; pauses on best-effort destructive shell checks, untrusted notebooks, repeated failures, or the auto-run limit.',
   },
 ];
 
