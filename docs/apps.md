@@ -356,12 +356,13 @@ badges, inline 50-item paging, context-menu copy actions, Focus drill-in
 breadcrumbs, filter and sort controls with a sticky `ƒ` functions toggle
 (off by default), pinned watch expressions, a capability-gated read-only
 expression bar, and **Open in Modal** (`⤢` on hover/header or via context menu)
-to inspect any variable, pinned watch, or expression result in the full-window
-Table/Tree/Raw modal viewer),
+to inspect any variable, pinned watch, or expression result in the
+Table/Tree/Raw modal viewer, a dialog over the notebook whose drill-in
+breadcrumbs return to the page and scroll position you left),
 read again after each run from a kernel that speaks the debugger protocol or
 advertises `variable_inspector` (such as `cdp-kernel`'s Node, Deno, and
-`variable_inspector`-enabled targets, `ipykernel`, and in-app Python via
-Pyodide).
+`variable_inspector`-enabled targets, the in-app TypeScript kernel,
+`ipykernel`, and in-app Python via Pyodide).
 Drag its left edge to resize it. The window keeps whether it shows, its
 tab and its width. Command Palette's **Show or Hide Variables** and
 **Show or Hide Agent** toggle the native inspector on their tabs instead
@@ -401,9 +402,11 @@ notebook.
 > to the native inspector, pausing variable and agent updates while the
 > inspector is folded, and compact Variables rows with paging, Focus
 > drill-in, filter/sort controls, sticky function hiding, pinned watches,
-> the read-only expression bar, the expanded full-window variable modal
+> the read-only expression bar, the expanded variable modal
 > viewer, and in-app Python (Pyodide) / `variable_inspector` kernel support
-> are not in the latest release.
+> are not in the latest release. Variables for the in-app TypeScript kernel
+> and `cdp-kernel`'s browser, Bun, workerd and celld targets (read-only,
+> from cdp-kernel 0.18.0) are also not in the latest release.
 
 ### Status bar
 
@@ -412,7 +415,7 @@ save state on the left — `Saved on This Mac` (or the machine's name),
 `Edited`, `Saving`, `Offline edits`, `Save unconfirmed`,
 `Locked: changed on disk`, `Save needs attention`, or
 `Read-only` — and the running kernel's
-package and version (`cdp-kernel 0.17.0 · node 24.11.0`) and memory
+package and version (`cdp-kernel 0.18.0 · node 24.11.0`) and memory
 usage on the right when available. View > Show Status Bar (`⌘/`) toggles
 it and remembers your choice across launches. Tabs without an open
 notebook — consoles, folders, data files, and a machine tab with no
@@ -713,14 +716,16 @@ Settings › General › **Keep Ganymede running in the background** registers
 a macOS LaunchAgent (`com.ganymede-server.Ganymede.server`) through
 `SMAppService` that runs the app's bundled `ganymede serve --own-server
 --port 0 --path-from-login-shell --log-file
-~/Library/Logs/Ganymede/server.log` in the background (`RunAtLoad`,
-`KeepAlive`, `ProcessType` `Interactive`). Passing `--own-server` keeps
-`launchd` running its own server instead of attaching to an existing
-session, `--path-from-login-shell` gives background kernels your login
-shell's `PATH`, and `--log-file` writes server logs to
-`~/Library/Logs/Ganymede/server.log` (expanding `~/` with `0700` directory
-and `0600` file permissions). It is off by default, and the section is
-hidden in builds that do not bundle the command line tool.
+~/Library/Logs/Ganymede/server.log --role background` in the background
+(`RunAtLoad`, `KeepAlive`, `ProcessType` `Interactive`). Passing `--own-server`
+keeps `launchd` running its own server instead of attaching to an existing
+session, `--path-from-login-shell` gives background kernels your login shell's
+`PATH`, `--log-file` writes server logs to `~/Library/Logs/Ganymede/server.log`
+(expanding `~/` with `0700` directory and `0600` file permissions), and
+`--role background` stamps `"role": "background"` in `jpserver-<pid>.json` so
+the menu bar helper identifies the managed background server unambiguously. It
+is off by default, and the section is hidden in builds that do not bundle the
+command line tool.
 
 Under the toggle, Settings shows the service status: **Enabled**, **Needs
 approval in System Settings › Login Items** (with an **Open Login Items…**
@@ -748,8 +753,9 @@ continues unchanged when the background server is off.
 
 > [!NOTE]
 > **Unreleased.** Registering the in-app Python (Pyodide, `python`) kernel
-> with the Mac background server is available only from a build of `main`
-> (HEAD); the latest release registers `cdp-browser` alone.
+> with the Mac background server and passing `--role background` from the
+> background server LaunchAgent are available only from a build of `main`
+> (HEAD); the latest release registers `cdp-browser` alone and omits `--role`.
 
 When the background server is enabled and verified as a This Mac server,
 local folders and notebooks under its root open through the background
@@ -801,7 +807,9 @@ servers are active, and a plain outline icon when all servers are stopped.
 - **Background Server** reports status and provides **Start Server**,
   **Restart Server**, **Stop Server** (prompting for confirmation whenever one
   or more kernels are running on it), **Open Login Items…** (when approval is
-  needed), **View Server Log**, and MCP/Tailnet summary lines.
+  needed), **View Server Log**, and live MCP/Tailnet summary lines (read from
+  `GET /api/status` when the running background server reports them, falling
+  back to `ganymede.toml` / LaunchAgent state on older servers).
 - **Running Kernels** lists active non-in-app OS kernels on the primary
   background server (excluding in-app WebView kernels such as `cdp-browser` and
   Pyodide `python`), refreshed automatically and on menu open. Each kernel's
@@ -1213,7 +1221,7 @@ controls with a sticky `ƒ` functions toggle (off by default), pinned
 watch expressions, a capability-gated read-only expression bar, and
 **Open in Modal** via context menu or breadcrumb/eval expand button —
 automatically dismissing the portrait sheet or exiting column fill so the
-full-window Table/Tree/Raw viewer is immediately visible — from a kernel
+Table/Tree/Raw viewer is immediately visible — from a kernel
 that speaks the debugger protocol or advertises `variable_inspector`,
 including in-app Python via Pyodide) and **Agent** (the optional
 built-in agent, off by default in Settings › Agent until turned on,
@@ -1861,7 +1869,7 @@ What it checks against: the ES libraries and what a cell in a Worker
 reaches for (`console`, timers, `fetch`, `URL` and so on), and `jupyter`'s
 own types. The DOM's types aren't loaded, since cells run in a Worker. For
 imported packages (`npm:`, `jsr:`, bare CDN names and HTTP(S) URLs),
-cdp-kernel 0.17.0's language Worker fetches declaration files over HTTP
+cdp-kernel's language Worker (since 0.17.0) fetches declaration files over HTTP
 (from `esm.sh`'s `X-TypeScript-Types` header, direct TypeScript URLs, or
 the package's `package.json` on the CDN) and caches them in IndexedDB
 (`cdp-kernel-types-v1`) so previously fetched packages stay typed offline;
