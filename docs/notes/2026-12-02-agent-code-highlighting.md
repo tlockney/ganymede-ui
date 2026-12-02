@@ -1,0 +1,50 @@
+## 2026-12-02, Agent reply code highlighting (#1139)
+
+Fenced code blocks in built-in Agent replies now use the notebook's own syntax
+colors on the web panel and the native inspector (macOS, iPad, iPhone), and the
+agent's preamble asks for a language on every fence. The agent's `kernel_execute`
+and `shell_run` tool cards show the code they run as a highlighted block rather
+than inside JSON.
+
+### What changed
+
+- **Web (`src/lib/code-highlight.ts`, `src/components/AgentHighlightedCode.tsx`,
+  `AgentMarkdown.tsx`, `AgentPanel.tsx`, `reference.ts`):** Extracted the
+  reference renderer's language registry and highlighter into a shared
+  `code-highlight` module. `AgentHighlightedCode` renders plain text first,
+  then lazily loads the registry, parses the fence, and renders
+  `highlightTree` runs as React `<span>` children — no `innerHTML`. A
+  `maxLength` option keeps fences over 20,000 characters plain by default,
+  while reference pages pass `Infinity`. While a streaming fence grows, the
+  previous runs stay on screen as the unchanged prefix and the new tail is
+  plain text; a result computed for different code is never shown.
+  `AgentPanel` mounts `jupyterHighlightStyle`'s rules on demand.
+- **Apple (`apple/Sources/Ganymede/AgentCodeHighlight.swift`,
+  `AgentMarkdown.swift`, `Editor/Highlighting.swift`, `AgentInspector.swift`):**
+  `TextLanguage(fenceInfo:)` maps the fence table (including `{.python}`,
+  `mts`/`cts`, `python3`) and `AgentCodeHighlighter` runs the editor's
+  SwiftTreeSitter grammar and highlights query, caching the last 32
+  (language, code) parses. It returns `nil` for unknown languages and fences
+  over 20,000 UTF-16 units. `NotebookSyntaxPalette` carries JupyterLab's
+  `--jp-mirror-editor-*` colors (numbers from the app theme's
+  `--editor-number`, as in `jupyter.css`). `AgentHighlightedCodeView` renders
+  the attributed text and is shared by `AgentMarkdownCodeBlockView` and the
+  tool cards.
+- **Tool cards:** `kernel_execute` shows its `code` argument highlighted in the
+  open notebook's kernel language, and `shell_run` shows `command` as Bash.
+  Other arguments stay in a pretty-printed JSON block without the code key:
+  `splitToolCode` on the web (`src/lib/tool-code.ts`) and
+  `AgentToolCodeArguments.split` on Apple. The same split feeds the pending
+  approval card on both platforms; tool results and other tools are unchanged.
+  The kernel language rides on the agent snapshot as an optional
+  `kernelLanguage` (`metadata.language_info.name`, else
+  `metadata.kernelspec.language`, lowercased), so older pages still decode;
+  an unknown language falls back to plain text.
+- **Colors:** Light and dark values are copied from
+  `@jupyterlab/theme-{light,dark}-extension/style/variables.css`. A vitest
+  drift test (`src/lib/notebook-syntax-palette.test.ts`) reads the Swift file
+  and both CSS files and fails when a copy no longer matches its variable.
+- **Prompt:** The notebook preamble now asks the model to label every fenced
+  code block with its language.
+- **Limit:** Fences longer than 20,000 UTF-16 code units stay plain on both
+  platforms, so a huge paste cannot stall a reply render.
