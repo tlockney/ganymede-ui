@@ -365,6 +365,9 @@ export function useVariables(
   const evalSeqRef = useRef(0);
   const pinIdRef = useRef(0);
   const pinSeqRef = useRef<Map<string, number>>(new Map());
+  // Monotonic across pins and refreshes, so a stale reply never matches a newer
+  // request after `load()` or an unpin deletes the pin's entry (#1101).
+  const nextPinSeqRef = useRef(0);
 
   const cancelCollectionFilterTimer = useCallback(() => {
     if (collectionFilterTimerRef.current !== null) {
@@ -948,7 +951,7 @@ export function useVariables(
       if (!existing && pinnedRef.current.length >= MAX_PINNED) return false;
 
       const id = existing ? existing.id : String(++pinIdRef.current);
-      const seq = (pinSeqRef.current.get(id) ?? 0) + 1;
+      const seq = ++nextPinSeqRef.current;
       pinSeqRef.current.set(id, seq);
       const snapKernel = kernel;
 
