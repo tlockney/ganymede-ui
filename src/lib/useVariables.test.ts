@@ -2065,4 +2065,107 @@ describe('useVariables', () => {
     expect(pinSucceeded('unsupported')).toBe(false);
     expect(pinSucceeded('dropped')).toBe(false);
   });
+
+  /** A kernel whose `evaluate` replies wait until the test releases them (#1132). */
+  function heldEvalKernel(pureEvaluate = true) {
+    const held: Array<(v: unknown) => void> = [];
+    const requestDebug = vi.fn(
+      (content: { command: string; arguments?: Record<string, unknown> }) => {
+        if (content.command === 'debugInfo') {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: { supportsVariablePaging: true, supportsPureEvaluate: pureEvaluate },
+              },
+            }),
+          };
+        }
+        if (content.command === 'evaluate') {
+          return { done: new Promise(resolve => held.push(resolve)) };
+        }
+        return { done: Promise.resolve({ content: { success: true, body: { variables: [] } } }) };
+      },
+    );
+    const kernel = {
+      requestDebug,
+      info: Promise.resolve({ debugger: true }),
+    } as unknown as DebugKernel;
+    const fresh = {
+      content: { success: true, body: { result: '1', type: 'number', variablesReference: 0 } },
+    };
+    return { kernel, held, fresh };
+  }
+
+  it('returns dropped when the pin is unpinned while it evaluates (#1132)', async () => {
+    const { kernel, held, fresh } = heldEvalKernel();
+    const { result } = renderHook(() => useVariables(kernel, 'idle', true));
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    let pending!: Promise<PinResult>;
+    act(() => {
+      pending = result.current.pinExpression('w');
+    });
+    await waitFor(() => expect(held).toHaveLength(1));
+    const id =
+      result.current.state.kind === 'ready' ? result.current.state.pinned?.[0]?.id : undefined;
+    expect(id).toBeDefined();
+    act(() => {
+      result.current.unpinExpression(id!);
+    });
+    let res!: PinResult;
+    await act(async () => {
+      held[0]!(fresh);
+      res = await pending;
+    });
+    expect(res).toBe('dropped');
+    expect(pinSucceeded(res)).toBe(false);
+  });
+
+  it('returns dropped when the kernel changes while a pin evaluates (#1132)', async () => {
+    const first = heldEvalKernel();
+    const second = heldEvalKernel();
+    const { result, rerender } = renderHook(({ kernel }) => useVariables(kernel, 'idle', true), {
+      initialProps: { kernel: first.kernel },
+    });
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    let pending!: Promise<PinResult>;
+    act(() => {
+      pending = result.current.pinExpression('w');
+    });
+    await waitFor(() => expect(first.held).toHaveLength(1));
+    rerender({ kernel: second.kernel });
+    let res!: PinResult;
+    await act(async () => {
+      first.held[0]!(first.fresh);
+      res = await pending;
+    });
+    expect(res).toBe('dropped');
+  });
+
+  it('returns unsupported without pure evaluate and limit at the pin cap (#1132)', async () => {
+    const none = heldEvalKernel(false);
+    const { result: noEval } = renderHook(() => useVariables(none.kernel, 'idle', true));
+    await waitFor(() => expect(noEval.current.state.kind).toBe('ready'));
+    expect(await noEval.current.pinExpression('w')).toBe('unsupported');
+    expect(await noEval.current.pinExpression('   ')).toBe('unsupported');
+
+    const full = heldEvalKernel();
+    const { result } = renderHook(() => useVariables(full.kernel, 'idle', true));
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    const pins: Promise<PinResult>[] = [];
+    act(() => {
+      for (let i = 0; i < 12; i++) pins.push(result.current.pinExpression(`e${i}`));
+    });
+    await waitFor(() => expect(full.held).toHaveLength(12));
+    let over!: PinResult;
+    await act(async () => {
+      over = await result.current.pinExpression('e12');
+    });
+    expect(over).toBe('limit');
+    expect(pinSucceeded(over)).toBe(false);
+    await act(async () => {
+      for (const release of full.held) release(full.fresh);
+      expect(await Promise.all(pins)).toEqual(Array(12).fill('pinned'));
+    });
+  });
 });

@@ -251,7 +251,7 @@ async function fetchNodePage(
  */
 export type PinResult = 'pinned' | 'superseded' | 'limit' | 'unsupported' | 'dropped';
 
-/** Whether a pin command succeeded: the pin exists and shows its latest value. */
+/** Whether a pin command succeeded: the pin exists, and this request or a newer one owns its value. */
 export function pinSucceeded(result: PinResult): boolean {
   return result === 'pinned' || result === 'superseded';
 }
