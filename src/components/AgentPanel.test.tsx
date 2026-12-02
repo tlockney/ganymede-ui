@@ -364,14 +364,50 @@ describe('AgentPanel', () => {
       ],
     });
 
-    await waitFor(() => {
-      expect(container.querySelectorAll('.agent-tool-body code span').length).toBeGreaterThan(0);
-    });
+    // The first highlight in this file loads the grammar cold.
+    await waitFor(
+      () => {
+        expect(container.querySelectorAll('.agent-tool-body code span').length).toBeGreaterThan(0);
+      },
+      { timeout: 5000 },
+    );
     const blocks = container.querySelectorAll('.agent-tool-body .agent-code-block');
     expect(blocks[0]?.textContent).toBe(code);
     // Other arguments stay in the JSON block, which no longer carries `code`.
     expect(blocks[1]?.textContent).toContain('"timeout": 30');
     expect(container.textContent).not.toContain('"code"');
+  });
+
+  it('highlights the kernel_execute approval card code, outside the JSON (#1139)', async () => {
+    const code = 'const answer = 42;';
+    const { container } = renderPanel({
+      status: 'running',
+      kernelLanguage: 'typescript',
+      pendingApproval: {
+        id: 'approval-exec',
+        toolName: 'kernel_execute',
+        scope: 'kernel',
+        summary: code,
+        arguments: { code, timeout: 30 },
+      },
+    });
+
+    await waitFor(() => {
+      expect(container.querySelectorAll('.agent-approval code span').length).toBeGreaterThan(0);
+    });
+    const blocks = container.querySelectorAll('.agent-approval .agent-code-block');
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0]?.textContent).toBe(code);
+    expect(blocks[1]?.textContent).toContain('"timeout": 30');
+    expect(blocks[1]?.textContent).not.toContain('"code"');
+  });
+
+  it('mounts the notebook highlight style for the panel (#1139)', async () => {
+    document.head.querySelector('style[data-reference-highlight]')?.remove();
+    renderPanel();
+    await waitFor(() => {
+      expect(document.head.querySelector('style[data-reference-highlight]')).not.toBeNull();
+    });
   });
 
   it('highlights shell_run commands as Bash and leaves unknown kernel languages plain', async () => {

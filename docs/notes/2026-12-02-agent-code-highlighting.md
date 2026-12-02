@@ -18,13 +18,18 @@ than inside JSON.
   while reference pages pass `Infinity`. While a streaming fence grows, the
   previous runs stay on screen as the unchanged prefix and the new tail is
   plain text; a result computed for different code is never shown.
-  `AgentPanel` mounts `jupyterHighlightStyle`'s rules on demand.
+  `AgentPanel` mounts `jupyterHighlightStyle`'s rules on demand, and
+  `jupyter.css` gives the whole `.agent-panel` (fences and tool cards) the
+  theme's number color, as in notebook cells.
 - **Apple (`apple/Sources/Ganymede/AgentCodeHighlight.swift`,
   `AgentMarkdown.swift`, `Editor/Highlighting.swift`, `AgentInspector.swift`):**
   `TextLanguage(fenceInfo:)` maps the fence table (including `{.python}`,
   `mts`/`cts`, `python3`) and `AgentCodeHighlighter` runs the editor's
-  SwiftTreeSitter grammar and highlights query, caching the last 32
-  (language, code) parses. It returns `nil` for unknown languages and fences
+  SwiftTreeSitter grammar and highlights query. It loads each language's
+  grammar and query once, and caches the last 32 (language, code) parses and
+  colored results, so a streaming fence doesn't recompile the query or
+  rebuild unchanged text on every chunk. Coloring is one linear pass over the
+  code. It returns `nil` for unknown languages and fences
   over 20,000 UTF-16 units. `NotebookSyntaxPalette` carries JupyterLab's
   `--jp-mirror-editor-*` colors (numbers from the app theme's
   `--editor-number`, as in `jupyter.css`). `AgentHighlightedCodeView` renders

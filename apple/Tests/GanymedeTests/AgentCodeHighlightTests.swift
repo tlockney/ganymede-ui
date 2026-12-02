@@ -64,17 +64,37 @@ final class AgentCodeHighlightTests: XCTestCase {
         XCTAssertNil(palette.rgb(forCapture: "text", text: "plain"))
     }
 
-    func testCharacterRangeConvertsUTF16Offsets() {
+    func testSpansInUTF16UnitsColorTheRightCharacters() {
         let code = "// 🌙\nconst x = 1"
-        let utf16Range = (code as NSString).range(of: "const")
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        let constRange = (code as NSString).range(of: "const")
         // The moon is one character but two UTF-16 units.
-        XCTAssertEqual(utf16Range.location, 6)
-        XCTAssertEqual(NotebookSyntaxPalette.characterRange(utf16Range, in: code), 5..<10)
-        // Either half of a surrogate pair is not a character boundary.
-        XCTAssertNil(NotebookSyntaxPalette.characterRange(NSRange(location: 3, length: 1), in: code))
-        XCTAssertNil(NotebookSyntaxPalette.characterRange(NSRange(location: 4, length: 1), in: code))
-        XCTAssertEqual(NotebookSyntaxPalette.characterRange(NSRange(location: 3, length: 2), in: code), 3..<4)
-        XCTAssertNil(NotebookSyntaxPalette.characterRange(NSRange(location: 0, length: 999), in: code))
+        XCTAssertEqual(constRange.location, 6)
+        let spans = [
+            AgentCodeHighlightSpan(range: constRange, name: "keyword"),
+            // Starts on the moon's second UTF-16 unit: it must not split it.
+            AgentCodeHighlightSpan(range: NSRange(location: 4, length: 1), name: "string"),
+            // Past the end: ignored.
+            AgentCodeHighlightSpan(range: NSRange(location: 0, length: 999), name: "comment"),
+        ]
+        let attributed = palette.attributedString(code, spans: spans)
+        guard let attributed else { return XCTFail("no colored text") }
+        XCTAssertEqual(String(attributed.characters), code)
+        XCTAssertEqual(color(of: "const", in: attributed), palette.keyword.color)
+        XCTAssertNil(color(of: "🌙", in: attributed))
+        XCTAssertNil(color(of: " x", in: attributed))
+        XCTAssertFalse(isItalic("//", in: attributed))
+    }
+
+    func testCachedResultFollowsThePalette() {
+        let code = "const cached = 1"
+        let light = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 0, green: 0, blue: 0))
+        let dark = NotebookSyntaxPalette.dark(editorNumber: SidebarRGB(red: 0, green: 0, blue: 0))
+        guard let first = AgentCodeHighlighter.highlight(code, language: .typescript, palette: light),
+              let second = AgentCodeHighlighter.highlight(code, language: .typescript, palette: dark)
+        else { return XCTFail(grammarFailure("TypeScript")) }
+        XCTAssertEqual(color(of: "const", in: first), light.keyword.color)
+        XCTAssertEqual(color(of: "const", in: second), dark.keyword.color)
     }
 
     func testTypeScriptColorsKeywordNumberAndComment() {

@@ -140,7 +140,11 @@ describe('AgentMarkdown', () => {
     );
     const code = () => container.querySelector('pre code')!;
 
-    await waitFor(() => expect(code().querySelectorAll('span').length).toBeGreaterThan(0));
+    // The TypeScript grammar loads cold here, which can take over waitFor's
+    // default second.
+    await waitFor(() => expect(code().querySelectorAll('span').length).toBeGreaterThan(0), {
+      timeout: 5000,
+    });
     expect(code().textContent).toBe('const x = 1 // hi');
 
     // A streaming update highlights the new code, never the old parse.

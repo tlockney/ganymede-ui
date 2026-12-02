@@ -711,8 +711,6 @@ targets:
       - path: Sources/Ganymede/AgentMarkdown.swift
       # The agent code fence's language, captures and colors (#1139).
       - path: Sources/Ganymede/AgentCodeHighlight.swift
-      # For `TextLanguage`, the fence's language names (#1139).
-      - path: Sources/Ganymede/Editor/TextFile.swift
       - path: Sources/Ganymede/Editor/Highlighting.swift
       - path: Sources/Ganymede/ToolbarMenu.swift
       - path: Sources/Ganymede/KernelPopoverPresenter.swift
@@ -876,8 +874,6 @@ targets:
       - path: Sources/Ganymede/AgentMarkdown.swift
       # The agent code fence's language, captures and colors (#1139).
       - path: Sources/Ganymede/AgentCodeHighlight.swift
-      # For `TextLanguage`, the fence's language names (#1139).
-      - path: Sources/Ganymede/Editor/TextFile.swift
       - path: Sources/Ganymede/Editor/Highlighting.swift
       - path: Sources/Ganymede/ToolbarMenu.swift
       - path: Sources/Ganymede/KernelPopoverPresenter.swift

@@ -100,6 +100,6 @@ describe('Apple agent code palette', () => {
 
   it('takes numbers from the app theme, which agent Markdown also overrides', () => {
     expect(swift).toMatch(/number: editorNumber, \/\/ --jp-mirror-editor-number-color/);
-    expect(jupyterCSS).toMatch(/\.agent-md\)?\s*\{\s*\n\s*--jp-mirror-editor-number-color/);
+    expect(jupyterCSS).toMatch(/\.agent-panel\s*\{\s*\n\s*--jp-mirror-editor-number-color/);
   });
 });

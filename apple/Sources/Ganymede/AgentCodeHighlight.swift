@@ -16,6 +16,25 @@ enum AgentCodeHighlighter {
     private static var order: [String] = []
     private static let cacheLimit = 32
 
+    /// The last few colored results, by (language, code), with the palette
+    /// they were colored with, so a re-render of an unchanged block reuses
+    /// them instead of rebuilding the attributed text.
+    private static var rendered: [String: (palette: NotebookSyntaxPalette, text: AttributedString)] = [:]
+    private static var renderedOrder: [String] = []
+
+    /// Each language's grammar and compiled highlights query, loaded once.
+    /// `Highlighting.configuration(for:)` reads the query files and compiles
+    /// them on every call, which a streaming fence would otherwise repeat
+    /// for each chunk. A grammar that can't load is remembered as nil.
+    private static var configurations: [TextLanguage: LanguageConfiguration?] = [:]
+
+    private static func configuration(for language: TextLanguage) -> LanguageConfiguration? {
+        if let cached = configurations[language] { return cached }
+        let loaded = Highlighting.configuration(for: language)
+        configurations[language] = .some(loaded)
+        return loaded
+    }
+
     /// The colored text for a fence, or nil when it should stay plain:
     /// empty, too long, no grammar, no capture, or the palette colors none
     /// of the captures.
@@ -24,8 +43,19 @@ enum AgentCodeHighlighter {
         language: TextLanguage,
         palette: NotebookSyntaxPalette
     ) -> AttributedString? {
-        guard let spans = spans(code, language: language) else { return nil }
-        return palette.attributedString(code, spans: spans)
+        let key = "\(language.rawValue)\u{0}\(code)"
+        if let hit = rendered[key], hit.palette == palette { return hit.text }
+        guard let spans = spans(code, language: language),
+              let text = palette.attributedString(code, spans: spans)
+        else { return nil }
+        if rendered[key] == nil {
+            renderedOrder.append(key)
+            if renderedOrder.count > cacheLimit {
+                rendered.removeValue(forKey: renderedOrder.removeFirst())
+            }
+        }
+        rendered[key] = (palette, text)
+        return text
     }
 
     /// The query's captures for `code`. Nil when the code should stay plain.
@@ -33,7 +63,7 @@ enum AgentCodeHighlighter {
         guard !code.isEmpty, code.utf16.count <= maxLength else { return nil }
         let key = "\(language.rawValue)\u{0}\(code)"
         if let cached = cache[key] { return cached }
-        guard let configuration = Highlighting.configuration(for: language),
+        guard let configuration = configuration(for: language),
               let query = configuration.queries[.highlights]
         else { return nil }
         let parser = Parser()
@@ -282,44 +312,61 @@ struct NotebookSyntaxPalette: Equatable {
         }
     }
 
-    /// Colors `code` from highlight spans. Spans are applied in the order
-    /// given, so a later, more specific capture wins on shared text.
+    /// Colors `code` from highlight spans. Spans are applied in sorted order,
+    /// so a later, more specific capture wins on shared text.
+    ///
+    /// Linear in the code's length plus the spans' total length: the colors
+    /// are laid out per UTF-16 unit (the parser's units), then the text is
+    /// walked once by character and appended in runs of one style. A
+    /// character takes the style of its first UTF-16 unit, so a capture that
+    /// starts inside an emoji pair never splits it.
     func attributedString(_ code: String, spans: [AgentCodeHighlightSpan]) -> AttributedString? {
-        var attributed = AttributedString(code)
+        let length = code.utf16.count
+        var colors = [SidebarRGB?](repeating: nil, count: length)
+        var italic = [Bool](repeating: false, count: length)
         var colored = false
         for span in Self.sorted(spans) {
-            guard let stringRange = Range(span.range, in: code),
-                  let range = Self.characterRange(span.range, in: code)
+            let lower = span.range.location
+            let upper = span.range.location + span.range.length
+            guard lower >= 0, span.range.length > 0, upper <= length,
+                  let color = rgb(forCapture: span.name, text: "")
             else { continue }
-            let start = attributed.characters.index(attributed.startIndex, offsetBy: range.lowerBound)
-            let end = attributed.characters.index(attributed.startIndex, offsetBy: range.upperBound)
-            guard start < end else { continue }
-            guard let color = rgb(forCapture: span.name, text: String(code[stringRange])) else { continue }
-            attributed[start..<end].foregroundColor = color.color
-            if span.name == "comment" || span.name.hasPrefix("comment.") {
-                // CodeMirror's comment rule is italic as well as colored.
-                attributed[start..<end].inlinePresentationIntent = .emphasized
+            // CodeMirror's comment rule is italic as well as colored.
+            let isComment = span.name == "comment" || span.name.hasPrefix("comment.")
+            for unit in lower..<upper {
+                colors[unit] = color
+                italic[unit] = isComment
             }
             colored = true
         }
-        return colored ? attributed : nil
-    }
+        guard colored else { return nil }
 
-    /// A parser range (UTF-16 code units) as character offsets into `code`,
-    /// the units `AttributedString` indexes by. Nil when it is not on a
-    /// character boundary — an emoji pair split, say — so that highlight is
-    /// skipped instead of coloring half a character.
-    static func characterRange(_ range: NSRange, in code: String) -> Range<Int>? {
-        guard range.location >= 0,
-              range.length >= 0,
-              range.location + range.length <= code.utf16.count,
-              let lower = code.utf16.index(code.startIndex, offsetBy: range.location)
-                .samePosition(in: code),
-              let upper = code.utf16.index(code.startIndex, offsetBy: range.location + range.length)
-                .samePosition(in: code)
-        else { return nil }
-        return code.distance(from: code.startIndex, to: lower)
-            ..< code.distance(from: code.startIndex, to: upper)
+        var result = AttributedString()
+        var run = ""
+        var runColor: SidebarRGB?
+        var runItalic = false
+        func flush() {
+            guard !run.isEmpty else { return }
+            var piece = AttributedString(run)
+            if let runColor { piece.foregroundColor = runColor.color }
+            if runItalic { piece.inlinePresentationIntent = .emphasized }
+            result.append(piece)
+            run = ""
+        }
+        var unit = 0
+        for character in code {
+            let color = colors[unit]
+            let isItalic = italic[unit]
+            if color != runColor || isItalic != runItalic {
+                flush()
+                runColor = color
+                runItalic = isItalic
+            }
+            run.append(character)
+            unit += character.utf16.count
+        }
+        flush()
+        return result
     }
 
     /// Tree-sitter order: by start, then fewer name components first, so
