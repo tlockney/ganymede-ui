@@ -1271,13 +1271,17 @@ describe('useVariableModal (#1105)', () => {
     expect(result.current.pendingScroll).toBeNull();
     await waitFor(() => expect(result.current.loading).toBe(false));
 
-    // Leave a saved level and a pending scroll, then open another variable.
+    // Opening another variable drops a pending scroll...
+    await leaveAndComeBack();
+    hook.rerender({ variable: { ...rowsVar } });
+    expect(result.current.pendingScroll).toBeNull();
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    // ...and the saved levels.
     act(() => result.current.drillInto(result.current.items[0]!, 300));
     await waitFor(() => expect(result.current.trail).toHaveLength(2));
     expect(result.current.levelStates).toHaveLength(1);
     hook.rerender({ variable: { ...rowsVar } });
     expect(result.current.levelStates).toEqual([]);
-    expect(result.current.pendingScroll).toBeNull();
     expect(result.current.trail).toHaveLength(1);
   });
 });

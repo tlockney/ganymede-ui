@@ -838,6 +838,13 @@ describe('VariableModal (#1105)', () => {
       const path2 = await screen.findByRole('navigation', { name: 'Variable path' });
       await userEvent.click(within(path2).getByRole('button', { name: /^records/ }));
       await waitFor(() => expect(scrolled).toEqual(['115']));
+      // Applied once: later changes to the list (here, opening a branch) leave it alone.
+      await userEvent.click(screen.getByRole('button', { name: 'Expand 101' }));
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Collapse 101' })).toBeInTheDocument(),
+      );
+      await waitFor(() => expect(screen.getByText('"x"')).toBeInTheDocument());
+      expect(scrolled).toEqual(['115']);
     } finally {
       delete proto.scrollTop;
       delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollIntoView;

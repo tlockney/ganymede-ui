@@ -329,8 +329,6 @@ export function useVariableModal({
   expandedRef.current = expanded;
   const pageRef = useRef(page);
   pageRef.current = page;
-  const itemsRef = useRef(items);
-  itemsRef.current = items;
   const levelStatesRef = useRef(levelStates);
   levelStatesRef.current = levelStates;
 
@@ -664,14 +662,15 @@ export function useVariableModal({
       const saved: ModalLevelState = {
         start,
         pageSize: pageSizeRef.current,
-        end: start + itemsRef.current.length,
+        end: start + (current?.count ?? 0),
         filter: filterRef.current,
         sortBy: sortByRef.current,
         sortDir: sortDirRef.current,
         view: viewRef.current,
         scrollTop: Math.max(0, scrollTop),
         anchor: childPath && childPath.length > 0 ? key(childPath.slice(0, 1)) : null,
-        branchesOpen: expandedRef.current.size > 0,
+        // Table never shows nested rows, so its saved offset stays exact.
+        branchesOpen: viewRef.current === 'tree' && expandedRef.current.size > 0,
       };
       const states = levelStatesRef.current.slice(0, level);
       states[level] = saved;

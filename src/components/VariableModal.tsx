@@ -508,6 +508,7 @@ export function VariableModal({
     { id: 'raw', label: 'Raw', enabled: availability.raw },
   ];
 
+  const rangeLabels = levelStates.map(crumbRangeLabel);
   const keyColLabel = keyColumnHeading(active);
   const keySortAttr = sortBy === 'key' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none';
   const valSortAttr =
@@ -606,10 +607,10 @@ export function VariableModal({
                       onClick={() => jumpToBreadcrumb(index)}
                     >
                       {crumb.name}
-                      {crumbRangeLabel(levelStates[index]) && (
+                      {rangeLabels[index] && (
                         <span className="variable-modal-crumb-range">
                           {' · '}
-                          {crumbRangeLabel(levelStates[index])}
+                          {rangeLabels[index]}
                         </span>
                       )}
                     </button>
@@ -736,7 +737,6 @@ export function VariableModal({
                       return (
                         <tr
                           key={row.path.join('\u0000')}
-                          data-path={row.path.join('\u0000')}
                           className={rowExpandable ? 'is-expandable' : undefined}
                           onDoubleClick={() => {
                             if (rowExpandable) drillInto(row);
