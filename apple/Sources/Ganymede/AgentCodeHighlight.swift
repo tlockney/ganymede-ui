@@ -1,0 +1,340 @@
+import Foundation
+import SwiftUI
+import Neon
+import SwiftTreeSitter
+
+/// Syntax highlighting for agent Markdown fences (#1139). Uses the editor's
+/// own grammar table and highlight queries, so a fence and a notebook cell
+/// parse alike, and colors them with the notebook's JupyterLab palette.
+enum AgentCodeHighlighter {
+    /// Fences longer than this stay plain text, as on the web.
+    static let maxLength = 20_000
+
+    /// The last few (language, code) parses, so streaming and SwiftUI
+    /// re-renders do not reparse unchanged blocks.
+    private static var cache: [String: [AgentCodeHighlightSpan]] = [:]
+    private static var order: [String] = []
+    private static let cacheLimit = 32
+
+    /// The colored text for a fence, or nil when it should stay plain:
+    /// empty, too long, no grammar, no capture, or the palette colors none
+    /// of the captures.
+    static func highlight(
+        _ code: String,
+        language: TextLanguage,
+        palette: NotebookSyntaxPalette
+    ) -> AttributedString? {
+        guard let spans = spans(code, language: language) else { return nil }
+        return palette.attributedString(code, spans: spans)
+    }
+
+    /// The query's captures for `code`. Nil when the code should stay plain.
+    static func spans(_ code: String, language: TextLanguage) -> [AgentCodeHighlightSpan]? {
+        guard !code.isEmpty, code.utf16.count <= maxLength else { return nil }
+        let key = "\(language.rawValue)\u{0}\(code)"
+        if let cached = cache[key] { return cached }
+        guard let configuration = Highlighting.configuration(for: language),
+              let query = configuration.queries[.highlights]
+        else { return nil }
+        let parser = Parser()
+        do {
+            try parser.setLanguage(configuration.language)
+        } catch {
+            return nil
+        }
+        guard let tree = parser.parse(code) else { return nil }
+        var spans: [AgentCodeHighlightSpan] = []
+        for match in query.execute(in: tree).resolve(with: Predicate.Context(string: code)) {
+            for capture in match.captures {
+                guard let name = capture.name, name != "none" else { continue }
+                spans.append(AgentCodeHighlightSpan(range: capture.range, name: name))
+            }
+        }
+        guard !spans.isEmpty else { return nil }
+        cache[key] = spans
+        order.append(key)
+        if order.count > cacheLimit {
+            cache.removeValue(forKey: order.removeFirst())
+        }
+        return spans
+    }
+}
+
+extension TextLanguage {
+    /// The language a fence's first info word names: `ts`, `.ts` and
+    /// `{.ts}` all mean TypeScript. Nil for plain-text fences and anything
+    /// else, which stay unhighlighted — the language is never guessed from
+    /// the code.
+    init?(fenceInfo: String) {
+        guard let first = fenceInfo
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { $0.isWhitespace })
+            .first
+        else { return nil }
+        var word = String(first).trimmingCharacters(in: CharacterSet(charactersIn: "{}"))
+        if word.hasPrefix(".") { word.removeFirst() }
+        switch word.lowercased() {
+        case "ts", "typescript", "mts", "cts":
+            self = .typescript
+        case "tsx":
+            self = .tsx
+        case "js", "javascript", "mjs", "cjs", "jsx", "node":
+            self = .javascript
+        case "py", "python", "python3":
+            self = .python
+        case "sh", "bash", "zsh", "shell":
+            self = .bash
+        case "json", "jsonc":
+            self = .json
+        case "yaml", "yml":
+            self = .yaml
+        case "toml":
+            self = .toml
+        case "md", "markdown":
+            self = .markdown
+        default:
+            return nil
+        }
+    }
+}
+
+/// A capture from a tree-sitter highlight query. `range` is in UTF-16 code
+/// units, as the parser reports them.
+struct AgentCodeHighlightSpan: Equatable {
+    let range: NSRange
+    let name: String
+}
+
+/// Fence or tool-card code in the notebook's colors (#1139). One view for
+/// Markdown fences and the agent's `kernel_execute`/`shell_run` cards, so
+/// both render a token the same way; unknown languages stay plain text.
+struct AgentHighlightedCodeView: View {
+    let code: String
+    /// A fence info word or kernel language: `ts`, `typescript`, `python`, ...
+    let language: String?
+    let font: Font
+
+    @Environment(\.appTheme) private var appTheme
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Group {
+            if let language, let editorLanguage = TextLanguage(fenceInfo: language),
+               let highlighted = AgentCodeHighlighter.highlight(
+                   code,
+                   language: editorLanguage,
+                   palette: NotebookSyntaxPalette.palette(for: colorScheme, theme: appTheme)
+               )
+            {
+                Text(highlighted)
+            } else {
+                Text(code)
+            }
+        }
+        .font(font)
+        .textSelection(.enabled)
+    }
+}
+
+/// The colors agent Markdown code fences use for highlighted tokens (#1139).
+///
+/// These are JupyterLab's `--jp-mirror-editor-*` colors from
+/// `@jupyterlab/theme-{light,dark}-extension/style/variables.css`, which the
+/// notebook's CodeMirror editor uses, so a fence in a reply is colored like
+/// the same code in a cell. Numbers are the exception: like cells and the
+/// DuckDB console they use the app theme's `--editor-number` token.
+struct NotebookSyntaxPalette: Equatable {
+    let keyword: SidebarRGB
+    let atom: SidebarRGB
+    let number: SidebarRGB
+    let definition: SidebarRGB
+    let variable: SidebarRGB
+    let variable2: SidebarRGB
+    let variable3: SidebarRGB
+    let builtin: SidebarRGB
+    let property: SidebarRGB
+    let punctuation: SidebarRGB
+    let operatorColor: SidebarRGB
+    let comment: SidebarRGB
+    let string: SidebarRGB
+    let string2: SidebarRGB
+    let tag: SidebarRGB
+    let attribute: SidebarRGB
+    let header: SidebarRGB
+    let link: SidebarRGB
+
+    /// Light tokens. The `//` comments name the CSS variable each value is
+    /// copied from; keep them next to the value so a JupyterLab theme update
+    /// is easy to check.
+    static func light(editorNumber: SidebarRGB) -> NotebookSyntaxPalette {
+        NotebookSyntaxPalette(
+            keyword: color("#008000"), // --jp-mirror-editor-keyword-color
+            atom: color("#8888ff"), // --jp-mirror-editor-atom-color (#88f)
+            number: editorNumber, // --jp-mirror-editor-number-color (the app's --editor-number)
+            definition: color("#0000ff"), // --jp-mirror-editor-def-color (#00f)
+            variable: color("#212121"), // --jp-mirror-editor-variable-color (var(--md-grey-900, #212121))
+            variable2: color("#00366d"), // --jp-mirror-editor-variable-2-color (rgb(0, 54, 109))
+            variable3: color("#008855"), // --jp-mirror-editor-variable-3-color (#085)
+            builtin: color("#008000"), // --jp-mirror-editor-builtin-color
+            property: color("#0055aa"), // --jp-mirror-editor-property-color (#05a)
+            punctuation: color("#0055aa"), // --jp-mirror-editor-punctuation-color (#05a)
+            operatorColor: color("#7800c2"), // --jp-mirror-editor-operator-color
+            comment: color("#408080"), // --jp-mirror-editor-comment-color
+            string: color("#ba2121"), // --jp-mirror-editor-string-color
+            string2: color("#770088"), // --jp-mirror-editor-string-2-color (#708)
+            tag: color("#117700"), // --jp-mirror-editor-tag-color (#170)
+            attribute: color("#0000cc"), // --jp-mirror-editor-attribute-color (#00c)
+            header: color("#0000ff"), // --jp-mirror-editor-header-color (blue)
+            link: color("#0000cc") // --jp-mirror-editor-link-color (#00c)
+        )
+    }
+
+    /// Dark tokens, from the same variables in JupyterLab's dark theme.
+    static func dark(editorNumber: SidebarRGB) -> NotebookSyntaxPalette {
+        NotebookSyntaxPalette(
+            keyword: color("#4caf50"), // --jp-mirror-editor-keyword-color (var(--md-green-500, #4caf50))
+            atom: color("#64b5f6"), // --jp-mirror-editor-atom-color (var(--md-blue-300, #64b5f6))
+            number: editorNumber, // --jp-mirror-editor-number-color (the app's --editor-number)
+            definition: color("#1e88e5"), // --jp-mirror-editor-def-color (var(--md-blue-600, #1e88e5))
+            variable: color("#e0e0e0"), // --jp-mirror-editor-variable-color (var(--md-grey-300, #e0e0e0))
+            variable2: color("#2196f3"), // --jp-mirror-editor-variable-2-color (var(--md-blue-500, #2196f3))
+            variable3: color("#43a047"), // --jp-mirror-editor-variable-3-color (var(--md-green-600, #43a047))
+            builtin: color("#43a047"), // --jp-mirror-editor-builtin-color (var(--md-green-600, #43a047))
+            property: color("#42a5f5"), // --jp-mirror-editor-property-color (var(--md-blue-400, #42a5f5))
+            punctuation: color("#42a5f5"), // --jp-mirror-editor-punctuation-color (var(--md-blue-400, #42a5f5))
+            operatorColor: color("#d48fff"), // --jp-mirror-editor-operator-color
+            comment: color("#408080"), // --jp-mirror-editor-comment-color
+            string: color("#ff7070"), // --jp-mirror-editor-string-color
+            string2: color("#ba68c8"), // --jp-mirror-editor-string-2-color (var(--md-purple-300, #ba68c8))
+            tag: color("#388e3c"), // --jp-mirror-editor-tag-color (var(--md-green-700, #388e3c))
+            attribute: color("#64b5f6"), // --jp-mirror-editor-attribute-color (var(--md-blue-300, #64b5f6))
+            header: color("#2196f3"), // --jp-mirror-editor-header-color (var(--md-blue-500, #2196f3))
+            link: color("#1976d2") // --jp-mirror-editor-link-color (var(--md-blue-700, #1976d2))
+        )
+    }
+
+    /// The appearance's palette, with numbers in the theme's editor-number
+    /// token.
+    static func palette(for scheme: ColorScheme, theme: CatalogTheme) -> NotebookSyntaxPalette {
+        let raw = theme.variant(for: scheme).page.editorNumber
+        let number = SidebarRGB.parse(raw) ?? SidebarRGB(red: 0, green: 0, blue: 0)
+        return scheme == .dark ? dark(editorNumber: number) : light(editorNumber: number)
+    }
+
+    private static func color(_ hex: String) -> SidebarRGB {
+        SidebarRGB.parse(hex) ?? SidebarRGB(red: 0, green: 0, blue: 0)
+    }
+
+    /// The color for a capture, by its first name component (`keyword.return`
+    /// is a keyword). Nil leaves the code's own color, as JupyterLab leaves
+    /// an unstyled token.
+    func rgb(forCapture name: String, text _: String) -> SidebarRGB? {
+        let components = name.split(separator: ".").map(String.init)
+        switch components.first {
+        case "keyword", "conditional", "repeat", "include", "exception", "storageclass":
+            return keyword
+        case "atom":
+            return atom
+        case "constant":
+            return atom
+        case "number", "float":
+            return number
+        case "boolean":
+            // CodeMirror tags booleans `t.bool`, which `jupyterHighlightStyle`
+            // colors as a keyword (its last rule), so match that.
+            return keyword
+        case "function", "method":
+            return definition
+        case "type", "class", "constructor", "namespace", "module":
+            return variable3
+        case "variable":
+            if name == "variable.parameter" { return variable2 }
+            if name == "variable.builtin" { return builtin }
+            return variable
+        case "property":
+            return property
+        case "operator":
+            return operatorColor
+        case "punctuation", "bracket":
+            return punctuation
+        case "comment":
+            return comment
+        case "string", "character":
+            if name.hasPrefix("string.special") || name.hasPrefix("string.escape") || name == "string.regex" {
+                return string2
+            }
+            return string
+        case "escape", "regex":
+            return string2
+        case "tag":
+            return tag
+        case "attribute":
+            return attribute
+        case "label":
+            return string2
+        case "text", "markup":
+            if name.contains("title") || name.contains("heading") { return header }
+            if name.contains("uri") || name.contains("link") || name.contains("reference") { return link }
+            if name.contains("literal") || name.contains("raw") { return string2 }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    /// Colors `code` from highlight spans. Spans are applied in the order
+    /// given, so a later, more specific capture wins on shared text.
+    func attributedString(_ code: String, spans: [AgentCodeHighlightSpan]) -> AttributedString? {
+        var attributed = AttributedString(code)
+        var colored = false
+        for span in Self.sorted(spans) {
+            guard let stringRange = Range(span.range, in: code),
+                  let range = Self.characterRange(span.range, in: code)
+            else { continue }
+            let start = attributed.characters.index(attributed.startIndex, offsetBy: range.lowerBound)
+            let end = attributed.characters.index(attributed.startIndex, offsetBy: range.upperBound)
+            guard start < end else { continue }
+            guard let color = rgb(forCapture: span.name, text: String(code[stringRange])) else { continue }
+            attributed[start..<end].foregroundColor = color.color
+            if span.name == "comment" || span.name.hasPrefix("comment.") {
+                // CodeMirror's comment rule is italic as well as colored.
+                attributed[start..<end].inlinePresentationIntent = .emphasized
+            }
+            colored = true
+        }
+        return colored ? attributed : nil
+    }
+
+    /// A parser range (UTF-16 code units) as character offsets into `code`,
+    /// the units `AttributedString` indexes by. Nil when it is not on a
+    /// character boundary — an emoji pair split, say — so that highlight is
+    /// skipped instead of coloring half a character.
+    static func characterRange(_ range: NSRange, in code: String) -> Range<Int>? {
+        guard range.location >= 0,
+              range.length >= 0,
+              range.location + range.length <= code.utf16.count,
+              let lower = code.utf16.index(code.startIndex, offsetBy: range.location)
+                .samePosition(in: code),
+              let upper = code.utf16.index(code.startIndex, offsetBy: range.location + range.length)
+                .samePosition(in: code)
+        else { return nil }
+        return code.distance(from: code.startIndex, to: lower)
+            ..< code.distance(from: code.startIndex, to: upper)
+    }
+
+    /// Tree-sitter order: by start, then fewer name components first, so
+    /// `string` applies before `string.special` over the same text.
+    private static func sorted(_ spans: [AgentCodeHighlightSpan]) -> [AgentCodeHighlightSpan] {
+        spans.enumerated()
+            .sorted { lhs, rhs in
+                if lhs.element.range.location != rhs.element.range.location {
+                    return lhs.element.range.location < rhs.element.range.location
+                }
+                let lhsParts = lhs.element.name.split(separator: ".").count
+                let rhsParts = rhs.element.name.split(separator: ".").count
+                if lhsParts != rhsParts { return lhsParts < rhsParts }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+    }
+}
