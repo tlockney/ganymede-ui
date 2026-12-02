@@ -1129,4 +1129,61 @@ describe('notebook_read on large notebooks (#1133)', () => {
     expect(page).toContain('more characters of source]');
     expect(page).toContain('--- cell 1 (markdown) ---\nafter');
   });
+
+  it('keeps each page within the line budget and its footer', async () => {
+    const notebook = YNotebook.create();
+    for (let i = 0; i < 30; i++) {
+      notebook.insertCell(i, { cell_type: 'markdown', source: `lines-${i}\n${'a\n'.repeat(900)}` });
+    }
+    const { results } = await runTools([call('notebook_read', {})], {
+      notebook: () => notebook,
+      kernel: () => null,
+    });
+    const page = results[0]!.text;
+    expect(page.split('\n').length).toBeLessThanOrEqual(1500);
+    expect(page).toMatch(/Call notebook_read with start: \d+ to read on\.\]$/);
+  });
+
+  it('clips a one-line source over the character cap', async () => {
+    const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'code', source: `const data = "${'q'.repeat(200_000)}";` });
+    notebook.insertCell(1, { cell_type: 'markdown', source: 'after' });
+    const { results } = await runTools([call('notebook_read', {})], {
+      notebook: () => notebook,
+      kernel: () => null,
+    });
+    const page = results[0]!.text;
+    expect(page).toContain('more characters of source]');
+    expect(new TextEncoder().encode(page).length).toBeLessThanOrEqual(48 * 1024);
+    expect(page).toContain('--- cell 1 (markdown) ---\nafter');
+  });
+
+  it('clips each output on its own and keeps the last one, where errors are', async () => {
+    const notebook = YNotebook.create();
+    const stream = (text: string) => ({ output_type: 'stream', name: 'stdout', text });
+    notebook.insertCell(0, {
+      cell_type: 'code',
+      source: 'run()',
+      outputs: [
+        stream('progress\n'.repeat(600)),
+        stream(`${'l\n'.repeat(60)}`),
+        stream('two\n'),
+        stream('three\n'),
+        stream('four\n'),
+        { output_type: 'error', ename: 'ValueError', evalue: 'bad column', traceback: [] },
+      ],
+    } as never);
+    const { results } = await runTools([call('notebook_read', {})], {
+      notebook: () => notebook,
+      kernel: () => null,
+    });
+    const page = results[0]!.text;
+    expect(page).toContain('ValueError: bad column');
+    expect(page.match(/more characters of output\]/g)).toHaveLength(2);
+    // The 60-line output is cut at its line cap though it is under the character cap.
+    expect(page).not.toContain('l\n'.repeat(21));
+    expect(page).toContain('two');
+    expect(page).toContain('[... 2 more outputs]');
+    expect(page).not.toContain('three');
+  });
 });

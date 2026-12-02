@@ -283,13 +283,17 @@ function joinSource(value: unknown): string {
 export const READ_PAGE_BYTES = 48 * 1024;
 export const READ_PAGE_LINES = 1500;
 /**
- * One cell's source is shown up to this many characters and lines, and its
- * outputs, together, up to these. So one cell always fits in a page.
+ * One cell's source is shown up to this many characters and lines, each
+ * output up to these, and at most `READ_CELL_OUTPUTS` outputs a cell (the
+ * first ones and the last, where an error usually is). So one cell always
+ * fits in a page: 10,000 UTF-16 units are at most 30 KB of UTF-8, and four
+ * outputs at most 12 KB.
  */
-export const READ_SOURCE_CHARS = 12_000;
+export const READ_SOURCE_CHARS = 10_000;
 export const READ_SOURCE_LINES = 1000;
 export const READ_OUTPUT_CHARS = 1000;
-export const READ_OUTPUT_LINES = 40;
+export const READ_OUTPUT_LINES = 20;
+export const READ_CELL_OUTPUTS = 4;
 
 const utf8 = new TextEncoder();
 
@@ -310,24 +314,31 @@ function clipText(text: string, chars: number, lines: number, what: string): str
     }
   }
   if (cut >= text.length) return text;
+  // Don't split a surrogate pair.
+  const code = text.charCodeAt(cut - 1);
+  if (cut > 0 && code >= 0xd800 && code <= 0xdbff) cut--;
   return `${text.slice(0, cut)}\n[... ${text.length - cut} more characters of ${what}]`;
 }
 
 function describeCell(cell: ISharedNotebook['cells'][number], index: number): string {
   const head = `--- cell ${index} (${cell.cell_type}) ---`;
   const shown = clipText(cell.getSource(), READ_SOURCE_CHARS, READ_SOURCE_LINES, 'source');
-  const outputs =
+  const all =
     cell.cell_type === 'code'
-      ? (cell.toJSON().outputs as Record<string, unknown>[] | undefined)
-          ?.map(outputText)
+      ? ((cell.toJSON().outputs as Record<string, unknown>[] | undefined) ?? [])
+          .map(outputText)
           .filter(Boolean)
-          .join('')
-      : '';
-  return [
-    head,
-    shown,
-    outputs ? `[output]\n${clipText(outputs, READ_OUTPUT_CHARS, READ_OUTPUT_LINES, 'output')}` : '',
-  ]
+          .map(o => clipText(o.replace(/\n$/, ''), READ_OUTPUT_CHARS, READ_OUTPUT_LINES, 'output'))
+      : [];
+  const kept =
+    all.length > READ_CELL_OUTPUTS
+      ? [
+          ...all.slice(0, READ_CELL_OUTPUTS - 1),
+          `[... ${all.length - READ_CELL_OUTPUTS} more outputs]`,
+          all[all.length - 1]!,
+        ]
+      : all;
+  return [head, shown, kept.length ? `[output]\n${kept.join('\n')}` : '']
     .filter(Boolean)
     .join('\n');
 }
