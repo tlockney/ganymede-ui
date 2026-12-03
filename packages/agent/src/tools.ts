@@ -1141,7 +1141,7 @@ export function createNotebookExtension(
     description:
       'Change the open notebook. "insert" adds a cell before `index` (use the cell count to append), ' +
       '"replace" sets the source of the cell at `index`, "delete" removes it. ' +
-      '`collapse: true` hides a code cell\'s source behind its outputs (helper cells), `false` shows it again.',
+      "`collapse: true` hides a code cell's source behind its outputs (helper cells), `false` shows it again.",
     parameters: obj({
       op: oneOf(['insert', 'replace', 'delete']),
       index: int({ minimum: 0 }),
@@ -1182,7 +1182,8 @@ export function createNotebookExtension(
       }
       // `collapse` alone keeps a replaced cell's source: the edit folds or
       // unfolds what is there, it doesn't empty the cell.
-      const keepsSource = args.op === 'replace' && args.source === undefined && collapse !== undefined;
+      const keepsSource =
+        args.op === 'replace' && args.source === undefined && collapse !== undefined;
       const nextSource = keepsSource ? (existing?.getSource() ?? '') : (args.source ?? '');
 
       let notebook = originalNotebook;
@@ -1209,8 +1210,7 @@ export function createNotebookExtension(
         notebook = current;
       }
 
-      const collapseNote =
-        collapse === undefined ? '' : collapse ? ' (collapsed)' : ' (expanded)';
+      const collapseNote = collapse === undefined ? '' : collapse ? ' (collapsed)' : ' (expanded)';
 
       if (args.op === 'insert') {
         const insertAt = Math.min(args.index, notebook.cells.length);
@@ -1377,7 +1377,9 @@ export function createNotebookExtension(
       if (!target.notebook()) return fail('No notebook is open.');
       if (!target.publishPage) {
         recordResult(false);
-        return fail("Publishing needs a Ganymede server; this notebook's backend can't make the page.");
+        return fail(
+          "Publishing needs a Ganymede server; this notebook's backend can't make the page.",
+        );
       }
       const contents = target.contents?.();
       const root = target.workspaceRoot?.();
@@ -1739,7 +1741,8 @@ export function createNotebookExtension(
             }
             if (!target.publishPage) {
               return {
-                block: "Publishing needs a Ganymede server; this notebook's backend can't make the page.",
+                block:
+                  "Publishing needs a Ganymede server; this notebook's backend can't make the page.",
               };
             }
             if (!target.contents?.() || target.workspaceRoot?.() === null) {

@@ -164,6 +164,41 @@ describe('AgentPanel', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Something happened');
   });
 
+  it('names and describes the agent’s run-all and publish calls, and asks before each (#1150)', async () => {
+    renderPanel({
+      status: 'running',
+      messages: [
+        {
+          id: '1',
+          role: 'assistant',
+          text: 'Checking the notebook.',
+          toolCalls: [
+            { id: 'tc-a', name: 'notebook_run_all', arguments: {}, status: 'done' },
+            {
+              id: 'tc-b',
+              name: 'notebook_publish',
+              arguments: { code: 'shown', byline: '3 December 2026' },
+              status: 'done',
+            },
+          ],
+        },
+      ],
+      pendingApproval: {
+        id: 'apr-publish',
+        toolName: 'notebook_publish',
+        scope: 'file_write',
+        summary: 'Code: folded',
+        arguments: {},
+      },
+    });
+
+    expect(screen.getByText('Run all cells')).toBeInTheDocument();
+    expect(screen.getByText('All cells, after a kernel restart')).toBeInTheDocument();
+    expect(screen.getByText('Publish notebook')).toBeInTheDocument();
+    expect(screen.getByText('Code: shown Byline: 3 December 2026')).toBeInTheDocument();
+    expect(screen.getByText('Publish notebook as a page?')).toBeInTheDocument();
+  });
+
   it('renders safety-valve notices, hides session bypass on hard valves, and shows Continue auto-run on soft valves (#1121)', async () => {
     const { onApprove, rerender } = renderPanel({
       status: 'running',

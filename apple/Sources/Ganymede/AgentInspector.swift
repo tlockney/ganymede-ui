@@ -83,7 +83,7 @@ struct AgentSafetyValveNotice: Codable, Equatable, Sendable {
     let canContinueAuto: Bool
 }
 
-/// Pending approval request for `kernel_execute`, `notebook_run_cells`, `shell_run`, or `file_write`.
+/// Pending approval request for `kernel_execute`, `notebook_run_cells`, `notebook_run_all`, `notebook_publish`, `shell_run`, or `file_write`.
 struct AgentPendingApproval: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let toolName: String
