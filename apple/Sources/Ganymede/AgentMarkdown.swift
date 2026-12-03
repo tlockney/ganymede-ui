@@ -440,14 +440,7 @@ enum AgentMarkdownParser {
         var j = start + 2
         while j < lines.count {
             let rowLine = lines[j]
-            if rowLine.trimmingCharacters(in: .whitespaces).isEmpty
-                || !rowLine.contains("|")
-                || parseFenceOpen(rowLine) != nil
-                || parseATXHeading(rowLine) != nil
-                || isThematicBreak(rowLine)
-                || isBlockquoteLine(rowLine)
-                || parseListItem(rowLine) != nil
-            {
+            if !continuesTable(rowLine) {
                 break
             }
             var cells = splitTableRow(rowLine)
@@ -867,9 +860,9 @@ enum AgentMarkdownParser {
                 continue
             }
 
-            // `parse()` checks thematic breaks before list items and tables before both, so `- - -`
-            // doesn't start a list, and `- a | b` over a delimiter row starts a table. Inside a
-            // list, `parseList` takes an item line before any table check.
+            // `parse()` checks thematic breaks, then tables, then list items, so `- - -` doesn't
+            // start a list and `- a | b` over a delimiter row starts a table (taken above). Inside
+            // a list, `parseList` takes an item line before any table check.
             if !isThematicBreak(line), parseListItem(line) != nil {
                 inList = true
                 itemOpen = true
