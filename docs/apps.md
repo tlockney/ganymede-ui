@@ -394,7 +394,10 @@ panel.
 > guides for keeping a journal, writing TypeScript notebook cells, and
 > running a notebook as a program with parameters and results. Its
 > instructions list them by name and description, and it reads one in
-> full with its `skill_read` tool when a task calls for it.
+> full with its `skill_read` tool when a task calls for it. It can also
+> ask the kernel to check code for type errors, describe or complete a
+> name, and find a definition (type errors and definitions on TypeScript
+> cdp-kernel notebooks), with no approval, since nothing runs.
 
 On the Mac the inspector is only for a tab that shows a notebook. A DuckDB
 console, a data file and the start screen have no Variables, so they show
