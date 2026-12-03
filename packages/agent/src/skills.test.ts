@@ -1,0 +1,188 @@
+// @vitest-environment node
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { createNotebookExtension, type NotebookTarget } from './index';
+import { createSkillTool, parseSkill, SKILLS, skillIndex } from './skills';
+
+const TEMPLATE =
+  '---\nname: demo\ndescription: Do the demonstration work.\n---\n\n# Demo\n\nBody.\n';
+
+async function read(args: { name: string; file?: string }) {
+  return (await createSkillTool().execute(args, {} as never, {} as never)) as {
+    output?: { type: string; text: string }[];
+    isError?: boolean;
+  };
+}
+
+function outputText(result: { output?: { text: string }[] }): string {
+  return (result.output ?? []).map(block => block.text).join('\n');
+}
+
+describe('parseSkill', () => {
+  it('reads name and description and strips the front matter from the body', () => {
+    const skill = parseSkill(TEMPLATE);
+
+    expect(skill.name).toBe('demo');
+    expect(skill.description).toBe('Do the demonstration work.');
+    expect(skill.body).toBe('# Demo\n\nBody.');
+    expect(skill.body).not.toContain('---');
+    expect(skill.files).toEqual({});
+  });
+
+  it('keeps files it is given', () => {
+    const skill = parseSkill(TEMPLATE, { 'extra.md': '# Extra' });
+    expect(skill.files['extra.md']).toBe('# Extra');
+  });
+
+  it('throws on no front matter', () => {
+    expect(() => parseSkill('# Just Markdown')).toThrow(/front matter/);
+  });
+
+  it('throws on a missing name or description', () => {
+    expect(() => parseSkill('---\ndescription: Only a description.\n---\n\nBody.')).toThrow(/name/);
+    expect(() => parseSkill('---\nname: only-name\n---\n\nBody.')).toThrow(/description/);
+  });
+});
+
+describe('SKILLS', () => {
+  it('has journal, typescript-notebooks and notebook-programs, in order', () => {
+    expect(SKILLS.map(skill => skill.name)).toEqual([
+      'journal',
+      'typescript-notebooks',
+      'notebook-programs',
+    ]);
+  });
+
+  it('gives each a description and a body', () => {
+    for (const skill of SKILLS) {
+      expect(skill.description.length).toBeGreaterThan(0);
+      expect(skill.body.length).toBeGreaterThan(0);
+      expect(skill.body).not.toContain('name:');
+    }
+  });
+
+  it('lists every skill by name and description', () => {
+    const index = skillIndex();
+    expect(index).toContain('Skills: read one with skill_read before work its description covers.');
+    for (const skill of SKILLS) {
+      expect(index).toContain(`- ${skill.name}: ${skill.description}`);
+    }
+  });
+});
+
+describe('skill_read', () => {
+  it('returns a skill body and lists its other files', async () => {
+    const result = await read({ name: 'journal' });
+
+    expect(result.isError).toBeFalsy();
+    expect(outputText(result)).toContain('# Journal an analysis into a notebook');
+    expect(outputText(result)).toContain(
+      'Files: typescript.md, python.md (read with skill_read(name, file))',
+    );
+  });
+
+  it('returns one of a skill’s files', async () => {
+    const result = await read({ name: 'journal', file: 'python.md' });
+
+    expect(result.isError).toBeFalsy();
+    expect(outputText(result)).toContain('# Python in a journal (ipykernel)');
+  });
+
+  it('returns a skill with no files without a Files line', async () => {
+    const result = await read({ name: 'typescript-notebooks' });
+
+    expect(outputText(result)).toContain('# TypeScript in cdp-kernel notebooks');
+    expect(outputText(result)).not.toContain('Files:');
+  });
+
+  it('fails an unknown name with the skill names', async () => {
+    const result = await read({ name: 'nope' });
+
+    expect(result.isError).toBe(true);
+    expect(outputText(result)).toContain('No skill named "nope"');
+    for (const skill of SKILLS) expect(outputText(result)).toContain(skill.name);
+  });
+
+  it('fails an unknown file with that skill’s files', async () => {
+    const result = await read({ name: 'journal', file: 'ruby.md' });
+
+    expect(result.isError).toBe(true);
+    expect(outputText(result)).toContain('No file "ruby.md" in skill "journal"');
+    expect(outputText(result)).toContain('typescript.md, python.md');
+  });
+});
+
+describe('preamble', () => {
+  it('lists skill_read and every skill', async () => {
+    const target: NotebookTarget = {
+      notebook: () => undefined,
+      kernel: () => null,
+      contents: () => null,
+      serverSettings: () => null,
+      workspaceRoot: () => '',
+      cwd: () => undefined,
+    };
+    const extension = createNotebookExtension(target, async () => true);
+    const preamble = await extension.sections![0]!.render({} as never, {} as never);
+
+    expect(preamble).toContain('skill_read');
+    for (const skill of SKILLS) expect(preamble).toContain(skill.name);
+  });
+});
+
+describe('journal skill tool names', () => {
+  it('names only tools the built-in agent has', () => {
+    const agentTools = new Set([
+      'notebook_read',
+      'notebook_edit',
+      'notebook_run_cells',
+      'kernel_execute',
+      'file_list',
+      'file_read',
+      'file_write',
+      'shell_run',
+      'skill_read',
+    ]);
+    const prefixes = [
+      'notebook_',
+      'cell_',
+      'kernel_',
+      'file_',
+      'shell_',
+      'skill_',
+      'notebooks_',
+      'kernelspecs_',
+    ];
+    const journal = SKILLS.find(skill => skill.name === 'journal')!;
+    const texts = [journal.body, ...Object.values(journal.files)];
+
+    const named = new Set<string>();
+    for (const text of texts) {
+      for (const match of text.matchAll(/`([a-z]+_[a-z_]+)\(?/g)) {
+        const name = match[1]!;
+        if (prefixes.some(prefix => name.startsWith(prefix))) named.add(name);
+      }
+    }
+
+    expect(named.size).toBeGreaterThan(0);
+    expect([...named].filter(name => !agentTools.has(name))).toEqual([]);
+  });
+});
+
+describe('journal UPSTREAM.json', () => {
+  it('records the commit and a sha256 for each of the three plugin files', () => {
+    const upstream = JSON.parse(
+      readFileSync(new URL('../skills/journal/UPSTREAM.json', import.meta.url), 'utf8'),
+    ) as { ganymede_commit?: unknown; files?: Record<string, unknown> };
+
+    expect(upstream.ganymede_commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(Object.keys(upstream.files ?? {}).sort()).toEqual([
+      'SKILL.md',
+      'python.md',
+      'typescript.md',
+    ]);
+    for (const hash of Object.values(upstream.files ?? {})) {
+      expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    }
+  });
+});
