@@ -6,4 +6,6 @@ Two XCTests failed now and then on the iOS simulator in CI, on main and on unrel
 
 `ScriptRunnerTests.testNonYieldingLoopTimesOutWithoutBlockingMainThread` gives the run 0.45 s. On a loaded simulator JavaScriptCore's startup can use all of it, so the run timed out before the script's `device.widget.update` call and the test failed on "count 0" with no loop to measure. The test now tries again, up to three times, when the run timed out before reaching the loop; any other early end fails, and the last attempt asserts as before.
 
+The web build hit a third one on this PR: `Sidebar.test.tsx`'s "disables New Notebook and file drop at read-only virtual root" checked `onDirWritableChange`'s last call right after the Folders header appeared, but the sidebar reports it from an effect that can run later. It now waits for that call with `waitFor`.
+
 No test was skipped or loosened: the timing bounds are the same.
