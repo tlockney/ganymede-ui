@@ -305,7 +305,7 @@ final class AgentCodeHighlightTests: XCTestCase {
         const {dd, aa: bb, ...rr} = oo
         let [ee, ff = gg0] = arr
         const vo = ini
-        const {zd = 1, [kc]: vv} = o3
+        const {zd = z0, [kc]: vv} = o3
         for (const kk of ks) {}
         for (k0 of ks0) {}
         for ([a1, b1] of xs) {}
@@ -315,6 +315,8 @@ final class AgentCodeHighlightTests: XCTestCase {
         ;[mm, nn] = [nn, mm]
         ;({aa2, bb2: cc2} = o2)
         x9 = 1
+        const [require] = rq
+        function fr(console) {}
         """
         let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
         for language in [TextLanguage.typescript, .javascript] {
@@ -324,6 +326,8 @@ final class AgentCodeHighlightTests: XCTestCase {
             let definitions = [
                 "dd,", "bb,", "rr}", "ee,", "ff =", "vo =", "zd =", "vv}", "kk of", "a1,", "b1]", "gg(", "xx =",
                 "yy}", "w}", "err)", "mm,", "nn]", "aa2,", "cc2}",
+                // Bound builtin names are definitions too.
+                "require]", "console)",
             ]
             // Every name a pattern binds is a definition, as in a cell, even
             // in an assignment (`[mm, nn] = ...`, `({aa2} = o2)`).
@@ -332,7 +336,7 @@ final class AgentCodeHighlightTests: XCTestCase {
             }
             let notDefinitions = [
                 // Keys, computed keys, and values read or assigned.
-                "aa:", "bb2:", "kc]", "gg0", "ini", "arr",
+                "aa:", "bb2:", "kc]", "gg0", "z0", "ini", "arr", "ks)",
                 // A bare identifier on the left of a `for` without a
                 // declaration, or of an assignment.
                 "k0 of", "x9 =",
@@ -344,13 +348,14 @@ final class AgentCodeHighlightTests: XCTestCase {
     }
 
     func testTypeScriptParametersAreDefinitionsLikeCells() {
-        let code = "function h(p?: number, q: number = r0) {}"
+        let code = "function h({p}: T, [q]?: U, r = r0) {}"
         let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
         guard let attributed = AgentCodeHighlighter.highlight(code, language: .typescript, palette: palette) else {
             return XCTFail(grammarFailure("TypeScript"))
         }
-        XCTAssertEqual(color(of: "p?", in: attributed), palette.definition.color)
-        XCTAssertEqual(color(of: "q:", in: attributed), palette.definition.color)
+        XCTAssertEqual(color(of: "p}", in: attributed), palette.definition.color)
+        XCTAssertEqual(color(of: "q]", in: attributed), palette.definition.color)
+        XCTAssertEqual(color(of: "r =", in: attributed), palette.definition.color)
         XCTAssertNotEqual(color(of: "r0", in: attributed), palette.definition.color)
     }
 
@@ -365,6 +370,15 @@ final class AgentCodeHighlightTests: XCTestCase {
                 "variable", parentType: "array_pattern", grandparentType: "assignment_expression", binding: false,
                 text: "m"),
             "variable")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName(
+                "function.builtin", parentType: "array_pattern", grandparentType: "variable_declarator",
+                binding: true, text: "require"),
+            "definition")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName(
+                "function.builtin", parentType: "arguments", grandparentType: "call_expression", text: "require"),
+            "function.builtin")
         XCTAssertEqual(
             AgentCodeHighlighter.refinedName(
                 "function.method", parentType: "method_definition", grandparentType: "class_body", field: "name",

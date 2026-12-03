@@ -80,6 +80,7 @@ enum AgentCodeHighlighter {
         // `const {d} = o`) uncaptured, where a cell colors it as a definition,
         // so a second query finds those (every such node is a binding). Its
         // patterns sort after the highlights'.
+        let isScript = language == .javascript || language == .typescript || language == .tsx
         var runs: [(query: Query, offset: Int)] = [(query, 0)]
         if let extra = bindingQuery(for: language, configuration: configuration) {
             runs.append((extra, bindingPatternOffset))
@@ -88,13 +89,12 @@ enum AgentCodeHighlighter {
             for match in run.query.execute(in: tree).resolve(with: Predicate.Context(string: code)) {
                 for capture in match.captures {
                     guard let name = capture.name, name != "none" else { continue }
-                    let head = name.split(separator: ".").first.map(String.init) ?? name
                     let refined = refinedName(
                         name,
                         parentType: capture.node.parent?.nodeType,
                         grandparentType: capture.node.parent?.parent?.nodeType,
                         field: field(of: capture.node),
-                        binding: identifierHeads.contains(head) && isBinding(capture.node),
+                        binding: isScript && bindable(name) && isBinding(capture.node),
                         text: text.substring(with: capture.range)
                     )
                     spans.append(
@@ -113,14 +113,14 @@ enum AgentCodeHighlighter {
         return spans.isEmpty ? nil : spans
     }
 
-    /// Each JS/TS language's query for the destructured shorthand names the
-    /// highlight queries skip, compiled once. Nil for other languages or when
-    /// it can't compile.
     /// Added to the second query's pattern indexes so its spans win over the
     /// highlights query's on the same text; larger than any highlights
     /// query's pattern count.
     private static let bindingPatternOffset = 1_000
 
+    /// Each JS/TS language's query for the destructured shorthand names the
+    /// highlight queries skip, compiled once. Nil for other languages or when
+    /// it can't compile.
     private static var bindingQueries: [TextLanguage: Query?] = [:]
 
     private static func bindingQuery(for language: TextLanguage, configuration: LanguageConfiguration) -> Query? {
@@ -138,6 +138,15 @@ enum AgentCodeHighlighter {
     private static func field(of node: Node) -> String? {
         guard let parent = node.parent else { return nil }
         return ["name", "parameter", "pattern", "key"].first { fills(node, $0, of: parent) }
+    }
+
+    /// Captures a bound name can carry: identifiers, and the builtin
+    /// functions and variables (`require`, `console`) a cell colors as
+    /// definitions when they are declared.
+    static func bindable(_ name: String) -> Bool {
+        if name == "function.builtin" || name == "variable.builtin" { return true }
+        let head = name.split(separator: ".").first.map(String.init) ?? name
+        return identifierHeads.contains(head) && name != "constant.builtin"
     }
 
     /// Whether `node` fills `field` of `parent`.
@@ -245,9 +254,7 @@ enum AgentCodeHighlighter {
         let head = name.split(separator: ".").first.map(String.init) ?? name
         // A name bound through a destructuring pattern, a `for` declaration
         // or a default-value parameter (see `isBinding`).
-        if binding, identifierHeads.contains(head), name != "constant.builtin", name != "variable.builtin" {
-            return "definition"
-        }
+        if binding, bindable(name) { return "definition" }
         if identifierHeads.contains(head), name != "constant.builtin", name != "variable.builtin",
            let parentType {
             if field == "name", declarationTypes.contains(parentType) { return "definition" }
