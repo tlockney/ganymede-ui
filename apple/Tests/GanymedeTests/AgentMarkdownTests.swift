@@ -381,6 +381,32 @@ final class AgentMarkdownTests: XCTestCase {
         )
     }
 
+    func testDelimiterRowAfterATableOrHeadingStartsAList() {
+        let item = AgentMarkdownListItem(orderedNumber: nil, taskChecked: nil, indent: 0, text: "| -")
+        let tail = "- | -\n    ```\n[x]: https://x.example.com\n    ```"
+        let listAndCode: [AgentMarkdownBlock] = [
+            .list([item]),
+            .codeBlock(language: nil, code: "[x]: https://x.example.com"),
+        ]
+
+        // `parse()` reads `- | -` as a list item after a table's last row, a heading or a
+        // blockquote line, so its in-list fence stays code and the definition-shaped line in it
+        // is not a definition.
+        XCTAssertEqual(
+            AgentMarkdownParser.parse("| h | i |\n|---|---|\n| r | s |\n\(tail)"),
+            [.table(headers: ["h", "i"], alignments: [.leading, .leading], rows: [["r", "s"]])]
+                + listAndCode
+        )
+        XCTAssertEqual(
+            AgentMarkdownParser.parse("# H | x\n\(tail)"),
+            [.heading(level: 1, text: "H | x")] + listAndCode
+        )
+        XCTAssertEqual(
+            AgentMarkdownParser.parse("> a | b\n\(tail)"),
+            [.blockquote([.paragraph("a | b")])] + listAndCode
+        )
+    }
+
     func testTableChecksSeeTheLinesParseSees() {
         let resolved = AgentMarkdownBlock.paragraph("See [docs](https://docs.example.com).")
         let definition = "[docs]: https://docs.example.com\n\nSee [docs]."
