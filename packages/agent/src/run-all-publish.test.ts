@@ -138,11 +138,7 @@ describe('notebook_run_all (#1150)', () => {
   it('refuses without a notebook, on a read-only one, and without cells', async () => {
     const empty = YNotebook.create();
     const { results } = await runTools(
-      [
-        call('notebook_run_all', {}),
-        call('notebook_run_all', {}),
-        call('notebook_run_all', {}),
-      ],
+      [call('notebook_run_all', {}), call('notebook_run_all', {}), call('notebook_run_all', {})],
       {
         notebook: () => undefined,
         kernel: () => null,
@@ -184,16 +180,14 @@ describe('notebook_run_all (#1150)', () => {
       { cell_type: 'code', source: 'first()' },
       { cell_type: 'code', source: 'second()' },
     );
-    const restartAndRunAll = vi.fn(
-      async (): Promise<RunCellsResult> => ({
-        ok: true,
-        results: [
-          { index: 0, cellType: 'markdown', ok: true, output: '(markdown cell)' },
-          { index: 1, cellType: 'code', ok: true, output: 'one' },
-          { index: 2, cellType: 'code', ok: true, output: 'two' },
-        ],
-      }),
-    );
+    const restartAndRunAll = vi.fn(async (): Promise<RunCellsResult> => ({
+      ok: true,
+      results: [
+        { index: 0, cellType: 'markdown', ok: true, output: '(markdown cell)' },
+        { index: 1, cellType: 'code', ok: true, output: 'one' },
+        { index: 2, cellType: 'code', ok: true, output: 'two' },
+      ],
+    }));
     const approve = vi.fn<Approve>(async () => 'allow_once');
 
     const { results } = await runTools(
@@ -224,15 +218,13 @@ describe('notebook_run_all (#1150)', () => {
       { cell_type: 'code', source: 'second()' },
       { cell_type: 'code', source: 'third()' },
     );
-    const restartAndRunAll = vi.fn(
-      async (): Promise<RunCellsResult> => ({
-        ok: false,
-        results: [
-          { index: 0, cellType: 'code', ok: true, output: 'one' },
-          { index: 1, cellType: 'code', ok: false, output: 'Error: boom' },
-        ],
-      }),
-    );
+    const restartAndRunAll = vi.fn(async (): Promise<RunCellsResult> => ({
+      ok: false,
+      results: [
+        { index: 0, cellType: 'code', ok: true, output: 'one' },
+        { index: 1, cellType: 'code', ok: false, output: 'Error: boom' },
+      ],
+    }));
 
     const { results } = await runTools([call('notebook_run_all', {})], {
       notebook: () => notebook,
@@ -259,9 +251,7 @@ describe('notebook_run_all (#1150)', () => {
     });
 
     expect(results[0]).toMatchObject({ tool: 'notebook_run_all', error: true });
-    expect(results[0]!.text).toBe(
-      'Could not restart the kernel and run all cells: kernel is dead',
-    );
+    expect(results[0]!.text).toBe('Could not restart the kernel and run all cells: kernel is dead');
     expect(results[0]!.text).not.toContain('Restarted');
   });
 

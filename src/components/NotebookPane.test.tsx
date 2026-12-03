@@ -1224,7 +1224,7 @@ describe('NotebookPane', () => {
       order.push(`run ${(cells as unknown[]).length}`);
       return true;
     });
-    const result = await latest()!.restartAndRunCells();
+    const result = await latest()!.restartAndRunCells!();
     expect(order).toEqual(['restart', ...Array.from({ length: count }, () => 'run 1')]);
     expect(result.ok).toBe(true);
     expect(result.results.map(r => r.index)).toEqual(Array.from({ length: count }, (_, i) => i));
@@ -1242,7 +1242,7 @@ describe('NotebookPane', () => {
     };
     session.session = { kernel: { name: 'python3', status: 'idle', restart } };
     const run = vi.spyOn(NotebookActions, 'runCells');
-    await expect(latest()!.restartAndRunCells()).rejects.toThrow('Failed to fetch');
+    await expect(latest()!.restartAndRunCells!()).rejects.toThrow('Failed to fetch');
     expect(restart).toHaveBeenCalledOnce();
     expect(run).not.toHaveBeenCalled();
     run.mockRestore();
@@ -1256,7 +1256,7 @@ describe('NotebookPane', () => {
     const restart = vi.fn(async () => {});
     session.session = { kernel: { name: 'python3', status: 'idle', restart } };
     const run = vi.spyOn(NotebookActions, 'runCells');
-    const result = await latest()!.restartAndRunCells();
+    const result = await latest()!.restartAndRunCells!();
     expect(result).toEqual({ ok: false, results: [], error: 'Journal view can’t run cells.' });
     expect(restart).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
