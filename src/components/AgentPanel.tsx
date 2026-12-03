@@ -107,6 +107,14 @@ function editLabel(edit: PendingEdit): string {
   const kind = edit.cellType === 'markdown' ? 'Markdown' : 'code';
   if (edit.op === 'insert') return `Insert ${kind} cell at ${edit.index}`;
   if (edit.op === 'delete') return `Delete ${kind} cell ${edit.index}`;
+  if (edit.collapse !== undefined) {
+    // `collapse` alone keeps the source: the edit only folds or unfolds (#1150).
+    const fold = edit.collapse ? 'fold' : 'unfold';
+    if (edit.proposedSource === edit.originalSource) {
+      return `${edit.collapse ? 'Fold' : 'Unfold'} ${kind} cell ${edit.index}`;
+    }
+    return `Edit and ${fold} ${kind} cell ${edit.index}`;
+  }
   return `Edit ${kind} cell ${edit.index}`;
 }
 

@@ -40,8 +40,8 @@ every result in the notebook came from the code above it. Never write
    definitions, utility functions, a data loader) goes in a helper cell
    of its own near the top, after the goal, not in a module next to the
    notebook. When shared code turns up mid-analysis, insert it at the
-   index after the goal cell (or after the last helper) with
-   `collapse: true`, run it so the move is checked, and delete the cell
+   index after the goal cell (or after the last helper), run it so the
+   move is checked, and delete the cell
    where it first appeared. The notebook then holds the whole analysis
    and re-runs anywhere the kernel and data are. Insert or update a
    helper cell with `notebook_edit` and `collapse: true`, so the page

@@ -47,6 +47,16 @@ The journal skill now has the agent do what it used to ask the person to do. Ste
 
 `packages/agent/src/run-all-publish.test.ts` covers refusals for both tools (including a read-only notebook, no cells, no kernel, no contents, a null root, no saved path, a rejecting hook, a failed restart and a failed write); the hook path returning `Restarted the kernel. ` plus the formatted results and a failing cell's stop index; the fallback restarting before any execute and skipping Markdown; the restart rejection running nothing; `collapse` setting and clearing `source_hidden` while keeping other `jupyter` keys; Markdown and `delete` failing; a `collapse`-only replace proposing the original source; `notebook_read` showing `collapsed`; the published path for a nested notebook, one at the root and one with spaces, the `published/` folder being made, the defaults under fake timers, a path that would leave the root, a read-only notebook publishing, and both tools' scopes in `RUNS_CODE`. `policy.test.ts` pins the two scopes. `NotebookPane.test.tsx` covers `publishedPage` (save first, no download) and `restartAndRunCells` (restart then every index, a rejection running nothing, the journal refusing). `AgentPanel.test.tsx` covers the labels, the approval titles and the argument text. `AgentInspectorTests.swift` covers the same strings on the Swift side.
 
+### Review fixes
+
+The pre-push review asked for these, made before the first push:
+
+- A fold-only proposal keeps the source as it is when accepted, so an edit the person made while the proposal was up survives; a raw cell can't be folded; the proposal carries `collapse`, and the edit card says **Fold code cell N**, **Unfold code cell N** or **Edit and fold code cell N** on the web and in Swift.
+- The publish approval card names the page it writes (`Write: <folder>/published/<name>.html`), from the same `publishedPagePath` the tool uses.
+- If renaming the folder `notebook_publish` made fails, the folder is removed.
+- `Restarted the kernel.` leads the result only when the kernel did restart (`RunCellsResult.restarted`); a pane refusal before the restart doesn't claim one. The pane refuses with no kernel before restarting, and Stop ends the wait on a restart that never settles, in the pane and in the fallback.
+- Tests: `App.test.tsx` covers the `restartAndRunAll` and `publishPage` wiring, and no publish hook on the in-app backend; `NotebookPane.test.tsx` covers no restart when the notebook is read-only, in the journal or without a kernel; `controller.test.ts` covers the publish approval summary; `run-all-publish.test.ts` covers the fold-only keep, a raw cell, the folder cleanup and the prefix.
+
 ### By hand
 
 The line for #399: ask the agent to journal a CSV and publish it; the kernel restarts, all cells run, helper cells show collapsed in the notebook, and `published/<name>.html` appears beside it and opens.

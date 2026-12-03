@@ -47,6 +47,8 @@ export interface ProposedEditRequest {
   cellType: 'code' | 'markdown';
   originalSource?: string;
   proposedSource?: string;
+  /** `notebook_edit`'s `collapse`: the edit folds (`true`) or unfolds (`false`) the code cell (#1150). */
+  collapse?: boolean;
 }
 
 /** What the tools act on. Getters, so they follow the notebook the person has open now. */
@@ -620,6 +622,29 @@ export function publishedPageName(path: string): string {
 }
 
 /**
+ * Where `notebook_publish` writes the page for `notebookPath`: a `published`
+ * folder beside the notebook, resolved through the same workspace check
+ * `file_write` uses, so it can't land outside the workspace. `path` is the
+ * resolved path, `shown` the workspace-relative one the approval card and
+ * result show. Undefined when it would fall outside the workspace.
+ */
+export function publishedPagePath(
+  notebookPath: string,
+  root: string | null | undefined,
+): { path: string; shown: string } | undefined {
+  const relative = displayWorkspacePath(notebookPath, root);
+  if (!relative) return undefined;
+  const folder = relative.includes('/') ? relative.slice(0, relative.lastIndexOf('/')) : '';
+  const pageRelative = [folder, 'published', publishedPageName(notebookPath)]
+    .filter(Boolean)
+    .join('/');
+  const resolved = resolveWorkspacePath(pageRelative, { root });
+  const shown = resolved.ok ? displayWorkspacePath(resolved.path, root) : '';
+  if (!resolved.ok || !shown) return undefined;
+  return { path: resolved.path, shown };
+}
+
+/**
  * Runs `indices` on `kernel` in order, stopping at the first error. The
  * fallback both `notebook_run_cells` and `notebook_run_all` use when the UI
  * supplies no batched runner.
@@ -706,7 +731,13 @@ async function ensureFolder(contents: Contents.IManager, path: string): Promise<
   try {
     const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
     const created = await contents.newUntitled({ path: parent, type: 'directory' });
-    await contents.rename(created.path, path);
+    try {
+      await contents.rename(created.path, path);
+    } catch (err) {
+      // Don't leave an "Untitled Folder" behind.
+      await contents.delete(created.path).catch(() => undefined);
+      throw err;
+    }
   } catch {
     // Let the save that follows report what went wrong.
   }
@@ -1177,7 +1208,10 @@ export function createNotebookExtension(
       if (collapse !== undefined && args.op === 'delete') {
         return fail('collapse does not apply to delete.');
       }
-      if (collapse !== undefined && cellType === 'markdown') {
+      if (
+        collapse !== undefined &&
+        (cellType === 'markdown' || (existing && existing.cell_type !== 'code'))
+      ) {
         return fail('collapse applies only to code cells.');
       }
       // `collapse` alone keeps a replaced cell's source: the edit folds or
@@ -1195,6 +1229,7 @@ export function createNotebookExtension(
           cellType,
           ...(existing ? { originalSource: existing.getSource() } : {}),
           ...(args.op !== 'delete' ? { proposedSource: nextSource } : {}),
+          ...(collapse !== undefined ? { collapse } : {}),
         };
         const decision = await target.proposeEdit(proposal, context.abortSignal);
         if (decision === 'reject') {
@@ -1240,7 +1275,9 @@ export function createNotebookExtension(
 
       if (args.op === 'replace') {
         const cell = notebook.cells[targetIndex]!;
-        cell.setSource(nextSource);
+        // A fold alone leaves the source as it is now, with any edit the
+        // person made while the proposal was up.
+        if (!keepsSource) cell.setSource(nextSource);
         if (collapse !== undefined) setCellCollapsed(cell, collapse);
         markAgentCell(cell);
         target.onNotebookMutated?.();
@@ -1339,24 +1376,37 @@ export function createNotebookExtension(
           return fail('The notebook has no running kernel.');
         }
         try {
-          await kernel.restart();
+          // Stop ends the wait on a restart that never settles.
+          await new Promise<void>((resolve, reject) => {
+            const signal = context.abortSignal;
+            if (signal?.aborted) {
+              reject(new Error('Execution aborted.'));
+              return;
+            }
+            const onAbort = () => reject(new Error('Execution aborted.'));
+            signal?.addEventListener('abort', onAbort, { once: true });
+            kernel
+              .restart()
+              .then(resolve, reject)
+              .finally(() => {
+                signal?.removeEventListener('abort', onAbort);
+              });
+          });
         } catch (err) {
           recordResult(false);
           return fail(`Could not restart the kernel and run all cells: ${errorMessage(err)}`);
         }
         const restarted = target.kernel() ?? kernel;
         const indices = notebook.cells.map((_cell, idx) => idx);
-        result = await runCellsWithKernel(
-          target,
-          notebook,
-          restarted,
-          indices,
-          context.abortSignal,
-        );
+        result = {
+          ...(await runCellsWithKernel(target, notebook, restarted, indices, context.abortSignal)),
+          restarted: true,
+        };
       }
 
       recordResult(result.ok);
-      const summary = `Restarted the kernel. ${formatRunCellsOutput(result)}`;
+      // Only when it did: the pane can refuse before restarting (Journal view, away).
+      const summary = `${result.restarted ? 'Restarted the kernel. ' : ''}${formatRunCellsOutput(result)}`;
       return result.ok ? text(summary) : fail(summary);
     },
   });
@@ -1392,21 +1442,12 @@ export function createNotebookExtension(
         return fail('The notebook has no saved path to publish beside.');
       }
       // A read-only notebook can publish: it has no unsaved edits to save.
-      // The page goes in a `published` folder beside the notebook, resolved
-      // through the same workspace check `file_write` uses, so it can't land
-      // outside the workspace.
-      const relative = displayWorkspacePath(notebookPath, root);
-      const folder = relative.includes('/') ? relative.slice(0, relative.lastIndexOf('/')) : '';
-      const pageRelative = [folder, 'published', publishedPageName(notebookPath)]
-        .filter(Boolean)
-        .join('/');
-      const resolved = resolveWorkspacePath(pageRelative, { root });
-      const shown = resolved.ok ? displayWorkspacePath(resolved.path, root) : '';
-      if (!relative || !resolved.ok || !shown) {
+      const page = publishedPagePath(notebookPath, root);
+      if (!page) {
         recordResult(false);
         return fail('The page would fall outside the workspace, so it is not written.');
       }
-      const pagePath = resolved.path;
+      const { path: pagePath, shown } = page;
       const code = args.code ?? 'folded';
       const options = {
         code,

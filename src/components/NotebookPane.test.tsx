@@ -1227,6 +1227,7 @@ describe('NotebookPane', () => {
     const result = await latest()!.restartAndRunCells!();
     expect(order).toEqual(['restart', ...Array.from({ length: count }, () => 'run 1')]);
     expect(result.ok).toBe(true);
+    expect(result.restarted).toBe(true);
     expect(result.results.map(r => r.index)).toEqual(Array.from({ length: count }, (_, i) => i));
     run.mockRestore();
   });
@@ -1244,6 +1245,22 @@ describe('NotebookPane', () => {
     const run = vi.spyOn(NotebookActions, 'runCells');
     await expect(latest()!.restartAndRunCells!()).rejects.toThrow('Failed to fetch');
     expect(restart).toHaveBeenCalledOnce();
+    expect(run).not.toHaveBeenCalled();
+    run.mockRestore();
+  });
+
+  it('refuses the agent’s run all when the notebook has no kernel (#1150)', async () => {
+    const { latest } = setup();
+    await waitFor(() => expect(latest()).toBeDefined());
+    const session = fakes.sessions[0] as { session: unknown };
+    session.session = null;
+    const run = vi.spyOn(NotebookActions, 'runCells');
+    const result = await latest()!.restartAndRunCells!();
+    expect(result).toEqual({
+      ok: false,
+      results: [],
+      error: 'The notebook has no running kernel.',
+    });
     expect(run).not.toHaveBeenCalled();
     run.mockRestore();
   });
@@ -3591,6 +3608,24 @@ describe('NotebookPane on a connected machine that is away (#701)', () => {
         name: 'Mini runs kernels on workmbp, which isn’t answering',
       }),
     ).toBeDisabled();
+  });
+
+  it('neither restarts the kernel nor runs a cell for the agent’s run all (#1150)', async () => {
+    const { latest } = await inRoom(false);
+    const session = fakes.sessions[0] as {
+      session: { kernel: Record<string, unknown> } | null;
+    };
+    const restart = vi.fn(async () => {});
+    session.session = { kernel: { name: 'python3', status: 'idle', restart } };
+    const run = vi.spyOn(NotebookActions, 'runCells');
+    const result = await latest()!.restartAndRunCells!();
+    expect(result).toEqual({
+      ok: false,
+      results: [],
+      error: 'This notebook is read-only; running cells is disabled.',
+    });
+    expect(restart).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
   });
 
   it('runs when the machine is answering', async () => {

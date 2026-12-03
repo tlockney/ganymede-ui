@@ -99,11 +99,12 @@ function notebookWith(...cells: { cell_type: 'code' | 'markdown' | 'raw'; source
 }
 
 /** Contents that can save and make folders, recording both. */
-function publishContents(options: { failSave?: boolean } = {}) {
+function publishContents(options: { failSave?: boolean; failRename?: boolean } = {}) {
   const folders = new Set<string>(['']);
   const saved: { path: string; model: Partial<Contents.IModel> }[] = [];
   const created: { path?: string; type?: string }[] = [];
   const renamed: [string, string][] = [];
+  const deleted: string[] = [];
   const contents = {
     async get(path: string) {
       if (!folders.has(path)) throw new Error(`No such directory: ${path}`);
@@ -121,13 +122,25 @@ function publishContents(options: { failSave?: boolean } = {}) {
       return { path: createdPath, name: 'Untitled Folder', type: 'directory' };
     },
     async rename(from: string, to: string) {
+      if (options.failRename) throw new Error(`${to} already exists`);
       renamed.push([from, to]);
       folders.delete(from);
       folders.add(to);
       return { path: to, name: to.split('/').pop() ?? '', type: 'directory' };
     },
+    async delete(path: string) {
+      deleted.push(path);
+      folders.delete(path);
+    },
   };
-  return { contents: contents as unknown as Contents.IManager, saved, created, renamed, folders };
+  return {
+    contents: contents as unknown as Contents.IManager,
+    saved,
+    created,
+    renamed,
+    deleted,
+    folders,
+  };
 }
 
 afterEach(() => {
@@ -182,6 +195,7 @@ describe('notebook_run_all (#1150)', () => {
     );
     const restartAndRunAll = vi.fn(async (): Promise<RunCellsResult> => ({
       ok: true,
+      restarted: true,
       results: [
         { index: 0, cellType: 'markdown', ok: true, output: '(markdown cell)' },
         { index: 1, cellType: 'code', ok: true, output: 'one' },
@@ -220,6 +234,7 @@ describe('notebook_run_all (#1150)', () => {
     );
     const restartAndRunAll = vi.fn(async (): Promise<RunCellsResult> => ({
       ok: false,
+      restarted: true,
       results: [
         { index: 0, cellType: 'code', ok: true, output: 'one' },
         { index: 1, cellType: 'code', ok: false, output: 'Error: boom' },
@@ -290,6 +305,25 @@ describe('notebook_run_all (#1150)', () => {
 
     expect(ran).toEqual([]);
     expect(results[0]!.text).toBe('Could not restart the kernel and run all cells: no kernel');
+  });
+
+  it('leaves out the restart prefix when the pane refused before restarting', async () => {
+    const notebook = notebookWith({ cell_type: 'code', source: 'first()' });
+    const restartAndRunAll = vi.fn(async (): Promise<RunCellsResult> => ({
+      ok: false,
+      results: [],
+      error: 'Journal view can’t run cells.',
+    }));
+
+    const { results } = await runTools([call('notebook_run_all', {})], {
+      notebook: () => notebook,
+      kernel: () => null,
+      restartAndRunAll,
+    });
+
+    expect(results[0]).toMatchObject({ tool: 'notebook_run_all', error: true });
+    expect(results[0]!.text).not.toContain('Restarted the kernel.');
+    expect(results[0]!.text).toContain('Journal view can’t run cells.');
   });
 
   it('is a kernel-scope tool in RUNS_CODE', () => {
@@ -393,6 +427,39 @@ describe('notebook_edit collapse (#1150)', () => {
     expect(jupyter.source_hidden).toBe(true);
   });
 
+  it('fails on a raw cell', async () => {
+    const notebook = notebookWith({ cell_type: 'raw', source: 'raw text' });
+
+    const { results } = await runTools(
+      [call('notebook_edit', { op: 'replace', index: 0, collapse: true })],
+      { notebook: () => notebook, kernel: () => null },
+    );
+
+    expect(results[0]!.text).toContain('collapse applies only to code cells.');
+    expect(notebook.cells[0]!.getMetadata('jupyter')).toBeUndefined();
+  });
+
+  it('keeps an edit the person made while a fold-only proposal was up', async () => {
+    const notebook = notebookWith({ cell_type: 'code', source: 'helper()' });
+    const proposals: { collapse?: boolean }[] = [];
+    const proposeEdit = vi.fn(async (request: { collapse?: boolean }) => {
+      proposals.push(request);
+      notebook.cells[0]!.setSource('helper()  # person edited');
+      return 'accept' as const;
+    });
+
+    await runTools([call('notebook_edit', { op: 'replace', index: 0, collapse: true })], {
+      notebook: () => notebook,
+      kernel: () => null,
+      proposeEdit,
+    });
+
+    expect(proposals[0]!.collapse).toBe(true);
+    expect(notebook.cells[0]!.getSource()).toBe('helper()  # person edited');
+    const jupyter = notebook.cells[0]!.getMetadata('jupyter') as { source_hidden?: boolean };
+    expect(jupyter.source_hidden).toBe(true);
+  });
+
   it('notebook_read marks a collapsed cell', async () => {
     const notebook = notebookWith({ cell_type: 'code', source: 'helper()' });
     notebook.cells[0]!.setMetadata('jupyter', { source_hidden: true });
@@ -433,6 +500,20 @@ describe('notebook_publish (#1150)', () => {
     });
     expect(results[0]).toMatchObject({ tool: 'notebook_publish', error: false });
     expect(results[0]!.text).toBe('Published notes/published/My notebook.html (code folded).');
+  });
+
+  it('removes the folder it made when the rename fails', async () => {
+    const { contents, deleted } = publishContents({ failRename: true });
+
+    await runTools([call('notebook_publish', {})], {
+      notebook: () => notebook,
+      kernel: () => null,
+      contents: () => contents,
+      notebookPath: () => 'Analysis.ipynb',
+      publishPage: async () => '<html>page</html>',
+    });
+
+    expect(deleted).toEqual(['Untitled Folder']);
   });
 
   it('writes published/<name>.html for a notebook at the workspace root', async () => {

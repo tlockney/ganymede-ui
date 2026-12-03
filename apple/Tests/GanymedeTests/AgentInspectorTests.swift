@@ -249,6 +249,28 @@ final class AgentInspectorTests: XCTestCase {
         XCTAssertEqual(appendEdit.jumpIndex(cellCount: 5), 3)
         XCTAssertNil(appendEdit.jumpIndex(cellCount: 0))
         XCTAssertEqual(appendEdit.jumpIndex(cellCount: nil), 3)
+
+        let foldEdit = AgentPendingEdit(
+            id: "e2", op: "replace", index: 1, cellId: nil, cellType: "code",
+            originalSource: "x = 1", proposedSource: "x = 1", collapse: true
+        )
+        XCTAssertEqual(foldEdit.title, "Fold code cell 1")
+        let unfoldEdit = AgentPendingEdit(
+            id: "e3", op: "replace", index: 2, cellId: nil, cellType: "code",
+            originalSource: "y = 1", proposedSource: "y = 1", collapse: false
+        )
+        XCTAssertEqual(unfoldEdit.title, "Unfold code cell 2")
+        let editAndFold = AgentPendingEdit(
+            id: "e4", op: "replace", index: 3, cellId: nil, cellType: "code",
+            originalSource: "z = 1", proposedSource: "z = 2", collapse: true
+        )
+        XCTAssertEqual(editAndFold.title, "Edit and fold code cell 3")
+        XCTAssertEqual(appendEdit.title, "Insert code cell at 3")
+        let decoded = try? JSONDecoder().decode(
+            AgentPendingEdit.self,
+            from: Data(#"{"id":"e5","op":"replace","index":0,"cellType":"code","originalSource":"a","proposedSource":"a","collapse":true}"#.utf8)
+        )
+        XCTAssertEqual(decoded?.title, "Fold code cell 0")
     }
 
     func testDecodesApprovalModeAndSafetyValveSnapshotFields() {

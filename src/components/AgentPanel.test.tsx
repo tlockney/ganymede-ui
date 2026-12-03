@@ -122,6 +122,45 @@ describe('AgentPanel', () => {
     expect(onSetApprovalMode).toHaveBeenCalledWith('notebook');
   });
 
+  it('names folds and unfolds on edit proposals', () => {
+    renderPanel({
+      status: 'running',
+      pendingEdits: [
+        {
+          id: 'fold',
+          op: 'replace',
+          index: 1,
+          cellType: 'code',
+          originalSource: 'x = 1',
+          proposedSource: 'x = 1',
+          collapse: true,
+        },
+        {
+          id: 'unfold',
+          op: 'replace',
+          index: 2,
+          cellType: 'code',
+          originalSource: 'y = 1',
+          proposedSource: 'y = 1',
+          collapse: false,
+        },
+        {
+          id: 'edit-fold',
+          op: 'replace',
+          index: 3,
+          cellType: 'code',
+          originalSource: 'z = 1',
+          proposedSource: 'z = 2',
+          collapse: true,
+        },
+      ],
+    });
+
+    expect(screen.getByText('Fold code cell 1')).toBeInTheDocument();
+    expect(screen.getByText('Unfold code cell 2')).toBeInTheDocument();
+    expect(screen.getByText('Edit and fold code cell 3')).toBeInTheDocument();
+  });
+
   it('renders inline approval actions and pending edit cards', async () => {
     const { onApprove, onResolveEdit, onJumpToCell } = renderPanel({
       status: 'running',

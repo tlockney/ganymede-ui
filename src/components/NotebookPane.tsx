@@ -2499,9 +2499,21 @@ export function NotebookPane({
           error: 'This notebook is read-only; running cells is disabled.',
         };
       }
-      await restartKernel();
+      if (!session.session?.kernel) {
+        return { ok: false, results: [], error: 'The notebook has no running kernel.' };
+      }
+      // Stop ends the wait on a restart that never settles.
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => reject(new Error('Execution aborted.'));
+        signal?.addEventListener('abort', onAbort, { once: true });
+        restartKernel()
+          .then(resolve, reject)
+          .finally(() => {
+            signal?.removeEventListener('abort', onAbort);
+          });
+      });
       const indices = Array.from({ length: notebook.widgets.length }, (_, idx) => idx);
-      return runCells(indices, signal);
+      return { ...(await runCells(indices, signal)), restarted: true };
     };
     // Move the file to `to` with `rename` (the file's own rename, or its
     // folder's in the sidebar), taking the saves and the kernel along.

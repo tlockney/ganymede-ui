@@ -54,6 +54,8 @@ export interface PendingEdit {
   cellType: 'code' | 'markdown';
   originalSource?: string;
   proposedSource?: string;
+  /** The edit folds (`true`) or unfolds (`false`) the code cell (#1150). */
+  collapse?: boolean;
 }
 
 /** User's decision on a proposed notebook cell edit. */
@@ -130,4 +132,6 @@ export interface RunCellsResult {
   ok: boolean;
   results: CellRunResult[];
   error?: string;
+  /** `restartAndRunAll` restarted the kernel before running (#1150). */
+  restarted?: boolean;
 }

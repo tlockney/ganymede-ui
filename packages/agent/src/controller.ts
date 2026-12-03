@@ -41,6 +41,7 @@ import { openAgent } from './index';
 import { ApprovalPolicy, isModeUpgrade, scopeForTool } from './policy';
 import {
   formatRunCellsSummary,
+  publishedPagePath,
   sharedNotebookKernelLanguage,
   type NotebookTarget,
   type ProposedEditRequest,
@@ -169,7 +170,12 @@ function approvalSummary(
   if (name === 'notebook_publish') {
     const code = typeof args.code === 'string' ? args.code : 'folded';
     const byline = typeof args.byline === 'string' ? args.byline.trim() : '';
-    return byline ? `Code: ${code}\nByline: ${byline}` : `Code: ${code}`;
+    const notebookPath = target.notebookPath?.();
+    const root = target.workspaceRoot?.();
+    const page = notebookPath && root !== null ? publishedPagePath(notebookPath, root) : undefined;
+    return [page ? `Write: ${page.shown}` : '', `Code: ${code}`, byline ? `Byline: ${byline}` : '']
+      .filter(Boolean)
+      .join('\n');
   }
   if (name === 'shell_run' && typeof args.command === 'string') return args.command;
   if (name === 'file_write' && typeof args.path === 'string') {

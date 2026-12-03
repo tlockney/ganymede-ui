@@ -143,13 +143,21 @@ struct AgentPendingEdit: Codable, Equatable, Identifiable, Sendable {
     let cellType: String
     let originalSource: String?
     let proposedSource: String?
+    /// The edit folds (`true`) or unfolds (`false`) the code cell (#1150).
+    var collapse: Bool? = nil
 
     var title: String {
         let kind = cellType == "markdown" ? "Markdown" : "code"
         switch op {
         case "insert": return "Insert \(kind) cell at \(index)"
         case "delete": return "Delete \(kind) cell \(index)"
-        default: return "Edit \(kind) cell \(index)"
+        default:
+            guard let collapse else { return "Edit \(kind) cell \(index)" }
+            // `collapse` alone keeps the source: the edit only folds or unfolds.
+            if proposedSource == originalSource {
+                return "\(collapse ? "Fold" : "Unfold") \(kind) cell \(index)"
+            }
+            return "Edit and \(collapse ? "fold" : "unfold") \(kind) cell \(index)"
         }
     }
 
