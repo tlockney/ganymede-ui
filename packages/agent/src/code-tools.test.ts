@@ -112,7 +112,9 @@ describe('code points', () => {
     expect(lineColumnToCodePoint(code, 1, 1)).toBe(0);
     expect(lineColumnToCodePoint(code, 1, 2)).toBe(1);
     expect(lineColumnToCodePoint(code, 2, 1)).toBe(3);
-    expect(lineColumnToCodePoint(code, 2, 3)).toBe(6);
+    expect(lineColumnToCodePoint(code, 2, 2)).toBe(4);
+    expect(lineColumnToCodePoint(code, 2, 3)).toBe(5);
+    expect(lineColumnToCodePoint('😀\n😀x', 2, 2)).toBe(3);
     expect(lineColumnToCodePoint(code, 2, 4)).toBeNull();
     expect(lineColumnToCodePoint(code, 3, 1)).toBeNull();
     expect(lineColumnToCodePoint(code, 0, 1)).toBeNull();
@@ -396,6 +398,19 @@ describe('code_complete', () => {
       text: 'The kernel did not answer: Kernel is disposed',
       error: true,
     });
+  });
+});
+
+describe('code_definition cursor', () => {
+  it('sends a code-point cursor past astral characters earlier in the cell', async () => {
+    const source = 'const s = "😀"; foo\n😀 bar';
+    const notebook = notebookWith([{ type: 'code', source }]);
+    const service = languageWith({ definition: [] });
+    const at = target({ notebook: () => notebook, languageService: () => service });
+    // `foo` ends at line 1, column 19 (code points); `bar` starts at line 2, column 3.
+    await run('code_definition', { cell: 0, line: 1, column: 19 }, at);
+    await run('code_definition', { cell: 0, line: 2, column: 3 }, at);
+    expect(vi.mocked(service.definition).mock.calls.map(call => call[1])).toEqual([18, 21]);
   });
 });
 

@@ -397,7 +397,8 @@ panel.
 > full with its `skill_read` tool when a task calls for it. It can also
 > ask the kernel to check code for type errors, describe or complete a
 > name, and find a definition (type errors and definitions on TypeScript
-> cdp-kernel notebooks, with type errors on), with no approval: no
+> or JavaScript cdp-kernel notebooks; type errors need type errors
+> on), with no approval: no
 > cell runs. On cdp-kernel these lookups are side-effect free; on other
 > kernels, describing or completing a name can evaluate attribute
 > lookups, as the editor's tooltip and completer already do.

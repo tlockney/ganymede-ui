@@ -83,8 +83,8 @@ export function lineColumnToCodePoint(code: string, line: number, column: number
   const length = codePointLength(text);
   if (column > length + 1) return null;
   let offset = 0;
-  for (let index = 0; index < line - 1; index++) offset += lines[index]!.length + 1;
-  return offset + codePointToOffset(text, column - 1);
+  for (let index = 0; index < line - 1; index++) offset += codePointLength(lines[index]!) + 1;
+  return offset + column - 1;
 }
 
 /** The text of the 1-based `line` in `code`, or `''` past the end. */
