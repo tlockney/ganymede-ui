@@ -3,7 +3,7 @@ import SwiftUI
 /// The sidebar's navigator tabs: the Mac's (#246, #879) and the iPad's
 /// (#251).
 enum NavigatorTab: String, CaseIterable, Identifiable {
-    case files, search, running, outline, find, recents, journals
+    case files, search, running, outline, find, recents, journals, reference
 
     var id: String { rawValue }
 
@@ -16,6 +16,7 @@ enum NavigatorTab: String, CaseIterable, Identifiable {
         case .outline: "Outline"
         case .find: "Find"
         case .recents: "Recents"
+        case .reference: "API Reference"
         }
     }
 
@@ -28,12 +29,13 @@ enum NavigatorTab: String, CaseIterable, Identifiable {
         case .outline: "list.bullet.indent"
         case .find: "magnifyingglass"
         case .recents: "clock"
+        case .reference: "book"
         }
     }
 
-    /// Shortcut digit 1–6 in tab order: `⌥⌘1`–`⌥⌘6` on Mac (freeing `⌘1`–`⌘9`
-    /// for workspace tabs, #905) and `⌘1`–`⌘6` on iPad; Journals takes 6 so no
-    /// existing key moves.
+    /// Shortcuts 1–6 in tab order: `⌥⌘1`–`⌥⌘6` on Mac (freeing `⌘1`–`⌘9`
+    /// for workspace tabs, #905) and `⌘1`–`⌘6` on iPad; Journals takes 6 and
+    /// API Reference 7 so no existing key moves.
     var shortcut: KeyEquivalent {
         switch self {
         case .files: "1"
@@ -43,6 +45,7 @@ enum NavigatorTab: String, CaseIterable, Identifiable {
         case .find: "2"
         case .recents: "5"
         case .journals: "6"
+        case .reference: "7"
         }
     }
 
@@ -87,11 +90,12 @@ enum NavigatorTab: String, CaseIterable, Identifiable {
     /// The tabs a window of `place` shows (#758, #879): Find replaces the
     /// old separate Search and Outline tabs on both Mac and iPad; every tab,
     /// but not Recents for a machine, whose notebooks aren't in them
-    /// (`Place.indexesLocally`). Journals is for every place.
+    /// (`Place.indexesLocally`). Journals and the API reference (#1160) are
+    /// for every place.
     static func tabs(for place: Place, on platform: SidebarPlatform = NavigatorTab.platform) -> [NavigatorTab] {
         _ = platform
         let recents: [NavigatorTab] = place.indexesLocally ? [.recents] : []
-        return [.files, .find, .running] + recents + [.journals]
+        return [.files, .find, .running] + recents + [.journals, .reference]
     }
 
     /// The tab a window shows (#879): `stored` while it has it; a stored

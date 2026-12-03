@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EditorLanguageRegistry } from '@jupyterlab/codemirror';
 import bundledPages from 'virtual:reference-docs';
+import { buildReferenceIndex } from '../../scripts/reference-docs';
 import { catalogTheme, THEME_STORAGE_KEY as APP_THEME_STORAGE_KEY } from './app-theme';
 import {
   classifyReferenceHref,
@@ -60,6 +61,24 @@ describe('renderReferenceMarkdown', () => {
     // Extracted Markdown headings match the rendered DOM heading IDs 1:1.
     const extracted = extractMarkdownHeadings(DEVICE_REFERENCE_MD);
     expect(extracted.map(h => h.id)).toEqual(headings.map(h => h.id));
+
+    // The build-time index (#1160) lists those same level 2 and 3 anchors.
+    const index = buildReferenceIndex([
+      {
+        id: 'device',
+        label: 'device',
+        title: 'device reference',
+        packageName: '@tlockney/ganymede-device',
+        packageVersion: '0.0.0',
+        markdown: DEVICE_REFERENCE_MD,
+      },
+    ]);
+    expect(index.pages[0].entries.map(e => e.anchor)).toEqual(
+      headings.filter(h => h.level === 2 || h.level === 3).map(h => h.id),
+    );
+    expect(index.pages[0].entries.map(e => e.title)).toEqual(
+      headings.filter(h => h.level === 2 || h.level === 3).map(h => h.text),
+    );
 
     // Every internal `#anchor` link in the real reference doc points to a real rendered heading ID.
     const renderedIds = new Set(

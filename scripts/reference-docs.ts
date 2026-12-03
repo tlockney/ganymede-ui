@@ -12,10 +12,14 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import type { Plugin } from 'vite';
+import { extractMarkdownHeadings } from '../src/lib/reference-headings.ts';
 
 const VIRTUAL = 'virtual:reference-docs';
 const RESOLVED = '\0' + VIRTUAL;
 export const IMAGES_DIR = 'reference-images';
+/** The single bundled page every reference source renders into (`?page=<id>`). */
+export const REFERENCE_PAGE_FILE = 'reference.html';
+export const INDEX_FILE = 'reference-index.json';
 
 export interface ReferencePageData {
   readonly id: string;
@@ -361,6 +365,45 @@ export function imageContentType(filePath: string): string {
   return IMAGE_MIME[ext] ?? 'application/octet-stream';
 }
 
+export interface ReferenceIndexEntry {
+  /** Heading text as the page renders it, without Markdown markup. */
+  readonly title: string;
+  /** The `id` `reference.html` gives the heading, and the `#fragment` that reaches it. */
+  readonly anchor: string;
+}
+
+export interface ReferenceIndexPage {
+  readonly id: string;
+  readonly title: string;
+  /** Path inside the built bundle (`reference.html`, selected with `?page=<id>`). */
+  readonly file: string;
+  readonly entries: ReferenceIndexEntry[];
+}
+
+export interface ReferenceIndex {
+  readonly version: 1;
+  readonly pages: ReferenceIndexPage[];
+}
+
+/**
+ * Builds `reference-index.json` for the apps' in-app reference navigators
+ * (#1160). Lists level 2 and 3 headings only, using the same slug rules as the
+ * rendered page, so every entry's `#anchor` scrolls to its heading.
+ */
+export function buildReferenceIndex(pages: readonly ReferencePageData[]): ReferenceIndex {
+  return {
+    version: 1,
+    pages: pages.map(page => ({
+      id: page.id,
+      title: page.title,
+      file: REFERENCE_PAGE_FILE,
+      entries: extractMarkdownHeadings(page.markdown)
+        .filter(heading => heading.level === 2 || heading.level === 3)
+        .map(heading => ({ title: heading.text, anchor: heading.id })),
+    })),
+  };
+}
+
 export function referenceDocs(options: { rootDir?: string } = {}): Plugin {
   let base = '/';
   let used = false;
@@ -410,6 +453,11 @@ export function referenceDocs(options: { rootDir?: string } = {}): Plugin {
       // Only builds whose pages import `virtual:reference-docs` (not Quick Look or runner).
       if (!used) return;
       const docs = loaded ?? loadAll();
+      this.emitFile({
+        type: 'asset',
+        fileName: INDEX_FILE,
+        source: JSON.stringify(buildReferenceIndex(docs.pages), null, 2) + '\n',
+      });
       for (const [name, disk] of docs.images) {
         this.emitFile({
           type: 'asset',

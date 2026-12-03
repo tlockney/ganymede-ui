@@ -6,10 +6,13 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   IMAGES_DIR,
+  INDEX_FILE,
+  buildReferenceIndex,
   loadReferenceDocs,
   referenceDocs,
   relinkReferenceMarkdown,
 } from './reference-docs.ts';
+import { extractMarkdownHeadings } from '../src/lib/reference-headings.ts';
 
 const tempDirs = [];
 
@@ -203,9 +206,24 @@ describe('reference-docs', () => {
     expect(pages[0].markdown).toContain(`/base/${IMAGES_DIR}/widgets/counter.png`);
 
     plugin.generateBundle.call(bundleCtx);
-    expect(emitted).toHaveLength(1);
-    expect(emitted[0].fileName).toBe(`${IMAGES_DIR}/widgets/counter.png`);
-    expect(Buffer.compare(emitted[0].source, readFileSync(pngPath))).toBe(0);
+    expect(emitted).toHaveLength(2);
+    const indexAsset = emitted.find(f => f.fileName === INDEX_FILE);
+    expect(indexAsset).toBeDefined();
+    const imageAsset = emitted.find(f => f.fileName === `${IMAGES_DIR}/widgets/counter.png`);
+    expect(imageAsset).toBeDefined();
+    expect(Buffer.compare(imageAsset.source, readFileSync(pngPath))).toBe(0);
+    const index = JSON.parse(indexAsset.source);
+    expect(index).toMatchObject({
+      version: 1,
+      pages: [
+        {
+          id: 'widgets',
+          title: 'Widgets and comms reference',
+          file: 'reference.html',
+          entries: [],
+        },
+      ],
+    });
 
     // Dev server middleware serves known images and rejects traversal / malformed paths.
     let middleware;
@@ -299,6 +317,74 @@ describe('reference-docs', () => {
       expect(headers['Content-Type']).toBe('image/svg+xml');
       expect(headers['X-Content-Type-Options']).toBe('nosniff');
       expect(body.toString('utf8')).toBe(svgText);
+    }
+  });
+
+  it('lists level 2 and 3 headings with rendered anchors and skips fenced or level 1 headings', () => {
+    const index = buildReferenceIndex([
+      {
+        id: 'device',
+        label: 'device',
+        title: 'device reference',
+        packageName: '@tlockney/ganymede-device',
+        packageVersion: '0.0.0',
+        markdown: [
+          '---',
+          'outline: [2, 4]',
+          '---',
+          '',
+          '# `device` reference',
+          '',
+          '## `device`',
+          '',
+          '### `device.info(options?)`',
+          '',
+          '```md',
+          '## Not a heading',
+          '### Also not a heading',
+          '```',
+          '',
+          '## Notes',
+          '',
+          '## Notes',
+          '',
+          '#### Too deep',
+        ].join('\n'),
+      },
+    ]);
+
+    expect(index.pages).toHaveLength(1);
+    expect(index.pages[0].file).toBe('reference.html');
+    expect(index.pages[0].entries).toEqual([
+      { title: 'device', anchor: 'device' },
+      { title: 'device.info(options?)', anchor: 'device-info-options' },
+      { title: 'Notes', anchor: 'notes' },
+      { title: 'Notes', anchor: 'notes-1' },
+    ]);
+  });
+
+  it('indexes the real bundled pages with no level 1 headings and every anchor present on its page', () => {
+    const loaded = loadReferenceDocs();
+    const index = buildReferenceIndex(loaded.pages);
+    expect(index.pages.map(p => p.id)).toEqual(loaded.pages.map(p => p.id));
+
+    for (const page of index.pages) {
+      const source = loaded.pages.find(p => p.id === page.id);
+      expect(page.title).toBe(source.title);
+      expect(page.entries.length).toBeGreaterThan(0);
+
+      // Every level 1 title is left out.
+      const titles = new Set(source.markdown.split('\n').map(line => line.trim()));
+      for (const entry of page.entries) {
+        expect(titles.has(`# ${entry.title}`)).toBe(false);
+      }
+
+      // Every index anchor is a heading the page actually renders.
+      const headings = extractMarkdownHeadings(source.markdown);
+      const ids = new Set(headings.map(h => h.id));
+      for (const entry of page.entries) {
+        expect(ids.has(entry.anchor)).toBe(true);
+      }
     }
   });
 

@@ -1926,6 +1926,12 @@ struct ContentView: View {
                 onConsumeShortcutAction: { iPadSidebarAction = nil },
                 panel: panel,
                 showTerminal: showTerminal,
+                // A heading of the reference navigator (#1160) opens Help ›
+                // API Reference at it, as the menu bar's item does.
+                openReference: { page, entry in
+                    APIReferenceNavigator.shared.open(page: page, anchor: entry)
+                    sheetState.requestAPIReference(coverShown: coverShown)
+                },
                 columnShown: NavigatorTab.sidebarColumnShown(
                     columns, portrait: portrait, compact: sizeClass == .compact),
                 onPlace: { new in
