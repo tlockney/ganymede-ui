@@ -1,6 +1,7 @@
 import { SHORTCUTS, formatKeys, keysFor } from './shortcuts';
 import { EXPORT_FORMATS, EXPORT_LABELS } from './export';
 import { DEVICE_LABEL, DEVICE_MARK } from './kernel-device';
+import { type AppCommand } from './native';
 
 /**
  * The command palette's entries (#211): every command in the shortcuts
@@ -63,6 +64,14 @@ export type PaletteContext = {
   canCreate?: boolean;
   /** Whether a backend is connected. */
   connected: boolean;
+  /** Whether the page's sidebar is open (#1166), for the toggle's label. */
+  sidebarOpen?: boolean;
+  /** Whether the page's inspector is open (#1166), for the toggle's label. */
+  inspectorOpen?: boolean;
+  /** The app's own commands, from its `app-commands` message (#1166). */
+  appCommands?: AppCommand[];
+  /** Whether the app draws the chrome (#1166): its own sidebar and inspector. */
+  native?: boolean;
 };
 
 /**
@@ -77,9 +86,11 @@ const LEFT_OUT = new Set([
   'command-palette',
   'save',
   'show-shortcuts',
-  // Listed below, one of them with a prompt.
+  // Listed below, one of them with a prompt, and the two with their state.
   'go-to-definition',
   'rename-symbol',
+  'toggle-sidebar',
+  'toggle-inspector',
 ]);
 
 const keysOf = (id: string) => {
@@ -210,6 +221,26 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
     app('toggle-live-markdown', 'Show or Hide Live Markdown Preview', 'View'),
     // Wraps long lines in cells instead of scrolling them sideways (#813); the page remembers which.
     app('toggle-wrap-code', 'Wrap Code', 'View'),
+    // The page's sidebar and inspector (#1166), a browser only: the apps
+    // draw their own, with the same keys, and send theirs as `app:` below.
+    ...(context.native
+      ? []
+      : [
+          app('toggle-sidebar', context.sidebarOpen ? 'Hide Sidebar' : 'Show Sidebar', 'View'),
+          app(
+            'toggle-inspector',
+            context.inspectorOpen ? 'Hide Inspector' : 'Show Inspector',
+            'View',
+          ),
+        ]),
+    // The app's menus' own commands (#1166), which replace those above.
+    ...(context.appCommands ?? []).map(c => ({
+      id: `app:${c.id}`,
+      label: c.label,
+      group: c.group,
+      keys: c.keys,
+      disabled: !c.enabled,
+    })),
     app('show-shortcuts', 'Keyboard Shortcuts', 'Help'),
     app('show-settings', 'Settings…', 'App'),
     app('connect', 'Connect to a Server…', 'App'),

@@ -17,6 +17,12 @@ export type Shortcut = {
   label: string;
   group: ShortcutGroup;
   keys: readonly (readonly string[])[];
+  /**
+   * Bound and listed only in a browser (#1166): the apps draw their own
+   * sidebar and inspector, with the same keys, so the page's would be a
+   * second toggle of the wrong one.
+   */
+  browserOnly?: true;
 };
 
 export const SHORTCUTS: readonly Shortcut[] = [
@@ -116,6 +122,20 @@ export const SHORTCUTS: readonly Shortcut[] = [
     label: 'Command palette',
     group: 'App',
     keys: [['Accel Shift P']],
+  },
+  {
+    id: 'toggle-sidebar',
+    label: 'Toggle Sidebar',
+    group: 'App',
+    keys: [['Ctrl Alt S']],
+    browserOnly: true,
+  },
+  {
+    id: 'toggle-inspector',
+    label: 'Toggle Inspector',
+    group: 'App',
+    keys: [['Ctrl Alt 0']],
+    browserOnly: true,
   },
 ];
 

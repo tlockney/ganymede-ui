@@ -989,6 +989,87 @@ describe('App', () => {
     expect(await screen.findByRole('dialog', { name: 'Command palette' })).toBeInTheDocument();
   });
 
+  it('toggles the page’s sidebar and inspector with Ctrl+Alt+S and Ctrl+Alt+0, and lists them in the palette (#1166)', async () => {
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    const win = () => document.querySelector('.window')!;
+    const collapsed = () => win().classList.contains('sidebar-collapsed');
+    const before = collapsed();
+    const ctrlAlt = { ctrlKey: true, altKey: true };
+    fireEvent.keyDown(window, { key: 's', code: 'KeyS', keyCode: 83, ...ctrlAlt });
+    expect(collapsed()).toBe(!before);
+    fireEvent.keyDown(window, { key: 's', code: 'KeyS', keyCode: 83, ...ctrlAlt });
+    expect(collapsed()).toBe(before);
+
+    // The inspector opens on Variables, which the page draws.
+    fireEvent.keyDown(window, { key: '0', code: 'Digit0', keyCode: 48, ...ctrlAlt });
+    expect(screen.getByRole('complementary', { name: 'Variables' })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: '0', code: 'Digit0', keyCode: 48, ...ctrlAlt });
+    expect(screen.queryByRole('complementary', { name: 'Variables' })).not.toBeInTheDocument();
+
+    // The palette lists them, labelled for what they would do next.
+    expect(await window.ganymede!.command('command-palette')).toBe(true);
+    const input = await screen.findByRole('combobox', { name: 'Command' });
+    await userEvent.type(input, 'Sidebar');
+    expect(await screen.findByRole('option', { name: /Show Sidebar/ })).toBeInTheDocument();
+  });
+
+  it('runs the app’s own View commands from the palette, and binds no page toggles, in the Apple apps (#1166)', async () => {
+    const postAppCommand = vi.fn();
+    vi.stubGlobal('webkit', {
+      messageHandlers: {
+        state: { postMessage: vi.fn() },
+        appCommand: { postMessage: postAppCommand },
+      },
+    });
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?chrome=native&kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    // The app's list takes the place of the page's own two.
+    expect(
+      await window.ganymede!.command(
+        'app-commands',
+        JSON.stringify([
+          {
+            id: 'toggle-sidebar',
+            label: 'Hide Sidebar',
+            group: 'View',
+            keys: '⌃⌘S',
+            enabled: true,
+          },
+        ]),
+      ),
+    ).toBe(true);
+    expect(await window.ganymede!.command('app-commands', 'not an array')).toBe(false);
+    expect(await window.ganymede!.command('command-palette')).toBe(true);
+    const input = await screen.findByRole('combobox', { name: 'Command' });
+    await userEvent.type(input, 'Sidebar');
+    expect(screen.queryByRole('option', { name: /Show Sidebar/ })).not.toBeInTheDocument();
+    await userEvent.click(await screen.findByRole('option', { name: /Hide Sidebar/ }));
+    expect(postAppCommand).toHaveBeenCalledWith({ id: 'toggle-sidebar' });
+
+    // There the keys are the app's: the page's own are not bound.
+    const win = document.querySelector('.window')!;
+    const collapsed = win.classList.contains('sidebar-collapsed');
+    fireEvent.keyDown(screen.getByTestId('pane'), {
+      key: 's',
+      code: 'KeyS',
+      keyCode: 83,
+      ctrlKey: true,
+      altKey: true,
+    });
+    expect(win.classList.contains('sidebar-collapsed')).toBe(collapsed);
+  });
+
   it('names where the notebook is saved and runs in the toolbar’s status line (#801)', async () => {
     mocks.controller = {
       dirty: false,

@@ -29,6 +29,15 @@ for a private window, so there use the menu item or rebind the
 palette in the Shortcuts sheet. In the Mac app the menu's `⇧⌘P` stays as
 it is when you rebind it.
 
+Show Sidebar and Hide Sidebar, and Show Inspector and Hide Inspector,
+open and close the page's own, labelled whatever they would do next. In
+the Mac, iPad and iPhone apps those are the apps' own views, so the
+palette lists the app's View commands in their place, keys and all.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. The latest release's palette lists neither.
+
 ## On a touch screen
 
 While you edit a cell with the on-screen keyboard (an iPhone, or an iPad
@@ -111,9 +120,20 @@ origin across launches, so changes there last.
 
 ### App
 
-| Action          | Mac   | Windows, Linux |
-| --------------- | ----- | -------------- |
-| Save            | `⌘S`  | `Ctrl+S`       |
-| Command palette | `⌘⇧P` | `Ctrl+Shift+P` |
+| Action           | Mac   | Windows, Linux |
+| ---------------- | ----- | -------------- |
+| Save             | `⌘S`  | `Ctrl+S`       |
+| Command palette  | `⌘⇧P` | `Ctrl+Shift+P` |
+| Toggle Sidebar   | `⌃⌥S` | `Ctrl+Alt+S`   |
+| Toggle Inspector | `⌃⌥0` | `Ctrl+Alt+0`   |
 
 <!-- shortcuts:end -->
+
+The two Toggle rows are a browser's: the Mac, iPad and iPhone apps draw
+their own sidebar and inspector, with the same keys, and the palette lists
+the apps' commands instead.
+
+> [!NOTE]
+> **Unreleased.** The two Toggle rows are available only from a build of
+> `main` (HEAD), not in the latest release. In the apps the sheets leave
+> them out, since the keys there are the apps' own.

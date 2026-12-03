@@ -89,6 +89,7 @@ import {
   agentApprovalArg,
   agentEditArg,
   agentModeArg,
+  appCommands as parseAppCommands,
   canOpenFiles,
   canOpenTabs,
   exposeHooks,
@@ -106,9 +107,11 @@ import {
   variablePath,
   variableQueryUpdate,
   runningSessions,
+  runAppCommand,
   searchRequest,
   showAppSettings,
   showNativeInspector,
+  type AppCommand,
   type RunningSession,
   type PageState,
   type SearchRequest,
@@ -499,6 +502,8 @@ export function App() {
   );
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  /** The app's own commands for the palette, from its `app-commands` message (#1166). */
+  const [appCommands, setAppCommands] = useState<AppCommand[]>([]);
   /** The right-hand inspector beside the notebook: Variables (#242) or built-in Agent (#123). */
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('variables');
@@ -1099,6 +1104,20 @@ export function App() {
         return true;
       case 'toggle-agent':
         toggleInspectorTab('agent');
+        return true;
+      case 'app-commands': {
+        // The app's own menus, for the palette (#1166).
+        const list = parseAppCommands(arg);
+        if (list === null) return false;
+        setAppCommands(list);
+        return true;
+      }
+      case 'toggle-sidebar':
+        setSidebarOpen(open => !open);
+        return true;
+      case 'toggle-inspector':
+        // The app's toolbar button (#1166) keeps the tab: open on what it showed.
+        setInspectorOpen(open => !open);
         return true;
       case 'toggle-journal':
         if (!c) return false;
@@ -1751,7 +1770,8 @@ export function App() {
   ]);
 
   // ⌘S / Ctrl+S saves, as in any document app; ⇧⌘P opens the command
-  // palette (#211).
+  // palette (#211); ⌃⌥S and ⌃⌥0 show and hide the sidebar and inspector
+  // (#1166), where the pages' own are drawn: a browser.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (matches(e, 'save')) {
@@ -1761,11 +1781,17 @@ export function App() {
         e.preventDefault();
         // Not over another sheet: its Esc would close it, not the palette.
         if (!otherSheetShown.current) setPaletteOpen(true);
+      } else if (!native && matches(e, 'toggle-sidebar')) {
+        e.preventDefault();
+        setSidebarOpen(open => !open);
+      } else if (!native && matches(e, 'toggle-inspector')) {
+        e.preventDefault();
+        setInspectorOpen(open => !open);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [controller]);
+  }, [controller, native]);
 
   // Esc on a sheet opened from the sidebar closes the sheet, not the sidebar.
   // Notebook Access or Publish.
@@ -2193,9 +2219,18 @@ export function App() {
             runParams: runAvailable(backend),
             canCreate: folderWritable,
             connected: !!backend,
+            sidebarOpen,
+            inspectorOpen,
+            appCommands,
+            native,
           })}
           onRun={(entry, arg) => {
             setPaletteOpen(false);
+            // The app's own commands (#1166) run in the app, not the page.
+            if (entry.id.startsWith('app:')) {
+              runAppCommand(entry.id.slice('app:'.length));
+              return;
+            }
             void runCommand.current(entry.id, arg);
           }}
           onClose={() => setPaletteOpen(false)}

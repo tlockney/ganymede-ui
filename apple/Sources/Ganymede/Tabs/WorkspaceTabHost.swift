@@ -10,6 +10,7 @@ struct WorkspaceTabHost: View {
     let onOpenFile: (String, Place) -> Void
     let onOpenTabRequest: (TabRequest, Place) -> Void
     var onInspector: (InspectorTab) -> Void = { _ in }
+    var onAppCommand: (String) -> Void = { _ in }
 
     @State private var hostWindow = WeakWindow()
 
@@ -53,6 +54,10 @@ struct WorkspaceTabHost: View {
                 onInspector: { inspectorTab in
                     guard controller.selectedID == session.id else { return }
                     onInspector(inspectorTab)
+                },
+                onAppCommand: { id in
+                    guard controller.selectedID == session.id else { return }
+                    onAppCommand(id)
                 },
                 onSyncDescriptor: { place, machineName in
                     controller.syncPageTab(id: session.id, place: place, machineName: machineName)
@@ -241,6 +246,7 @@ private struct PageTabContentView: View {
     let onOpenFile: (String, Place) -> Void
     let onOpenTabRequest: (TabRequest, Place) -> Void
     let onInspector: (InspectorTab) -> Void
+    let onAppCommand: (String) -> Void
     let onSyncDescriptor: (Place, String?) -> Void
 
     @Environment(AppModel.self) private var model
