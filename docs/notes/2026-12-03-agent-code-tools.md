@@ -17,7 +17,7 @@ Pi's LSP extensions run Node code in the agent's process and spawn a language se
 - `packages/agent/src/code-points.ts` converts between code points, which the kernel counts, and UTF-16 offsets, which JavaScript strings and the editor count, and between offsets and 1-based lines and columns. It is what keeps a cursor past an emoji at the name a person sees. The app side keeps its own helpers in `src/lib/type-errors.ts` and `src/lib/language-service.ts`; the agent package can't import `src/`.
 - Shared result helpers moved out of `tools.ts` so both tool sets use them: `packages/agent/src/output.ts` (`clip`, `text`, `fail`, `MAX_TEXT`) and `packages/agent/src/ansi.ts` (`stripAnsi`), still re-exported from `tools.ts`.
 - `src/components/NotebookPane.tsx` keeps the pane's `TypeErrorsHandle` on its `Open` record and builds `languageService()` from `src/lib/agent-language.ts`, which maps the comms' code-cell indexes to the notebook's own indexes (the comms leave Markdown cells out, `notebook_read` counts them). `src/App.tsx` forwards it on the target, reading the pane current at call time.
-- `src/lib/type-errors.ts` gains `check` on the handle it returns, `TYPE_ERRORS_CHECK_TIMEOUT_MS` (10 seconds), `toKernelDiagnostics` (which drops malformed entries), and settles every waiting check when the comm closes. `src/lib/language-service.ts` gains `definitionAt`; its pending requests are now cancellable, settled on close, and time-limited. Both are the first callers whose request a run's abort signal can stop.
+- `src/lib/type-errors.ts` gains `check` on the handle it returns, `TYPE_ERRORS_CHECK_TIMEOUT_MS` (10 seconds), `toKernelDiagnostics` (which drops malformed entries), and settles every waiting check when the comm closes. `src/lib/language-service.ts` gains `definitionAt`; its pending requests, already settled on close and time-limited, can now also be cancelled. Both are the first callers whose request a run's abort signal can stop.
 - `AgentPanel`'s `toolLabel` and `AgentInspector`'s `displayName` name them Check code, Inspect name, Complete code and Find definition.
 - `packages/agent/skills/typescript-notebooks/SKILL.md` gains a "Check before you run" section naming the four; `skills.test.ts`'s tool-name test now covers that skill as well as the journal copy, so a skill can't name a tool the agent doesn't have.
 - `docs/apps.md`'s unreleased Agent note says the agent can ask the kernel to check, describe, complete and find definitions.
@@ -55,7 +55,11 @@ A not-found or a no-definition is a text result, not a failure: the agent asked 
 
 ### Not done
 
-The real-kernel test the issue asks for, against cdp-kernel in `e2e/language-features.spec.ts`, needs a way to drive the agent from a spec, and the app exposes no window hook for that; the unit tests cover `check` and `definitionAt` along the same paths with a fake kernel and a fake language kernel, and the e2e spec keeps testing the editor's own type-error and go-to-definition paths.
+The real-kernel test the issue asks for, against cdp-kernel in `e2e/language-features.spec.ts`, needs a way for a spec to reach the pane's `check` and `definitionAt`, and the app exposes no hook for that. It is filed as #1174. The unit tests cover `check` and `definitionAt` along the same paths with a fake kernel and a fake language kernel, and the e2e spec keeps testing the editor's own type-error and go-to-definition paths.
+
+### Review fixes
+
+The pre-push review asked for these before the first push: `code_check` and `code_definition` say the request was stopped when the run is stopped, instead of "try again" or "no definition"; tests for `code_complete`'s no-kernel, timeout, stop, already-stopped and failed-request answers, for an already-stopped `check` and `definitionAt` sending nothing, for the App and pane wiring of `languageService` (a Python notebook gets none); `docs/apps.md` says type checks need type errors on, and that on other kernels describing or completing a name can run attribute lookups, as the editor's tooltip does.
 
 ### By hand (#399)
 

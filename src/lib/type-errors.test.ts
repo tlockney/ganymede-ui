@@ -966,9 +966,14 @@ describe('check for the agent (#1151)', () => {
     const aborted = (attached as TypeErrorsHandle).check('y', controller.signal);
     controller.abort();
     expect(await aborted).toBeNull();
+
+    // Already stopped: answered at once, nothing sent.
+    const sent = k.comms.at(-1)!.sent.length;
+    expect(await (attached as TypeErrorsHandle).check('z', controller.signal)).toBeNull();
+    expect(k.comms.at(-1)!.sent).toHaveLength(sent);
   });
 
-  it('answers what waits when the comm closes, and when it sends a request that fails', async () => {
+  it('answers what waits when the comm closes', async () => {
     const k = fakeKernel();
     start(k);
     await settle();

@@ -53,6 +53,8 @@ const NO_DEFINITION =
   'Go to definition is not available on this kernel: it needs a TypeScript or JavaScript ' +
   'cdp-kernel notebook.';
 
+const STOPPED = 'The request was stopped.';
+
 type Waited<T> =
   | { kind: 'reply'; reply: T }
   | { kind: 'timeout' }
@@ -91,7 +93,7 @@ function errorMessage(err: unknown): string {
 
 /** The failure a waited-for reply that never came gets (#1151). */
 function unanswered(waited: Waited<unknown>): string | undefined {
-  if (waited.kind === 'aborted') return 'The request was stopped.';
+  if (waited.kind === 'aborted') return STOPPED;
   if (waited.kind === 'timeout') {
     return `The kernel did not answer in ${CODE_TOOL_TIMEOUT_MS / 1000} seconds.`;
   }
@@ -194,6 +196,8 @@ export function createCodeTools(target: CodeToolTarget) {
       const service = target.languageService?.();
       if (!service) return fail(NO_TYPE_CHECK);
       const errors = await service.check(code, context.abortSignal);
+      // A stopped check answers `null`; say it stopped, not "try again".
+      if (context.abortSignal?.aborted) return fail(STOPPED);
       if (errors === 'unavailable') return fail(NO_TYPE_CHECK);
       if (errors === null) {
         return text(
@@ -325,6 +329,7 @@ export function createCodeTools(target: CodeToolTarget) {
       const service = target.languageService?.();
       if (!service) return fail(NO_DEFINITION);
       const answer = await service.definition(args.cell, cursor, context.abortSignal);
+      if (context.abortSignal?.aborted) return fail(STOPPED);
       if (answer === 'unavailable') return fail(NO_DEFINITION);
       if (!answer || answer.length === 0) return text('No definition found in the notebook.');
       return text(clip(answer.map(spot => describeSpot(notebook, spot)).join('\n')));

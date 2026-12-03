@@ -865,6 +865,10 @@ describe('definitionAt for the agent (#1151)', () => {
     expect(await pending).toBeNull();
     // The answer that arrives after the stop finds nothing waiting.
     k.reply({ locations: [{ cell: 0, start: T0.cp[0], end: T0.cp[1] }] });
+    // Already stopped: answered at once, nothing sent.
+    const sent = k.comms[0]!.sent.length;
+    expect(await service.definitionAt(cell(0), T0.cp[0], controller.signal)).toBeNull();
+    expect(k.comms[0]!.sent).toHaveLength(sent);
 
     service.dispose();
     expect(await service.definitionAt(cell(0), T0.cp[0])).toBe('unavailable');

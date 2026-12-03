@@ -30,8 +30,8 @@ it with the agent's `kernel_execute` tool instead of a cell.
 ## Check before you run
 
 The kernel can answer questions about code before a cell runs, as an
-editor's language server does. Use these on code you are about to write,
-instead of running it to find out whether it works:
+editor's language server does. Use them before running code, instead of
+running it to find out whether it works:
 
 - `code_check` type-checks the code you are about to write, or an
   existing cell, against the cells that ran. Each error comes as

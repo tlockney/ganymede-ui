@@ -356,6 +356,77 @@ describe('code_complete', () => {
     expect(error).toBe(true);
     expect(text).toContain('past the end of the code');
   });
+  it('fails without a kernel, after 10 seconds, when stopped, or when the request fails', async () => {
+    const missing = await run('code_complete', { code: 'x' }, target());
+    expect(missing.error).toBe(true);
+    expect(missing.text).toContain('no running kernel');
+
+    const never = new Promise(() => {});
+    const hanging = {
+      requestComplete: vi.fn(() => never),
+    } as unknown as Kernel.IKernelConnection;
+    vi.useFakeTimers();
+    const waiting = run('code_complete', { code: 'x' }, target({ kernel: () => hanging }));
+    await vi.advanceTimersByTimeAsync(CODE_TOOL_TIMEOUT_MS);
+    const timedOut = await waiting;
+    expect(timedOut.error).toBe(true);
+    expect(timedOut.text).toContain('did not answer in 10 seconds');
+    vi.useRealTimers();
+
+    const controller = new AbortController();
+    const stopped = run(
+      'code_complete',
+      { code: 'x' },
+      target({ kernel: () => hanging }),
+      controller.signal,
+    );
+    controller.abort();
+    expect(await stopped).toEqual({ text: 'The request was stopped.', error: true });
+
+    const already = new AbortController();
+    already.abort();
+    expect(
+      await run('code_complete', { code: 'x' }, target({ kernel: () => hanging }), already.signal),
+    ).toEqual({ text: 'The request was stopped.', error: true });
+
+    const disposed = {
+      requestComplete: vi.fn(() => Promise.reject(new Error('Kernel is disposed'))),
+    } as unknown as Kernel.IKernelConnection;
+    expect(await run('code_complete', { code: 'x' }, target({ kernel: () => disposed }))).toEqual({
+      text: 'The kernel did not answer: Kernel is disposed',
+      error: true,
+    });
+  });
+});
+
+describe('code_check and code_definition when stopped', () => {
+  it('say the request stopped instead of "try again" or "no definition"', async () => {
+    const controller = new AbortController();
+    const service: AgentLanguageService = {
+      check: async () => {
+        controller.abort();
+        return null;
+      },
+      definition: async () => {
+        controller.abort();
+        return null;
+      },
+    };
+    const notebook = notebookWith([{ type: 'code', source: 'const n = 1;' }]);
+    const at = target({ notebook: () => notebook, languageService: () => service });
+    expect(await run('code_check', { code: 'n' }, at, controller.signal)).toEqual({
+      text: 'The request was stopped.',
+      error: true,
+    });
+    const second = new AbortController();
+    service.definition = async () => {
+      second.abort();
+      return null;
+    };
+    expect(
+      await run('code_definition', { cell: 0, line: 1, column: 7 }, at, second.signal),
+    ).toEqual({ text: 'The request was stopped.', error: true });
+  });
 });
 
 describe('code_definition', () => {
