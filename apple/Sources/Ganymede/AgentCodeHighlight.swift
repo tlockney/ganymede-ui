@@ -253,8 +253,10 @@ enum AgentCodeHighlighter {
     ) -> String {
         let head = name.split(separator: ".").first.map(String.init) ?? name
         // A name bound through a destructuring pattern, a `for` declaration
-        // or a default-value parameter (see `isBinding`).
-        if binding, bindable(name) { return "definition" }
+        // or a default-value parameter (see `isBinding`). TypeScript's `this`
+        // parameter (`function f(this: Window)`) fills a parameter's pattern
+        // too, but a cell colors it as `this` (variable-2), not a definition.
+        if binding, bindable(name), text != "this", text != "super" { return "definition" }
         if identifierHeads.contains(head), name != "constant.builtin", name != "variable.builtin",
            let parentType {
             if field == "name", declarationTypes.contains(parentType) { return "definition" }

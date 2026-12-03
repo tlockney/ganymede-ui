@@ -317,6 +317,7 @@ final class AgentCodeHighlightTests: XCTestCase {
         x9 = 1
         const [require] = rq
         function fr(console) {}
+        const f5 = x5 => y5
         """
         let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
         for language in [TextLanguage.typescript, .javascript] {
@@ -337,6 +338,8 @@ final class AgentCodeHighlightTests: XCTestCase {
             let notDefinitions = [
                 // Keys, computed keys, and values read or assigned.
                 "aa:", "bb2:", "kc]", "gg0", "z0", "ini", "arr", "ks)",
+                // An arrow function's body, beside its parameter.
+                "y5",
                 // A bare identifier on the left of a `for` without a
                 // declaration, or of an assignment.
                 "k0 of", "x9 =",
@@ -348,7 +351,7 @@ final class AgentCodeHighlightTests: XCTestCase {
     }
 
     func testTypeScriptParametersAreDefinitionsLikeCells() {
-        let code = "function h({p}: T, [q]?: U, r = r0) {}"
+        let code = "function h({p}: T, [q]?: U, r = r0) {}\nfunction th(this: Window) {}"
         let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
         guard let attributed = AgentCodeHighlighter.highlight(code, language: .typescript, palette: palette) else {
             return XCTFail(grammarFailure("TypeScript"))
@@ -357,6 +360,8 @@ final class AgentCodeHighlightTests: XCTestCase {
         XCTAssertEqual(color(of: "q]", in: attributed), palette.definition.color)
         XCTAssertEqual(color(of: "r =", in: attributed), palette.definition.color)
         XCTAssertNotEqual(color(of: "r0", in: attributed), palette.definition.color)
+        // A `this` parameter keeps the `this` color (variable-2), as in a cell.
+        XCTAssertEqual(color(of: "this:", in: attributed), palette.variable2.color)
     }
 
     func testBindingFlagMakesAnIdentifierADefinition() {
