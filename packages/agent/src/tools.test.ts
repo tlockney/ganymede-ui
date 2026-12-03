@@ -28,6 +28,7 @@ import {
   type NotebookTarget,
   type ProposedEditRequest,
 } from './index';
+import { KERNEL_INFO_WAIT_MS, runningKernelLanguage } from './tools';
 import { AGENT_CELL_METADATA_KEY } from './settings';
 import type { EditDecision } from './types';
 
@@ -608,6 +609,36 @@ describe('kernel_execute records the kernel language it ran in (#1146)', () => {
       kernel: () => kernel,
     });
     expect(fallback.details[0]).toEqual({ kernelLanguage: 'python' });
+  });
+
+  it('falls back to metadata when kernel_info never answers, after the wait or on abort', async () => {
+    const notebook = YNotebook.create();
+    notebook.setMetadata('language_info', { name: 'python' });
+    const { kernel } = fakeKernel();
+    Object.assign(kernel, { info: new Promise(() => {}) });
+
+    expect(await runningKernelLanguage(kernel, undefined, 10)).toBeUndefined();
+
+    const controller = new AbortController();
+    const pending = runningKernelLanguage(kernel, controller.signal, 60_000);
+    controller.abort();
+    expect(await pending).toBeUndefined();
+
+    // Through the tool: the run goes ahead with the notebook's language once the wait ends.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const running = runTools([call('kernel_execute', { code: '1' })], {
+        notebook: () => notebook,
+        kernel: () => kernel,
+      });
+      await vi.advanceTimersByTimeAsync(KERNEL_INFO_WAIT_MS);
+      vi.useRealTimers();
+      const { results, details } = await running;
+      expect(results[0]).toMatchObject({ tool: 'kernel_execute', error: false });
+      expect(details[0]).toEqual({ kernelLanguage: 'python' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('records the language on a call that fails for want of a kernel', async () => {

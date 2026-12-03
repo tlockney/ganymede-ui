@@ -253,6 +253,46 @@ describe('AgentSessionController', () => {
     await controller.dispose();
   });
 
+  it('stops a Run in kernel call whose kernel never answers kernel_info (#1146)', async () => {
+    const notebook = YNotebook.create();
+    notebook.setMetadata('language_info', { name: 'python' });
+    const { kernel, ran } = fakeKernel();
+    // A kernel that is still starting, or died before replying: `info` never settles.
+    Object.assign(kernel, { info: new Promise(() => {}) });
+    const { faux, createModels: buildModels, modelRef } = fauxEnv();
+    const settings = settingsHarness({ enabled: true, approvalMode: 'notebook' });
+
+    faux.setResponses([
+      call('kernel_execute', { code: 'slow()' }),
+      fauxAssistantMessage(fauxText('Never reached')),
+    ]);
+
+    const controller = new AgentSessionController({
+      storageKey: 'test:stop-kernel-info',
+      target: { notebook: () => notebook, kernel: () => kernel },
+      openStorage: async () => new MemoryStorage(),
+      createModels: buildModels,
+      modelRef,
+      settingsSource: settings.source,
+    });
+
+    await controller.send('Run slow');
+    await expect
+      .poll(() =>
+        controller.snapshot.messages.some(m => m.toolCalls?.some(tc => tc.status === 'running')),
+      )
+      .toBe(true);
+    // Stop ends the wait for kernel_info at once, not after KERNEL_INFO_WAIT_MS.
+    const started = Date.now();
+    await controller.stop();
+    expect(Date.now() - started).toBeLessThan(1000);
+
+    await expect.poll(() => controller.snapshot.status).toBe('idle');
+    // Stopped while waiting for kernel_info, before any code ran.
+    expect(ran).toEqual([]);
+    await controller.dispose();
+  });
+
   it('resumes an interrupted run from IndexedDB when reopened', async () => {
     const dbName = `ganymede-agent-test-${Math.random().toString(36).slice(2)}`;
     const notebook = YNotebook.create();

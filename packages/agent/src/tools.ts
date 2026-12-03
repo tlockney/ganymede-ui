@@ -195,20 +195,41 @@ export function sharedNotebookKernelLanguage(
     : undefined;
 }
 
+/** How long `kernel_execute` waits for a kernel_info reply before using the notebook's metadata. */
+export const KERNEL_INFO_WAIT_MS = 2000;
+
 /**
  * The running kernel's language from its kernel_info reply, normalized like
- * `notebookKernelLanguage`; undefined when the reply names none or fails.
+ * `notebookKernelLanguage`. Undefined when the reply names none or fails, and
+ * when it hasn't come within `timeoutMs` or the call is aborted first:
+ * `kernel.info` stays pending until a starting kernel answers and never
+ * rejects when a kernel dies, so it must not hold up a run or Stop.
  */
-async function runningKernelLanguage(
+export async function runningKernelLanguage(
   kernel: Kernel.IKernelConnection,
+  signal?: AbortSignal,
+  timeoutMs: number = KERNEL_INFO_WAIT_MS,
 ): Promise<string | undefined> {
+  if (signal?.aborted) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const giveUp = new Promise<undefined>(resolve => {
+    timer = setTimeout(() => resolve(undefined), timeoutMs);
+    if (signal) {
+      onAbort = () => resolve(undefined);
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
   try {
-    const info = await kernel.info;
+    const info = await Promise.race([kernel.info, giveUp]);
     return notebookKernelLanguage({
       language_info: info?.language_info as { name?: unknown } | undefined,
     });
   } catch {
     return undefined;
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -1176,9 +1197,11 @@ export function createNotebookExtension(
       // The language of the kernel the code runs on, so the card keeps that
       // highlighting after the notebook's kernel changes (#1146). The
       // notebook's metadata catches up with a kernel switch only after the
-      // new kernel answers, so it is the fallback.
+      // new kernel answers, so it is the fallback. The wait for the kernel's
+      // reply gives up on Stop or after KERNEL_INFO_WAIT_MS.
       const kernelLanguage =
-        (await runningKernelLanguage(kernel)) ?? sharedNotebookKernelLanguage(target.notebook());
+        (await runningKernelLanguage(kernel, context.abortSignal)) ??
+        sharedNotebookKernelLanguage(target.notebook());
       const result = await execute(kernel, args.code, context.abortSignal);
       recordResult(result.ok);
       return withKernelLanguage(
