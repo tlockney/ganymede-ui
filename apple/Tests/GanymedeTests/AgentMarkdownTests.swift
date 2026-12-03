@@ -381,6 +381,60 @@ final class AgentMarkdownTests: XCTestCase {
         )
     }
 
+    func testTableChecksSeeTheLinesParseSees() {
+        let resolved = AgentMarkdownBlock.paragraph("See [docs](https://docs.example.com).")
+        let definition = "[docs]: https://docs.example.com\n\nSee [docs]."
+        let ref = "[ref]: https://r.example.com"
+        let item = { (text: String) in
+            AgentMarkdownListItem(orderedNumber: nil, taskChecked: nil, indent: 0, text: text)
+        }
+
+        // A definition line between a header and its delimiter row is removed before `parse()`
+        // runs, so the two still make a table: inside a list it ends the list, and at the top a
+        // list-item header doesn't start one.
+        XCTAssertEqual(
+            AgentMarkdownParser.parse("- item\n  a | b\n\(ref)\n  --|--\n    ```\n\(definition)"),
+            [
+                .list([item("item")]),
+                .table(headers: ["a", "b"], alignments: [.leading, .leading], rows: []),
+                .paragraph("```"),
+                resolved,
+            ]
+        )
+        XCTAssertEqual(
+            AgentMarkdownParser.parse("- h | i\n\(ref)\n  --|--\n    ```\n\(definition)"),
+            [
+                .table(headers: ["- h", "i"], alignments: [.leading, .leading], rows: []),
+                .paragraph("```"),
+                resolved,
+            ]
+        )
+
+        // Inside a list, `parseList` takes an item line before any table check, so a new item
+        // over a delimiter row reopens the list and its indented fence stays code.
+        XCTAssertEqual(
+            AgentMarkdownParser.parse(
+                "- a\n    ```\nx\n    ```\n- c | d\n  --|--\n    ```\n[y]: https://y.example.com\n    ```"
+            ),
+            [
+                .list([item("a")]),
+                .codeBlock(language: nil, code: "x"),
+                .list([item("c | d\n--|--")]),
+                .codeBlock(language: nil, code: "[y]: https://y.example.com"),
+            ]
+        )
+
+        // A `- | -` delimiter row under a header line is a table row, not a list item.
+        XCTAssertEqual(
+            AgentMarkdownParser.parse("a | b\n- | -\n    ```\n[x]: https://x.example.com\n\nSee [x]."),
+            [
+                .table(headers: ["a", "b"], alignments: [.leading, .leading], rows: []),
+                .paragraph("```"),
+                .paragraph("See [x](https://x.example.com)."),
+            ]
+        )
+    }
+
     func testInlineMarkdownFormatsRunsNormalizesLineBreaksAndSanitizesLinks() {
         XCTAssertTrue(AgentMarkdownInline.isSafeLinkURL(URL(string: "https://ganymede-server.com")!))
         XCTAssertTrue(AgentMarkdownInline.isSafeLinkURL(URL(string: "http://localhost:8888")!))
