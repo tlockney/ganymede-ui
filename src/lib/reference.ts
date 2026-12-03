@@ -16,13 +16,8 @@ import {
   notebookLanguageRegistry,
 } from './code-highlight';
 import {
-  FENCE_OPEN_RE,
-  FRONTMATTER_RE,
-  NOTEBOOK_MARKER_RE,
   extractMarkdownHeadings,
-  headingPlainText,
   preprocessReferenceMarkdown,
-  slugify,
   uniqueSlug,
   type ReferenceHeading,
 } from './reference-headings';

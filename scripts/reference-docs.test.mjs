@@ -214,12 +214,13 @@ describe('reference-docs', () => {
     expect(Buffer.compare(imageAsset.source, readFileSync(pngPath))).toBe(0);
     const index = JSON.parse(indexAsset.source);
     expect(index).toMatchObject({
-      version: 1,
       pages: [
         {
           id: 'widgets',
+          label: 'Widgets & comms',
           title: 'Widgets and comms reference',
-          file: 'reference.html',
+          packageName: '@tlockney/cdp-kernel',
+          packageVersion: '',
           entries: [],
         },
       ],
@@ -354,12 +355,42 @@ describe('reference-docs', () => {
     ]);
 
     expect(index.pages).toHaveLength(1);
-    expect(index.pages[0].file).toBe('reference.html');
+    expect(index.pages[0]).toMatchObject({
+      id: 'device',
+      label: 'device',
+      title: 'device reference',
+      packageName: '@tlockney/ganymede-device',
+      packageVersion: '0.0.0',
+    });
     expect(index.pages[0].entries).toEqual([
-      { title: 'device', anchor: 'device' },
-      { title: 'device.info(options?)', anchor: 'device-info-options' },
-      { title: 'Notes', anchor: 'notes' },
-      { title: 'Notes', anchor: 'notes-1' },
+      { title: 'device', anchor: 'device', level: 2 },
+      { title: 'device.info(options?)', anchor: 'device-info-options', level: 3 },
+      { title: 'Notes', anchor: 'notes', level: 2 },
+      { title: 'Notes', anchor: 'notes-1', level: 2 },
+    ]);
+  });
+
+  it('keeps a page with no level 2 or 3 headings, with no entries', () => {
+    const index = buildReferenceIndex([
+      {
+        id: 'brief',
+        label: 'brief',
+        title: 'brief reference',
+        packageName: '@tlockney/cdp-kernel',
+        packageVersion: '0.18.0',
+        markdown: '# `brief` reference\n\nJust prose, no sections.\n',
+      },
+    ]);
+
+    expect(index.pages).toEqual([
+      {
+        id: 'brief',
+        label: 'brief',
+        title: 'brief reference',
+        packageName: '@tlockney/cdp-kernel',
+        packageVersion: '0.18.0',
+        entries: [],
+      },
     ]);
   });
 

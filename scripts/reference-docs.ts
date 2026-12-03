@@ -12,13 +12,11 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import type { Plugin } from 'vite';
-import { extractMarkdownHeadings } from '../src/lib/reference-headings.ts';
+import { extractMarkdownHeadings } from '../src/lib/reference-headings.js';
 
 const VIRTUAL = 'virtual:reference-docs';
 const RESOLVED = '\0' + VIRTUAL;
 export const IMAGES_DIR = 'reference-images';
-/** The single bundled page every reference source renders into (`?page=<id>`). */
-export const REFERENCE_PAGE_FILE = 'reference.html';
 export const INDEX_FILE = 'reference-index.json';
 
 export interface ReferencePageData {
@@ -370,36 +368,42 @@ export interface ReferenceIndexEntry {
   readonly title: string;
   /** The `id` `reference.html` gives the heading, and the `#fragment` that reaches it. */
   readonly anchor: string;
+  /** 2 for a page's sections, 3 for their subsections. */
+  readonly level: 2 | 3;
 }
 
 export interface ReferenceIndexPage {
   readonly id: string;
+  /** The name the reference's own page switcher shows. */
+  readonly label: string;
   readonly title: string;
-  /** Path inside the built bundle (`reference.html`, selected with `?page=<id>`). */
-  readonly file: string;
+  readonly packageName: string;
+  readonly packageVersion: string;
   readonly entries: ReferenceIndexEntry[];
 }
 
 export interface ReferenceIndex {
-  readonly version: 1;
   readonly pages: ReferenceIndexPage[];
 }
 
 /**
- * Builds `reference-index.json` for the apps' in-app reference navigators
- * (#1160). Lists level 2 and 3 headings only, using the same slug rules as the
- * rendered page, so every entry's `#anchor` scrolls to its heading.
+ * Builds `reference-index.json` for the apps' in-app reference index (#1160).
+ * Lists level 2 and 3 headings only, with the same slug rules (and de-dup) as
+ * the rendered page, so every entry's `#anchor` scrolls to its heading.
  */
 export function buildReferenceIndex(pages: readonly ReferencePageData[]): ReferenceIndex {
   return {
-    version: 1,
     pages: pages.map(page => ({
       id: page.id,
+      label: page.label,
       title: page.title,
-      file: REFERENCE_PAGE_FILE,
-      entries: extractMarkdownHeadings(page.markdown)
-        .filter(heading => heading.level === 2 || heading.level === 3)
-        .map(heading => ({ title: heading.text, anchor: heading.id })),
+      packageName: page.packageName,
+      packageVersion: page.packageVersion,
+      entries: extractMarkdownHeadings(page.markdown).flatMap(heading =>
+        heading.level === 2 || heading.level === 3
+          ? [{ title: heading.text, anchor: heading.id, level: heading.level as 2 | 3 }]
+          : [],
+      ),
     })),
   };
 }

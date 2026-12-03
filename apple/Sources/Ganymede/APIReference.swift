@@ -626,14 +626,13 @@ struct APIReferenceCommand: View {
     }
 }
 
-/// Dedicated macOS window for Help › API Reference (#423), showing the page
-/// and heading the sidebar's reference navigator last chose (#1160).
+/// Dedicated macOS window for Help › API Reference (#423).
 struct APIReferenceWindow: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appTheme) private var appTheme
 
     var body: some View {
-        APIReferenceView(url: APIReferenceNavigator.shared.destination)
+        APIReferenceView()
             .frame(minWidth: 560, minHeight: 420)
             .navigationTitle(APIReferenceResources.title)
             .toolbarBackground(appTheme.color(.windowBackground, for: colorScheme), for: .windowToolbar)
@@ -644,15 +643,14 @@ struct APIReferenceWindow: View {
     }
 }
 #else
-/// Offline API reference screen pushed inside iPad/iPhone Settings › Help
-/// (#423), at the heading the sidebar's navigator last chose (#1160).
+/// Offline API reference screen pushed inside iPad/iPhone Settings › Help (#423).
 struct APIReferenceScreen: View {
     let done: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appTheme) private var appTheme
 
     var body: some View {
-        APIReferenceView(url: APIReferenceNavigator.shared.destination)
+        APIReferenceView()
             .navigationTitle(APIReferenceResources.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(appTheme.color(.windowBackground, for: colorScheme), for: .navigationBar)

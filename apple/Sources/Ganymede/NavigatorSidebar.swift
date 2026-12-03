@@ -103,10 +103,6 @@ struct NavigatorSidebar: View {
                 RunningList(place: place, page: page, onOpenNotebook: onOpenNotebook)
             case .journals:
                 JournalsNavigator(place: place, page: page, onOpenNotebook: onOpenNotebook)
-            case .reference:
-                // The bundled offline reference's headings (#1160): a heading
-                // opens Help › API Reference at it.
-                ReferenceNavigator()
             case .recents:
                 // This Mac's own server's notebooks are the ones under its
                 // `root_dir`, opened by their path in it (#883).

@@ -98,11 +98,6 @@ struct IPadSidebar: View {
     var panel: PanelController
     /// The Running tab's terminal was tapped.
     var showTerminal: (PanelTerminal.ID) -> Void = { _ in }
-    /// A reference page or heading was chosen (#1160): the scene shows Help ›
-    /// API Reference there.
-    var openReference: (ReferenceIndex.Page, ReferenceIndex.Entry?) -> Void = { _, _ in }
-    /// The reference navigator's filter, kept per scene (#1160).
-    @SceneStorage("navigator.reference.query") private var referenceQuery = ""
     /// The selected navigator tab, kept per scene.
     @SceneStorage("navigator.tab") private var tab: NavigatorTab = .files
     /// The journals of the place, while the Journals tab shows (#758).
@@ -559,25 +554,6 @@ struct IPadSidebar: View {
             if (page.state.recents ?? []).isEmpty {
                 Text("Notebooks you open show here").foregroundStyle(SidebarCaption())
             }
-        case .reference:
-            // The bundled offline reference's headings (#1160): a heading
-            // shows Help › API Reference at it.
-            referenceTab
-        }
-    }
-
-    /// The iPad's API Reference tab (#1160): a filter over the bundled
-    /// reference's pages and their headings.
-    @ViewBuilder
-    private var referenceTab: some View {
-        Section {
-            ReferenceFilterField(query: $referenceQuery)
-        }
-        let index = APIReferenceNavigator.shared.index
-        if let message = referenceEmptyMessage(index: index, query: referenceQuery) {
-            Text(message).foregroundStyle(SidebarCaption())
-        } else if let index {
-            ReferenceNavigatorRows(pages: index.filtered(referenceQuery), open: openReference)
         }
     }
 
