@@ -293,18 +293,25 @@ async function runTools(
     await root.submit({ type: 'input', content: 'go' }, context)
   ).wait(context);
   const page = await root.entries({ order: 'ascending' }, 100, undefined, context);
-  const results = page.items
+  const resultModels = page.items
     .filter(entry => ToolResultEntry.is(entry))
-    .map(entry => {
-      const m = entry.model?.[0] as {
-        toolName: string;
-        isError: boolean;
-        content: { text: string }[];
-      };
-      return { tool: m.toolName, error: m.isError, text: m.content[0]?.text ?? '' };
-    });
+    .map(
+      entry =>
+        entry.model?.[0] as {
+          toolName: string;
+          isError: boolean;
+          content: { text: string }[];
+          details?: unknown;
+        },
+    );
+  const results = resultModels.map(m => ({
+    tool: m.toolName,
+    error: m.isError,
+    text: m.content[0]?.text ?? '',
+  }));
+  const details = resultModels.map(m => m.details);
   await harness.close(context);
-  return { settled, results };
+  return { settled, results, details };
 }
 
 describe('resolveWorkspacePath & stripAnsi', () => {
@@ -554,6 +561,44 @@ describe('file tools over Contents.IManager', () => {
     expect(reads).toEqual([]);
     expect(saved).toEqual([]);
     expect(approve).not.toHaveBeenCalled();
+  });
+});
+
+describe('kernel_execute records the kernel language it ran in (#1146)', () => {
+  it('puts the notebook language in the result details, and none when the notebook names none', async () => {
+    const notebook = YNotebook.create();
+    notebook.setMetadata('language_info', { name: 'Python' });
+    const { kernel } = fakeKernel();
+    const target = { notebook: () => notebook, kernel: () => kernel };
+
+    const first = await runTools([call('kernel_execute', { code: '1 + 1' })], target);
+    expect(first.results[0]).toMatchObject({ tool: 'kernel_execute', error: false });
+    expect(first.details[0]).toEqual({ kernelLanguage: 'python' });
+
+    // The language at the time of the call, not a value fixed when the agent opened.
+    notebook.setMetadata('language_info', { name: 'typescript' });
+    const second = await runTools([call('kernel_execute', { code: '2 + 2' })], target);
+    expect(second.details[0]).toEqual({ kernelLanguage: 'typescript' });
+
+    notebook.deleteMetadata('language_info');
+    const third = await runTools([call('kernel_execute', { code: '3 + 3' })], target);
+    expect(third.results[0]).toMatchObject({ tool: 'kernel_execute', error: false });
+    expect(third.details[0]).toBeUndefined();
+  });
+
+  it('records the language on a call that fails for want of a kernel', async () => {
+    const notebook = YNotebook.create();
+    notebook.setMetadata('kernelspec', {
+      name: 'deno',
+      display_name: 'Deno',
+      language: 'TypeScript',
+    });
+    const { details, results } = await runTools([call('kernel_execute', { code: 'x' })], {
+      notebook: () => notebook,
+      kernel: () => undefined,
+    });
+    expect(results[0]).toMatchObject({ tool: 'kernel_execute', error: true });
+    expect(details[0]).toEqual({ kernelLanguage: 'typescript' });
   });
 });
 

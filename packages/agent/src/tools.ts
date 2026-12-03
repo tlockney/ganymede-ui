@@ -156,6 +156,45 @@ function clip(text: string, limit = MAX_TEXT): string {
     : text;
 }
 
+/**
+ * The open notebook's kernel language, for highlighting `kernel_execute`
+ * code in tool cards (#1139): `metadata.language_info.name`, else
+ * `metadata.kernelspec.language`, lowercased. Undefined when neither names
+ * one, which leaves the card's code plain.
+ */
+export function notebookKernelLanguage(
+  metadata:
+    | {
+        language_info?: { name?: unknown } | undefined;
+        // `name` is here only so nbformat's kernelspec type is assignable;
+        // kernelspecs may also carry a `language` the TS type omits.
+        kernelspec?: { name?: unknown; language?: unknown } | undefined;
+      }
+    | undefined,
+): string | undefined {
+  const name = metadata?.language_info?.name;
+  const fallback = metadata?.kernelspec?.language;
+  const language =
+    typeof name === 'string' ? name : typeof fallback === 'string' ? fallback : undefined;
+  const normalized = language?.trim().toLowerCase();
+  return normalized ? normalized : undefined;
+}
+
+/**
+ * `notebookKernelLanguage` for a live shared notebook. Reads the two keys,
+ * not `.metadata`: on a YNotebook that getter deep-copies the whole map.
+ */
+export function sharedNotebookKernelLanguage(
+  notebook: ISharedNotebook | undefined,
+): string | undefined {
+  return notebook
+    ? notebookKernelLanguage({
+        language_info: notebook.getMetadata('language_info') as { name?: unknown } | undefined,
+        kernelspec: notebook.getMetadata('kernelspec') as { language?: unknown } | undefined,
+      })
+    : undefined;
+}
+
 function text(value: string) {
   return { output: [{ type: 'text' as const, text: value }] };
 }
@@ -1090,7 +1129,11 @@ export function createNotebookExtension(
       'State persists between calls, as in the notebook.',
     parameters: obj({ code: str() }),
     executionMode: 'sequential',
-    execute: async (args, _api, context) => {
+    execute: async (args, api, context) => {
+      // Record the kernel language this call ran in, so its card keeps that
+      // highlighting after the notebook's kernel changes (#1146).
+      const kernelLanguage = sharedNotebookKernelLanguage(target.notebook());
+      if (kernelLanguage) await api.details({ kernelLanguage }, context);
       if (target.readOnly?.()) {
         return fail('This notebook is read-only; kernel execution is disabled.');
       }
