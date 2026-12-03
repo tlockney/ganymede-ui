@@ -24,8 +24,8 @@ import {
   agentStorageName,
   buildMessages,
   normalizeToolSlotStatus,
-  notebookKernelLanguage,
 } from './controller';
+import { notebookKernelLanguage } from './tools';
 import { AGENT_CELL_METADATA_KEY, DEFAULT_SETTINGS, type AgentSettings } from './settings';
 import type { AgentSnapshot } from './types';
 import type { Contents } from '@jupyterlab/services';
@@ -1273,6 +1273,7 @@ describe('kernel language recorded on tool calls (#1146)', () => {
     const calls = messages[0]!.toolCalls!;
     expect(calls[0]).not.toHaveProperty('language');
     expect(calls[1]).not.toHaveProperty('language');
+    expect(calls[2]).not.toHaveProperty('language');
   });
 });
 

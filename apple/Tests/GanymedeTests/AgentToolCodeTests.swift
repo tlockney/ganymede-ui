@@ -83,6 +83,7 @@ final class AgentToolCodeTests: XCTestCase {
             )
         )
     }
+
     /// A card keeps the language its call ran in after the kernel changes;
     /// calls from before #1146 follow the current kernel (#1146).
     func testKernelExecuteCardUsesTheLanguageItRanIn() throws {

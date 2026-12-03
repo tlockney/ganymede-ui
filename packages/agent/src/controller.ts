@@ -41,13 +41,10 @@ import { openAgent } from './index';
 import { ApprovalPolicy, isModeUpgrade, scopeForTool } from './policy';
 import {
   formatRunCellsSummary,
-  notebookKernelLanguage,
   sharedNotebookKernelLanguage,
   type NotebookTarget,
   type ProposedEditRequest,
 } from './tools';
-
-export { notebookKernelLanguage };
 import type {
   AgentMessage,
   AgentSnapshot,
@@ -186,7 +183,7 @@ function approvalSummary(
  * before #1146, blocked calls, other tools).
  */
 function recordedLanguage(details: unknown): string | undefined {
-  if (!details || typeof details !== 'object' || Array.isArray(details)) return undefined;
+  if (!details || typeof details !== 'object') return undefined;
   const language = (details as { kernelLanguage?: unknown }).kernelLanguage;
   return typeof language === 'string' && language ? language : undefined;
 }

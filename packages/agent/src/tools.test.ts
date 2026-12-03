@@ -586,6 +586,30 @@ describe('kernel_execute records the kernel language it ran in (#1146)', () => {
     expect(third.details[0]).toBeUndefined();
   });
 
+  it('takes the running kernel language over notebook metadata that has not caught up', async () => {
+    const notebook = YNotebook.create();
+    notebook.setMetadata('language_info', { name: 'python' });
+    const { kernel } = fakeKernel();
+    // The notebook was just switched to a TypeScript kernel; its metadata still says Python.
+    Object.assign(kernel, {
+      info: Promise.resolve({ language_info: { name: 'TypeScript' } }),
+    });
+    const { details } = await runTools([call('kernel_execute', { code: '1' })], {
+      notebook: () => notebook,
+      kernel: () => kernel,
+    });
+    expect(details[0]).toEqual({ kernelLanguage: 'typescript' });
+
+    // A kernel_info failure falls back to the metadata.
+    Object.assign(kernel, { info: Promise.reject(new Error('dead')) });
+    (kernel.info as Promise<unknown>).catch(() => {});
+    const fallback = await runTools([call('kernel_execute', { code: '2' })], {
+      notebook: () => notebook,
+      kernel: () => kernel,
+    });
+    expect(fallback.details[0]).toEqual({ kernelLanguage: 'python' });
+  });
+
   it('records the language on a call that fails for want of a kernel', async () => {
     const notebook = YNotebook.create();
     notebook.setMetadata('kernelspec', {

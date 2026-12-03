@@ -195,6 +195,35 @@ export function sharedNotebookKernelLanguage(
     : undefined;
 }
 
+/**
+ * The running kernel's language from its kernel_info reply, normalized like
+ * `notebookKernelLanguage`; undefined when the reply names none or fails.
+ */
+async function runningKernelLanguage(
+  kernel: Kernel.IKernelConnection,
+): Promise<string | undefined> {
+  try {
+    const info = await kernel.info;
+    return notebookKernelLanguage({
+      language_info: info?.language_info as { name?: unknown } | undefined,
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A `kernel_execute` result with the kernel language it ran in as `details`
+ * (#1146). Pi Durable stores `details` with the result for UIs and doesn't
+ * send it to the model.
+ */
+function withKernelLanguage<T extends object>(
+  result: T,
+  kernelLanguage: string | undefined,
+): T | (T & { details: { kernelLanguage: string } }) {
+  return kernelLanguage ? { ...result, details: { kernelLanguage } } : result;
+}
+
 function text(value: string) {
   return { output: [{ type: 'text' as const, text: value }] };
 }
@@ -1129,22 +1158,33 @@ export function createNotebookExtension(
       'State persists between calls, as in the notebook.',
     parameters: obj({ code: str() }),
     executionMode: 'sequential',
-    execute: async (args, api, context) => {
-      // Record the kernel language this call ran in, so its card keeps that
-      // highlighting after the notebook's kernel changes (#1146).
-      const kernelLanguage = sharedNotebookKernelLanguage(target.notebook());
-      if (kernelLanguage) await api.details({ kernelLanguage }, context);
+    execute: async (args, _api, context) => {
       if (target.readOnly?.()) {
-        return fail('This notebook is read-only; kernel execution is disabled.');
+        return withKernelLanguage(
+          fail('This notebook is read-only; kernel execution is disabled.'),
+          sharedNotebookKernelLanguage(target.notebook()),
+        );
       }
       const kernel = target.kernel();
       if (!kernel) {
         recordResult(false);
-        return fail('The notebook has no running kernel.');
+        return withKernelLanguage(
+          fail('The notebook has no running kernel.'),
+          sharedNotebookKernelLanguage(target.notebook()),
+        );
       }
+      // The language of the kernel the code runs on, so the card keeps that
+      // highlighting after the notebook's kernel changes (#1146). The
+      // notebook's metadata catches up with a kernel switch only after the
+      // new kernel answers, so it is the fallback.
+      const kernelLanguage =
+        (await runningKernelLanguage(kernel)) ?? sharedNotebookKernelLanguage(target.notebook());
       const result = await execute(kernel, args.code, context.abortSignal);
       recordResult(result.ok);
-      return result.ok ? text(clip(result.text) || '(no output)') : fail(clip(result.text));
+      return withKernelLanguage(
+        result.ok ? text(clip(result.text) || '(no output)') : fail(clip(result.text)),
+        kernelLanguage,
+      );
     },
   });
 
