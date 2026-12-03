@@ -29,10 +29,13 @@ for a private window, so there use the menu item or rebind the
 palette in the Shortcuts sheet. In the Mac app the menu's `⇧⌘P` stays as
 it is when you rebind it.
 
-Show Sidebar and Hide Sidebar, and Show Inspector and Hide Inspector,
-open and close the page's own, labelled whatever they would do next. In
-the Mac, iPad and iPhone apps those are the apps' own views, so the
-palette lists the app's View commands in their place, keys and all.
+Show Sidebar and Hide Sidebar, and Show Inspector and Hide Inspector, open
+and close the sidebar and the inspector, labelled by whatever they would do
+next. In the Mac, iPad and iPhone apps those are the apps' own views, drawn
+by the app, so the palette lists the app's View commands in their place:
+`⌃⌘S` and `⌥⌘0`, as the app's menus write them. In a browser they are the
+page's own panels, on `Ctrl+Alt+S` and `Ctrl+Alt+0` (`⌃⌥S` and `⌃⌥0` in a
+Mac browser), and they work while you edit a cell too.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
