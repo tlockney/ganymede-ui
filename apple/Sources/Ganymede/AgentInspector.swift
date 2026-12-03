@@ -111,6 +111,8 @@ struct AgentPendingApproval: Codable, Equatable, Identifiable, Sendable {
     var title: String {
         switch toolName {
         case "notebook_run_cells": return "Run notebook cells?"
+        case "notebook_run_all": return "Restart and run all cells?"
+        case "notebook_publish": return "Publish notebook as a page?"
         case "shell_run": return "Run shell command?"
         case "file_write": return "Write workspace file?"
         default: return "Run code in kernel?"
@@ -184,6 +186,8 @@ struct AgentToolCall: Codable, Equatable, Identifiable, Sendable {
         case "notebook_read": return "Read notebook"
         case "notebook_edit": return "Edit notebook"
         case "notebook_run_cells": return "Run notebook cells"
+        case "notebook_run_all": return "Run all cells"
+        case "notebook_publish": return "Publish notebook"
         case "kernel_execute": return "Run in kernel"
         case "shell_run": return "Run shell command"
         case "file_list": return "List files"
@@ -195,6 +199,12 @@ struct AgentToolCall: Codable, Equatable, Identifiable, Sendable {
     }
 
     var formattedArguments: String {
+        if name == "notebook_run_all" { return "All cells, after a kernel restart" }
+        if name == "notebook_publish" {
+            let code = arguments["code"]?.stringValue ?? "folded"
+            let byline = arguments["byline"]?.stringValue?.trimmingCharacters(in: .whitespaces) ?? ""
+            return byline.isEmpty ? "Code: \(code)" : "Code: \(code)\nByline: \(byline)"
+        }
         if let code = arguments["code"]?.stringValue { return code }
         if let command = arguments["command"]?.stringValue { return command }
         if case .array(let indices) = arguments["indices"], !indices.isEmpty {

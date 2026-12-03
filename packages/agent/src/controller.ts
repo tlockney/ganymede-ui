@@ -165,6 +165,12 @@ function approvalSummary(
     const indices = args.indices.filter((n): n is number => typeof n === 'number');
     return formatRunCellsSummary(target.notebook(), indices);
   }
+  if (name === 'notebook_run_all') return 'All cells, after a kernel restart';
+  if (name === 'notebook_publish') {
+    const code = typeof args.code === 'string' ? args.code : 'folded';
+    const byline = typeof args.byline === 'string' ? args.byline.trim() : '';
+    return byline ? `Code: ${code}\nByline: ${byline}` : `Code: ${code}`;
+  }
   if (name === 'shell_run' && typeof args.command === 'string') return args.command;
   if (name === 'file_write' && typeof args.path === 'string') {
     const content = typeof args.content === 'string' ? args.content : '';
