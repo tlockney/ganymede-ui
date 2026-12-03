@@ -78,11 +78,11 @@ enum AgentCodeHighlighter {
         let text = code as NSString
         // The queries leave a lowercase destructured name (`{d}` in
         // `const {d} = o`) uncaptured, where a cell colors it as a definition,
-        // so a second query finds those. Its patterns sort after the
-        // highlights', and it only adds names that turn out to be bindings.
+        // so a second query finds those (every such node is a binding). Its
+        // patterns sort after the highlights'.
         var runs: [(query: Query, offset: Int)] = [(query, 0)]
         if let extra = bindingQuery(for: language, configuration: configuration) {
-            runs.append((extra, 1_000))
+            runs.append((extra, bindingPatternOffset))
         }
         for run in runs {
             for match in run.query.execute(in: tree).resolve(with: Predicate.Context(string: code)) {
@@ -97,7 +97,6 @@ enum AgentCodeHighlighter {
                         binding: identifierHeads.contains(head) && isBinding(capture.node),
                         text: text.substring(with: capture.range)
                     )
-                    if run.offset > 0, refined != "definition" { continue }
                     spans.append(
                         AgentCodeHighlightSpan(
                             range: capture.range, name: refined, pattern: match.patternIndex + run.offset))
@@ -117,6 +116,11 @@ enum AgentCodeHighlighter {
     /// Each JS/TS language's query for the destructured shorthand names the
     /// highlight queries skip, compiled once. Nil for other languages or when
     /// it can't compile.
+    /// Added to the second query's pattern indexes so its spans win over the
+    /// highlights query's on the same text; larger than any highlights
+    /// query's pattern count.
+    private static let bindingPatternOffset = 1_000
+
     private static var bindingQueries: [TextLanguage: Query?] = [:]
 
     private static func bindingQuery(for language: TextLanguage, configuration: LanguageConfiguration) -> Query? {
@@ -133,10 +137,7 @@ enum AgentCodeHighlighter {
     /// value.
     private static func field(of node: Node) -> String? {
         guard let parent = node.parent else { return nil }
-        for field in ["name", "parameter", "pattern", "key"] {
-            if let child = parent.child(byFieldName: field), child.range == node.range { return field }
-        }
-        return nil
+        return ["name", "parameter", "pattern", "key"].first { fills(node, $0, of: parent) }
     }
 
     /// Whether `node` fills `field` of `parent`.
@@ -145,36 +146,44 @@ enum AgentCodeHighlighter {
         return child.range == node.range
     }
 
-    /// Whether the identifier `node` is a name a JS/TS declaration binds,
-    /// which a cell colors as a definition: it walks up through destructuring
-    /// patterns (the value side of `a: b`, the left side of a default, rest)
-    /// to the first other ancestor, and counts only a declarator's name, a
-    /// parameter, a `catch` parameter, or the left of a `for ... of` / `in`
-    /// that declares (`const`/`let`/`var`). The array pattern in
-    /// `[a, b] = [b, a]` sits under an assignment, which is not a binding.
+    /// Whether the identifier `node` is a name a cell colors as a definition.
+    /// Lezer tags every name inside an object or array pattern that way,
+    /// wherever the pattern sits: a declaration, a parameter, a `for` head or
+    /// an assignment (`[m, n] = [n, m]`, `({a} = o)`). So a name reached
+    /// through `object_pattern`, `array_pattern` or `rest_pattern` (by the
+    /// value side of `a: b` and the left side of a default) is a binding. A
+    /// bare identifier is one only as a declarator's name, a parameter (with
+    /// or without a default), a `catch` or single arrow parameter, or the
+    /// left of a `for ... of` / `in` that declares (`const`/`let`/`var`);
+    /// `x = 1` and `for (k of ks)` stay plain.
     static func isBinding(_ node: Node) -> Bool {
         var current = node
+        var inPattern = false
         while let parent = current.parent {
             guard let type = parent.nodeType else { return false }
             switch type {
             case "object_pattern", "array_pattern", "rest_pattern":
-                break
+                inPattern = true
             case "pair_pattern":
                 guard fills(current, "value", of: parent) else { return false }
             case "assignment_pattern", "object_assignment_pattern":
                 guard fills(current, "left", of: parent) else { return false }
-            case "variable_declarator":
-                return fills(current, "name", of: parent)
-            case "formal_parameters":
-                return true
-            case "required_parameter", "optional_parameter":
-                return fills(current, "pattern", of: parent)
-            case "for_in_statement":
-                return parent.child(byFieldName: "kind") != nil && fills(current, "left", of: parent)
-            case "catch_clause", "arrow_function":
-                return fills(current, "parameter", of: parent)
             default:
-                return false
+                if inPattern { return true }
+                switch type {
+                case "variable_declarator":
+                    return fills(current, "name", of: parent)
+                case "formal_parameters":
+                    return true
+                case "required_parameter", "optional_parameter":
+                    return fills(current, "pattern", of: parent)
+                case "for_in_statement":
+                    return parent.child(byFieldName: "kind") != nil && fills(current, "left", of: parent)
+                case "catch_clause", "arrow_function":
+                    return fills(current, "parameter", of: parent)
+                default:
+                    return false
+                }
             }
             current = parent
         }
@@ -215,11 +224,14 @@ enum AgentCodeHighlighter {
     /// - Destructured and other bindings (`const {d, a: b, ...r} = o`,
     ///   `let [e, f = 1] = xs`, `for (const k of ks)`, `function g(x = 1,
     ///   {y})`, `catch ({w})`) are definitions too, when `binding` says the
-    ///   identifier is one (`isBinding`); the `a` in `a: b` stays a
-    ///   property and an assignment `[m, n] = [n, m]` binds nothing.
+    ///   identifier is one (`isBinding`). Like a cell, that includes every
+    ///   name in a pattern, assignments too (`[m, n] = [n, m]`, `({a} = o)`);
+    ///   the `a` in `a: b` stays a property, and a bare `x = 1` or
+    ///   `for (k of ks)` binds nothing.
     /// - A method's name (`bar` in `class Foo { bar() {} }` or `{ bar() {} }`,
-    ///   and an object key holding a function, `{ bar: () => 1 }`) is
-    ///   `property`, the property color a cell gives it.
+    ///   an object key holding a function, `{ bar: () => 1 }`, and a member
+    ///   assignment, `o.foo = () => 1`) is `property`, the property color a
+    ///   cell gives it. `f = () => 1` assigns a plain `variable`.
     /// - `null` and `None` are keyword-colored and bold in a cell, like
     ///   booleans; `undefined` is plain; `super` is an atom.
     static func refinedName(
@@ -256,9 +268,18 @@ enum AgentCodeHighlighter {
                 return "property"
             }
             if let parentType, callTypes.contains(parentType) { return "function.call" }
+            // `f = () => 1` assigns a plain variable, which a cell leaves
+            // uncolored like any other use of a name.
+            if name == "function", parentType == "assignment_expression" { return "variable" }
             if let parentType, memberTypes.contains(parentType),
                let grandparentType, callTypes.contains(grandparentType) {
                 return "method.call"
+            }
+            // `o.foo = () => 1` and `Foo.prototype.bar = function () {}`
+            // set a property.
+            if name == "function.method", parentType == "member_expression",
+               grandparentType == "assignment_expression" {
+                return "property"
             }
             return name
         case "variable" where name == "variable.builtin":
