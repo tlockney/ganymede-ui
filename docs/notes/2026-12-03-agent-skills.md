@@ -28,6 +28,8 @@ Ganymede's plugin skill names the MCP tools `ganymede` exposes (`cell_add`, `cel
 | `cell_snapshot`                                                                                 | none; check numbers in a `jupyter.table` table                                    |
 | collapse, `cell_clear_outputs`, `keep_outputs`, `answers`, `notebook_requests`, `cell_snapshot` | dropped for now                                                                   |
 
+Two more changes follow from what this agent can see. `notebook_read` shows cells without metadata and outputs as plain text only (other types are named, such as `[text/markdown]`), so the copy drops the plugin's rule about `metadata.ganymede.agent` (the agent tracks the cells it inserted instead) and says to read numbers back from `jupyter.table` or printed data, not from Markdown or HTML output. It can't restart the kernel, so the Finish step asks the person to restart before running every cell.
+
 Thomas chose this over depending on Ganymede's MCP server on 2026-12-03: the built-in agent must work on the in-app kernel with no server, and its tool names differ.
 
 ### Keeping the copy in sync
@@ -37,6 +39,8 @@ Thomas chose this over depending on Ganymede's MCP server on 2026-12-03: the bui
 ### Tests
 
 `packages/agent/src/skills.test.ts` covers: `parseSkill` reading front matter, stripping it, keeping files, and throwing on no front matter or a missing field; the three names in order, each with a description and body; `skill_read` returning a body and listing journal's `typescript.md` and `python.md`, returning a file, and failing an unknown name or file with the list; the preamble through `createNotebookExtension` naming `skill_read` and each skill; every backticked identifier in the journal skill that matches a tool prefix being one of the agent's tools (which would catch a plugin tool name left behind); and `UPSTREAM.json`'s 40-hex commit and three 64-hex hashes.
+
+The by-hand check (ask the agent to journal an analysis of a CSV and see that it reads the `journal` skill first) is a line in #399.
 
 ### Commands
 

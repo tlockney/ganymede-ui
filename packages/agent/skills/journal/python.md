@@ -12,7 +12,8 @@ what's missing from the notebook so the next run knows it needs it.
 
 Put the install in a cell of its own near the top, with exact versions,
 and run it with `notebook_run_cells` so it stays in the notebook.
-Restart the kernel after installing a package that was already imported.
+After installing a package that was already imported, ask the person to
+restart the kernel; you can't.
 A probe that checks for a package (`import polars`) can run with
 `kernel_execute`; an install can't, since the next run needs it too.
 
@@ -25,7 +26,7 @@ output, as cdp-kernel's `jupyter` global does in TypeScript:
 from IPython.display import display, Markdown, SVG, Image
 
 display(Markdown(f"### Weekly failure rate\n\nAverage: **{avg:.1f}**"))
-display(Markdown(weekly.to_pandas().to_markdown(index=False)))  # a table you can read back
+print(weekly.to_pandas().to_markdown(index=False))              # a table you can read back
 display(SVG(svg_text))
 display(Image(filename="chart.png"))
 
@@ -34,9 +35,9 @@ handle.update(Markdown(f"Processed {n} of {total}"))       # update in place
 ```
 
 `to_pandas` needs pandas and pyarrow, and `to_markdown` needs
-tabulate. You see text and Markdown; HTML is shown with its tags
-stripped, so prefer Markdown tables over a data frame's HTML for numbers
-you want to read back.
+tabulate. You read outputs as plain text only: `display(Markdown(...))`
+and a data frame's HTML show to you as their type, not their content,
+so print the numbers you want to read back.
 
 ## Charts
 
@@ -53,7 +54,7 @@ fig.tight_layout()
 
 Altair and Plotly draw in the frontend with JavaScript: a person sees
 the chart, you see only text. You can't see a matplotlib image either,
-so check the numbers in a Markdown table before writing the finding,
+so check the numbers in printed data before writing the finding,
 and say what the chart is meant to show.
 
 ## Widgets

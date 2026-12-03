@@ -31,10 +31,10 @@ missing. cdp-kernel's
 [jupyter module reference](https://ganymede-server.com/docs/cell-api/jupyter)
 has every option.
 
-You see text, Markdown and plain text. HTML is shown with its tags
-stripped. Show numbers you want to read back with `jupyter.table`:
-its plain text lists the columns, their ranges and the first and last
-rows.
+You read outputs as plain text only: Markdown, HTML and SVG outputs
+show to you as their type, such as `[text/markdown]`. Show numbers you
+want to read back with `jupyter.table`: its plain text lists the
+columns, their ranges and the first and last rows.
 
 ## Libraries
 

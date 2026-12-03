@@ -103,6 +103,23 @@ describe('skill_read', () => {
     for (const skill of SKILLS) expect(outputText(result)).toContain(skill.name);
   });
 
+  it('fails a file name that is an object property, not a file', async () => {
+    for (const file of ['constructor', '__proto__', 'toString']) {
+      const result = await read({ name: 'journal', file });
+      expect(result.isError).toBe(true);
+      expect(outputText(result)).toContain(`No file "${file}" in skill "journal"`);
+    }
+  });
+
+  it('is one of the notebook extension’s tools, and reads skills through it', async () => {
+    const tool = extension().tools!.find(candidate => candidate.name === 'skill_read');
+    expect(tool).toBeDefined();
+    const result = (await tool!.execute({ name: 'journal' }, {} as never, {} as never)) as {
+      output?: { text: string }[];
+    };
+    expect(outputText(result)).toContain('# Journal an analysis into a notebook');
+  });
+
   it('fails an unknown file with that skill’s files', async () => {
     const result = await read({ name: 'journal', file: 'ruby.md' });
 
@@ -112,18 +129,21 @@ describe('skill_read', () => {
   });
 });
 
+function extension() {
+  const target: NotebookTarget = {
+    notebook: () => undefined,
+    kernel: () => null,
+    contents: () => null,
+    serverSettings: () => null,
+    workspaceRoot: () => '',
+    cwd: () => undefined,
+  };
+  return createNotebookExtension(target, async () => true);
+}
+
 describe('preamble', () => {
   it('lists skill_read and every skill', async () => {
-    const target: NotebookTarget = {
-      notebook: () => undefined,
-      kernel: () => null,
-      contents: () => null,
-      serverSettings: () => null,
-      workspaceRoot: () => '',
-      cwd: () => undefined,
-    };
-    const extension = createNotebookExtension(target, async () => true);
-    const preamble = await extension.sections![0]!.render({} as never, {} as never);
+    const preamble = await extension().sections![0]!.render({} as never, {} as never);
 
     expect(preamble).toContain('skill_read');
     for (const skill of SKILLS) expect(preamble).toContain(skill.name);
@@ -132,17 +152,8 @@ describe('preamble', () => {
 
 describe('journal skill tool names', () => {
   it('names only tools the built-in agent has', () => {
-    const agentTools = new Set([
-      'notebook_read',
-      'notebook_edit',
-      'notebook_run_cells',
-      'kernel_execute',
-      'file_list',
-      'file_read',
-      'file_write',
-      'shell_run',
-      'skill_read',
-    ]);
+    const agentTools = new Set(extension().tools!.map(tool => tool.name));
+    expect(agentTools.has('notebook_edit')).toBe(true);
     const prefixes = [
       'notebook_',
       'cell_',

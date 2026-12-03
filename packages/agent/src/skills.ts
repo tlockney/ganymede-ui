@@ -110,7 +110,7 @@ export function createSkillTool(skills: readonly Skill[] = SKILLS) {
         return text(`${skill.body}${files}`);
       }
 
-      const file = skill.files[args.file];
+      const file = Object.hasOwn(skill.files, args.file) ? skill.files[args.file] : undefined;
       if (file === undefined) {
         const names = Object.keys(skill.files);
         return fail(
