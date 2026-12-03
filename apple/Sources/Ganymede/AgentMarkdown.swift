@@ -716,14 +716,20 @@ enum AgentMarkdownParser {
         return (key, destination)
     }
 
-    /// Whether the line at `index` keeps an open list going, by the same rules `parseList` uses,
-    /// so `extractLinkDefinitions` sees a list end exactly where `parse()` does.
-    private static func continuesList(_ lines: [String], at index: Int) -> Bool {
+    /// Whether the line at `index` keeps an open list going, by the rules `parseList` uses.
+    /// `itemOpen` mirrors `parseList`'s non-empty `items`: an indented fence inside the list
+    /// closes the current item, and until the next item a plain indented line ends the list.
+    /// Link definition lines are skipped in the lookahead, since `parse()` never sees them.
+    private static func continuesList(_ lines: [String], at index: Int, itemOpen: Bool) -> Bool {
         let line = lines[index]
         if line.trimmingCharacters(in: .whitespaces).isEmpty {
             // One blank line is allowed before another list item or an indented code fence.
-            guard index + 1 < lines.count else { return false }
-            let next = lines[index + 1]
+            var nextIndex = index + 1
+            while nextIndex < lines.count, parseLinkReferenceDefinition(lines[nextIndex]) != nil {
+                nextIndex += 1
+            }
+            guard nextIndex < lines.count else { return false }
+            let next = lines[nextIndex]
             return parseListItem(next) != nil
                 || (leadingIndentWidth(next) >= 2 && parseFenceOpen(next, allowAnyIndent: true) != nil)
         }
@@ -731,18 +737,23 @@ enum AgentMarkdownParser {
         if parseListItem(line) != nil { return true }
         guard leadingIndentWidth(line) >= 2 else { return false }
         if parseFenceOpen(line, allowAnyIndent: true) != nil { return true }
-        // Indented continuation line; a heading, blockquote or table ends the list.
-        return parseATXHeading(line) == nil
+        // Indented continuation line of an open item; a heading, blockquote or table ends the list.
+        return itemOpen
+            && parseATXHeading(line) == nil
             && !isBlockquoteLine(line)
             && parseTable(lines: lines, start: index) == nil
     }
 
+    /// Pulls reference link definitions out of `lines`, leaving lines inside code fences alone.
+    /// It tracks lists the way `parse()` reads them, so an indented fence counts as a fence only
+    /// where `parseList` would treat it as one.
     private static func extractLinkDefinitions(from lines: [String]) -> ([String], [String: String]) {
         var defs: [String: String] = [:]
         var remaining: [String] = []
         remaining.reserveCapacity(lines.count)
         var openFence: (fence: FenceOpen, allowIndentedClose: Bool)?
         var inList = false
+        var itemOpen = false
 
         for index in lines.indices {
             let line = lines[index]
@@ -759,14 +770,25 @@ enum AgentMarkdownParser {
                 continue
             }
 
-            if inList, !continuesList(lines, at: index) {
+            // A definition line is removed before `parse()` runs, so it neither ends nor
+            // continues a list.
+            if let def = parseLinkReferenceDefinition(line) {
+                if defs[def.label] == nil {
+                    defs[def.label] = def.destination
+                }
+                continue
+            }
+
+            if inList, !continuesList(lines, at: index, itemOpen: itemOpen) {
                 inList = false
+                itemOpen = false
             }
 
             if inList, leadingIndentWidth(line) >= 2,
                let fence = parseFenceOpen(line, allowAnyIndent: true)
             {
                 openFence = (fence, true)
+                itemOpen = false
                 remaining.append(line)
                 continue
             }
@@ -774,23 +796,23 @@ enum AgentMarkdownParser {
             if let fence = parseFenceOpen(line) {
                 openFence = (fence, false)
                 inList = false
+                itemOpen = false
                 remaining.append(line)
                 continue
             }
 
-            // `parse()` checks thematic breaks before list items, so `- - -` is not a list.
-            if !isThematicBreak(line), parseListItem(line) != nil {
+            // `parse()` checks thematic breaks and tables before list items, so `- - -` and a
+            // `- a | b` row over a delimiter row don't start a list. Inside a list, `parseList`
+            // takes an item line before any table check.
+            if !isThematicBreak(line), parseListItem(line) != nil,
+               inList || parseTable(lines: lines, start: index) == nil
+            {
                 inList = true
+                itemOpen = true
                 remaining.append(line)
                 continue
             }
 
-            if let def = parseLinkReferenceDefinition(line) {
-                if defs[def.label] == nil {
-                    defs[def.label] = def.destination
-                }
-                continue
-            }
             remaining.append(line)
         }
         return (remaining, defs)

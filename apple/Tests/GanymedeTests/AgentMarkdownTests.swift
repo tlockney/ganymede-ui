@@ -294,6 +294,7 @@ final class AgentMarkdownTests: XCTestCase {
     func testFindsLinkDefinitionsAfterAListEndsTheWayParseListEndsIt() {
         let item = AgentMarkdownListItem(orderedNumber: nil, taskChecked: nil, indent: 0, text: "item")
         let resolved = AgentMarkdownBlock.paragraph("See [docs](https://docs.example.com).")
+        let definition = "[docs]: https://docs.example.com\n\nSee [docs]."
 
         // Each case ends the list, so the 4-space ``` line after it is a paragraph, not a fence
         // that would hide the link definition below it.
@@ -303,9 +304,14 @@ final class AgentMarkdownTests: XCTestCase {
             ("2-space heading", "  ## Heading", [.heading(level: 2, text: "Heading")]),
             ("2-space blockquote", "  > Quote", [.blockquote([.paragraph("Quote")])]),
             ("thematic break", "- - -", [.thematicBreak]),
+            (
+                "2-space table",
+                "  a | b\n  --|--",
+                [.table(headers: ["a", "b"], alignments: [.leading, .leading], rows: [])]
+            ),
         ]
         for ending in endings {
-            let markdown = "- item\n\(ending.between)\n    ```\n[docs]: https://docs.example.com\n\nSee [docs]."
+            let markdown = "- item\n\(ending.between)\n    ```\n\(definition)"
             let tail: [AgentMarkdownBlock]
             if ending.name == "unindented paragraph" {
                 tail = [.paragraph("After the list.\n```"), resolved]
@@ -319,16 +325,57 @@ final class AgentMarkdownTests: XCTestCase {
             )
         }
 
-        // One blank line before another item keeps the list open, so its indented fence still hides
-        // a definition-shaped line.
+        // An indented fence inside the list closes its item; a plain indented line after it
+        // then ends the list, as in `parseList`.
+        XCTAssertEqual(
+            AgentMarkdownParser.parse("- a\n    ```\nx\n    ```\n  continued\n    ```\n\(definition)"),
+            [
+                .list([AgentMarkdownListItem(orderedNumber: nil, taskChecked: nil, indent: 0, text: "a")]),
+                .codeBlock(language: nil, code: "x"),
+                .paragraph("continued\n```"),
+                resolved,
+            ]
+        )
+
+        // `parse()` reads a list-item line over a delimiter row as a table, not a list.
+        XCTAssertEqual(
+            AgentMarkdownParser.parse("- a | b\n  --|--\n    ```\n\(definition)"),
+            [
+                .table(headers: ["- a", "b"], alignments: [.leading, .leading], rows: []),
+                .paragraph("```"),
+                resolved,
+            ]
+        )
+    }
+
+    func testKeepsDefinitionShapedLinesInsideAListsIndentedFence() {
+        let a = AgentMarkdownListItem(orderedNumber: nil, taskChecked: nil, indent: 0, text: "a")
+
+        // One blank line before an indented fence keeps the list open.
+        XCTAssertEqual(
+            AgentMarkdownParser.parse("- a\n\n    ```\n[x]: https://x.example.com\n    ```"),
+            [.list([a]), .codeBlock(language: nil, code: "[x]: https://x.example.com")]
+        )
+
+        // A definition line is removed before `parse()` runs, so it doesn't end the list either:
+        // the fence after it is still the list's, and its contents stay code.
+        XCTAssertEqual(
+            AgentMarkdownParser.parse(
+                "- a\n\n[x]: https://x.example.com\n    ```\n[y]: https://y.example.com\n    ```\n\nSee [x]."
+            ),
+            [
+                .list([a]),
+                .codeBlock(language: nil, code: "[y]: https://y.example.com"),
+                .paragraph("See [x](https://x.example.com)."),
+            ]
+        )
+
+        // One blank line before another item keeps the list open too.
         let stillOpen = "- a\n\n- b\n    ```\n[hidden]: https://hidden.example.com\n    ```"
         XCTAssertEqual(
             AgentMarkdownParser.parse(stillOpen),
             [
-                .list([
-                    AgentMarkdownListItem(orderedNumber: nil, taskChecked: nil, indent: 0, text: "a"),
-                    AgentMarkdownListItem(orderedNumber: nil, taskChecked: nil, indent: 0, text: "b"),
-                ]),
+                .list([a, AgentMarkdownListItem(orderedNumber: nil, taskChecked: nil, indent: 0, text: "b")]),
                 .codeBlock(language: nil, code: "[hidden]: https://hidden.example.com"),
             ]
         )
