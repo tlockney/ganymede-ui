@@ -716,6 +716,27 @@ enum AgentMarkdownParser {
         return (key, destination)
     }
 
+    /// Whether the line at `index` keeps an open list going, by the same rules `parseList` uses,
+    /// so `extractLinkDefinitions` sees a list end exactly where `parse()` does.
+    private static func continuesList(_ lines: [String], at index: Int) -> Bool {
+        let line = lines[index]
+        if line.trimmingCharacters(in: .whitespaces).isEmpty {
+            // One blank line is allowed before another list item or an indented code fence.
+            guard index + 1 < lines.count else { return false }
+            let next = lines[index + 1]
+            return parseListItem(next) != nil
+                || (leadingIndentWidth(next) >= 2 && parseFenceOpen(next, allowAnyIndent: true) != nil)
+        }
+        if isThematicBreak(line) { return false }
+        if parseListItem(line) != nil { return true }
+        guard leadingIndentWidth(line) >= 2 else { return false }
+        if parseFenceOpen(line, allowAnyIndent: true) != nil { return true }
+        // Indented continuation line; a heading, blockquote or table ends the list.
+        return parseATXHeading(line) == nil
+            && !isBlockquoteLine(line)
+            && parseTable(lines: lines, start: index) == nil
+    }
+
     private static func extractLinkDefinitions(from lines: [String]) -> ([String], [String: String]) {
         var defs: [String: String] = [:]
         var remaining: [String] = []
@@ -723,7 +744,8 @@ enum AgentMarkdownParser {
         var openFence: (fence: FenceOpen, allowIndentedClose: Bool)?
         var inList = false
 
-        for line in lines {
+        for index in lines.indices {
+            let line = lines[index]
             if let open = openFence {
                 remaining.append(line)
                 if isFenceClose(
@@ -735,6 +757,10 @@ enum AgentMarkdownParser {
                     openFence = nil
                 }
                 continue
+            }
+
+            if inList, !continuesList(lines, at: index) {
+                inList = false
             }
 
             if inList, leadingIndentWidth(line) >= 2,
@@ -752,14 +778,11 @@ enum AgentMarkdownParser {
                 continue
             }
 
-            if parseListItem(line) != nil {
+            // `parse()` checks thematic breaks before list items, so `- - -` is not a list.
+            if !isThematicBreak(line), parseListItem(line) != nil {
                 inList = true
                 remaining.append(line)
                 continue
-            }
-
-            if !line.trimmingCharacters(in: .whitespaces).isEmpty, leadingIndentWidth(line) < 2 {
-                inList = false
             }
 
             if let def = parseLinkReferenceDefinition(line) {

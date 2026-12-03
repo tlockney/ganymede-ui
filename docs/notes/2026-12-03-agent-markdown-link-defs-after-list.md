@@ -1,0 +1,7 @@
+## 2026-12-03, Agent replies (Apple): link definitions after a list (#1125)
+
+Follow-up from the review of #1118. `AgentMarkdownParser.extractLinkDefinitions` pulls `[label]: url` lines out of an agent reply before `parse()` reads the blocks, and skips lines inside code fences, including fences indented under a list item. It decided where a list ended by its own rule (any non-blank line indented less than two spaces), while `parseList` ends a list on a blank line that isn't followed by another item or an indented fence, on a thematic break, and on a 2-3-space-indented heading, blockquote or table. After a list that ended one of those ways, a 4-space-indented ```` ``` ```` line, which `parse()` reads as a paragraph, opened a fence in `extractLinkDefinitions` and hid every link definition below it.
+
+`extractLinkDefinitions` now asks `continuesList`, which applies `parseList`'s rules, whether each line keeps the list open. It also no longer treats a thematic break such as `- - -` as a list item, since `parse()` checks thematic breaks first.
+
+Tests: `testFindsLinkDefinitionsAfterAListEndsTheWayParseListEndsIt` in `AgentMarkdownTests` covers two blank lines, an unindented paragraph, a 2-space heading, a 2-space blockquote and a thematic break after a list, and checks that one blank line before another item still keeps the list's indented fence. The change is Swift only; it builds and runs on the macOS CI runner.

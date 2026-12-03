@@ -291,6 +291,49 @@ final class AgentMarkdownTests: XCTestCase {
         )
     }
 
+    func testFindsLinkDefinitionsAfterAListEndsTheWayParseListEndsIt() {
+        let item = AgentMarkdownListItem(orderedNumber: nil, taskChecked: nil, indent: 0, text: "item")
+        let resolved = AgentMarkdownBlock.paragraph("See [docs](https://docs.example.com).")
+
+        // Each case ends the list, so the 4-space ``` line after it is a paragraph, not a fence
+        // that would hide the link definition below it.
+        let endings: [(name: String, between: String, blocks: [AgentMarkdownBlock])] = [
+            ("two blank lines", "\n", []),
+            ("unindented paragraph", "After the list.", []),
+            ("2-space heading", "  ## Heading", [.heading(level: 2, text: "Heading")]),
+            ("2-space blockquote", "  > Quote", [.blockquote([.paragraph("Quote")])]),
+            ("thematic break", "- - -", [.thematicBreak]),
+        ]
+        for ending in endings {
+            let markdown = "- item\n\(ending.between)\n    ```\n[docs]: https://docs.example.com\n\nSee [docs]."
+            let tail: [AgentMarkdownBlock]
+            if ending.name == "unindented paragraph" {
+                tail = [.paragraph("After the list.\n```"), resolved]
+            } else {
+                tail = ending.blocks + [.paragraph("```"), resolved]
+            }
+            XCTAssertEqual(
+                AgentMarkdownParser.parse(markdown),
+                [AgentMarkdownBlock.list([item])] + tail,
+                ending.name
+            )
+        }
+
+        // One blank line before another item keeps the list open, so its indented fence still hides
+        // a definition-shaped line.
+        let stillOpen = "- a\n\n- b\n    ```\n[hidden]: https://hidden.example.com\n    ```"
+        XCTAssertEqual(
+            AgentMarkdownParser.parse(stillOpen),
+            [
+                .list([
+                    AgentMarkdownListItem(orderedNumber: nil, taskChecked: nil, indent: 0, text: "a"),
+                    AgentMarkdownListItem(orderedNumber: nil, taskChecked: nil, indent: 0, text: "b"),
+                ]),
+                .codeBlock(language: nil, code: "[hidden]: https://hidden.example.com"),
+            ]
+        )
+    }
+
     func testInlineMarkdownFormatsRunsNormalizesLineBreaksAndSanitizesLinks() {
         XCTAssertTrue(AgentMarkdownInline.isSafeLinkURL(URL(string: "https://ganymede-server.com")!))
         XCTAssertTrue(AgentMarkdownInline.isSafeLinkURL(URL(string: "http://localhost:8888")!))
