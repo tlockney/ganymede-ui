@@ -312,6 +312,7 @@ private struct PageTabContentView: View {
                         onOpenTab: { request in onOpenTabRequest(request, place) },
                         onOpenFile: { path in onOpenFile(path, place) },
                         onInspector: onInspector,
+                        onAppCommand: onAppCommand,
                         place: place,
                         sharesName: model.sharesName(for: place),
                         usesDevice: model.usesDevice(for: place),

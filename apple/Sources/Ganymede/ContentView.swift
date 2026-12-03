@@ -666,6 +666,11 @@ struct ContentView: View {
         .onChange(of: activePage?.page.agent.snapshot == nil) { _, _ in
             tabController.ensureAgentInspectionOnReload(wantsAgent: wantsAgent)
         }
+        // The app's commands in the page's palette (#1166): its sidebar and
+        // inspector are the window's, so the page is told what they say, and
+        // told again when a freshly loaded page first posts its state.
+        .onChange(of: appCommandState) { _, _ in sendAppCommands() }
+        .onAppear { sendAppCommands() }
         #else
         // Broken into helper properties so SwiftUI's type checker checks each
         // layer independently (same pattern as `macWindow` / `macPanelSync` above).
@@ -832,7 +837,14 @@ struct ContentView: View {
                 columns = .automatic
             }
         }
-        .onAppear { panel.resize(to: panelHeight, available: .infinity) }
+        .onAppear {
+            panel.resize(to: panelHeight, available: .infinity)
+            sendAppCommands()
+        }
+        // The app's commands in the page's palette (#1166): its sidebar and
+        // inspector are the scene's, so the page is told what they say, and
+        // told again when a freshly loaded page first posts its state.
+        .onChange(of: iPadAppCommandState) { _, _ in sendAppCommands() }
         .onChange(of: panel.height) { _, new in panelHeight = new }
         // However the last terminal closed, the next one opens
         // under the notebook, not filling the screen.
@@ -1221,6 +1233,52 @@ struct ContentView: View {
     private func syncVariablesInspection() {
         tabController.syncVariablesInspection(wantsVariables: wantsVariables)
         tabController.syncAgentInspection(wantsAgent: wantsAgent)
+    }
+
+    /// What the app's commands in the page's palette depend on (#1166): the
+    /// window sends its active page a new list whenever any of it changes.
+    private var appCommandState: AppCommandState {
+        AppCommandState(
+            page: activePage?.id,
+            ready: activePage?.page.ready ?? false,
+            sidebarShown: sidebarShown && layout.filled == nil,
+            filled: layout.filled,
+            inspectorShown: inspector.isVisible,
+            inspectorAvailable: showsNotebook
+        )
+    }
+
+    /// Sends the active page the app's commands (#1166), for its palette: a
+    /// filled area folds the sidebar away, so it counts as hidden.
+    private func sendAppCommands() {
+        guard let page = activePage?.page else { return }
+        page.run("app-commands", arg: AppCommandList.json(AppCommandList.items(
+            sidebarShown: appCommandState.sidebarShown,
+            inspectorShown: appCommandState.inspectorShown,
+            inspectorAvailable: appCommandState.inspectorAvailable
+        )))
+    }
+
+    /// Runs one of the app's commands from the page's palette (#1166), as the
+    /// View menu item it stands for does.
+    private func runAppCommand(_ id: String) {
+        switch id {
+        case "toggle-sidebar": toggleSidebarFromCommand()
+        case "toggle-inspector": inspector.toggle()
+        default: break
+        }
+    }
+
+    /// Shows or hides the sidebar as the split view's binding setter does
+    /// (#1166): a filled area folds it away, so showing it restores the
+    /// layout first.
+    private func toggleSidebarFromCommand() {
+        if layout.filled != nil {
+            layout.restore()
+            sidebarShown = true
+        } else {
+            sidebarShown.toggle()
+        }
     }
 
     private var isBlankWindow: Bool {
@@ -1746,7 +1804,8 @@ struct ContentView: View {
                     onOpenTabRequest: openTab,
                     onInspector: { inspectorTab in
                         inspector.toggle(inspectorTab, in: &layout)
-                    }
+                    },
+                    onAppCommand: runAppCommand
                 )
                     .frame(maxHeight: panelFills ? FoldedStrip.thickness : .infinity)
                     .overlay {
@@ -2196,7 +2255,8 @@ struct ContentView: View {
                 },
                 onInspector: { inspectorTab in
                     inspector.toggle(inspectorTab, in: &workspaceLayout, onScreen: inspectorOnScreen)
-                }
+                },
+                onAppCommand: runAppCommand
             )
         }
         .ignoresSafeArea(.container, edges: .bottom)
@@ -2549,6 +2609,52 @@ struct ContentView: View {
         } else {
             inspector.isShown = true
             workspaceLayout.noteInspectorToggle(nowShown: true)
+        }
+    }
+
+    /// What the app's commands in the page's palette depend on (#1166), for
+    /// the iPad: its sidebar column, fill and inspector.
+    private var iPadAppCommandState: AppCommandState {
+        AppCommandState(
+            page: iPadTabStore.selectedID,
+            ready: currentPageModel.ready,
+            sidebarShown: NavigatorTab.sidebarColumnShown(
+                columns, portrait: portrait, compact: sizeClass == .compact),
+            filled: workspaceLayout.filled,
+            inspectorShown: inspectorOnScreen,
+            inspectorAvailable: iPadShowsNotebook
+        )
+    }
+
+    /// Sends the active page the app's commands (#1166), for its palette.
+    private func sendAppCommands() {
+        currentPageModel.run("app-commands", arg: AppCommandList.json(AppCommandList.items(
+            sidebarShown: iPadAppCommandState.sidebarShown,
+            inspectorShown: iPadAppCommandState.inspectorShown,
+            inspectorAvailable: iPadAppCommandState.inspectorAvailable
+        )))
+    }
+
+    /// Runs one of the app's commands from the page's palette (#1166), as the
+    /// View menu item it stands for does.
+    private func runAppCommand(_ id: String) {
+        switch id {
+        case "toggle-sidebar": toggleSidebarFromCommand()
+        case "toggle-inspector": toggleInspector()
+        default: break
+        }
+    }
+
+    /// Shows or hides the iPad's sidebar column (#1166): showing it restores
+    /// a filled layout first, as the split view's binding setter does.
+    private func toggleSidebarFromCommand() {
+        if NavigatorTab.sidebarColumnShown(
+            columns, portrait: portrait, compact: sizeClass == .compact
+        ) {
+            columns = .hidden
+        } else {
+            if workspaceLayout.hidesSidebar { workspaceLayout.restore() }
+            columns = .shown
         }
     }
 

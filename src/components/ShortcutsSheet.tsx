@@ -146,9 +146,7 @@ export function ShortcutsSheet({ onClose, embedded = false }: Props) {
         <section key={group}>
           <h3>{group}</h3>
           {GROUP_NOTES[group] && <p className="shortcut-group-note">{GROUP_NOTES[group]}</p>}
-          <dl>
-            {SHORTCUTS.filter(s => s.group === group && !(s.browserOnly && native)).map(row)}
-          </dl>
+          <dl>{SHORTCUTS.filter(s => s.group === group && !(s.browserOnly && native)).map(row)}</dl>
         </section>
       ))}
     </div>
