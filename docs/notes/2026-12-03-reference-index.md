@@ -16,7 +16,8 @@ Step 1 of #1160: the data behind the reference sidebar, with no UI yet. The buil
 
 ### Tests
 
-- `scripts/reference-docs.test.mjs`: the index asset is emitted with images only after the virtual module is loaded, with the page's `label`, package name and version; level 2 and 3 headings carry rendered anchors and levels while fenced, level 1 and level 4 headings don't; duplicate headings de-dupe as `notes` / `notes-1`; a page with no sections keeps its entry in the index with `entries: []`; the real bundled pages have no level 1 titles and every anchor exists on its own page.
+- `scripts/reference-docs.test.mjs`: the index asset is emitted with images only after the virtual module is loaded, with the page's `label`, package name and version; level 2 and 3 headings carry rendered anchors and levels while fenced, level 1 and level 4 headings don't; duplicate headings de-dupe as `notes` / `notes-1`; a page with no sections keeps its entry in the index with `entries: []`; the real bundled pages have no level 1 titles.
+- `src/lib/reference.test.ts`: for every bundled page (jupyter, widgets, device), the index's anchors and titles equal the level 2 and 3 headings the page renders, so a cdp-kernel bump whose headings render differently fails the test.
 - `src/lib/reference.test.ts`: the index's anchors and titles equal the headings the rendered `device` page carries for the same Markdown.
 - `apple/Tests/GanymedeTests/ReferenceIndexTests.swift`: decodes a fixture, nil root, missing file, malformed JSON, `isSubsection` from `level`, and the filter table — empty, whitespace, case, accents, spaces and dots, page-label match, entry-only match, no match.
 
@@ -29,5 +30,3 @@ Step 1 of #1160: the data behind the reference sidebar, with no UI yet. The buil
 - `npm run build` — passed; `dist/reference-index.json` written beside `dist/reference.html`.
 - `xcodebuild build` for `Ganymede` (macOS) and `Ganymede-iOS` (iPad Pro 13-inch M5 simulator, arm64; a generic simulator destination fails to link because the FFI XCFramework has no x86_64 slice) — both succeeded.
 - `xcodebuild test -only-testing:GanymedeTests/ReferenceIndexTests` on macOS — 11 tests, 0 failures.
-
-The sidebar tab, the filter field, the navigator rows and the `APIReferenceNavigator` singleton that the earlier WIP commit sketched were removed: they belong to the next step, built as a main-view tab, and none of it is routed here.

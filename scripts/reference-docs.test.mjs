@@ -12,7 +12,6 @@ import {
   referenceDocs,
   relinkReferenceMarkdown,
 } from './reference-docs.ts';
-import { extractMarkdownHeadings } from '../src/lib/reference-headings.ts';
 
 const tempDirs = [];
 
@@ -394,7 +393,7 @@ describe('reference-docs', () => {
     ]);
   });
 
-  it('indexes the real bundled pages with no level 1 headings and every anchor present on its page', () => {
+  it('indexes every real bundled page, with entries and no level 1 headings', () => {
     const loaded = loadReferenceDocs();
     const index = buildReferenceIndex(loaded.pages);
     expect(index.pages.map(p => p.id)).toEqual(loaded.pages.map(p => p.id));
@@ -409,13 +408,7 @@ describe('reference-docs', () => {
       for (const entry of page.entries) {
         expect(titles.has(`# ${entry.title}`)).toBe(false);
       }
-
-      // Every index anchor is a heading the page actually renders.
-      const headings = extractMarkdownHeadings(source.markdown);
-      const ids = new Set(headings.map(h => h.id));
-      for (const entry of page.entries) {
-        expect(ids.has(entry.anchor)).toBe(true);
-      }
+      // Anchors against the rendered page: src/lib/reference.test.ts.
     }
   });
 
