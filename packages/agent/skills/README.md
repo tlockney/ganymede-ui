@@ -14,7 +14,7 @@ skills/
     SKILL.md                the skill itself
     typescript.md           a file it links to
     python.md               a file it links to
-    UPSTREAM.json           the Ganymede commit and hashes it follows
+    UPSTREAM.json           the Ganymede ref and hashes it follows
   typescript-notebooks/
     SKILL.md
   notebook-programs/
@@ -62,7 +62,7 @@ copy maps them onto this agent's tools: `notebook_edit`,
 `file_read`. Keep its method, order and wording where they still fit;
 change only what the built-in agent can't do.
 
-`UPSTREAM.json` records the Ganymede commit the copy follows and the
+`UPSTREAM.json` records the Ganymede ref (`GANYMEDE_REF`: a commit, or a release tag after a release moves the pin) the copy follows and the
 sha256 of each upstream file at that commit. CI runs:
 
 ```sh

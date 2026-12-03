@@ -42,10 +42,7 @@ for (const file of files) {
 }
 
 if (process.argv.includes('--update')) {
-  writeFileSync(
-    upstreamUrl,
-    `${JSON.stringify({ ganymede_commit: ref, files: hashes }, null, 2)}\n`,
-  );
+  writeFileSync(upstreamUrl, `${JSON.stringify({ ganymede_ref: ref, files: hashes }, null, 2)}\n`);
   console.log(`check-agent-skills: wrote UPSTREAM.json for ${ref}.`);
   process.exit(0);
 }
