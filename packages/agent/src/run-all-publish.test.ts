@@ -473,6 +473,58 @@ describe('notebook_edit collapse (#1150)', () => {
   });
 });
 
+describe('notebook_run_all and notebook_publish approval gate (#1150)', () => {
+  it('refuses before asking for approval when the call cannot run', async () => {
+    const approve = vi.fn(async () => true);
+    const { results } = await runTools(
+      [call('notebook_run_all', {}), call('notebook_publish', {})],
+      {
+        notebook: () => notebookWith({ cell_type: 'code', source: 'x()' }),
+        kernel: () => null,
+      },
+      approve,
+    );
+    expect(approve).not.toHaveBeenCalled();
+    expect(results.map(r => r.tool)).toEqual(['notebook_run_all', 'notebook_publish']);
+    expect(results[0]!.text).toContain('The notebook has no running kernel.');
+    expect(results[1]!.text).toContain(
+      "Publishing needs a Ganymede server; this notebook's backend can't make the page.",
+    );
+  });
+});
+
+describe('notebook_run_all stopped during a restart (#1150)', () => {
+  it('ends the wait on a restart that never settles and runs no cell', async () => {
+    const notebook = notebookWith({ cell_type: 'code', source: 'x()' });
+    const { kernel, ran } = runKernel();
+    let restartCalled!: () => void;
+    const started = new Promise<void>(resolve => (restartCalled = resolve));
+    (kernel as unknown as { restart: () => Promise<void> }).restart = () => {
+      restartCalled();
+      return new Promise<void>(() => {});
+    };
+    const ext = createNotebookExtension(
+      { notebook: () => notebook, kernel: () => kernel },
+      async () => 'allow_once',
+    );
+    const tool = ext.tools?.find(t => t.name === 'notebook_run_all') as unknown as {
+      execute: (
+        args: Record<string, never>,
+        api: unknown,
+        ctx: { abortSignal: AbortSignal },
+      ) => Promise<{ isError?: boolean; output: { text: string }[] }>;
+    };
+    const ac = new AbortController();
+    const pending = tool.execute({}, {}, { abortSignal: ac.signal });
+    await started;
+    ac.abort();
+    const result = await pending;
+    expect(result.isError).toBe(true);
+    expect(result.output[0]?.text).toContain('Execution aborted.');
+    expect(ran).toEqual([]);
+  });
+});
+
 describe('notebook_publish (#1150)', () => {
   const notebook = notebookWith({ cell_type: 'code', source: 'x()' });
 

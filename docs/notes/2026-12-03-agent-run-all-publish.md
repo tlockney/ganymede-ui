@@ -17,7 +17,7 @@ restartAndRunAll?(signal?: AbortSignal): Promise<RunCellsResult>;
 publishPage?(options: { code: 'folded' | 'shown' | 'hidden'; byline: string; copy: boolean }): Promise<string>;
 ```
 
-`App.tsx` wires `restartAndRunAll` next to `runCells`, and wires `publishPage` only when `publishAvailable(backend)` — read from the live ref when the tool is called, not when the session was made — so on a Jupyter or in-app backend the hook is absent and the tool refuses rather than writing nbconvert's page, which redacts nothing. `NotebookPane`'s handle gains `restartAndRunCells`, which awaits `restartKernel()` (letting it reject) and then runs every index, and `publishedPage`, which saves unsaved edits and returns the server's HTML; `publish` now calls `publishedPage` and downloads what it returns.
+`App.tsx` wires `restartAndRunAll` next to `runCells`, and wires `publishPage` only when `publishAvailable(backend)` holds when the session is made (the session is rebuilt when the backend changes, and the hook checks the live backend again when called), so on a Jupyter or in-app backend the hook is absent and the tool refuses rather than writing nbconvert's page, which redacts nothing. `NotebookPane`'s handle gains `restartAndRunCells`, which awaits `restartKernel()` (letting it reject) and then runs every index, and `publishedPage`, which saves unsaved edits and returns the server's HTML; `publish` now calls `publishedPage` and downloads what it returns.
 
 ### Approvals
 
@@ -55,6 +55,7 @@ The pre-push review asked for these, made before the first push:
 - The publish approval card names the page it writes (`Write: <folder>/published/<name>.html`), from the same `publishedPagePath` the tool uses.
 - If renaming the folder `notebook_publish` made fails, the folder is removed.
 - `Restarted the kernel.` leads the result only when the kernel did restart (`RunCellsResult.restarted`); a pane refusal before the restart doesn't claim one. The pane refuses with no kernel before restarting, and Stop ends the wait on a restart that never settles, in the pane and in the fallback.
+- After the PR review: tests that Stop ends the wait on a restart that never settles (the fallback in `run-all-publish.test.ts`, the pane in `NotebookPane.test.tsx`), and that the approval gate refuses `notebook_run_all` without a kernel and `notebook_publish` without the hook before asking for approval.
 - Tests: `App.test.tsx` covers the `restartAndRunAll` and `publishPage` wiring, and no publish hook on the in-app backend; `NotebookPane.test.tsx` covers no restart when the notebook is read-only, in the journal or without a kernel; `controller.test.ts` covers the publish approval summary; `run-all-publish.test.ts` covers the fold-only keep, a raw cell, the folder cleanup and the prefix.
 
 ### By hand

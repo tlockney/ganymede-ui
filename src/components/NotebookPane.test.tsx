@@ -1232,6 +1232,29 @@ describe('NotebookPane', () => {
     run.mockRestore();
   });
 
+  it('ends the agent’s wait on a restart that never settles when stopped (#1150)', async () => {
+    const { latest } = setup();
+    await waitFor(() => expect(latest()).toBeDefined());
+    let restartCalled!: () => void;
+    const started = new Promise<void>(resolve => (restartCalled = resolve));
+    const restart = vi.fn(() => {
+      restartCalled();
+      return new Promise<void>(() => {});
+    });
+    const session = fakes.sessions[0] as {
+      session: { kernel: Record<string, unknown> } | null;
+    };
+    session.session = { kernel: { name: 'python3', status: 'idle', restart } };
+    const run = vi.spyOn(NotebookActions, 'runCells');
+    const ac = new AbortController();
+    const pending = latest()!.restartAndRunCells!(ac.signal);
+    await started;
+    ac.abort();
+    await expect(pending).rejects.toThrow('Execution aborted.');
+    expect(run).not.toHaveBeenCalled();
+    run.mockRestore();
+  });
+
   it('runs no cell when the kernel restart fails, for the agent (#1150)', async () => {
     const { latest } = setup();
     await waitFor(() => expect(latest()).toBeDefined());
