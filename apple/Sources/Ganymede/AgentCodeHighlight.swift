@@ -76,18 +76,32 @@ enum AgentCodeHighlighter {
         guard let tree = parser.parse(code) else { return nil }
         var spans: [AgentCodeHighlightSpan] = []
         let text = code as NSString
-        for match in query.execute(in: tree).resolve(with: Predicate.Context(string: code)) {
-            for capture in match.captures {
-                guard let name = capture.name, name != "none" else { continue }
-                let refined = refinedName(
-                    name,
-                    parentType: capture.node.parent?.nodeType,
-                    grandparentType: capture.node.parent?.parent?.nodeType,
-                    field: field(of: capture.node),
-                    text: text.substring(with: capture.range)
-                )
-                spans.append(
-                    AgentCodeHighlightSpan(range: capture.range, name: refined, pattern: match.patternIndex))
+        // The queries leave a lowercase destructured name (`{d}` in
+        // `const {d} = o`) uncaptured, where a cell colors it as a definition,
+        // so a second query finds those. Its patterns sort after the
+        // highlights', and it only adds names that turn out to be bindings.
+        var runs: [(query: Query, offset: Int)] = [(query, 0)]
+        if let extra = bindingQuery(for: language, configuration: configuration) {
+            runs.append((extra, 1_000))
+        }
+        for run in runs {
+            for match in run.query.execute(in: tree).resolve(with: Predicate.Context(string: code)) {
+                for capture in match.captures {
+                    guard let name = capture.name, name != "none" else { continue }
+                    let head = name.split(separator: ".").first.map(String.init) ?? name
+                    let refined = refinedName(
+                        name,
+                        parentType: capture.node.parent?.nodeType,
+                        grandparentType: capture.node.parent?.parent?.nodeType,
+                        field: field(of: capture.node),
+                        binding: identifierHeads.contains(head) && isBinding(capture.node),
+                        text: text.substring(with: capture.range)
+                    )
+                    if run.offset > 0, refined != "definition" { continue }
+                    spans.append(
+                        AgentCodeHighlightSpan(
+                            range: capture.range, name: refined, pattern: match.patternIndex + run.offset))
+                }
             }
         }
         // An empty result is cached too, so a fence with nothing to color
@@ -100,14 +114,71 @@ enum AgentCodeHighlighter {
         return spans.isEmpty ? nil : spans
     }
 
-    /// The parent's field (`name`, `parameter` or `pattern`) that `node`
-    /// fills, if any: enough to tell a declaration's name from its value.
+    /// Each JS/TS language's query for the destructured shorthand names the
+    /// highlight queries skip, compiled once. Nil for other languages or when
+    /// it can't compile.
+    private static var bindingQueries: [TextLanguage: Query?] = [:]
+
+    private static func bindingQuery(for language: TextLanguage, configuration: LanguageConfiguration) -> Query? {
+        guard language == .javascript || language == .typescript || language == .tsx else { return nil }
+        if let cached = bindingQueries[language] { return cached }
+        let source = Data("(shorthand_property_identifier_pattern) @variable".utf8)
+        let query = try? Query(language: configuration.language, data: source)
+        bindingQueries[language] = .some(query)
+        return query
+    }
+
+    /// The parent's field (`name`, `parameter`, `pattern` or `key`) that
+    /// `node` fills, if any: enough to tell a declaration's name from its
+    /// value.
     private static func field(of node: Node) -> String? {
         guard let parent = node.parent else { return nil }
-        for field in ["name", "parameter", "pattern"] {
+        for field in ["name", "parameter", "pattern", "key"] {
             if let child = parent.child(byFieldName: field), child.range == node.range { return field }
         }
         return nil
+    }
+
+    /// Whether `node` fills `field` of `parent`.
+    private static func fills(_ node: Node, _ field: String, of parent: Node) -> Bool {
+        guard let child = parent.child(byFieldName: field) else { return false }
+        return child.range == node.range
+    }
+
+    /// Whether the identifier `node` is a name a JS/TS declaration binds,
+    /// which a cell colors as a definition: it walks up through destructuring
+    /// patterns (the value side of `a: b`, the left side of a default, rest)
+    /// to the first other ancestor, and counts only a declarator's name, a
+    /// parameter, a `catch` parameter, or the left of a `for ... of` / `in`
+    /// that declares (`const`/`let`/`var`). The array pattern in
+    /// `[a, b] = [b, a]` sits under an assignment, which is not a binding.
+    static func isBinding(_ node: Node) -> Bool {
+        var current = node
+        while let parent = current.parent {
+            guard let type = parent.nodeType else { return false }
+            switch type {
+            case "object_pattern", "array_pattern", "rest_pattern":
+                break
+            case "pair_pattern":
+                guard fills(current, "value", of: parent) else { return false }
+            case "assignment_pattern", "object_assignment_pattern":
+                guard fills(current, "left", of: parent) else { return false }
+            case "variable_declarator":
+                return fills(current, "name", of: parent)
+            case "formal_parameters":
+                return true
+            case "required_parameter", "optional_parameter":
+                return fills(current, "pattern", of: parent)
+            case "for_in_statement":
+                return parent.child(byFieldName: "kind") != nil && fills(current, "left", of: parent)
+            case "catch_clause", "arrow_function":
+                return fills(current, "parameter", of: parent)
+            default:
+                return false
+            }
+            current = parent
+        }
+        return false
     }
 
     private static let callTypes: Set<String> = ["call", "call_expression", "new_expression"]
@@ -141,6 +212,14 @@ enum AgentCodeHighlighter {
     ///   JS/TS parameters are `t.definition(...)` in a cell: the definition
     ///   color. The queries only say `@variable`, `@variable.parameter`,
     ///   `@type` or `@constructor` there, so they become `definition`.
+    /// - Destructured and other bindings (`const {d, a: b, ...r} = o`,
+    ///   `let [e, f = 1] = xs`, `for (const k of ks)`, `function g(x = 1,
+    ///   {y})`, `catch ({w})`) are definitions too, when `binding` says the
+    ///   identifier is one (`isBinding`); the `a` in `a: b` stays a
+    ///   property and an assignment `[m, n] = [n, m]` binds nothing.
+    /// - A method's name (`bar` in `class Foo { bar() {} }` or `{ bar() {} }`,
+    ///   and an object key holding a function, `{ bar: () => 1 }`) is
+    ///   `property`, the property color a cell gives it.
     /// - `null` and `None` are keyword-colored and bold in a cell, like
     ///   booleans; `undefined` is plain; `super` is an atom.
     static func refinedName(
@@ -148,9 +227,15 @@ enum AgentCodeHighlighter {
         parentType: String?,
         grandparentType: String?,
         field: String? = nil,
+        binding: Bool = false,
         text: String
     ) -> String {
         let head = name.split(separator: ".").first.map(String.init) ?? name
+        // A name bound through a destructuring pattern, a `for` declaration
+        // or a default-value parameter (see `isBinding`).
+        if binding, identifierHeads.contains(head), name != "constant.builtin", name != "variable.builtin" {
+            return "definition"
+        }
         if identifierHeads.contains(head), name != "constant.builtin", name != "variable.builtin",
            let parentType {
             if field == "name", declarationTypes.contains(parentType) { return "definition" }
@@ -163,6 +248,13 @@ enum AgentCodeHighlighter {
         switch head {
         case "function" where name == "function" || name == "function.method",
              "method" where name == "method":
+            // A method's name (`bar() {}`, `{ bar: () => 1 }`) is a property
+            // name in a cell, not a definition. Python's `def` is not a
+            // `method_definition` and stays a definition.
+            if name == "function.method",
+               (parentType == "method_definition" && field == "name") || (parentType == "pair" && field == "key") {
+                return "property"
+            }
             if let parentType, callTypes.contains(parentType) { return "function.call" }
             if let parentType, memberTypes.contains(parentType),
                let grandparentType, callTypes.contains(grandparentType) {
