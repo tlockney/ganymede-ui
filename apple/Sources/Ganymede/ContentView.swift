@@ -725,15 +725,17 @@ struct ContentView: View {
                     startProblem.background(Color(uiColor: .systemBackground))
                 }
             }
+            // Keeps the page in the window while the list shows.
+            .background(ParkedPage(store: phonePage).frame(width: 1, height: 1))
+            .onAppear { phonePage.park() }
             .navigationDestination(for: PhoneScreen.self) { screen in
                 switch screen {
                 case .notebook:
                     notebook
                         // A reference pushed over this screen takes its views
                         // out of the window while SwiftUI still counts it host
-                        // (#1185): the page waits in `parking`, which the
-                        // stack keeps in the window (#1210), and comes back
-                        // here on Back, still running.
+                        // (#1185): the page waits in `parking`, which is in a
+                        // window, and comes back here on Back, still running.
                         .onChange(of: phonePath) { _, path in
                             if phoneReferenceCoversNotebook(path) {
                                 phonePage.park(coveredByReference: true)
@@ -765,12 +767,6 @@ struct ContentView: View {
                 }
             }
         }
-        // The page waits in the window whatever screen the stack pushes
-        // (#1210): the list's own background went out of the window under the
-        // reference screens pushed over it, and WebKit suspends a page in no
-        // window; the stack's background stays behind every screen.
-        .background(ParkedPage(store: phonePage).frame(width: 1, height: 1))
-        .onAppear { phonePage.park() }
         // Another place is another page, and another list (#758).
         .id(place)
         .task { model.startIfNeeded() }
@@ -3251,7 +3247,6 @@ struct ContentView: View {
                         inspector.toggle(inspectorTab, in: &workspaceLayout, onScreen: inspectorOnScreen)
                     },
                     store: isPhone ? phonePage : nil,
-                    covered: isPhone && phoneReferenceCoversNotebook(phonePath),
                     place: place, sharesName: sharesName(for: place), usesDevice: usesDevice(for: place),
                     pageRoot: pageRoot
                 )

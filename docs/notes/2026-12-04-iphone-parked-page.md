@@ -1,64 +1,45 @@
-## 2026-12-04, iPhone parked page stays in the window (#1210)
+## 2026-12-04, iPhone page under a reference from the list (#1210)
 
 The iPhone's notebook page waits in `ParkedPage` while no screen shows it
-(#209, #1185). That view was the folder list's `.background`, so pushing a
-reference screen over the list took the list, the parking view with it, out
-of the window — and WebKit may suspend a page in no window, losing the
-notebook's JavaScript state.
+(#209, #1185). That view is the folder list's `.background`, so #1208's
+review asked whether pushing a reference screen over the list, which takes
+the list out of the window, suspends the page and loses the notebook's
+JavaScript state.
 
-### Before the fix
+### It doesn't
 
 `IOSReferenceTabUITests.testPhoneNotebookKeepsItsPageUnderAReferenceFromTheList`
 opens `parked.ipynb`, runs a cell that bumps `globalThis.ganProbe` and logs
 `gan-probe-N`, goes Back to the list, opens API Reference from the list row,
 opens `jupyter.display`, comes Back twice, reopens the notebook and runs the
-cell again, waiting for `gan-probe-2`.
+cell again, waiting for `gan-probe-2`. It passes on main's code (36.2 s on an
+iPhone 17 simulator), so the page was neither reloaded nor lost its state.
 
-Run on main's code (the two sources reverted, the test kept):
+The likely reason is the page's own configuration: `WebView.makeWebView`
+sets `inactiveSchedulingPolicy = .none`, so WebKit doesn't suspend or
+throttle the page while it is out of a window. A suspended page would also
+keep its heap, so the test shows "not reloaded" rather than "kept running";
+the policy is what keeps it running.
 
-```
-xcodebuild -project Ganymede.xcodeproj -scheme GanymedeUITests-iOS \
-  -configuration Debug -destination "platform=iOS Simulator,name=iPhone 17 (API Reference)" \
-  -derivedDataPath build/DerivedData -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO \
-  test -only-testing:GanymedeUITests-iOS/IOSReferenceTabUITests/testPhoneNotebookKeepsItsPageUnderAReferenceFromTheList
-```
-
-It **passed** (36.2 s) — this path did not reproduce a suspension in the
-simulator. Most likely because `WebViewStore.park()` had already moved the
-page into `parking`, and `attachParkingToWindow()` had put that view in the
-window's root view when the notebook screen was popped, so the list's
-background going out of the window no longer decided where the page waited.
-The test is therefore a guard from here on, not a reproduction of the
-failure.
-
-### The fix
-
-`ParkedPage` and `.onAppear { phonePage.park() }` moved from the list onto
-the `NavigationStack` itself, outside its screens: no screen the stack
-pushes takes the stack's background out of the window, so the page keeps its
-window and runs. `WebViewStore` is otherwise unchanged — `park()` still
-parks a page covered by a reference at once (`park(coveredByReference:)`),
-`rehost()` still takes it back on the notebook screen's `onAppear`, and
-`attachParkingToWindow()` remains the fallback for a parking view that finds
-itself in no window.
+A first attempt moved `ParkedPage` onto the `NavigationStack` and added a
+`rehost` fallback to `updateUIView`. Both are dropped: the move fixed nothing
+the test could see, and the fallback needed the recorded host in a window,
+which is exactly what a lost `hostContainer` doesn't have. The test stays as
+a guard.
 
 ### #1209's items
 
 - Third iOS root (`ContentView`'s `else` after pad and phone): no screen of
   that stack is a reference, so Help and Settings › Help would open nothing.
-  It is unreachable in this target, whose device family is iPhone and iPad
-  (`drawsNativeChrome` covers both idioms); the branch says so in a comment
-  rather than routing it to the old sheet, which the iPhone no longer has.
-- `rehost`'s fallback: `WebView` takes `covered:` —
-  `phoneReferenceCoversNotebook(phonePath)` on the phone — and `updateUIView`
-  now puts a page back when its view is still in `parking`, the screen is not
-  covered, and the recorded host is in a window. That is the case where the
-  notebook screen's `onAppear` missed the page (a lost `hostContainer`). A
-  covered screen's page stays parked; without the flag the representable also
-  updates during the push animation, and the page would go back under the
-  reference screen and be suspended.
+  It is unreachable in this target, whose device family is iPhone and iPad;
+  the branch says so in a comment rather than routing it to the old sheet,
+  which the iPhone no longer has.
 - The existing `notebook → reference → Back` test now runs the cell again and
-  waits for `gan-probe-2`.
+  waits for `gan-probe-2`, so it checks the page kept its JavaScript state,
+  not only its output.
+- `rehost`'s fallback stays open on #1209: taking a page back when
+  `hostContainer` is lost needs the representable to own a container view
+  that `updateUIView` can re-add the page to.
 
 ### Test notes
 
@@ -67,21 +48,14 @@ empty cell selected when the screen comes back, so both tests step to the
 first cell with the bottom bar's stepper (`phone-stepper-prev`) before
 running it again.
 
-Both phone tests also look their row up inside `navigator-sidebar`: once a
-notebook has loaded, the parked page carries the notebook's title as its
+The new test looks its row up inside `navigator-sidebar`: once a notebook
+has loaded, the parked page carries the notebook's title as its
 accessibility label and comes earlier in the window's tree, so an app-wide
 label search found the page, not the list's row.
 
 ### Checks
 
-After the fix, on the simulator above:
-
-- `xcodebuild ... -scheme Ganymede-iOS ... build` — `BUILD SUCCEEDED`.
-- `xcodebuild ... -scheme Ganymede ... -destination "platform=macOS" ... build`
-  — `BUILD SUCCEEDED`, after `xcodegen generate`. The first attempt failed
-  with `cannot find 'MenuCommands' in scope`: the generated project in this
-  worktree predated #1167, and the project file is not tracked.
-- `xcodebuild ... -scheme Ganymede-iOS ... test -only-testing:GanymedeTests-iOS/APIReferenceTests`
-  — 22 tests, 0 failures.
-- `xcodebuild ... -scheme GanymedeUITests-iOS ... test -only-testing:GanymedeUITests-iOS/IOSReferenceTabUITests`
-  — 5 tests, 1 skipped (the iPad-only tab test), 0 failures.
+On the iPhone 17 simulator, `xcodebuild ... -scheme GanymedeUITests-iOS ...
+test -only-testing:GanymedeUITests-iOS/IOSReferenceTabUITests` passed 5 tests,
+1 skipped (the iPad-only tab test). The whole iPhone UI suite runs in the UI
+Tests workflow on the pull request's branch.
