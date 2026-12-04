@@ -15,7 +15,9 @@ API Reference from the list row, opens `jupyter.display`, comes Back twice and
 reopens the notebook, then waits for `gan-tick-200.`, which comes about 100 s
 after the run started, well after the round trip. A page that stayed live
 still has the run's output stream and shows it; a reloaded page shows only
-what was saved and gets no new ticks.
+what was saved and gets no new ticks. It doesn't show the ticks arrived
+while the list showed: a page suspended and resumed would get the queued
+ones on return too.
 
 A first version of this test counted runs in `globalThis` instead, and passed
 on main. The review of it pointed out why that proves nothing about the
@@ -42,22 +44,17 @@ a guard.
   It is unreachable in this target, whose device family is iPhone and iPad;
   the branch says so in a comment rather than routing it to the old sheet,
   which the iPhone no longer has.
-- The existing `notebook → reference → Back` test now runs the cell again and
-  waits for `gan-probe-2`. That shows the kernel session survived, not the
-  page (the kernel lives in its own web view); the page's part is the first
-  run's output still showing on return without a rerun.
+- The existing `notebook → reference → Back` test (#1185's path) uses the
+  ticking cell too, instead of rerunning a counter: a counter shows only that
+  the kernel session survived, and the first run's output on return comes
+  back from the notebook's room after a reload as well.
 - `rehost`'s fallback stays open on #1209: taking a page back when
   `hostContainer` is lost needs the representable to own a container view
   that `updateUIView` can re-add the page to.
 
 ### Test notes
 
-The run button runs the page's selected cell, and the notebook has its last,
-empty cell selected when the screen comes back, so the reference-over-notebook
-test steps to the first cell with the bottom bar's stepper
-(`phone-stepper-prev`) before running it again.
-
-The new test looks its row up inside `navigator-sidebar`: once a notebook
+The list test looks its row up inside `navigator-sidebar`: once a notebook
 has loaded, the parked page carries the notebook's title as its
 accessibility label and comes earlier in the window's tree, so an app-wide
 label search found the page, not the list's row.
