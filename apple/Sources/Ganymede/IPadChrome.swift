@@ -2033,7 +2033,7 @@ private struct IPadPanelButton: View {
 
     var body: some View {
         Button(ToolbarMenu.terminalPanelTitle(shown: panel?.shown == true)) { panel?.toggle() }
-            .keyboardShortcut("`", modifiers: [.control])
+            .keyboardShortcut(IPadMenuShortcut.terminalPanel)
             .disabled(panel == nil)
     }
 }
@@ -2116,10 +2116,10 @@ private struct IPadTabNavigationButtons: View {
 
     var body: some View {
         Button(IPadMenuTitle.previousTab) { tabs?.previousTab() }
-            .keyboardShortcut(.tab, modifiers: [.control, .shift])
+            .keyboardShortcut(IPadMenuShortcut.previousTab)
             .disabled(tabs?.canCycle != true)
         Button(IPadMenuTitle.nextTab) { tabs?.nextTab() }
-            .keyboardShortcut(.tab, modifiers: [.control])
+            .keyboardShortcut(IPadMenuShortcut.nextTab)
             .disabled(tabs?.canCycle != true)
     }
 }
@@ -2167,7 +2167,7 @@ private struct IPadNewNotebook: View {
 
         if let tabs {
             Button(IPadMenuTitle.newTab) { tabs.newTab() }
-                .keyboardShortcut("t")
+                .keyboardShortcut(IPadMenuShortcut.newTab)
         }
 
         // A DuckDB prompt in the page, for the notebook folder (#679).
@@ -2187,7 +2187,7 @@ private struct IPadNewNotebook: View {
         if let tabs {
             Divider()
             Button(IPadMenuTitle.closeTab) { tabs.closeTab() }
-                .keyboardShortcut("w")
+                .keyboardShortcut(IPadMenuShortcut.closeTab)
                 .disabled(!tabs.canClose)
         }
     }

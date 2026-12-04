@@ -1291,7 +1291,7 @@ keys are kept in the keychain too.
 - On the iPad, the Command Palette also lists the iPad menu's commands that
   it doesn't list itself, such as New Tab, Close Tab, Select Next Tab,
   Show or Hide Terminal Panel, Fill Screen, Bigger Code Font and API
-  Reference, each with its menu key. A row says what its menu item says
+  Reference, each with its menu key, if it has one. A row says what its menu item says
   now, is dimmed when the item is, and does what the item does.
 
   > [!NOTE]

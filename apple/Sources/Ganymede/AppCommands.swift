@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 /// A command the app's menus own, listed in the page's command palette
 /// (#1166): the app sends a JSON array of them with its `app-commands`
@@ -126,6 +127,44 @@ struct AppCommandState: Equatable {
     var toolbarShown: Bool
 }
 
+/// A menu key (#1167): what the iPad menu's `.keyboardShortcut` calls take
+/// and the palette writes as glyphs, so the two can't drift.
+struct MenuShortcut: Equatable {
+    var key: KeyEquivalent
+    var modifiers: EventModifiers = .command
+
+    /// The glyphs the Mac's palette rows use: modifiers `⌃⌥⇧⌘`, then the key.
+    var glyphs: String {
+        var out = ""
+        if modifiers.contains(.control) { out += "⌃" }
+        if modifiers.contains(.option) { out += "⌥" }
+        if modifiers.contains(.shift) { out += "⇧" }
+        if modifiers.contains(.command) { out += "⌘" }
+        let c = key.character
+        out += c == "\t" ? "⇥" : String(c).uppercased()
+        return out
+    }
+}
+
+extension View {
+    /// `keyboardShortcut` from a shared `MenuShortcut`.
+    func keyboardShortcut(_ shortcut: MenuShortcut) -> some View {
+        keyboardShortcut(shortcut.key, modifiers: shortcut.modifiers)
+    }
+}
+
+/// The keys of the menu commands the palette lists on the iPad (#1167).
+enum IPadMenuShortcut {
+    static let newTab = MenuShortcut(key: "t")
+    static let closeTab = MenuShortcut(key: "w")
+    static let nextTab = MenuShortcut(key: .tab, modifiers: [.control])
+    static let previousTab = MenuShortcut(key: .tab, modifiers: [.control, .shift])
+    static let terminalPanel = MenuShortcut(key: "`", modifiers: [.control])
+    static let codeFontBigger = MenuShortcut(key: "+")
+    static let codeFontSmaller = MenuShortcut(key: "-")
+    static let codeFontActualSize = MenuShortcut(key: "0")
+}
+
 /// The iPad menu's titles that the menu and the palette both say (#1167), so
 /// the two can't drift. The iPad's Fill Screen is not the Mac's Fill Window.
 enum IPadMenuTitle {
@@ -145,7 +184,9 @@ struct IPadMenuState: Equatable {
     /// Whether an area fills the window (`workspaceLayout.filled != nil`).
     var filled: Bool
     /// Whether the scene has iPad tabs, so New Tab, Close Tab and the tab
-    /// cycling exist (`iPadTabCommands` is published).
+    /// cycling exist (`iPadTabCommands` is published). Always true where
+    /// `sendAppCommands` runs today (`iPadRoot` only); kept for the table's
+    /// own correctness.
     var hasTabs: Bool
     var canClose: Bool
     var canCycle: Bool
@@ -165,40 +206,84 @@ enum IPadMenuCommands {
             items += [
                 AppCommandItem(
                     id: "menu:new-tab", label: IPadMenuTitle.newTab, group: "Window",
-                    keys: "⌘T", enabled: true),
+                    keys: IPadMenuShortcut.newTab.glyphs, enabled: true),
                 AppCommandItem(
                     id: "menu:close-tab", label: IPadMenuTitle.closeTab, group: "Window",
-                    keys: "⌘W", enabled: s.canClose),
+                    keys: IPadMenuShortcut.closeTab.glyphs, enabled: s.canClose),
                 AppCommandItem(
                     id: "menu:next-tab", label: IPadMenuTitle.nextTab, group: "Window",
-                    keys: "⌃⇥", enabled: s.canCycle),
+                    keys: IPadMenuShortcut.nextTab.glyphs, enabled: s.canCycle),
                 AppCommandItem(
                     id: "menu:previous-tab", label: IPadMenuTitle.previousTab, group: "Window",
-                    keys: "⌃⇧⇥", enabled: s.canCycle),
+                    keys: IPadMenuShortcut.previousTab.glyphs, enabled: s.canCycle),
             ]
         }
         items += [
             AppCommandItem(
                 id: "menu:terminal-panel",
                 label: ToolbarMenu.terminalPanelTitle(shown: s.panelShown), group: "View",
-                keys: "⌃`", enabled: true),
+                keys: IPadMenuShortcut.terminalPanel.glyphs, enabled: true),
             AppCommandItem(
                 id: "menu:fill-window",
                 label: s.filled ? IPadMenuTitle.restoreLayout : IPadMenuTitle.fillScreen,
                 group: "View", keys: "", enabled: true),
             AppCommandItem(
                 id: "menu:code-font-bigger", label: CodeFontMenuTitle.bigger, group: "View",
-                keys: "⌘+", enabled: true),
+                keys: IPadMenuShortcut.codeFontBigger.glyphs, enabled: true),
             AppCommandItem(
                 id: "menu:code-font-smaller", label: CodeFontMenuTitle.smaller, group: "View",
-                keys: "⌘-", enabled: true),
+                keys: IPadMenuShortcut.codeFontSmaller.glyphs, enabled: true),
             AppCommandItem(
                 id: "menu:code-font-actual-size", label: CodeFontMenuTitle.actualSize,
-                group: "View", keys: "⌘0", enabled: true),
+                group: "View", keys: IPadMenuShortcut.codeFontActualSize.glyphs, enabled: true),
             AppCommandItem(
                 id: "menu:api-reference", label: APIReferenceResources.title, group: "Help",
                 keys: "", enabled: s.apiReferenceAvailable),
         ]
         return items
+    }
+}
+
+/// What the iPad does for a palette row's id (#1167): the view maps each
+/// to the closure its menu item runs.
+enum IPadMenuAction: Equatable {
+    case newTab, closeTab, nextTab, previousTab
+    case togglePanel, toggleFill
+    case codeFontBigger, codeFontSmaller, codeFontActualSize
+    case apiReference
+}
+
+extension IPadMenuCommands {
+    /// The action for `id`: nil for an id the table doesn't list in this
+    /// state, or whose row is disabled. Any page can post an id, so only a
+    /// listed, enabled row runs.
+    static func action(for id: String, state: IPadMenuState) -> IPadMenuAction? {
+        guard let row = items(state).first(where: { $0.id == id }), row.enabled else { return nil }
+        switch id {
+        case "menu:new-tab": return .newTab
+        case "menu:close-tab": return .closeTab
+        case "menu:next-tab": return .nextTab
+        case "menu:previous-tab": return .previousTab
+        case "menu:terminal-panel": return .togglePanel
+        case "menu:fill-window": return .toggleFill
+        case "menu:code-font-bigger": return .codeFontBigger
+        case "menu:code-font-smaller": return .codeFontSmaller
+        case "menu:code-font-actual-size": return .codeFontActualSize
+        case "menu:api-reference": return .apiReference
+        default: return nil
+        }
+    }
+
+    /// The whole list the iPad sends: the window's View commands, then the
+    /// menu's.
+    static func sentItems(app: AppCommandState, menu: IPadMenuState) -> [AppCommandItem] {
+        AppCommandList.items(
+            sidebarShown: app.sidebarShown,
+            sidebarAvailable: app.sidebarAvailable,
+            inspectorShown: app.inspectorShown,
+            inspectorAvailable: app.inspectorAvailable,
+            zen: app.zen,
+            toolbarShown: app.toolbarShown
+        ) + items(menu)
     }
 }

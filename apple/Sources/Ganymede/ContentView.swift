@@ -2941,14 +2941,8 @@ struct ContentView: View {
 
     /// Sends the active page the app's commands (#1166), for its palette.
     private func sendAppCommands() {
-        currentPageModel.run("app-commands", arg: AppCommandList.json(AppCommandList.items(
-            sidebarShown: iPadAppCommandState.sidebarShown,
-            sidebarAvailable: iPadAppCommandState.sidebarAvailable,
-            inspectorShown: iPadAppCommandState.inspectorShown,
-            inspectorAvailable: iPadAppCommandState.inspectorAvailable,
-            zen: iPadAppCommandState.zen,
-            toolbarShown: iPadAppCommandState.toolbarShown
-        ) + IPadMenuCommands.items(iPadMenuState)))
+        currentPageModel.run("app-commands", arg: AppCommandList.json(
+            IPadMenuCommands.sentItems(app: iPadAppCommandState, menu: iPadMenuState)))
     }
 
     /// What the iPad menu's commands in the page's palette depend on (#1167).
@@ -2957,8 +2951,8 @@ struct ContentView: View {
             panelShown: panelShown,
             filled: workspaceLayout.filled != nil,
             hasTabs: isIPadTabbed,
-            canClose: iPadTabStore.canCloseActiveTab,
-            canCycle: iPadTabStore.sessions.count > 1,
+            canClose: iPadTabCommandsValue.canClose,
+            canCycle: iPadTabCommandsValue.canCycle,
             apiReferenceAvailable: !coverShown
         )
     }
@@ -2975,30 +2969,30 @@ struct ContentView: View {
             // The page asks for a fresh list when its palette opens (#1167).
             sendAppCommands()
         default:
-            if id.hasPrefix("menu:") { runIPadMenuCommand(id) }
+            guard id.hasPrefix("menu:") else { break }
+            // After this WebKit callback returns, as on the Mac: Close Tab
+            // would otherwise close the web view whose callback is running.
+            DispatchQueue.main.async { runIPadMenuCommand(id) }
         }
     }
 
     /// Runs an iPad menu command from the palette (#1167), as its menu item
-    /// does, and does nothing when the item is disabled. Any page can post an
-    /// id, so only the ids `IPadMenuCommands` lists run.
+    /// does; `IPadMenuCommands.action` is nil for an id that isn't listed or
+    /// is disabled, which does nothing.
     private func runIPadMenuCommand(_ id: String) {
-        let state = iPadMenuState
-        guard let row = IPadMenuCommands.items(state).first(where: { $0.id == id }), row.enabled
-        else { return }
+        guard let action = IPadMenuCommands.action(for: id, state: iPadMenuState) else { return }
         let tabs = iPadTabCommandsValue
-        switch id {
-        case "menu:new-tab": tabs.newTab()
-        case "menu:close-tab": tabs.closeTab()
-        case "menu:next-tab": tabs.nextTab()
-        case "menu:previous-tab": tabs.previousTab()
-        case "menu:terminal-panel": togglePanel()
-        case "menu:fill-window": toggleIPadFill()
-        case "menu:code-font-bigger": CodeFont.adjustSize(by: 1)
-        case "menu:code-font-smaller": CodeFont.adjustSize(by: -1)
-        case "menu:code-font-actual-size": CodeFont.resetSize()
-        case "menu:api-reference": openAPIReference()
-        default: break
+        switch action {
+        case .newTab: tabs.newTab()
+        case .closeTab: tabs.closeTab()
+        case .nextTab: tabs.nextTab()
+        case .previousTab: tabs.previousTab()
+        case .togglePanel: togglePanel()
+        case .toggleFill: toggleIPadFill()
+        case .codeFontBigger: CodeFont.adjustSize(by: 1)
+        case .codeFontSmaller: CodeFont.adjustSize(by: -1)
+        case .codeFontActualSize: CodeFont.resetSize()
+        case .apiReference: openAPIReference()
         }
     }
 

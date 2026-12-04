@@ -141,4 +141,45 @@ final class IPadMenuCommandsTests: XCTestCase {
         }
     }
     #endif
+
+    func testGlyphs() {
+        XCTAssertEqual(IPadMenuShortcut.newTab.glyphs, "⌘T")
+        XCTAssertEqual(IPadMenuShortcut.closeTab.glyphs, "⌘W")
+        XCTAssertEqual(IPadMenuShortcut.nextTab.glyphs, "⌃⇥")
+        XCTAssertEqual(IPadMenuShortcut.previousTab.glyphs, "⌃⇧⇥")
+        XCTAssertEqual(IPadMenuShortcut.terminalPanel.glyphs, "⌃`")
+        XCTAssertEqual(IPadMenuShortcut.codeFontBigger.glyphs, "⌘+")
+        XCTAssertEqual(IPadMenuShortcut.codeFontSmaller.glyphs, "⌘-")
+        XCTAssertEqual(IPadMenuShortcut.codeFontActualSize.glyphs, "⌘0")
+        XCTAssertEqual(MenuShortcut(key: "0", modifiers: [.command, .option]).glyphs, "⌥⌘0")
+    }
+
+    func testEveryListedIDHasItsOwnAction() {
+        let ids = IPadMenuCommands.items(state()).map(\.id)
+        let actions = ids.map { IPadMenuCommands.action(for: $0, state: state()) }
+        XCTAssertTrue(actions.allSatisfy { $0 != nil })
+        XCTAssertEqual(Set(actions.compactMap { $0 }).count, ids.count)
+        XCTAssertEqual(IPadMenuCommands.action(for: "menu:close-tab", state: state()), .closeTab)
+        XCTAssertEqual(IPadMenuCommands.action(for: "menu:fill-window", state: state()), .toggleFill)
+        XCTAssertEqual(IPadMenuCommands.action(for: "menu:terminal-panel", state: state()), .togglePanel)
+    }
+
+    func testDisabledUnknownAndUnlistedIDsHaveNoAction() {
+        XCTAssertNil(IPadMenuCommands.action(for: "menu:close-tab", state: state(canClose: false)))
+        XCTAssertNil(IPadMenuCommands.action(for: "menu:next-tab", state: state(canCycle: false)))
+        XCTAssertNil(
+            IPadMenuCommands.action(for: "menu:api-reference", state: state(apiReferenceAvailable: false)))
+        XCTAssertNil(IPadMenuCommands.action(for: "menu:quit", state: state()))
+        XCTAssertNil(IPadMenuCommands.action(for: "toggle-sidebar", state: state()))
+        XCTAssertNil(IPadMenuCommands.action(for: "menu:new-tab", state: state(hasTabs: false)))
+    }
+
+    func testSentListHasBothSets() {
+        let app = AppCommandState(
+            page: nil, ready: true, sidebarShown: true, sidebarAvailable: true, filled: nil,
+            inspectorShown: false, inspectorAvailable: true, zen: false, toolbarShown: true)
+        let ids = IPadMenuCommands.sentItems(app: app, menu: state()).map(\.id)
+        XCTAssertEqual(Array(ids.prefix(4)), ["toggle-sidebar", "toggle-inspector", "toggle-zen", "toggle-toolbar"])
+        XCTAssertEqual(Array(ids.dropFirst(4)), IPadMenuCommands.items(state()).map(\.id))
+    }
 }
