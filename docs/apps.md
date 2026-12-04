@@ -238,8 +238,10 @@ Settings > Remotes.
   and Apps Guide open ganymede-server.com, its docs and this page in the
   browser. Every example in the reference has a Copy button, which puts its
   code on the clipboard, and an Insert into notebook button, which adds a code
-  cell below the active cell of the most recently used notebook tab and
-  switches to it; Insert is disabled while no notebook is open.
+  cell below the active cell of the most recently used TypeScript notebook tab
+  in that window and switches to it. Insert is disabled while no TypeScript
+  notebook is open, in the reference's own window, and on the iPhone for now
+  (#1211).
 
   > [!NOTE]
   > **Unreleased.** Help > API Reference, Settings > Help > API Reference and
@@ -1436,8 +1438,9 @@ Terminals and text files cover the screen.
   one at the reference's first page. Every example in the reference has a Copy
   button, which puts its code on the clipboard, and an Insert into notebook
   button, which adds a code cell below the active cell of the most recently
-  used notebook tab and switches to it; Insert is disabled while no notebook
-  is open. On the iPhone, Settings > Help > API
+  used TypeScript notebook tab in that scene and switches to it. Insert is
+  disabled while no TypeScript notebook is open, and on the iPhone for now
+  (#1211). On the iPhone, Settings > Help > API
   Reference opens the reference in Settings, as before. The other links
   under Settings > Help and the iPad Help menu open ganymede-server.com, its
   docs and this page in Safari.

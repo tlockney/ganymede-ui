@@ -97,21 +97,12 @@ struct WorkspaceTabHost: View {
             // `requestToken` changes on every pick, so picking the page and
             // anchor already shown still navigates. Its examples insert into
             // the window's most recently focused notebook tab (#1186).
+            let insertion = controller.referenceExampleInsertion
             APIReferenceView(
                 url: APIReferenceResources.pageURL(page: tab.page, anchor: tab.anchor),
                 token: tab.requestToken,
-                insertTarget: { [weak controller] in
-                    guard let controller,
-                          let id = controller.referenceInsertTarget()
-                    else { return nil }
-                    return controller.sessions.first { $0.id == id }?.pageTab?.page
-                },
-                onInserted: { [weak controller] in
-                    guard let controller,
-                          let id = controller.referenceInsertTarget()
-                    else { return }
-                    controller.select(id)
-                }
+                insertTarget: insertion.insertTarget,
+                onInserted: insertion.onInserted
             )
         }
     }

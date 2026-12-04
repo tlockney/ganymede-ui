@@ -22,14 +22,16 @@ Without an app there is no Insert: Copy writes the code with
 or "Copy failed" when the write is rejected or the API is missing.
 
 The page exposes `window.__ganymedeReference.setInsertEnabled(enabled)`
-for the app: Insert starts disabled with the title "Open a notebook to
-insert", and turns on once the app says its notebook can take one. Copy
-stays enabled either way.
+for the app: Insert starts disabled with the title "Open a TypeScript
+notebook to insert", and turns on once the app says its notebook can take
+one. Copy stays enabled either way.
 
 `src/styles/reference.css` styles the buttons with the theme's variables.
-They show on hover and keyboard focus, and always on touch
-(`@media (hover: none)`); no colour is hard-coded, so light and dark
-themes both work.
+On a pointer device they overlay the code's top-right corner on hover and
+keyboard focus, and the block pads its first line down while they show so
+they cover no text. On touch (`@media (hover: none)`) they sit in their own
+right-aligned row above the code instead of over it. No colour is
+hard-coded, so light and dark themes both work.
 
 The notebook end is the new `insert-snippet` command (`arg`), which parses
 its `{ code, language }` argument (`referenceSnippet` in
@@ -59,26 +61,63 @@ document, not a trusted caller.
 Copy writes the code to the pasteboard in every presentation of the
 reference, on both platforms, through `APIReferencePasteboard`.
 
-Insert is the tab's business. `WorkspaceTabHost` and `IPadTabHost` pass
-`insertTarget`, which asks the window for
-`referenceInsertTarget()` — the most recently used page tab whose
-`page.state.editsCells`, so reference and editor tabs, a journal,
-a read-only notebook, and a console or folder tab all take none — and
-`onInserted`, which selects that tab so you see the new cell. The
-coordinator runs the page's `insert-snippet` command with the example's
-`{ code, language }` as a JSON argument, then calls `onInserted`. With no
-target the closure stays a no-op and Insert stays disabled.
+Insert is the tab's business. `WorkspaceTabHost` and `IPadTabHost` pass the
+window's (Mac) or scene's (iPad) `referenceExampleInsertion` — `insertTarget`,
+which asks the store for `referenceInsertTarget()`, and `onInserted`, which
+selects that tab so you see the new cell. `referenceInsertTarget()` takes the
+most recently used page tab whose `page.state.takesReferenceExample`: it
+edits cells (so reference and editor tabs, a journal, a read-only notebook,
+and a console or folder tab all take none) and its `kernelLanguage` is
+TypeScript or JavaScript, compared case-insensitively against `typescript`,
+`javascript`, `ts` and `js` — every bundled example is TypeScript, so a Python
+notebook takes none. The Mac falls back to any such tab when the visit
+history is empty, as it is after a restore. The coordinator runs the page's
+`insert-snippet` command with the example's `{ code, language }` as a JSON
+argument, then calls `onInserted`. With no target the closure stays a no-op
+and Insert stays disabled.
+
+The page posts one language name: `exampleActions` normalises a fence's short
+name, `ts` to `typescript` and `js` to `javascript`, through the same helper
+that `highlightCodeBlocks` reads the language with.
 
 `insertEnabled` is pushed to the page as
-`window.__ganymedeReference.setInsertEnabled(enabled)` when it changes
-and after each load, so Insert follows notebooks opening and closing.
-The page renders its examples after `didFinish` and assigns
-`window.__ganymedeReference` itself, later than the app could push to it;
-an injected user script therefore installs a stub up front that buffers
-the last value and hands it to the page's bridge when that appears.
+`window.__ganymedeReference.setInsertEnabled(enabled)` when it changes and
+after each load, so Insert follows notebooks opening and closing. The page
+renders its examples after `didFinish` and reassigns
+`window.__ganymedeReference` itself on every render and in-page navigation,
+later than the app could push to it. An injected user script therefore installs
+a wrapper up front whose `setInsertEnabled` records every value and forwards
+it to the page's bridge when there is one; each new bridge the page assigns is
+handed the latest value — never the stale one from before a bridge existed.
 
 Tests: `APIReferenceTests.swift` covers the message's parsing, its
-rejections, and insert running `insert-snippet` with the right argument
-only when there is a target; `IPadTabStoreTests.swift` and
+rejections, Copy writing the pasteboard, Insert running `insert-snippet` only
+when enabled and from the main frame, a live WebView whose bridge is
+reassigned (the new one gets the current state), `insertEnabled`'s pushes, and
+`teardown()` removing the handler; `IPadTabStoreTests.swift` and
 `WorkspaceTabStoreTests.swift` cover which tab `referenceInsertTarget()`
-returns, and when it is nil.
+returns, its language rule, the restore fallback on the Mac, and the
+insertion closures the hosts pass.
+
+### Fix round
+
+- `APIReference.swift`: the stub is now a wrapper that records every
+  `setInsertEnabled` value and forwards it, and the setter gives each new
+  bridge the latest one. This fixes Insert turning back off after an
+  in-page navigation set a false before the page's bridge existed.
+- Insert targets only a TypeScript or JavaScript notebook on Mac and iPad;
+  `PageState.takesReferenceExample` holds the rule. The disabled title reads
+  "Open a TypeScript notebook to insert".
+- The page posts `typescript`/`javascript`, normalised from `ts`/`js` with
+  `highlightCodeBlocks`' own language helper.
+- Copy in the app shows "Copied" for `COPY_RESET_MS`, the browser path's
+  1.5 s, and the aria-label is gone so screen readers get the visible text.
+- On touch the actions are a static row above the code; on pointer devices
+  the block pads its code down while they overlay it.
+- `PAGE_COMMANDS`' doc comment documents `insert-snippet`'s argument.
+- `docs/apps.md` (Mac and iPad) says which notebook Insert targets and where
+  it is disabled.
+- Tests: `npm run check`, `npm test` and `npm run build` pass; on the Mac
+  `xcodebuild test` passes `APIReferenceTests`, `WorkspaceTabStoreTests` and
+  `TabParityTests`; on an iPad simulator it passes `APIReferenceTests` and
+  `IPadTabStoreTests`. Exact counts are in the run's report.

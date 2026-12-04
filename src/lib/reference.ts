@@ -222,8 +222,25 @@ declare global {
   }
 }
 
-const INSERT_DISABLED_TITLE = 'Open a notebook to insert';
-const COPY_RESET_MS = 1500;
+const INSERT_DISABLED_TITLE = 'Open a TypeScript notebook to insert';
+/** How long a Copy button reads "Copied" or "Copy failed" before "Copy". */
+export const COPY_RESET_MS = 1500;
+
+/** The `language-…` class of a rendered code block, if it has one. */
+function codeBlockLanguage(codeEl: HTMLElement): string | null {
+  return /\blanguage-([^\s]+)/.exec(codeEl.className)?.[1] ?? null;
+}
+
+/**
+ * The one language name an example posts to the app (#1186): some fences use
+ * `ts` and `js` for the TypeScript and JavaScript their code is written in.
+ */
+export function normalizeExampleLanguage(language: string): string {
+  const lower = language.toLowerCase();
+  if (lower === 'ts') return 'typescript';
+  if (lower === 'js') return 'javascript';
+  return language;
+}
 
 /** Whether the app's notebook can take an Insert; false until it says so. */
 let insertEnabled = false;
@@ -261,7 +278,7 @@ export function exampleActions(container: ParentNode & Node, post?: ReferenceExa
     if (!pre || pre.parentElement?.classList.contains('ref-example')) continue;
 
     const code = (codeEl.textContent ?? '').replace(/\n$/, '');
-    const language = /\blanguage-([^\s]+)/.exec(codeEl.className)?.[1] ?? 'typescript';
+    const language = normalizeExampleLanguage(codeBlockLanguage(codeEl) ?? 'typescript');
 
     const wrap = doc.createElement('div');
     wrap.className = 'ref-example';
@@ -277,18 +294,18 @@ export function exampleActions(container: ParentNode & Node, post?: ReferenceExa
     copy.type = 'button';
     copy.className = 'ref-example-button';
     copy.textContent = 'Copy';
-    copy.setAttribute('aria-label', 'Copy code to clipboard');
     copy.addEventListener('click', () => {
-      if (appPost) {
-        appPost({ action: 'copy', code, language });
-        return;
-      }
       const show = (text: string) => {
         copy.textContent = text;
         win.setTimeout(() => {
           copy.textContent = 'Copy';
         }, COPY_RESET_MS);
       };
+      if (appPost) {
+        appPost({ action: 'copy', code, language });
+        show('Copied');
+        return;
+      }
       const clipboard: Clipboard | undefined = win.navigator?.clipboard;
       if (typeof clipboard?.writeText !== 'function') {
         show('Copy failed');
@@ -328,7 +345,7 @@ async function highlightCodeBlocks(container: ParentNode, doc: Document): Promis
   const uniqueSpecs = new Set<IEditorLanguage>();
 
   for (const codeEl of blocks) {
-    const lang = /\blanguage-([^\s]+)/.exec(codeEl.className)?.[1];
+    const lang = codeBlockLanguage(codeEl);
     if (!lang) continue;
     let spec = specsByName.get(lang);
     if (spec === undefined) {

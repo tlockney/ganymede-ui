@@ -1428,6 +1428,16 @@ describe('App', () => {
     // Not the command's argument: the app gets false, and nothing is inserted.
     expect(await window.ganymede!.command('insert-snippet', '{not json')).toBe(false);
     expect(insert).toHaveBeenCalledTimes(1);
+
+    // A notebook that refuses the cell (journal or read-only) is false too.
+    insert.mockReturnValueOnce(false);
+    expect(
+      await window.ganymede!.command(
+        'insert-snippet',
+        JSON.stringify({ code: 'jupyter.display(2)', language: 'typescript' }),
+      ),
+    ).toBe(false);
+    expect(insert).toHaveBeenCalledTimes(2);
   });
 
   it('switches the notebook to its journal view from the toolbar and the app (#184, #1083)', async () => {

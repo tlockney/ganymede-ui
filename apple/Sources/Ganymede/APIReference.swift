@@ -397,23 +397,31 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         controller.addUserScript(Self.insertEnabledScript)
     }
 
-    /// Holds the last Insert-enabled value for the page (#1186). The reference
+    /// Holds the Insert-enabled value for the page (#1186). The reference
     /// renders its examples after `didFinish` and only then assigns
     /// `window.__ganymedeReference`, so a push at load time would otherwise be
-    /// lost and Insert would stay disabled. The stub keeps the value, and the
-    /// setter hands it to the page's own bridge the moment it appears.
+    /// lost and Insert would stay disabled. The getter always returns this
+    /// stub: its setter records every value and forwards it to the page's own
+    /// bridge when there is one, and the page's assignment hands each new
+    /// bridge the last value — so navigating to another page, which reassigns
+    /// the bridge, keeps the state instead of applying a stale one.
     private static let insertEnabledScript = WKUserScript(
         source: """
         (() => {
           const key = '__ganymedeReference';
           const pending = { value: null };
-          const stub = {
-            setInsertEnabled(enabled) { pending.value = !!enabled; },
-          };
           let bridge = null;
+          const stub = {
+            setInsertEnabled(enabled) {
+              pending.value = !!enabled;
+              if (bridge && typeof bridge.setInsertEnabled === 'function') {
+                bridge.setInsertEnabled(pending.value);
+              }
+            },
+          };
           Object.defineProperty(window, key, {
             configurable: true,
-            get() { return bridge ?? stub; },
+            get() { return stub; },
             set(value) {
               bridge = value;
               if (pending.value !== null && typeof value?.setInsertEnabled === 'function') {
@@ -523,9 +531,12 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     /// The page's example buttons (#1186). Only the page itself may send it,
     /// and only a message `APIReferenceExampleMessage` accepts.
     func received(referenceExample message: WKScriptMessage) {
-        guard message.frameInfo.isMainFrame,
-              let example = APIReferenceExampleMessage(body: message.body)
-        else { return }
+        handle(referenceExample: message.body, isMainFrame: message.frameInfo.isMainFrame)
+    }
+
+    /// Acts on a reference example's Copy or Insert message (#1186).
+    func handle(referenceExample body: Any, isMainFrame: Bool) {
+        guard isMainFrame, let example = APIReferenceExampleMessage(body: body) else { return }
         switch example.action {
         case .copy:
             onCopy(example.code)

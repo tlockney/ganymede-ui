@@ -476,6 +476,7 @@ body.reference-body {
 
 .ref-example > pre {
   margin: 0;
+  transition: padding-top 120ms ease;
 }
 
 .ref-example-actions {
@@ -493,9 +494,31 @@ body.reference-body {
   opacity: 1;
 }
 
+/* Pointer devices show the actions over the code's top-right corner; the
+ * block moves its first line down while they show, so they cover no text. */
+@media (hover: hover) {
+  .ref-example:hover > pre,
+  .ref-example:focus-within > pre {
+    padding-top: 40px;
+  }
+}
+
+/* Touch has no hover: the actions sit in their own right-aligned row above
+ * the code, where they cover no line of it. */
 @media (hover: none) {
+  .ref-example {
+    display: flex;
+    flex-direction: column;
+  }
+
   .ref-example-actions {
+    position: static;
+    order: -1;
+    align-self: flex-end;
+    padding-bottom: 6px;
     opacity: 1;
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
 }
 

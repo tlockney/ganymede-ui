@@ -966,4 +966,57 @@ final class IPadTabStoreTests: XCTestCase {
         store.session(id: notebook)?.pageTab?.page.update(journal)
         XCTAssertNil(store.referenceInsertTarget())
     }
+
+    /// Only a notebook whose kernel runs the language the examples are written
+    /// in takes the insert (#1186).
+    func testReferenceInsertTargetSkipsANotebookInAnotherLanguage() {
+        let store = makeStore()
+        let typed = store.openNotebook(path: "Ganymede/typed.ipynb", place: .thisDevice)
+        store.session(id: typed)?.pageTab?.page.update(makeState(path: "Ganymede/typed.ipynb"))
+        let python = store.openNotebook(path: "Ganymede/python.ipynb", place: .thisDevice)
+        store.session(id: python)?.pageTab?.page.update(
+            makeState(path: "Ganymede/python.ipynb", language: "python")
+        )
+
+        let reference = store.openReference(page: "api/cells")
+        XCTAssertEqual(store.selectedID, reference)
+        XCTAssertEqual(store.referenceInsertTarget(), typed)
+
+        store.session(id: python)?.pageTab?.page.update(
+            makeState(path: "Ganymede/python.ipynb", language: nil)
+        )
+        XCTAssertEqual(store.referenceInsertTarget(), typed, "a page without a language is skipped")
+
+        store.session(id: python)?.pageTab?.page.update(
+            makeState(path: "Ganymede/python.ipynb", language: "JavaScript")
+        )
+        XCTAssertEqual(store.referenceInsertTarget(), python, "JavaScript takes them too")
+
+        store.closeTab(typed)
+        XCTAssertNil(store.referenceInsertTarget(), "only Python is open")
+        store.closeTab(python)
+        XCTAssertNil(store.referenceInsertTarget())
+    }
+
+    /// The handlers resolve the notebook's page when they run, and showing it
+    /// selects that notebook (#1186).
+    func testReferenceInsertHandlersResolveAndShowTheTargetNotebook() {
+        let store = makeStore()
+        let notebook = store.openNotebook(path: "Ganymede/alpha.ipynb", place: .thisDevice)
+        store.session(id: notebook)?.pageTab?.page.update(makeState(path: "Ganymede/alpha.ipynb"))
+        let page = store.session(id: notebook)?.pageTab?.page
+
+        let reference = store.openReference(page: "api/cells")
+        let insertion = store.referenceExampleInsertion
+        XCTAssertTrue(insertion.insertTarget() === page)
+
+        insertion.onInserted()
+        XCTAssertEqual(store.selectedID, notebook)
+
+        store.select(reference)
+        store.closeTab(notebook)
+        XCTAssertNil(insertion.insertTarget())
+        insertion.onInserted()
+        XCTAssertEqual(store.selectedID, reference)
+    }
 }

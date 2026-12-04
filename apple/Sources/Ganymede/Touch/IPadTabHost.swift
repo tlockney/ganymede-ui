@@ -81,18 +81,8 @@ struct IPadTabHost: View {
             APIReferenceView(
                 url: APIReferenceResources.pageURL(page: tab.page, anchor: tab.anchor),
                 token: tab.requestToken,
-                insertTarget: { [weak tabStore] in
-                    guard let tabStore,
-                          let id = tabStore.referenceInsertTarget()
-                    else { return nil }
-                    return tabStore.allPageTabs.first { $0.id == id }?.page
-                },
-                onInserted: { [weak tabStore] in
-                    guard let tabStore,
-                          let id = tabStore.referenceInsertTarget()
-                    else { return }
-                    tabStore.select(id)
-                }
+                insertTarget: tabStore.referenceExampleInsertion.insertTarget,
+                onInserted: tabStore.referenceExampleInsertion.onInserted
             )
         }
     }

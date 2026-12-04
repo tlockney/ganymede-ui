@@ -91,6 +91,8 @@ export type NativeHooks = {
  * Markdown preview in Markdown cells (#672). `toggle-wrap-code` turns the
  * wrapping of long lines in cells on or off (#813).
  * `restart-run-all` restarts the kernel, then runs every cell (#812).
+ * `insert-snippet` takes `{ code, language }` as JSON (the API reference's
+ * example) and adds it as a code cell below the active cell (#1186).
  * `toggle-journal` switches the open notebook between the journal view and
  * the notebook (#184); `PageState.journal` says which shows (#724).
  * `go-to-definition` and `rename-symbol` act on the name at the open
