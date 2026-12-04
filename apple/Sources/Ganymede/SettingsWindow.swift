@@ -154,6 +154,7 @@ private struct ZenSettings: View {
     var body: some View {
         Section {
             Toggle("Hide status bar in Zen mode", isOn: $hidesStatusBar)
+                .accessibilityIdentifier("settings-zen-hides-status-bar")
         } footer: {
             Text("View › \(ZenMenu.enterTitle) (\(ZenMenu.zenKeys)) hides the sidebar, inspector, terminal panel and toolbar.")
         }

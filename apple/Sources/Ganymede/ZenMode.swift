@@ -91,6 +91,17 @@ enum ZenMode {
         inZen || portrait || hidesSidebar ? .hidden : .automatic
     }
 
+    /// What a fill starting or ending does to the iPad's columns: hidden in
+    /// Zen mode or under a fill that hides the sidebar; the system's choice
+    /// when a fill ends in a wide window; nil, no change, when it ends in
+    /// portrait, where the person may have shown the column again (⌃⌘S).
+    static func iPadColumnsOnFillChange(
+        inZen: Bool, portrait: Bool, hidesSidebar: Bool
+    ) -> SidebarColumns? {
+        if hidesSidebar || inZen { return .hidden }
+        return portrait ? nil : .automatic
+    }
+
     /// The columns on leaving Zen mode, from whether the sidebar showed
     /// before: the system's choice, which a portrait window hides itself.
     static func iPadColumnsOnExit(sidebar: Bool) -> SidebarColumns {

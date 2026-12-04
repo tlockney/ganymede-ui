@@ -508,7 +508,8 @@ stays open. View > Hide Toolbar / Show Toolbar (`⌥⌘T`, also in the palette)
 hides or shows just the toolbar, in Zen mode or not. Zen mode is per window,
 works in full screen and out of it, and isn't kept across launches: a window
 that quit in Zen mode opens with its layout back. View > Hide Status Bar
-(`⌘/`) still means what it did; Zen mode doesn't change that choice.
+(`⌘/`) still means what it did and Zen mode doesn't change that choice, but
+the item is disabled in Zen mode while **Hide status bar in Zen mode** is on.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in

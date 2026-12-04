@@ -177,13 +177,38 @@ final class ZenModeTests: XCTestCase {
             ZenMode.iPadColumns(inZen: false, portrait: false, hidesSidebar: false), .automatic)
     }
 
-    func testOutsideZenColumnsFollowPortraitAndFill() {
+    func testOutsideZenSizeChangesFollowPortraitAndFill() {
         XCTAssertEqual(
             ZenMode.iPadColumns(inZen: false, portrait: true, hidesSidebar: false), .hidden)
         XCTAssertEqual(
             ZenMode.iPadColumns(inZen: false, portrait: false, hidesSidebar: true), .hidden)
         XCTAssertEqual(
             ZenMode.iPadColumns(inZen: false, portrait: false, hidesSidebar: false), .automatic)
+    }
+
+    func testAFillEndingInPortraitLeavesTheColumnAlone() {
+        // ⌃⌘S shows the column right after restoring the layout; hiding it
+        // again here would undo that.
+        XCTAssertNil(
+            ZenMode.iPadColumnsOnFillChange(inZen: false, portrait: true, hidesSidebar: false))
+        XCTAssertEqual(
+            ZenMode.iPadColumnsOnFillChange(inZen: false, portrait: false, hidesSidebar: false),
+            .automatic)
+    }
+
+    func testAFillStartingHidesTheColumnAndZenKeepsItHidden() {
+        for portrait in [true, false] {
+            XCTAssertEqual(
+                ZenMode.iPadColumnsOnFillChange(
+                    inZen: false, portrait: portrait, hidesSidebar: true),
+                .hidden)
+            for hides in [true, false] {
+                XCTAssertEqual(
+                    ZenMode.iPadColumnsOnFillChange(
+                        inZen: true, portrait: portrait, hidesSidebar: hides),
+                    .hidden)
+            }
+        }
     }
 
     func testExitingUsesTheSystemsChoiceNotShown() {

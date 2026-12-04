@@ -924,7 +924,11 @@ struct ContentView: View {
             workspaceLayout: $workspaceLayout
         ))
         .onChange(of: workspaceLayout.hidesSidebar) { _, hides in
-            columns = ZenMode.iPadColumns(inZen: inZen, portrait: portrait, hidesSidebar: hides)
+            if let next = ZenMode.iPadColumnsOnFillChange(
+                inZen: inZen, portrait: portrait, hidesSidebar: hides
+            ) {
+                columns = next
+            }
         }
         .onAppear {
             panel.resize(to: panelHeight, available: .infinity)

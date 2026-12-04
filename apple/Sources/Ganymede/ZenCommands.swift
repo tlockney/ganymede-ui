@@ -35,6 +35,47 @@ struct ZenModeCommand: View {
     }
 }
 
+#if os(macOS)
+/// The key window's own toolbar, for View › Show / Hide Toolbar in windows
+/// that publish no Zen toggles: whether it has one and shows it. AppKit
+/// doesn't publish either, so this follows the key window and is refreshed
+/// after the item runs.
+@MainActor
+@Observable
+final class KeyWindowToolbar {
+    static let shared = KeyWindowToolbar()
+
+    private(set) var hasToolbar = false
+    private(set) var isVisible = true
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+
+    private init() {
+        refresh()
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            observers.append(
+                NotificationCenter.default.addObserver(
+                    forName: name, object: nil, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.refresh() }
+                })
+        }
+    }
+
+    func refresh() {
+        let toolbar = NSApplication.shared.keyWindow?.toolbar
+        hasToolbar = toolbar != nil
+        isVisible = toolbar?.isVisible ?? true
+    }
+
+    /// Toggles the key window's toolbar, then reads it again once AppKit has.
+    func toggle() {
+        NSApplication.shared.keyWindow?.toggleToolbarShown(nil)
+        refresh()
+        DispatchQueue.main.async { [self] in refresh() }
+    }
+}
+#endif
+
 /// View › Show / Hide Toolbar (⌥⌘T). On the Mac it replaces the system's
 /// own item, which the window's toolbar would otherwise add with the same
 /// key. A window that isn't a notebook window (Terminal, an editor, the API
@@ -45,17 +86,17 @@ struct ToolbarToggleCommand: View {
 
     var body: some View {
         #if os(macOS)
-        let window = NSApp.keyWindow
-        let shown = toggles?.toolbarShown ?? (window?.toolbar?.isVisible ?? true)
+        let keyWindow = KeyWindowToolbar.shared
+        let shown = toggles?.toolbarShown ?? keyWindow.isVisible
         Button(ZenMenu.toolbarTitle(shown: shown)) {
             if let toggles {
                 toggles.toggleToolbar()
             } else {
-                NSApp.keyWindow?.toggleToolbarShown(nil)
+                keyWindow.toggle()
             }
         }
         .keyboardShortcut("t", modifiers: [.command, .option])
-        .disabled(toggles == nil && window?.toolbar == nil)
+        .disabled(toggles == nil && !keyWindow.hasToolbar)
         #else
         Button(ZenMenu.toolbarTitle(shown: toggles?.toolbarShown ?? true)) { toggles?.toggleToolbar() }
             .keyboardShortcut("t", modifiers: [.command, .option])

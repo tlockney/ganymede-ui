@@ -240,5 +240,79 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         waitFor(sidebar, timeout: 10)
         waitFor(inspector, timeout: 10)
     }
+
+    /// ⌥⌘T and View › Hide/Show Toolbar hide and show the window's toolbar (#1173).
+    func testToolbarToggleHidesAndShowsTheWindowToolbar() throws {
+        try writeNotebook(relativePath: "bar.ipynb", cells: [codeCell("console.log(1);")])
+        launchApp(openPath: "bar.ipynb", windowSize: "1000x700")
+        waitForNotebookOpen(timeout: 30)
+
+        let toolbar = app.windows.firstMatch.toolbars.firstMatch
+        waitFor(toolbar, timeout: 10)
+
+        app.typeKey("t", modifierFlags: [.command, .option])
+        waitForDisappear(toolbar, timeout: 10)
+
+        app.menuBars.menuBarItems["View"].click()
+        app.menuBars.menuBarItems["View"].menuItems["Show Toolbar"].click()
+        waitFor(toolbar, timeout: 10)
+
+        app.menuBars.menuBarItems["View"].click()
+        app.menuBars.menuBarItems["View"].menuItems["Hide Toolbar"].click()
+        waitForDisappear(toolbar, timeout: 10)
+
+        app.typeKey("t", modifierFlags: [.command, .option])
+        waitFor(toolbar, timeout: 10)
+    }
+
+    /// With "Hide status bar in Zen mode" off, the status bar stays in Zen mode (#1173).
+    func testStatusBarStaysInZenWhenTheSettingIsOff() throws {
+        try writeNotebook(relativePath: "bar.ipynb", cells: [codeCell("console.log(1);")])
+        launchApp(openPath: "bar.ipynb", windowSize: "1000x700")
+        waitForNotebookOpen(timeout: 30)
+        let statusBar = element("status-bar")
+        waitFor(statusBar, timeout: 10)
+
+        app.typeKey(",", modifierFlags: .command)
+        let settingsWin = app.windows.matching(
+            NSPredicate(format: "identifier == 'com_apple_SwiftUI_Settings_window' OR title IN {'Settings', 'General'}")
+        ).firstMatch
+        waitFor(settingsWin, timeout: 10)
+        let toggle = settingsWin.descendants(matching: .any)
+            .matching(identifier: "settings-zen-hides-status-bar").firstMatch
+        waitFor(toggle, timeout: 5).click()
+        app.typeKey("w", modifierFlags: .command)
+        waitForDisappear(settingsWin, timeout: 5)
+
+        let sidebar = element("navigator-sidebar")
+        app.typeKey("z", modifierFlags: [.control, .command])
+        waitForDisappear(sidebar, timeout: 10)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertTrue(statusBar.exists, "the setting is off, so Zen mode keeps the status bar")
+
+        app.typeKey("z", modifierFlags: [.control, .command])
+        waitFor(sidebar, timeout: 10)
+        XCTAssertTrue(statusBar.exists)
+    }
+
+    /// A terminal panel opened during Zen mode stays open on exit (#1173).
+    func testAPanelOpenedInZenStaysOpenAfterExit() throws {
+        try writeNotebook(relativePath: "zenpanel.ipynb", cells: [codeCell("console.log(1);")])
+        launchApp(openPath: "zenpanel.ipynb", windowSize: "1000x700")
+        waitForNotebookOpen(timeout: 30)
+        let sidebar = element("navigator-sidebar")
+        let panel = element("bottom-panel")
+        XCTAssertFalse(panel.exists)
+
+        app.typeKey("z", modifierFlags: [.control, .command])
+        waitForDisappear(sidebar, timeout: 10)
+        app.typeKey("`", modifierFlags: .control)
+        waitFor(panel, timeout: 10)
+
+        app.menuBars.menuBarItems["View"].click()
+        app.menuBars.menuBarItems["View"].menuItems["Exit Zen Mode"].click()
+        waitFor(sidebar, timeout: 10)
+        XCTAssertTrue(panel.exists, "opened during Zen mode, the panel stays")
+    }
 }
 #endif
