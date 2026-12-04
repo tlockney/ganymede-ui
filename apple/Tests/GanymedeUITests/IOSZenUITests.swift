@@ -17,22 +17,24 @@ final class IOSZenUITests: GanymedeUITestCase {
         waitFor(sidebar, timeout: 10)
         waitFor(toolbarItem, timeout: 10)
 
+        // A hidden split-view column stays in the tree, off screen, so
+        // "hidden" means not hittable, as the rotation test checks (#208).
         app.typeKey("z", modifierFlags: [.control, .command])
-        waitForDisappear(sidebar, timeout: 10)
-        waitForDisappear(toolbarItem, timeout: 10)
+        XCTAssertTrue(waitUntil(timeout: 10) { !sidebar.isHittable })
+        XCTAssertTrue(waitUntil(timeout: 10) { !toolbarItem.isHittable })
 
         // Rotating to portrait and back in Zen mode leaves the sidebar hidden.
         XCUIDevice.shared.orientation = .portrait
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
-        XCTAssertFalse(sidebar.exists)
+        XCTAssertFalse(sidebar.isHittable)
         XCUIDevice.shared.orientation = .landscapeLeft
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
-        XCTAssertFalse(sidebar.exists, "widening in Zen mode keeps the sidebar hidden")
-        XCTAssertFalse(toolbarItem.exists)
+        XCTAssertFalse(sidebar.isHittable, "widening in Zen mode keeps the sidebar hidden")
+        XCTAssertFalse(toolbarItem.isHittable)
 
         app.typeKey("z", modifierFlags: [.control, .command])
-        waitFor(sidebar, timeout: 10)
-        waitFor(toolbarItem, timeout: 10)
+        XCTAssertTrue(waitUntil(timeout: 10) { sidebar.isHittable })
+        XCTAssertTrue(waitUntil(timeout: 10) { toolbarItem.isHittable })
     }
 
     /// ⌥⌘T hides and shows the toolbar alone: the sidebar stays (#1173).
@@ -51,12 +53,12 @@ final class IOSZenUITests: GanymedeUITestCase {
         waitFor(toolbarItem, timeout: 10)
 
         app.typeKey("t", modifierFlags: [.command, .option])
-        waitForDisappear(toolbarItem, timeout: 10)
-        XCTAssertTrue(sidebar.exists, "only the toolbar goes")
+        XCTAssertTrue(waitUntil(timeout: 10) { !toolbarItem.isHittable })
+        XCTAssertTrue(sidebar.isHittable, "only the toolbar goes")
 
         app.typeKey("t", modifierFlags: [.command, .option])
-        waitFor(toolbarItem, timeout: 10)
-        XCTAssertTrue(sidebar.exists)
+        XCTAssertTrue(waitUntil(timeout: 10) { toolbarItem.isHittable })
+        XCTAssertTrue(sidebar.isHittable)
     }
 }
 #endif
