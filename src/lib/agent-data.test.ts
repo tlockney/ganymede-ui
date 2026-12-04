@@ -52,7 +52,7 @@ function engineWith(options: Options = {}) {
         schema: { fields: [] },
         toArray: () => values.map(value => ({ toJSON: () => value })),
       });
-      if (sql.startsWith('SET ')) return table([]);
+      if (sql.startsWith('SET ') || sql.startsWith('LOAD ')) return table([]);
       if (sql.startsWith('select count(*)')) return table([{ n: BigInt(options.count ?? 0) }]);
       if (sql.startsWith('describe')) {
         if (options.describeError) throw new Error('no describe');
@@ -178,6 +178,22 @@ describe('createAgentDataQuery', () => {
       '../other/a.csv is outside the workspace.',
     );
 
+    // A root written with `./` or a trailing `/` confines as the plain path does.
+    const dotted = hookFor(
+      {},
+      {
+        backend: () => backendWith({ 'work/moons.csv': { text: 'a\n1\n' } }),
+        folder: () => 'work',
+        root: () => './work/',
+      },
+    );
+    await expect(dotted.hook("select * from 'moons.csv'", { maxRows: 5 })).resolves.toMatchObject({
+      files: ['work/moons.csv'],
+    });
+    await expect(dotted.hook("select * from '../moons.csv'", { maxRows: 5 })).rejects.toThrow(
+      '../moons.csv is outside the workspace.',
+    );
+
     const empty = hookFor({}, { folder: () => 'work', root: () => '' });
     await expect(empty.hook("select * from '../moons.csv'", { maxRows: 5 })).resolves.toMatchObject(
       { files: ['moons.csv'] },
@@ -225,6 +241,14 @@ describe('createAgentDataQuery', () => {
     expect(mock.register).toHaveBeenCalledTimes(1);
     expect(mock.register.mock.calls[0][0]).toBe('moons.csv');
     expect(Array.from(mock.register.mock.calls[0][1]).length).toBeGreaterThan(0);
+    // Then only the registered file may be read, before the statement runs.
+    expect(queries.slice(2, 4)).toEqual([
+      "SET allowed_paths = ['moons.csv']",
+      'SET enable_external_access = false',
+    ]);
+    expect(mock.register.mock.invocationCallOrder[0]).toBeLessThan(
+      mock.query.mock.invocationCallOrder[2]!,
+    );
     expect(mock.stream).toHaveBeenCalledWith("select * from 'moons.csv'", 5);
     expect(mock.close).toHaveBeenCalledTimes(1);
     expect(result).toEqual({
@@ -313,5 +337,70 @@ describe('createAgentDataQuery', () => {
     const noRoot = hookFor({}, { root: () => null });
     await expect(noRoot.hook('select 1', { maxRows: 5 })).resolves.toBe('unavailable');
     expect(noRoot.openEngine).not.toHaveBeenCalled();
+  });
+  it('loads the Parquet and JSON readers before it locks files down', async () => {
+    const { hook, queries } = hookFor(
+      { count: 0 },
+      {
+        backend: () =>
+          backendWith({ 'a.parquet': { text: 'PAR1' }, 'b.json': { text: '[]' }, ...csv }),
+      },
+    );
+    await hook("select * from 'a.parquet', 'b.json', 'moons.csv'", { maxRows: 5 });
+    expect(queries.slice(2, 6)).toEqual([
+      'LOAD parquet',
+      'LOAD json',
+      "SET allowed_paths = ['a.parquet', 'b.json', 'moons.csv']",
+      'SET enable_external_access = false',
+    ]);
+  });
+
+  it('runs the statement without its semicolon or a comment after it', async () => {
+    const { hook, queries, mock } = hookFor({ count: 1 });
+    await hook("select * from 'moons.csv'; -- the moons", { maxRows: 5 });
+    expect(queries).toContain("select count(*) as n from (\nselect * from 'moons.csv'\n)");
+    expect(mock.stream).toHaveBeenCalledWith("select * from 'moons.csv'", 5);
+  });
+
+  it('stops while DuckDB starts, and closes an engine that starts after that', async () => {
+    const controller = new AbortController();
+    const late = engineWith();
+    let start!: (engine: Engine) => void;
+    const { hook } = hookFor(
+      {},
+      { openEngine: () => new Promise<Engine>(resolve => (start = resolve)) },
+    );
+    const pending = hook('select 1', { maxRows: 5, signal: controller.signal });
+    controller.abort();
+    await expect(pending).rejects.toThrow('The request was stopped.');
+    start(late.engine);
+    await vi.waitFor(() => expect(late.mock.close).toHaveBeenCalledTimes(1));
+    expect(late.queries).toEqual([]);
+  });
+
+  it('stops, and closes the engine, while a file is still being read', async () => {
+    const fake = fakeServices({ '': [] });
+    fake.contents.get.mockImplementation((() => new Promise(() => {})) as never);
+    const stuck = () => fakeBackend(fake.services, { kind: 'browser' });
+
+    const controller = new AbortController();
+    const aborted = hookFor({}, { backend: stuck });
+    const pending = aborted.hook("select * from 'moons.csv'", {
+      maxRows: 5,
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => expect(fake.contents.get).toHaveBeenCalled());
+    controller.abort();
+    await expect(pending).rejects.toThrow('The request was stopped.');
+    expect(aborted.mock.close).toHaveBeenCalledTimes(1);
+
+    vi.useFakeTimers();
+    const timed = hookFor({}, { backend: stuck });
+    const late = expect(timed.hook("select * from 'moons.csv'", { maxRows: 5 })).rejects.toThrow(
+      'The query did not finish in 15 seconds.',
+    );
+    await vi.advanceTimersByTimeAsync(DATA_QUERY_TIMEOUT_MS);
+    await late;
+    expect(timed.mock.close).toHaveBeenCalledTimes(1);
   });
 });

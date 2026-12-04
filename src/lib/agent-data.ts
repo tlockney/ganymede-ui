@@ -24,6 +24,7 @@ import {
   withoutComments,
   type ResultRows,
 } from './duckdb-console';
+import { dataKind } from './data-files';
 import { kernelModules } from './kernel-modules';
 import { type Engine, plain } from './parquet';
 import { messageOf } from './problems';
@@ -81,25 +82,34 @@ function readStatement(sql: string): { keyword: string } | { error: string } {
   return { error: `data_query only reads: ${name} is not allowed.` };
 }
 
+/**
+ * The workspace root as a contents path, `.` and empty parts dropped as
+ * `file_read` drops them; undefined when it climbs with `..`.
+ */
+function normalRoot(root: string): string | undefined {
+  const parts = root.split('/').filter(part => part !== '' && part !== '.');
+  return parts.includes('..') ? undefined : parts.join('/');
+}
+
 /** Whether a contents path is the workspace root or below it; an empty root allows all. */
 function insideRoot(path: string, root: string): boolean {
   return !root || path === root || path.startsWith(`${root}/`);
 }
 
+/** A SQL string literal. */
+const quoted = (text: string) => `'${text.replaceAll("'", "''")}'`;
+
 /**
- * Reads and registers every file the statement names, checking each is a
- * workspace file the agent may read, and answers the contents paths it
- * read. Missing files are left to DuckDB to report, as the console does.
+ * Every file the statement names, as written and as a contents path,
+ * checked to be a workspace file the agent may read; throws with what to
+ * tell the agent for the first that isn't.
  */
-async function readFiles(
+function workspaceFiles(
   sql: string,
   folder: string,
   root: string,
-  backend: Backend,
-  engine: Engine,
-): Promise<string[]> {
-  const read: string[] = [];
-  for (const written of filePaths(sql)) {
+): { written: string; path: string }[] {
+  return filePaths(sql).map(written => {
     if (/[*?[]/.test(written)) {
       throw new Error(`${written}: wildcards aren't supported; name each file.`);
     }
@@ -110,9 +120,29 @@ async function readFiles(
     if ('outside' in at || !insideRoot(at.local, root)) {
       throw new Error(`${written} is outside the workspace.`);
     }
-    if (await registerWorkspaceFile(engine, backend, written, at.local)) read.push(at.local);
+    return { written, path: at.local };
+  });
+}
+
+/**
+ * Reads and registers `files`, and answers the contents paths it read and
+ * the names it registered them under. Missing files are left to DuckDB to
+ * report, as the console does.
+ */
+async function readFiles(
+  files: { written: string; path: string }[],
+  backend: Backend,
+  engine: Engine,
+): Promise<{ read: string[]; names: string[] }> {
+  const read: string[] = [];
+  const names: string[] = [];
+  for (const { written, path } of files) {
+    if (await registerWorkspaceFile(engine, backend, written, path)) {
+      read.push(path);
+      names.push(written);
+    }
   }
-  return read;
+  return { read, names };
 }
 
 /** The rows in the whole result, for a statement `select count(*)` can wrap. */
@@ -168,28 +198,35 @@ async function runStatement(
   for (let r = 0; r < shown; r++) {
     rows.push(fields.map((field, i) => cellText(result.getChildAt(i)?.get(r), field.type)));
   }
+  // A DESCRIBE, SUMMARIZE or SHOW that ran past `maxRows` is counted only
+  // so far; their results are small, so the rows read are the total.
   return { columns, rows, total: total ?? result.numRows };
 }
 
 /**
- * Runs `work`, or stops it when the run's signal aborts or it goes past the
- * time limit; either way the caller closes the engine, which ends the query.
+ * Runs `work`, or stops it when the run's signal aborts or, with
+ * `timeoutMs`, it goes past that; either way the caller closes the engine,
+ * which ends the query.
  */
-function stopAfter<T>(work: () => Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+function stopAfter<T>(
+  work: () => Promise<T>,
+  signal: AbortSignal | undefined,
+  timeoutMs?: number,
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     let settled = false;
     const finish = (done: () => void) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer !== undefined) clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       done();
     };
     const onAbort = () => finish(() => reject(new Stopped(STOPPED)));
-    const timer = setTimeout(
-      () => finish(() => reject(new Stopped(TIMED_OUT))),
-      DATA_QUERY_TIMEOUT_MS,
-    );
+    const timer =
+      timeoutMs === undefined
+        ? undefined
+        : setTimeout(() => finish(() => reject(new Stopped(TIMED_OUT))), timeoutMs);
     if (signal?.aborted) {
       finish(() => reject(new Stopped(STOPPED)));
       return;
@@ -220,45 +257,76 @@ export function createAgentDataQuery(
 ): NonNullable<NotebookTarget['dataQuery']> {
   return async (sql, options) => {
     const backend = deps.backend();
-    const root = deps.workspaceRoot();
-    if (!backend?.services.contents || typeof root !== 'string') return 'unavailable';
+    const workspaceRoot = deps.workspaceRoot();
+    if (!backend?.services.contents || typeof workspaceRoot !== 'string') return 'unavailable';
     const statement = readStatement(sql);
     if ('error' in statement) throw new Error(statement.error);
+    const root = normalRoot(workspaceRoot);
+    if (root === undefined) throw new Error('The workspace root is not a workspace path.');
+    // Checked before DuckDB starts, so a refused path costs nothing.
+    const files = workspaceFiles(sql, deps.notebookFolder() ?? '', root);
+    // The statement as one piece, without its `;` or a comment after it, so it can be wrapped.
+    const query = statementsOf(sql)[0]!;
     const keyword = statement.keyword;
     if (options.signal?.aborted) throw new Error(STOPPED);
 
-    let engine: Engine;
-    try {
-      engine = await (deps.openEngine ?? openDuckdb)(deps.modules ?? kernelModules);
-    } catch {
-      return 'unavailable';
-    }
-    let closed = false;
-    const close = async () => {
-      if (closed) return;
-      closed = true;
+    // Set once the call is over: an engine that starts after that is closed at once.
+    let over = false;
+    let engine: Engine | undefined;
+    const close = async (closing: Engine) => {
       try {
-        await engine.close?.();
+        await closing.close?.();
       } catch {
         // The worker is ending either way.
       }
     };
     try {
-      // No statement may fetch an extension, even one `filePaths` missed.
-      await engine.query('SET autoinstall_known_extensions = false');
-      await engine.query('SET autoload_known_extensions = false');
-      const files = await readFiles(sql, deps.notebookFolder() ?? '', root, backend, engine);
+      // Starting DuckDB may first fetch its files, so only a stop ends it, not the time limit.
+      const opened = await stopAfter(async () => {
+        let started: Engine;
+        try {
+          started = await (deps.openEngine ?? openDuckdb)(deps.modules ?? kernelModules);
+        } catch {
+          return undefined;
+        }
+        if (over) {
+          await close(started);
+          throw new Stopped(STOPPED);
+        }
+        engine = started;
+        return started;
+      }, options.signal);
+      if (!opened) return 'unavailable';
       const result = await stopAfter(
-        () => runStatement(engine, sql, keyword, options.maxRows),
+        async () => {
+          // No statement may fetch an extension, even one `filePaths` missed.
+          await opened.query('SET autoinstall_known_extensions = false');
+          await opened.query('SET autoload_known_extensions = false');
+          const { read, names } = await readFiles(files, backend, opened);
+          // DuckDB reads Parquet and JSON through extensions it fetches from
+          // its own repository; load those now, while it still may.
+          const kinds = new Set(read.map(path => dataKind(path)));
+          for (const kind of ['parquet', 'json'] as const) {
+            if (kinds.has(kind)) await opened.query(`LOAD ${kind}`);
+          }
+          // Only the files just registered may be read: no other file, and no
+          // URL, even one built in SQL (`'http://' || ...`) that `filePaths`
+          // can't see. Once external access is off, no setting can turn it on.
+          await opened.query(`SET allowed_paths = [${names.map(quoted).join(', ')}]`);
+          await opened.query('SET enable_external_access = false');
+          return { ...(await runStatement(opened, query, keyword, options.maxRows)), files: read };
+        },
         options.signal,
+        DATA_QUERY_TIMEOUT_MS,
       );
-      return { ...result, files };
+      return result;
     } catch (error) {
       throw new Error(error instanceof Stopped ? error.message : messageOf(error), {
         cause: error,
       });
     } finally {
-      await close();
+      over = true;
+      if (engine) await close(engine);
     }
   };
 }

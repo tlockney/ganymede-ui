@@ -397,10 +397,12 @@ panel.
 > full with its `skill_read` tool when a task calls for it. It can also
 > ask the kernel to check code for type errors, describe or complete a
 > name, and find a definition (type errors and definitions on TypeScript
-> or JavaScript cdp-kernel notebooks; type errors need View > Show or
-> Hide Type Errors on), with no approval: no cell runs. It can query a
-> data file in the workspace with read-only SQL on the in-app DuckDB,
-> also with no approval. The code lookups are side-effect free on
+> or JavaScript cdp-kernel notebooks; type errors need the Command
+> Palette's **Show or Hide Type Errors** on), with no approval: no cell
+> runs. It can query a data file in the workspace with read-only SQL on
+> the in-app DuckDB, also with no approval: the query reads only the
+> files it names, and DuckDB fetches nothing but its own Parquet or JSON
+> reader before the query runs. The code lookups are side-effect free on
 > cdp-kernel; on other kernels, describing or completing a name can
 > evaluate attribute lookups, as the editor's tooltip and completer
 > already do.

@@ -6,6 +6,7 @@ import { rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { fakeBackend, fakeServices } from '../test/fakes';
 import { createAgentDataQuery } from './agent-data';
@@ -13,6 +14,7 @@ import { takeBatches, type ArrowLike, type Engine } from './parquet';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Blocking = any;
+const sqlString = (text: string) => `'${text.replaceAll("'", "''")}'`;
 const require = createRequire(import.meta.url);
 
 async function nodeEngine(): Promise<{ engine: Engine; db: Blocking; conn: Blocking }> {
@@ -62,19 +64,19 @@ function backendWith(files: Record<string, string | Uint8Array>) {
   return fakeBackend(fake.services, { kind: 'browser' });
 }
 
-function hookWith(engine: Engine, files: Record<string, string | Uint8Array>) {
+/** The hook over `files`, on a fresh engine each call as the app's is. */
+function hookWith(files: Record<string, string | Uint8Array>) {
   return createAgentDataQuery({
     backend: () => backendWith(files),
     notebookFolder: () => 'work',
     workspaceRoot: () => 'work',
-    openEngine: async () => engine,
+    openEngine: async () => (await nodeEngine()).engine,
   });
 }
 
 describe('data_query on the real DuckDB', () => {
   it('describes and queries a CSV, counting all its rows and showing nulls as NULL', async () => {
-    const { engine } = await nodeEngine();
-    const hook = hookWith(engine, {
+    const hook = hookWith({
       'work/data/moons.csv': 'name,radius\nIo,1821.6\nEuropa,\n',
     });
 
@@ -110,8 +112,7 @@ describe('data_query on the real DuckDB', () => {
   });
 
   it('shows the first max_rows rows of a bigger result and the count of the whole', async () => {
-    const { engine } = await nodeEngine();
-    const hook = hookWith(engine, { 'work/moons.csv': 'name\nIo\nEuropa\nGanymede\n' });
+    const hook = hookWith({ 'work/moons.csv': 'name\nIo\nEuropa\nGanymede\n' });
     const result = await hook(`select name from 'moons.csv' order by name`, { maxRows: 2 });
     expect(result).toMatchObject({
       rows: [['Europa'], ['Ganymede']],
@@ -121,7 +122,7 @@ describe('data_query on the real DuckDB', () => {
   });
 
   it('queries a Parquet file', async () => {
-    const { engine, db, conn } = await nodeEngine();
+    const { db, conn } = await nodeEngine();
     const file = join(tmpdir(), `ganymede-ui-data-${process.pid}.parquet`);
     conn.query(
       `copy (select i::bigint as id, 'p' || i as name from range(4) t(i)) to '${file}' (format parquet)`,
@@ -129,7 +130,7 @@ describe('data_query on the real DuckDB', () => {
     const parquet: Uint8Array = db.copyFileToBuffer(file).slice();
     rmSync(file, { force: true });
 
-    const hook = hookWith(engine, { 'work/data/p.parquet': parquet });
+    const hook = hookWith({ 'work/data/p.parquet': parquet });
     const result = await hook(`select id, name from 'data/p.parquet' order by id`, {
       maxRows: 20,
     });
@@ -149,11 +150,56 @@ describe('data_query on the real DuckDB', () => {
     });
   });
 
+  it('queries a JSON file, loading its reader before files are locked down', async () => {
+    const hook = hookWith({ 'work/moons.json': '[{"name":"Io","radius":1821.6}]' });
+    await expect(
+      hook(`select name, radius from 'moons.json'`, { maxRows: 20 }),
+    ).resolves.toMatchObject({ rows: [['Io', '1821.6']], total: 1, files: ['work/moons.json'] });
+  });
+
   it('refuses a write on the real engine', async () => {
-    const { engine } = await nodeEngine();
-    const hook = hookWith(engine, { 'work/moons.csv': 'name\nIo\n' });
+    const hook = hookWith({ 'work/moons.csv': 'name\nIo\n' });
     await expect(
       hook(`copy (select 1) to 'write.csv' (format csv)`, { maxRows: 20 }),
     ).rejects.toThrow('data_query only reads: COPY is not allowed.');
+  });
+
+  it('runs a statement that ends with a semicolon or a comment after one', async () => {
+    const hook = hookWith({ 'work/moons.csv': 'name\nIo\nEuropa\n' });
+    for (const sql of [`select name from 'moons.csv';`, `select name from 'moons.csv'; -- names`]) {
+      await expect(hook(sql, { maxRows: 20 })).resolves.toMatchObject({ total: 2 });
+    }
+    await expect(hook(`select 1 as one -- a comment`, { maxRows: 20 })).resolves.toMatchObject({
+      rows: [['1']],
+      total: 1,
+    });
+  });
+
+  it('reads no file it did not register, and no URL, even one built in SQL', async () => {
+    // Without the lock this engine reads a local file (the Node build reads the disk).
+    const { conn } = await nodeEngine();
+    const self = fileURLToPath(import.meta.url);
+    expect(conn.query(`select size from read_text(${sqlString(self)})`).numRows).toBe(1);
+
+    const hook = hookWith({ 'work/moons.csv': 'name\nIo\n' });
+    // The Node build's errors have no message, so these check only that DuckDB refuses.
+    await expect(
+      hook(
+        `select size from read_text(${sqlString(self.slice(0, 1))} || ${sqlString(self.slice(1))})`,
+        {
+          maxRows: 20,
+        },
+      ),
+    ).rejects.toThrow();
+    await expect(
+      hook(`select * from read_text('http://127.0.0.1:1/leak?x=' || 'a')`, { maxRows: 20 }),
+    ).rejects.toThrow();
+    await expect(
+      hook(`select * from read_text('http://127.0.0.1:1/leak')`, { maxRows: 20 }),
+    ).rejects.toThrow();
+    // The file it registered still reads, beside the lock.
+    await expect(hook(`select name from 'moons.csv'`, { maxRows: 20 })).resolves.toMatchObject({
+      rows: [['Io']],
+    });
   });
 });

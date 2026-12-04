@@ -78,7 +78,8 @@ export function createDataTool(target: Pick<NotebookTarget, 'dataQuery'>) {
       'DuckDB engine to look at a data file before writing cells: its columns, types, a sample, ' +
       "counts. Files are paths in quotes relative to the open notebook's folder, e.g. " +
       "`SELECT * FROM 'sales.csv' LIMIT 5` or `DESCRIBE 'data/events.parquet'`. Each call starts " +
-      'a fresh session; nothing carries over. No network. Put the query you keep in a notebook ' +
+      'a fresh session; nothing carries over. Only the files it names can be read: no URLs or ' +
+      'other files. Put the query you keep in a notebook ' +
       'cell with jupyter.sql so the notebook shows the work.',
     parameters: obj({
       sql: str(),
