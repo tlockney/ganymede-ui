@@ -380,6 +380,8 @@ export function App() {
   // On a phone the sidebar floats over the notebook: it closes when it
   // has done its job (a notebook opened), on a tap outside it, and on Esc.
   // The app draws its own sidebar with `chrome=native`, so the page's never floats.
+  // Bumped by `search-files`: the sidebar shows its file search and focuses it (#1168).
+  const [searchFocus, setSearchFocus] = useState(0);
   const sidebarFloats = !native && narrow && sidebarOpen;
   // The cells' touch controls (#200): on a touch screen, or in a narrow
   // window. Not for narrowness with `chrome=native`, where the web view
@@ -1059,6 +1061,19 @@ export function App() {
         if (!c || arg === undefined || arg === '' || !Number.isInteger(index)) return false;
         return c.goToCell(index);
       }
+      case 'go-to-cell-number': {
+        // What the palette asks for (#1168): counted from 1, as people count.
+        const text = arg?.trim() ?? '';
+        const n = /^\d+$/.test(text) ? Number(text) : NaN;
+        if (!c || !Number.isSafeInteger(n) || n < 1 || n > c.cellCount) return false;
+        return c.goToCell(n - 1);
+      }
+      case 'search-files':
+        // The page's own sidebar only; the apps draw theirs (#1168).
+        if (native || !backend) return false;
+        setSidebarOpen(true);
+        setSearchFocus(n => n + 1);
+        return true;
       case 'find-in-notebook':
         // The Mac and iPad apps' Find tab (#879): what its notebook cells must hold,
         // debounced there; an empty query clears the matches.
@@ -1918,6 +1933,7 @@ export function App() {
             backend={backend}
             capabilities={capabilities}
             visible={sidebarOpen}
+            searchFocus={searchFocus}
             connecting={connecting}
             openPath={openPath}
             root={sidebarRoot}

@@ -173,6 +173,10 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
       : []),
     ...(context.recents.length ? [app('clear-recents', 'Clear Recent Notebooks', 'File')] : []),
     app('close', 'Close Notebook', 'File', { disabled: !open }),
+    // The page's own sidebar; the apps' Find tab is ui#1193 (#1168).
+    ...(context.native
+      ? []
+      : [app('search-files', 'Search Files…', 'File', { disabled: !context.connected })]),
     app('save', 'Save', 'File', { disabled: !open || readOnly }),
     app('rename', 'Rename Notebook…', 'File', {
       prompt: 'New name',
@@ -196,9 +200,9 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
     app('insert-code', 'Insert Code Cell', 'Cell', { disabled: !editCells }),
     app('insert-markdown', 'Insert Markdown Cell', 'Cell', { disabled: !editCells }),
     app('expand-source', 'Expand Source', 'Cell', { disabled: !cells }),
-    // A cell's index, from 0, as the page command takes it (#1168).
-    app('go-to-cell', 'Go to Cell…', 'Cell', {
-      prompt: 'Cell index (0 is the first)',
+    // Counted from 1, as people count; `go-to-cell` itself takes an index (#1168).
+    app('go-to-cell-number', 'Go to Cell…', 'Cell', {
+      prompt: 'Cell number',
       disabled: !cells,
     }),
     app('interrupt', 'Interrupt Kernel', 'Kernel', { disabled: !open }),

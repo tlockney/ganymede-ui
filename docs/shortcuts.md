@@ -32,7 +32,8 @@ it is when you rebind it.
 The palette also lists commands the menus and buttons already run: Close
 Notebook and Clear Recent Notebooks (when you have recents), Restart Kernel
 and Run All Cells, Shut Down Kernel, Shut Down Other Kernels, Refresh Kernel
-List, Go to Cell… (it asks for the cell's index, counting from 0), and, with
+List, Go to Cell… (it asks for the cell's number, counting from 1), Search Files… (in a browser, where it opens the sidebar on its file search; the apps' sidebars
+have their own), and, with
 the built-in agent on, Stop Agent (while it runs) and New Agent Conversation.
 Each is dimmed when its menu item or button is.
 

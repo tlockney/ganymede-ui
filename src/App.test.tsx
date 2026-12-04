@@ -411,6 +411,8 @@ describe('App', () => {
     expect(container.querySelector('.window')).toHaveClass('chrome-native');
     expect(container.querySelector('aside.sidebar')).toBeNull();
     expect(container.querySelector('header.toolbar')).toBeNull();
+    // `search-files` is the page's own sidebar's; the app draws its own (#1168).
+    expect(await window.ganymede!.command('search-files')).toBe(false);
     // Kept for a reload.
     expect(new URLSearchParams(window.location.search).get('chrome')).toBe('native');
   });
@@ -869,6 +871,16 @@ describe('App', () => {
     expect(await run('go-to-cell', 'one')).toBe(false);
     expect(await run('go-to-cell')).toBe(false);
     expect(goToCell).toHaveBeenCalledTimes(2);
+    // The palette's Go to Cell… counts from 1 (#1168).
+    expect(await run('go-to-cell-number', '3')).toBe(true);
+    expect(goToCell).toHaveBeenLastCalledWith(2);
+    expect(await run('go-to-cell-number', ' 1 ')).toBe(true);
+    expect(goToCell).toHaveBeenLastCalledWith(0);
+    for (const bad of ['0', '15', '-1', '1.5', 'one', '']) {
+      expect(await run('go-to-cell-number', bad), bad).toBe(false);
+    }
+    expect(await run('go-to-cell-number')).toBe(false);
+    expect(goToCell).toHaveBeenCalledTimes(4);
     // The Mac app's Find tab asks the page's cells (#879).
     expect(await run('find-in-notebook', '  volcano  ')).toBe(true);
     await waitFor(() => expect(mocks.findQuery).toBe('volcano'));
@@ -1289,6 +1301,27 @@ describe('App', () => {
     await userEvent.type(input, 'Inspector');
     await userEvent.click(await screen.findByRole('option', { name: /Show Inspector/ }));
     expect(await screen.findByRole('complementary', { name: 'Variables' })).toBeInTheDocument();
+  });
+
+  it('opens the sidebar on its file search and focuses the field with search-files (#1168)', async () => {
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+    const win = document.querySelector('.window')!;
+    expect(win.classList.contains('sidebar-collapsed')).toBe(true);
+
+    expect(await window.ganymede!.command('search-files')).toBe(true);
+    await waitFor(() => expect(win.classList.contains('sidebar-collapsed')).toBe(false));
+    const field = await screen.findByRole('searchbox', { name: 'Search files' });
+    await waitFor(() => expect(field).toHaveFocus());
+
+    // The palette lists it on the page's own sidebar.
+    expect(await window.ganymede!.command('command-palette')).toBe(true);
+    await userEvent.type(await screen.findByRole('combobox', { name: 'Command' }), 'Search Files');
+    expect(await screen.findByRole('option', { name: /Search Files/ })).toBeInTheDocument();
   });
 
   it('labels the palette’s sidebar and inspector rows by what they would do next (#1166)', async () => {

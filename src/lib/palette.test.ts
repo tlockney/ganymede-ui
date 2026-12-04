@@ -70,7 +70,8 @@ describe('paletteEntries', () => {
       ['Clear Recent Notebooks', 'clear-recents', 'File'],
       ['Stop Agent', 'agent-stop', 'Agent'],
       ['New Agent Conversation', 'agent-reset', 'Agent'],
-      ['Go to Cell…', 'go-to-cell', 'Cell'],
+      ['Go to Cell…', 'go-to-cell-number', 'Cell'],
+      ['Search Files…', 'search-files', 'File'],
     ];
     for (const [label, id, group] of expected) {
       const entry = find(label, ctx);
@@ -80,7 +81,7 @@ describe('paletteEntries', () => {
       expect(paletteEntries(ctx).filter(e => e.id === id && e.arg === entry!.arg)).toHaveLength(1);
     }
     expect(find('Shut Down Kernel', ctx)!.arg).toBe('moons/Io.ipynb');
-    expect(find('Go to Cell…', ctx)!.prompt).toBeTruthy();
+    expect(find('Go to Cell…', ctx)!.prompt).toBe('Cell number');
   });
 
   it('disables the new page commands where their menu items are (#1168)', () => {
@@ -115,6 +116,8 @@ describe('paletteEntries', () => {
     expect(off('Close Notebook', journal)).toBe(false);
     // No connection.
     expect(off('Refresh Kernel List', { ...ctx, connected: false })).toBe(true);
+    expect(off('Search Files…', { ...ctx, connected: false })).toBe(true);
+    expect(off('Search Files…', none)).toBe(false);
     // No session, no other sessions.
     expect(off('Shut Down Kernel', { ...ctx, hasSession: false })).toBe(true);
     expect(off('Shut Down Other Kernels', { ...ctx, otherSessions: 0 })).toBe(true);
@@ -124,6 +127,10 @@ describe('paletteEntries', () => {
     expect(off('Stop Agent', { ...ctx, agentAvailable: false })).toBe(true);
     expect(off('New Agent Conversation', { ...ctx, agentAvailable: false })).toBe(true);
     expect(off('New Agent Conversation', { ...ctx, agentRunning: false })).toBe(false);
+  });
+
+  it('leaves Search Files… to the apps, which draw their own sidebar (#1168)', () => {
+    expect(find('Search Files…', { ...CONTEXT, native: true })).toBeUndefined();
   });
 
   it('lists Clear Recent Notebooks only with recents (#1168)', () => {

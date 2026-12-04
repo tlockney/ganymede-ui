@@ -73,6 +73,10 @@ export type NativeHooks = {
  * cell's index, as `PageState.outline` gives it (#212); `find-in-notebook`
  * takes the query the Mac or iPad app's Find field holds (an empty one clears
  * it) and answers with `PageState.notebookFind` (#879).
+ * `go-to-cell-number` takes the number a person counts by (1 is the first
+ * cell) and goes to that cell, quietly doing nothing for text that isn't one in
+ * range (#1168); `search-files` opens the page's own sidebar on its file search
+ * and focuses the field, which the apps' sidebars don't have (#1168).
  * `watch-memory` takes `on` or `off`: whether the app's Running list shows,
  * so the page asks the server for each kernel's memory and posts it in
  * `RunningSession.memory` (#241).
@@ -162,6 +166,8 @@ export const PAGE_COMMANDS = {
   'refresh-kernels': '',
   'file-moved': 'arg',
   'go-to-cell': 'arg',
+  'go-to-cell-number': 'arg',
+  'search-files': '',
   'find-in-notebook': 'arg',
   'watch-memory': 'arg',
   'inspect-variables': 'arg',

@@ -10,13 +10,18 @@ sessions, as the iPad menu's `!otherSessions.isEmpty`), `close` (File, needs a
 notebook), `refresh-kernels` (Kernel, needs a connection), `clear-recents`
 (File, only with recents), `agent-stop` (Agent, only while the agent runs),
 `agent-reset` (Agent, needs the agent on and a notebook) and `go-to-cell`
-(Cell, prompts for the index; the command counts from 0).
+(Cell, see below).
 
 `PaletteContext` gains `hasSession`, `otherSessions`, `agentAvailable` and
 `agentRunning`, filled where `App.tsx` builds it. No new page commands, and
 none of these ids is in the shortcuts table, so none is listed twice.
 
-Left out: Search Files…. The page's `search` command takes the apps'
-JSON request and only feeds the apps' own sidebar; the browser sidebar's
-Search field is local state with no page command to open it. A palette entry
-needs a new command to focus that field, which is its own change.
+Follow-up commits in the same change. Go to Cell… asks for a cell number
+counted from 1 and runs a new `go-to-cell-number` command, which parses the
+text, quietly does nothing for anything but an integer from 1 to the cell
+count, and calls `go-to-cell` with n-1; `go-to-cell` itself is unchanged.
+Search Files… (File) runs a new `search-files` command: it opens the page's
+sidebar, shows its file search (the Search tab on a machine) and focuses the
+field, through a `searchFocus` counter prop on `Sidebar`. The palette lists it
+only when the page draws its own sidebar (`!native`), and dims it without a
+connection; the apps' Find navigator tab is ui#1193.
