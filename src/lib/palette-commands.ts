@@ -21,6 +21,11 @@ export type PaletteCommand = {
   label: string;
   /** The palette's group for it, and Settings' section. */
   group: string;
+  /**
+   * Listed only in a browser: the apps draw their own, so the page's row
+   * would name a key that does something else there.
+   */
+  browserOnly?: true;
 };
 
 export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
@@ -39,6 +44,10 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
   })),
   { id: 'trust', label: 'Trust Notebook', group: 'File' },
   { id: 'notebook-access', label: 'Notebook Access…', group: 'File' },
+  { id: 'close-notebook', label: 'Close Notebook', group: 'File' },
+  { id: 'clear-recents', label: 'Clear Recent Notebooks', group: 'File' },
+  // The page's own sidebar; the apps have their own Find tab.
+  { id: 'search-files', label: 'Search Files…', group: 'File', browserOnly: true },
 
   { id: 'run-all', label: 'Run All Cells', group: 'Cell' },
   { id: 'run-with-params', label: 'Run with Parameters…', group: 'Cell' },
@@ -46,9 +55,15 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
   { id: 'insert-code', label: 'Insert Code Cell', group: 'Cell' },
   { id: 'insert-markdown', label: 'Insert Markdown Cell', group: 'Cell' },
   { id: 'expand-source', label: 'Expand Source', group: 'Cell' },
+  // Asks for the number, so its key opens the palette on that prompt.
+  { id: 'go-to-cell-number', label: 'Go to Cell…', group: 'Cell' },
 
   { id: 'interrupt', label: 'Interrupt Kernel', group: 'Kernel' },
   { id: 'restart', label: 'Restart Kernel', group: 'Kernel' },
+  { id: 'restart-run-all', label: 'Restart Kernel and Run All Cells', group: 'Kernel' },
+  { id: 'shutdown-kernel', label: 'Shut Down Kernel', group: 'Kernel' },
+  { id: 'shutdown-others', label: 'Shut Down Other Kernels', group: 'Kernel' },
+  { id: 'refresh-kernels', label: 'Refresh Kernel List', group: 'Kernel' },
 
   { id: 'toggle-journal', label: 'Toggle Journal View', group: 'View' },
   { id: 'toggle-variables', label: 'Show or Hide Variables', group: 'View' },
@@ -57,7 +72,10 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
   { id: 'toggle-live-markdown', label: 'Show or Hide Live Markdown Preview', group: 'View' },
   { id: 'toggle-wrap-code', label: 'Wrap Code', group: 'View' },
 
-  { id: 'show-settings', label: 'Settings…', group: 'App' },
+  { id: 'agent-stop', label: 'Stop Agent', group: 'Agent' },
+  { id: 'agent-reset', label: 'New Agent Conversation', group: 'Agent' },
+
+  { id: 'show-settings', label: 'Settings…', group: 'App', browserOnly: true },
   { id: 'connect', label: 'Connect to a Server…', group: 'App' },
 ];
 

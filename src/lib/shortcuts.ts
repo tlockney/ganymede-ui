@@ -169,12 +169,14 @@ export const SHOW_SHORTCUTS_EVENT = 'ganymede:show-shortcuts';
 export type PaletteShortcut = {
   id: string;
   label: string;
-  /** The palette's group: File, Cell, Kernel, View or App. */
+  /** The palette's group: File, Cell, Kernel, View, Agent or App. */
   group: string;
   /** The page command it runs, and its fixed argument. */
   command: string;
   arg?: string;
   keys: Keys;
+  /** Listed only in a browser, as `Shortcut.browserOnly`. */
+  browserOnly?: true;
 };
 
 export const PALETTE_SHORTCUTS: readonly PaletteShortcut[] = PALETTE_COMMANDS.map(c => ({
@@ -183,6 +185,7 @@ export const PALETTE_SHORTCUTS: readonly PaletteShortcut[] = PALETTE_COMMANDS.ma
   group: c.group,
   command: c.id,
   ...(c.arg === undefined ? {} : { arg: c.arg }),
+  ...(c.browserOnly ? { browserOnly: true as const } : {}),
   keys: [],
 }));
 

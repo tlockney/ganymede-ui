@@ -192,12 +192,10 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
       }),
     ),
     ...(context.consoles?.length ? [fixed('clear-recent-consoles')] : []),
-    ...(context.recents.length ? [app('clear-recents', 'Clear Recent Notebooks', 'File')] : []),
-    app('close-notebook', 'Close Notebook', 'File', { disabled: !open }),
+    ...(context.recents.length ? [fixed('clear-recents')] : []),
+    fixed('close-notebook', { disabled: !open }),
     // The page's own sidebar; the apps' Find tab is ui#1193 (#1168).
-    ...(context.native
-      ? []
-      : [app('search-files', 'Search Files…', 'File', { disabled: !context.connected })]),
+    ...(context.native ? [] : [fixed('search-files', { disabled: !context.connected })]),
     app('save', 'Save', 'File', { disabled: !open || readOnly }),
     fixed('rename', {
       prompt: 'New name',
@@ -220,22 +218,22 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
     fixed('insert-markdown', { disabled: !editCells }),
     fixed('expand-source', { disabled: !cells }),
     // Counted from 1, as people count; `go-to-cell` itself takes an index (#1168).
-    app('go-to-cell-number', 'Go to Cell…', 'Cell', {
+    fixed('go-to-cell-number', {
       prompt: 'Cell number',
       disabled: !cells,
     }),
     fixed('interrupt', { disabled: !open }),
     fixed('restart', { disabled: !open }),
-    app('restart-run-all', 'Restart Kernel and Run All Cells', 'Kernel', { disabled: !editCells }),
+    fixed('restart-run-all', { disabled: !editCells }),
     // By the open notebook's path, as `shutdown-kernel` takes it (#1168).
-    app('shutdown-kernel', 'Shut Down Kernel', 'Kernel', {
+    fixed('shutdown-kernel', {
       arg: context.path,
       disabled: !open || !context.hasSession,
     }),
-    app('shutdown-others', 'Shut Down Other Kernels', 'Kernel', {
+    fixed('shutdown-others', {
       disabled: !context.otherSessions,
     }),
-    app('refresh-kernels', 'Refresh Kernel List', 'Kernel', { disabled: !context.connected }),
+    fixed('refresh-kernels', { disabled: !context.connected }),
     ...context.kernels.map(k =>
       app(
         'change-kernel',
@@ -271,10 +269,10 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
     }),
     fixed('toggle-variables', { disabled: !open }),
     fixed('toggle-agent', { disabled: !open }),
-    app('agent-stop', 'Stop Agent', 'Agent', {
+    fixed('agent-stop', {
       disabled: !context.agentAvailable || !context.agentRunning,
     }),
-    app('agent-reset', 'New Agent Conversation', 'Agent', { disabled: !context.agentAvailable }),
+    fixed('agent-reset', { disabled: !context.agentAvailable }),
     // Switches type errors on or off (#669); the page remembers which.
     fixed('toggle-type-errors'),
     // Switches the live Markdown preview on or off (#672); the page remembers which.

@@ -6199,6 +6199,16 @@ describe('keys for the palette’s commands (#1169)', () => {
     expect(screen.queryByPlaceholderText('New name')).not.toBeInTheDocument();
   });
 
+  it('opens the palette on the cell number prompt for Go to Cell…', async () => {
+    await open({ ...base(), path: 'Io.ipynb', goToCell: vi.fn(() => true) }, NOTEBOOK);
+    await screen.findByTestId('pane');
+    setKeys('palette:go-to-cell-number', [['Alt F6']]);
+    await waitFor(() => {
+      F6(alt);
+      screen.getByPlaceholderText('Cell number');
+    });
+  });
+
   it('runs New Notebook with the folder the palette would use', async () => {
     const fake = await open(undefined, '/?kernels=server&dir=moons');
     fake.contents.newUntitled.mockResolvedValue(

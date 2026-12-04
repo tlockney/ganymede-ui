@@ -163,8 +163,8 @@ export function ShortcutsSheet({ onClose, embedded = false }: Props) {
           )}
           <dl>
             {PALETTE_SHORTCUTS.filter(
-              // The Mac lists its own Settings…, and the apps draw the page's (#1169).
-              s => s.group === group && !(s.command === 'show-settings' && native),
+              // The apps list their own Settings… and Find tab (#1169).
+              s => s.group === group && !(s.browserOnly && native),
             ).map(row)}
           </dl>
         </section>
