@@ -401,8 +401,8 @@ panel.
 > Palette's **Show or Hide Type Errors** on), with no approval: no cell
 > runs. It can query a data file in the workspace with read-only SQL on
 > the in-app DuckDB, also with no approval: the query reads only the
-> files it names, and DuckDB fetches nothing but its own Parquet or JSON
-> reader before the query runs. The code lookups are side-effect free on
+> files it names, and DuckDB fetches nothing but its own engine and its
+> Parquet or JSON reader before the query runs. The code lookups are side-effect free on
 > cdp-kernel; on other kernels, describing or completing a name can
 > evaluate attribute lookups, as the editor's tooltip and completer
 > already do.
