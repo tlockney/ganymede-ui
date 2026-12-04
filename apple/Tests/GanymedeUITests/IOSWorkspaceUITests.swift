@@ -25,15 +25,25 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         editor.tap()
         editor.typeText("\nEDITED_IN_STACK")
 
-        // Navigate back to the notebook via the sidebar (saves dirty files on the way),
-        // then reopen draft.txt and confirm the edit survived (#251, #357).
+        // Save the edit before leaving the editor. iPhone's back navigation
+        // saves a dirty file on the way; since #1072 an iPad editor is a tab
+        // that stays open, so the toolbar's Save puts the edit on disk.
+        if isPad {
+            let save = element("editor-save-button")
+            waitFor(save, timeout: 5)
+            save.tap()
+            waitForDisabled(save, timeout: 15)
+        }
+
+        // Navigate back to the notebook via the sidebar, then reopen
+        // draft.txt and confirm the edit survived (#251, #357).
         openSidebarItem("work.ipynb")
         waitForNotebookOpen(timeout: 15)
 
         openSidebarItem("draft.txt")
         waitFor(editor, timeout: 15)
         XCTAssertTrue((editor.value as? String ?? "").contains("EDITED_IN_STACK"))
-        element("editor-close-button").tap()
+        closeEditor()
         waitForNotebookOpen(timeout: 15)
 
         // Open bottom panel via More menu, fill/restore, hide panel (#251, #914).
@@ -251,7 +261,7 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
             waitFor(editor, timeout: 15)
             editor.tap()
             editor.typeText("x")
-            element("editor-close-button").tap()
+            closeEditor()
             let dontSave = app.buttons["Don’t Save"].firstMatch
             if dontSave.waitForExistence(timeout: 3) {
                 dontSave.tap()
@@ -259,7 +269,7 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
 
             openSidebarItem("gutter2.txt")
             waitFor(editor, timeout: 15)
-            element("editor-close-button").tap()
+            closeEditor()
 
             openSidebarItem("nb1.ipynb")
             waitForNotebookOpen(timeout: 25)
