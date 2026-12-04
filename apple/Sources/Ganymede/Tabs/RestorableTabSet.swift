@@ -60,9 +60,10 @@ struct RestorableTabSet: Codable, Equatable {
         }
         guard !survivors.isEmpty else { return nil }
         // The selected tab's position among the tabs kept; when it did not
-        // decode, the next one that did. Clamped to the last kept tab.
+        // decode, the first kept tab after it. Clamped to the last kept tab.
         let wanted = decoded.selectedIndex ?? 0
-        let index = survivors.prefix { $0.0 <= wanted }.count
+        let atOrBefore = survivors.prefix { $0.0 <= wanted }.count
+        let index = survivors.contains { $0.0 == wanted } ? atOrBefore - 1 : atOrBefore
         self = RestorableTabSet(
             tabs: survivors.map(\.1),
             selectedIndex: min(index, survivors.count - 1)
