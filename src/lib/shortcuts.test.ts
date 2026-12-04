@@ -324,6 +324,36 @@ describe('keys for the palette’s commands (#1169)', () => {
     expect(problemWith('palette:run-all', ['F5'])).toBeUndefined();
   });
 
+  it('refuses bare editing and navigation keys, with or without Shift, but not F-keys', () => {
+    for (const name of [
+      'Enter',
+      'Escape',
+      'Tab',
+      'Backspace',
+      'Delete',
+      'Space',
+      'ArrowUp',
+      'ArrowDown',
+      'ArrowLeft',
+      'ArrowRight',
+      'Home',
+      'End',
+      'PageUp',
+      'PageDown',
+    ]) {
+      expect(problemWith('palette:run-all', [name]), name).toMatch(/edits or moves/);
+      expect(problemWith('palette:run-all', [`Shift ${name}`]), `Shift ${name}`).toMatch(
+        /edits or moves/,
+      );
+      expect(problemWith('palette:run-all', [`Alt ${name}`]) ?? '', `Alt ${name}`).not.toMatch(
+        /edits or moves/,
+      );
+    }
+    expect(problemWith('palette:run-all', ['Shift F5'])).toBeUndefined();
+    // Other shortcuts keep their own defaults, such as Enter.
+    expect(problemWith('run-cell', ['Enter'])).toMatch(/already Edit cell/);
+  });
+
   it('finds a clash with an existing shortcut, in any group', () => {
     // A default of Command mode and one of Edit mode, and the app's.
     expect(problemWith('palette:run-all', ['Accel A'])).toBe('Ctrl+A is already Select all cells.');

@@ -297,6 +297,25 @@ export const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.
 const overlap = (a: Row['group'], b: Row['group']) =>
   !((a === 'Command mode' && b === 'Edit mode') || (a === 'Edit mode' && b === 'Command mode'));
 
+/** Keys that edit text or move the cursor, as Lumino names them. */
+const EDITING_KEYS = new Set([
+  'Enter',
+  'Escape',
+  'Tab',
+  'Backspace',
+  'Delete',
+  'Space',
+  ' ',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+]);
+
 /**
  * Why `keys` can't be added to the shortcut `id`, or undefined if it can:
  * a plain character where text is typed, or a binding another shortcut
@@ -309,6 +328,18 @@ export function problemWith(id: string, keys: readonly string[]): string | undef
   if (typed) {
     for (const k of keys) {
       const parts = CommandRegistry.parseKeystroke(k);
+      // A palette command fires in a cell too, so the keys that edit or
+      // move the cursor are as taken as a letter, with or without Shift
+      // (#1169). Function keys stay free.
+      if (
+        shortcut.group === 'Palette' &&
+        !parts.ctrl &&
+        !parts.alt &&
+        !parts.cmd &&
+        EDITING_KEYS.has(parts.key)
+      ) {
+        return `${formatKeys([k])} edits or moves in a cell; add ${IS_MAC ? '⌘, ⌃ or ⌥' : 'Ctrl or Alt'}.`;
+      }
       // Shift alone still types: ⇧A is "A".
       if (!parts.ctrl && !parts.alt && !parts.cmd && parts.key.length === 1) {
         return `${formatKeys([k])} types a character in a cell; add ${IS_MAC ? '⌘, ⌃ or ⌥' : 'Ctrl or Alt'}.`;
