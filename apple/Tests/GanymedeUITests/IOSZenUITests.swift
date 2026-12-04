@@ -34,7 +34,9 @@ final class IOSZenUITests: GanymedeUITestCase {
         XCTAssertFalse(sidebar.exists && sidebar.isHittable, "widening in Zen mode keeps the sidebar hidden")
         XCTAssertFalse(toolbarItem.exists && toolbarItem.isHittable)
 
-        XCTAssertTrue(typeShortcut("z", modifierFlags: [.control, .command]) { sidebar.isHittable })
+        // Keys are registered by now, so later presses must work first time.
+        app.typeKey("z", modifierFlags: [.control, .command])
+        XCTAssertTrue(waitUntil(timeout: 10) { sidebar.isHittable })
         XCTAssertTrue(waitUntil(timeout: 10) { toolbarItem.isHittable })
     }
 
@@ -58,7 +60,8 @@ final class IOSZenUITests: GanymedeUITestCase {
         })
         XCTAssertTrue(sidebar.isHittable, "only the toolbar goes")
 
-        XCTAssertTrue(typeShortcut("t", modifierFlags: [.command, .option]) { toolbarItem.isHittable })
+        app.typeKey("t", modifierFlags: [.command, .option])
+        XCTAssertTrue(waitUntil(timeout: 10) { toolbarItem.isHittable })
         XCTAssertTrue(sidebar.isHittable)
     }
 }

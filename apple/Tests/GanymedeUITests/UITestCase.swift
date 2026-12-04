@@ -169,9 +169,11 @@ class GanymedeUITestCase: XCTestCase {
     /// hardware keyboard is attached, and it doesn't count XCUITest's
     /// synthetic keyboard as one. Until the app registers, a few keys
     /// later, the system sends ⌘, ⌃ and ⌥ to its own ⌘ overlay and the app
-    /// gets the bare letter, which does nothing. A lost press changes
-    /// nothing, so typing it again can't undo one that worked; `wait` is
-    /// long enough for a press that worked to show.
+    /// gets the bare letter. Use it only for the first shortcut after a
+    /// launch, and only where the bare letter is harmless for whatever has
+    /// focus (in command mode `Z` undoes a cell operation; in a cell it
+    /// types). Then a retry can't undo a press that worked; `wait` is long
+    /// enough for a press that worked to show.
     @discardableResult
     func typeShortcut(
         _ key: String,
