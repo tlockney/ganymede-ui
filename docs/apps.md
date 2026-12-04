@@ -232,8 +232,8 @@ Settings > Remotes.
   a tab beside your notebooks, at the page you last picked, completely offline
   and synced with your chosen theme and appearance. Settings > Help > API
   Reference opens the same tab, as does the sidebar's Reference tab. With no
-  notebook window in front — Settings alone, or none open — it falls back to
-  the reference's own window. Help > Ganymede Website, Ganymede Documentation
+  notebook window open, it falls back to the reference's own window. Help >
+  Ganymede Website, Ganymede Documentation
   and Apps Guide open ganymede-server.com, its docs and this page in the
   browser.
 

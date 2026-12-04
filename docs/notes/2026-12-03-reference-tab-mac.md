@@ -3,7 +3,8 @@
 Step 2 of #1160: the reference read in a tab of the notebook window, with the
 sidebar showing only its index. Help › API Reference and Settings › Help › API
 Reference open that same tab; the dedicated reference window stays only as
-Help's fallback when no notebook window is in front.
+Help's fallback when no notebook window is open at all. With Settings in front
+of a notebook window, both help entries route to that window's tab.
 
 ### Sidebar and tab
 
@@ -19,18 +20,37 @@ a `WorkspaceTabKind.reference` tab and selects it, or retargets the window's
 existing reference tab instead of opening a second. The reference tab is opened
 at the window's folder, like New Tab, so the tab set restores it.
 
+Every pick also bumps the tab's `requestToken` (a counter on
+`ReferenceTabState`), and `APIReferenceView` reloads when either the URL or the
+token changes. The page navigates itself (`pushState`, scrolling) and the
+tab's `page`/`anchor` do not follow that, so with URL-only identity picking the
+entry the tab already showed was a no-op. `openReference(nil, nil)` — plain
+Help — does not retarget, so it keeps whatever page the tab shows.
+
 The tab itself (`api-reference-view`) hosts the same offline `reference.html`
 the window showed, scrolled to the requested anchor, so the page's own outline
 and filter still work; the appearance follows the app's theme as before.
+
+Restoring reference tabs derives their place from the saved sidebar key, the
+way the editor and terminal restore arms do: `FolderEntry.location(storageKey:)`,
+a machine location through `placeResolver(WindowTarget.machine(id, path: "/",
+isFolder: true))`, and so the tab keeps a machine or background-server root
+instead of snapping to this device. `RestorableTabSet` decodes saved tabs one
+by one and skips one that no longer decodes (a tab kind this build doesn't
+know), then clamps or moves the selection to a survivor, so downgrade skew
+costs one tab rather than the window's whole set.
+
+`ReferenceNavigator`'s filter is `@SceneStorage("navigator.referenceQuery")`,
+like Find's, so it survives switching sidebar tabs.
 
 ### Help and Settings Help
 
 Help › API Reference resolves `@FocusedValue(\.openReferenceTab)` and, when a
 notebook window is in front, opens or retargets its reference tab; `APIReferenceOpener`
-(the reference's own window) is used only when there is no such window —
-Settings alone, or none open. Settings › Help › API Reference goes through the
-new Help section in Settings (`SettingsWindow.swift`), which Mac Settings did
-not have before, and follows the same rule.
+(the reference's own window) is used only when there is no notebook window —
+none open. Settings › Help › API Reference goes through the new Help section in
+Settings (`SettingsWindow.swift`), which Mac Settings did not have before, and
+follows the same rule.
 
 ### Tests
 
@@ -41,26 +61,48 @@ not have before, and follows the same rule.
   (`openReference(nil, nil)`) appends at the window's folder when there is none,
   selects and keeps the page when it exists, and does nothing when it is
   already selected; closing it removes it with no prompt and selects the
-  neighbour; saving and restoring keeps page/anchor and the selection. The
-  restore row also fixed the test that didn't compile — `sidebarRoot` is a
-  `URL`, so it compares against the folder URL, not its storage key.
+  neighbour; saving and restoring keeps page/anchor and the selection.
+- `testPickingTheEntryTheTabAlreadyShowsBumpsItsRequestToken`: two
+  `openReference` calls with the same page and anchor bump the token twice.
+- `testReferenceTabSurvivesASaveAndRestoreThroughAController`: open, encode
+  `restorableTabSet`, decode `init?(saved:)`, restore into a new controller;
+  page, anchor and selection match.
+- `testRestoringAReferenceTabKeepsAMachineRootAndItsPlace`: a reference tab
+  saved on a machine root restores to that machine, and New Tab opens at its
+  root; the reference row is also in
+  `testActivePlaceResolvesPageEditorTerminalAndBackgroundServerSidebar`.
 - `NavigatorTabTests`: the Mac tab arrays (device and machine), `.reference`
   absent from both iPad arrays, present and last on the Mac, and its title,
   symbol, shortcut ("7") and help text.
-- `xcodebuild test` (macOS, `WorkspaceTabStoreTests`, `NavigatorTabTests`,
-  `ReferenceIndexTests`): pass. `xcodebuild build` for `Ganymede-iOS` on the
-  iPad simulator: succeeds — the iPad switches gained explicit `.reference`
-  arms (an `EmptyView` sidebar arm and the document-style arm in the tab strip)
-  so the kind stays exhaustive without the tab appearing.
+- `TabParityTests`: `testTransferringAReferenceTabIntoAWindowThatHasOneRetargetsIt`
+  and `testMergingRetargetsTheDestinationsReferenceTabInsteadOfAddingOne` (one
+  reference tab survives, retargeted to the incoming page/anchor);
+  `testAnUnknownTabKindIsSkippedAndTheOtherTabsRestore` (one `"futureTab"` in the
+  encoded set; the other tabs restore and the selection stays on a survivor).
 
 ### Checks
 
-Mac app built from this worktree and launched by full path, with
-`-UITesting`, a private state folder and `moons.ipynb` open. Screenshots and
-what each shows are in `runs/api-ref-1160b2/shots/README.md`: the sidebar's
-Reference tab with the filter "table" in light and dark, the reference tab open
-beside the notebook tab scrolled to `jupyter.table`, and Help › API Reference
-reopening the tab it last showed. By hand: picking `jupyter.table` opened the
-tab and scrolled to it; picking `jupyter.sql` afterwards retargeted the same
-tab (still one); Help selected the open reference tab; ⌘W closed it with no
-prompt and left the notebook alone.
+Mac app built from this worktree and launched by full path, with `-UITesting`,
+a private state folder under `/private/tmp` and `moons.ipynb` open; light and
+dark came from `--uitest-appearance`, never a system change. Screenshots and
+what each shows are in `runs/api-ref-1160b3/shots/README.md`. By hand:
+
+- ⌥⌘7 shows the Reference sidebar tab with filter "table": pass.
+- The filter survives switching to Files and back: pass.
+- Picking `jupyter.table` opened the tab and scrolled to it: pass.
+- Picking `jupyter.sql` afterwards retargeted the same tab (still one): pass.
+- Scrolling away to `jupyter.sql`, then picking `jupyter.table` again, brought
+  the page back to `jupyter.table` — finding 1: pass.
+- Help › API Reference with `moons` selected selected the reference tab at its
+  page: pass.
+- Settings › Help › API Reference with the notebook window behind selected the
+  tab in that window: pass.
+- With all notebook windows closed (0 windows), Help › API Reference opened the
+  dedicated reference window: pass.
+- ⌘W on the reference tab closed it with no prompt and left the notebook
+  alone: pass.
+- Quit with the reference tab open and relaunch restored the tab at its page:
+  not observable under `-UITesting`, which sets `NSQuitAlwaysKeepsWindows` to
+  `false` and does not persist it (`UITestHarness.swift`), so every launch is a
+  fresh scene. The save/restore path is covered by the controller round-trip
+  test above.
