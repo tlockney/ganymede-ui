@@ -34,5 +34,29 @@ final class IOSZenUITests: GanymedeUITestCase {
         waitFor(sidebar, timeout: 10)
         waitFor(toolbarItem, timeout: 10)
     }
+
+    /// ⌥⌘T hides and shows the toolbar alone: the sidebar stays (#1173).
+    /// The palette path (⇧⌘P, "Enter Zen Mode") isn't covered here: no iOS UI
+    /// test drives the page's palette, and the page's own test covers its rows.
+    func testIPadToolbarToggleLeavesTheSidebar() throws {
+        try XCTSkipUnless(isPad, "iPad-only toolbar test")
+
+        try writeNotebook(relativePath: "bar.ipynb", cells: [codeCell("console.log('ipad-bar');")])
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "bar.ipynb")
+        waitForNotebookOpen(timeout: 35)
+        let sidebar = element("sidebar-tab-files")
+        let toolbarItem = element("more-menu")
+        waitFor(sidebar, timeout: 10)
+        waitFor(toolbarItem, timeout: 10)
+
+        app.typeKey("t", modifierFlags: [.command, .option])
+        waitForDisappear(toolbarItem, timeout: 10)
+        XCTAssertTrue(sidebar.exists, "only the toolbar goes")
+
+        app.typeKey("t", modifierFlags: [.command, .option])
+        waitFor(toolbarItem, timeout: 10)
+        XCTAssertTrue(sidebar.exists)
+    }
 }
 #endif

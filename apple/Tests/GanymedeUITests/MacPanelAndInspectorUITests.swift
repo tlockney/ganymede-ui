@@ -314,5 +314,42 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         waitFor(sidebar, timeout: 10)
         XCTAssertTrue(panel.exists, "opened during Zen mode, the panel stays")
     }
+
+    /// A window that publishes no Zen toggles (here Settings) still gets View ›
+    /// Hide/Show Toolbar from the system, with the title following its toolbar (#1173).
+    func testToolbarItemWorksInAWindowWithoutZenToggles() throws {
+        try writeNotebook(relativePath: "bar.ipynb", cells: [codeCell("console.log(1);")])
+        launchApp(openPath: "bar.ipynb", windowSize: "1000x700")
+        waitForNotebookOpen(timeout: 30)
+
+        app.typeKey(",", modifierFlags: .command)
+        let settingsWin = app.windows.matching(
+            NSPredicate(format: "identifier == 'com_apple_SwiftUI_Settings_window' OR title IN {'Settings', 'General'}")
+        ).firstMatch
+        waitFor(settingsWin, timeout: 10)
+        let toolbar = settingsWin.toolbars.firstMatch
+        waitFor(toolbar, timeout: 10)
+
+        let view = app.menuBars.menuBarItems["View"]
+        func toolbarItem(_ title: String) -> XCUIElement {
+            view.click()
+            let item = view.menuItems[title]
+            waitFor(item, timeout: 5)
+            return item
+        }
+        let hide = toolbarItem("Hide Toolbar")
+        try XCTSkipUnless(hide.isEnabled, "this window's toolbar can't be hidden")
+        app.typeKey(.escape, modifierFlags: [])
+
+        app.typeKey("t", modifierFlags: [.command, .option])
+        waitForDisappear(toolbar, timeout: 10)
+        _ = toolbarItem("Show Toolbar")
+        app.typeKey(.escape, modifierFlags: [])
+
+        app.typeKey("t", modifierFlags: [.command, .option])
+        waitFor(toolbar, timeout: 10)
+        _ = toolbarItem("Hide Toolbar")
+        app.typeKey(.escape, modifierFlags: [])
+    }
 }
 #endif
