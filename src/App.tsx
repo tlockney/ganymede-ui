@@ -1819,10 +1819,14 @@ export function App() {
         e.preventDefault();
         // Not over another sheet: its Esc would close it, not the palette.
         if (!otherSheetShown.current) setPaletteOpen(true);
-      } else if (!native && matches(e, 'toggle-sidebar') && !isAltGrText(e, 's')) {
+      } else if (!native && matches(e, 'toggle-sidebar') && !isAltGrText(e, 'toggle-sidebar')) {
         e.preventDefault();
         setSidebarOpen(open => !open);
-      } else if (!appCommandsAvailable && matches(e, 'toggle-inspector') && !isAltGrText(e, '0')) {
+      } else if (
+        !appCommandsAvailable &&
+        matches(e, 'toggle-inspector') &&
+        !isAltGrText(e, 'toggle-inspector')
+      ) {
         // The inspector is for a notebook, as its palette row is.
         if (!shown) return;
         e.preventDefault();

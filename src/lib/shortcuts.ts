@@ -336,15 +336,20 @@ export function matches(event: KeyboardEvent, id: string): boolean {
 }
 
 /**
- * Whether a keydown is AltGr typing a character instead of the Ctrl+Alt
- * binding of `bound` (#1166). Windows reports AltGr as Ctrl+Alt, so
- * AltGr+0 would look like the inspector's binding and AltGr+S the
- * sidebar's, swallowing `}` on a German layout, `@` on a French one and
- * `ś` on a Polish one. `bound` is the binding's character, `s` or `0`.
+ * Whether a keydown is AltGr typing a character instead of a Ctrl+Alt
+ * binding of the shortcut `id` (#1166). Windows reports AltGr as Ctrl+Alt,
+ * so AltGr+0 would look like the inspector's default binding and AltGr+S
+ * the sidebar's, swallowing `}` on a German layout, `@` on a French one
+ * and `ś` on a Polish one. The binding's own key comes from the shortcut's
+ * current bindings, so a rebound key still works.
  */
-export function isAltGrText(event: KeyboardEvent, bound: string): boolean {
+export function isAltGrText(event: KeyboardEvent, id: string): boolean {
   if (event.getModifierState?.('AltGraph')) return true;
-  // Off a Mac, a layout that turned Ctrl+Alt into another character made
-  // it: a Mac's ⌃⌥S types nothing, so its character is the key's own.
-  return !IS_MAC && event.key.length === 1 && event.key.toLowerCase() !== bound.toLowerCase();
+  // Off a Mac, a Ctrl+Alt keydown whose character isn't the binding's own
+  // is the layout's AltGr; a Mac's ⌃⌥ types nothing, so it never is.
+  if (IS_MAC || !event.ctrlKey || !event.altKey || event.key.length !== 1) return false;
+  const own = keysFor(id)
+    .filter(keys => keys.length === 1)
+    .map(keys => keys[0]!.trim().split(/\s+/).pop()!.toLowerCase());
+  return !own.includes(event.key.toLowerCase());
 }

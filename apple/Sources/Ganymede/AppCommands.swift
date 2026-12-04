@@ -26,8 +26,8 @@ enum AppCommandList {
         inspectorAvailable: Bool
     ) -> [AppCommandItem] {
         var items: [AppCommandItem] = []
-        // A compact iPad shows the page's list instead of a sidebar column,
-        // so its sidebar has no Show or Hide there (#1166).
+        // A compact iPad collapses the split view to one stack that shows
+        // the sidebar's list, so its sidebar has no Show or Hide there (#1166).
         if sidebarAvailable {
             items.append(
                 AppCommandItem(

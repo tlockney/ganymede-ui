@@ -1054,6 +1054,13 @@ describe('App', () => {
             keys: '⌃⌘S',
             enabled: true,
           },
+          {
+            id: 'toggle-inspector',
+            label: 'Show Inspector',
+            group: 'View',
+            keys: '⌥⌘0',
+            enabled: true,
+          },
         ]),
       ),
     ).toBe(true);
@@ -1064,6 +1071,14 @@ describe('App', () => {
     expect(screen.queryByRole('option', { name: /Show Sidebar/ })).not.toBeInTheDocument();
     await userEvent.click(await screen.findByRole('option', { name: /Hide Sidebar/ }));
     expect(postAppCommand).toHaveBeenCalledWith({ id: 'toggle-sidebar' });
+
+    // Only the app's inspector row: the page's own would open the web panel.
+    expect(await window.ganymede!.command('command-palette')).toBe(true);
+    await userEvent.type(await screen.findByRole('combobox', { name: 'Command' }), 'Inspector');
+    const rows = await screen.findAllByRole('option', { name: /Inspector/ });
+    expect(rows).toHaveLength(1);
+    await userEvent.click(rows[0]!);
+    expect(postAppCommand).toHaveBeenCalledWith({ id: 'toggle-inspector' });
 
     // There the keys are the app's: the page's own are not bound.
     const win = document.querySelector('.window')!;
