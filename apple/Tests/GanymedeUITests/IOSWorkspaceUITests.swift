@@ -10,7 +10,7 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         try XCTSkipUnless(isPad, "iPad-only file stack & bottom panel test")
 
         try writeNotebook(relativePath: "work.ipynb", cells: [codeCell("console.log('ipad-work');")])
-        try writeTextFile(relativePath: "draft.txt", contents: "line 1\nline 2\nline 3")
+        let draftURL = try writeTextFile(relativePath: "draft.txt", contents: "line 1\nline 2\nline 3")
 
         XCUIDevice.shared.orientation = .landscapeLeft
         launchApp(openPath: "work.ipynb")
@@ -25,15 +25,14 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         editor.tap()
         editor.typeText("\nEDITED_IN_STACK")
 
-        // Save the edit before leaving the editor. iPhone's back navigation
-        // saves a dirty file on the way; since #1072 an iPad editor is a tab
-        // that stays open, so the toolbar's Save puts the edit on disk.
-        if isPad {
-            let save = element("editor-save-button")
-            waitFor(save, timeout: 5)
-            save.tap()
-            waitForDisabled(save, timeout: 15)
-        }
+        // Save the edit before leaving the editor: since #1072 an iPad editor
+        // is a tab that stays open with its edits, so the toolbar's Save is
+        // what puts the edit on disk.
+        let save = element("editor-save-button")
+        waitFor(save, timeout: 5)
+        save.tap()
+        waitForDisabled(save, timeout: 15)
+        XCTAssertTrue(try String(contentsOf: draftURL, encoding: .utf8).contains("EDITED_IN_STACK"))
 
         // Navigate back to the notebook via the sidebar, then reopen
         // draft.txt and confirm the edit survived (#251, #357).
