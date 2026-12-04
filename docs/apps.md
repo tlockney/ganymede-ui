@@ -1825,6 +1825,11 @@ The app reaches a machine through its own server, which forwards a fixed
 list of routes to the machine with the machine's token, so no token is
 handed to a page.
 
+> [!NOTE]
+> **Unreleased.** The iPad sidebar's Reference tab, on a machine as on this
+> device, is available only from a build of `main` (HEAD), not in the latest
+> release.
+
 ## Type errors
 
 > [!NOTE]

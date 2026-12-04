@@ -936,6 +936,10 @@ struct ContentView: View {
             \.showAPIReference,
             coverShown ? nil : APIReferenceAction(id: windowID, open: {
                 if isIPadTabbed {
+                    // Settings closes first, as Settings › Help does, so
+                    // the tab isn't selected under the sheet (#1160).
+                    sheetState.pendingSettings = false
+                    sheetState.dismissSettings()
                     iPadTabStore.openReference(page: nil, anchor: nil)
                     // A filling panel or inspector mustn't hide the tab
                     // Help just asked for (#1160).

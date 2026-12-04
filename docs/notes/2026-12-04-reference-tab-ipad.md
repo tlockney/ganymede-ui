@@ -18,9 +18,13 @@ Picking a page or an entry opens the reference in a tab of the main view.
 `IPadTabStore.openReference(page:anchor:)` reuses the scene's one reference
 tab, retargeting it and bumping its request token when the pick names a page
 or anchor, and leaving its page alone for Help (`nil`, `nil`). The tab is
-`IPadReferenceTabState`, with its place, page, anchor, request token and
-restoration key; `IPadTabHost` hosts `APIReferenceView(url:token:)` for it.
-Help and Settings › Help open or select the tab; the Settings entry point
+`IPadReferenceTabState`, with its place, page, anchor and request token; `IPadTabHost` hosts `APIReferenceView(url:token:)` for it.
+Reusing the tab moves it to the scene's place, so a pick made while
+another place's tab is selected doesn't switch the scene back. Help closes
+Settings first, so the tab isn't selected under the sheet. The sidebar's
+two panes sit in a `ZStack`, not a `Group`, so its watchers and `onChange`s
+survive a switch to or from Reference. Help and Settings › Help open or
+select the tab; the Settings entry point
 uses the new `openReference` closure on `SettingsScreen`.
 
 Descriptors, save/restore and the lenient per-tab decode cover the new tab,

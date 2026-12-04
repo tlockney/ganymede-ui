@@ -756,19 +756,41 @@ final class IPadTabStoreTests: XCTestCase {
     func testSwitchingToThisDeviceSelectsItsLoneLocalEditorTab() {
         let store = makeStore()
         let blank = store.selectedID
+        // This device's reference tab opens first, so it sits ahead of the
+        // editor: without the guard, the switch would pick the reference.
+        let reference = store.openReference(page: "api/index", anchor: nil)
+        let editor = store.openEditor(request: EditorRequest(path: "Ganymede/notes.md", place: .thisDevice))
         let machine = Place.machine("studio")
         let machineTab = store.openPlace(machine, machineName: "Studio Mac")
-        let editor = store.openEditor(request: EditorRequest(path: "Ganymede/notes.md", place: .thisDevice))
-        _ = store.openReference(page: "api/index", anchor: nil)
 
-        // Leave the machine as the active tab, with the editor and the
-        // reference behind it: the blank start tab goes.
+        // Leave the machine as the active tab, with the reference and the
+        // editor behind it: the blank start tab goes.
         store.closeTab(blank)
         store.select(machineTab)
         XCTAssertEqual(store.selectedSession?.id, machineTab)
+        XCTAssertLessThan(
+            store.sessions.firstIndex { $0.id == reference }!,
+            store.sessions.firstIndex { $0.id == editor }!,
+            "the reference must come first for this test to prove the guard"
+        )
 
         XCTAssertEqual(store.openPlace(.thisDevice), editor, "the lone local editor is this device's")
         XCTAssertEqual(store.selectedSession?.id, editor)
+    }
+
+    func testReusingTheReferenceTabKeepsTheScenesPlace() {
+        let store = makeStore()
+        let local = store.selectedID
+        _ = store.openPlace(.machine("studio"), machineName: "Studio Mac")
+        _ = store.openReference(page: "api/index", anchor: nil)
+        XCTAssertEqual(store.activePlace, .machine("studio"))
+
+        store.select(local)
+        XCTAssertEqual(store.activePlace, .thisDevice)
+        _ = store.openReference(page: "api/cells", anchor: nil)
+
+        XCTAssertEqual(store.activeReferenceTab?.page, "api/cells")
+        XCTAssertEqual(store.activePlace, .thisDevice, "a pick mustn't switch the scene's place")
     }
 
     func testAReferenceTabRoundTripsThroughRestoration() {

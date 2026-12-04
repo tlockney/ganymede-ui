@@ -854,6 +854,9 @@ final class IPadTabStore {
             if page != nil || anchor != nil {
                 tab.retarget(page: page, anchor: anchor)
             }
+            // The tab follows the scene's place, so selecting it doesn't
+            // switch the scene back to the place it was first opened on.
+            tab.place = activePlace
             select(existing.id)
             return existing.id
         }

@@ -43,8 +43,8 @@ struct ReferenceNavigator: View {
         }
     }
 
-    /// The filter: the Mac's rounded field; on the iPad, a row of its sidebar
-    /// list, drawn as the Find tab's field is.
+    /// The filter: the Mac's rounded field; on the iPad, a field above the
+    /// index list, drawn as the Find tab's field is.
     @ViewBuilder
     private var field: some View {
         #if os(macOS)

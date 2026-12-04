@@ -219,7 +219,10 @@ struct IPadSidebar: View {
     }
 
     private var list: some View {
-        Group {
+        // A ZStack, not a Group: a Group hands its modifiers to whichever
+        // pane shows, so every switch to or from Reference would rebuild
+        // the watchers and `onChange`s below. The ZStack keeps them.
+        ZStack {
             if tabbed, shownTab == .reference {
                 referencePane
             } else {
