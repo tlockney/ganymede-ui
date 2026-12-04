@@ -49,19 +49,19 @@ All on this branch, at the final source state, with
 `-skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO`.
 
 - `xcodebuild -project Ganymede.xcodeproj -scheme Ganymede-iOS -configuration
-  Debug -destination 'platform=iOS Simulator,name=iPhone 17'
-  -derivedDataPath build/DerivedData build`: **BUILD SUCCEEDED** (and again on
+Debug -destination 'platform=iOS Simulator,name=iPhone 17'
+-derivedDataPath build/DerivedData build`: **BUILD SUCCEEDED** (and again on
   the iPhone 17 (API Reference) device after the last comment-only edit).
 - `xcodebuild -project Ganymede.xcodeproj -scheme Ganymede -configuration
-  Debug -destination 'platform=macOS' -derivedDataPath build/DerivedData-mac
-  build`: **BUILD SUCCEEDED**.
+Debug -destination 'platform=macOS' -derivedDataPath build/DerivedData-mac
+build`: **BUILD SUCCEEDED**.
 - iPhone 17 (API Reference) simulator, `test -only-testing:
-  GanymedeTests-iOS/APIReferenceTests -only-testing:
-  GanymedeTests-iOS/NavigatorTabTests`: 38 tests, 0 failures; the new test
+GanymedeTests-iOS/APIReferenceTests -only-testing:
+GanymedeTests-iOS/NavigatorTabTests`: 38 tests, 0 failures; the new test
   passed in 0.023 s.
 - iPhone 17 (API Reference) simulator, scheme `GanymedeUITests-iOS`,
   `-only-testing:GanymedeUITests-iOS/IOSReferenceTabUITests/
-  testThePhoneReferenceIndexPushesAPageAndBackReturns`: passed in 30.9 s.
+testThePhoneReferenceIndexPushesAPageAndBackReturns`: passed in 30.9 s.
   Rerun on the iPhone 17 Pro Max (API Reference) simulator for the 6.9-inch
   screenshots: passed in 33.5 s. The final source state, on the Pro Max:
   passed in 24.6 s.
