@@ -836,11 +836,8 @@ struct ContentView: View {
                     width: size.width, height: size.height)
                 guard shouldHide != portrait else { return }
                 portrait = shouldHide
-                if shouldHide {
-                    columns = .hidden
-                } else if !workspaceLayout.hidesSidebar {
-                    columns = .automatic
-                }
+                columns = ZenMode.iPadColumns(
+                    inZen: inZen, portrait: shouldHide, hidesSidebar: workspaceLayout.hidesSidebar)
             }
         }
     }
@@ -927,12 +924,7 @@ struct ContentView: View {
             workspaceLayout: $workspaceLayout
         ))
         .onChange(of: workspaceLayout.hidesSidebar) { _, hides in
-            if hides {
-                columns = .hidden
-            } else if !portrait && !inZen {
-                // Zen mode keeps the column away when a fill ends.
-                columns = .automatic
-            }
+            columns = ZenMode.iPadColumns(inZen: inZen, portrait: portrait, hidesSidebar: hides)
         }
         .onAppear {
             panel.resize(to: panelHeight, available: .infinity)
@@ -1469,38 +1461,40 @@ struct ContentView: View {
     /// toolbar, and restores a filled layout. The status bar goes by the
     /// setting, as `inZen` says.
     private func enterZen() {
-        zenSnapshot = currentZenSnapshot.encoded()
-        sidebarShown = false
-        inspector.isShown = false
-        panel.isShown = false
-        toolbarShown = false
-        layout.restore()
+        let plan = ZenMode.enter(current: currentZenSnapshot)
+        zenSnapshot = plan.snapshot
+        applyZenLayout(plan.layout)
     }
 
     /// Puts back the layout from before Zen mode, keeping what was shown
     /// during it. A window opening in Zen mode has not read its saved
     /// panel and inspector yet, so it compares with what it stored.
     private func exitZen(onLaunch: Bool = false) {
-        let saved = ZenSnapshot(stored: zenSnapshot) ?? .allShown
         let now = onLaunch
             ? ZenSnapshot(
                 sidebar: sidebarShown, inspector: inspectorShown, panel: panelShown,
                 toolbar: toolbarShown, filled: nil)
             : currentZenSnapshot
-        let restored = ZenMode.restored(from: saved, now: now)
-        zenSnapshot = ""
-        sidebarShown = restored.sidebar
-        toolbarShown = restored.toolbar
+        let plan = ZenMode.exit(stored: zenSnapshot, now: now, onLaunch: onLaunch)
+        zenSnapshot = plan.snapshot
+        applyZenLayout(plan.layout)
+    }
+
+    /// Applies what a plan says the window shows.
+    private func applyZenLayout(_ shown: ZenSnapshot) {
+        sidebarShown = shown.sidebar
+        toolbarShown = shown.toolbar
         // Also what the window stored, which its first appearance reads.
-        inspectorShown = restored.inspector
-        inspector.isShown = restored.inspector
-        panelShown = restored.panel
-        if restored.panel {
+        inspectorShown = shown.inspector
+        inspector.isShown = shown.inspector
+        panelShown = shown.panel
+        if shown.panel {
             panel.show(startingOn: activeWindowTerminal)
         } else {
             panel.isShown = false
         }
-        zenRefill = restored.filled
+        layout.restore()
+        zenRefill = shown.filled
     }
 
     private func applyZenFill(_ area: WindowArea) {
@@ -2948,14 +2942,13 @@ struct ContentView: View {
     }
 
     /// Saves the layout, then hides the sidebar column, inspector, panel and
-    /// toolbar, and restores a filled layout. A compact scene has no sidebar
-    /// column to hide (#1166), so it stays as it is. The iPad has no status bar.
+    /// toolbar, and restores a filled layout. The iPad has no status bar.
     private func enterZen() {
-        zenSnapshot = currentZenSnapshot.encoded()
-        if sizeClass != .compact { columns = .hidden }
-        inspector.isShown = false
-        panel.isShown = false
-        toolbarShown = false
+        let plan = ZenMode.enter(current: currentZenSnapshot)
+        zenSnapshot = plan.snapshot
+        columns = ZenMode.iPadColumns(
+            inZen: true, portrait: portrait, hidesSidebar: workspaceLayout.hidesSidebar)
+        applyZenLayout(plan.layout, onLaunch: false)
         workspaceLayout.restore()
     }
 
@@ -2964,23 +2957,25 @@ struct ContentView: View {
     /// outlive the app) and a split view in its default state, so it
     /// compares with what it stored, and leaves the panel closed.
     private func exitZen(onLaunch: Bool = false) {
-        let saved = ZenSnapshot(stored: zenSnapshot) ?? .allShown
         let now = onLaunch
             ? ZenSnapshot(
                 sidebar: false, inspector: inspectorShown, panel: false,
                 toolbar: toolbarShown, filled: nil)
             : currentZenSnapshot
-        let restored = ZenMode.restored(from: saved, now: now)
-        zenSnapshot = ""
-        toolbarShown = restored.toolbar
-        if sizeClass != .compact {
-            columns = restored.sidebar ? (onLaunch ? .automatic : .shown) : .hidden
-        }
+        let plan = ZenMode.exit(stored: zenSnapshot, now: now, onLaunch: onLaunch)
+        zenSnapshot = plan.snapshot
+        columns = ZenMode.iPadColumnsOnExit(sidebar: plan.layout.sidebar)
+        applyZenLayout(plan.layout, onLaunch: onLaunch)
+    }
+
+    /// Applies what a plan says the scene shows, besides its columns.
+    private func applyZenLayout(_ shown: ZenSnapshot, onLaunch: Bool) {
+        toolbarShown = shown.toolbar
         // Also what the scene stored, which its first appearance reads.
-        inspectorShown = restored.inspector
-        inspector.isShown = restored.inspector
-        if !onLaunch { panel.isShown = restored.panel }
-        zenRefill = restored.filled
+        inspectorShown = shown.inspector
+        inspector.isShown = shown.inspector
+        if !onLaunch { panel.isShown = shown.panel }
+        zenRefill = shown.filled
     }
 
     private func applyZenFill(_ area: WindowArea) {

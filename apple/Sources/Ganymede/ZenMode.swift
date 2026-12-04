@@ -58,6 +58,45 @@ enum ZenMode {
         )
     }
 
+    /// What a window does to enter or leave Zen mode: the text it stores
+    /// (`""` once out) and the layout it applies. The window only applies it.
+    struct Plan: Equatable {
+        var snapshot: String
+        var layout: ZenSnapshot
+    }
+
+    /// Entering: store the layout as it is, and hide everything, with no fill.
+    static func enter(current: ZenSnapshot) -> Plan {
+        Plan(
+            snapshot: current.encoded(),
+            layout: ZenSnapshot(
+                sidebar: false, inspector: false, panel: false, toolbar: false, filled: nil))
+    }
+
+    /// Leaving: `restored` from what was stored (everything shown if that
+    /// can't be read) and `now`. A window opening in Zen mode (`onLaunch`)
+    /// puts no fill back, as fills aren't kept across launches.
+    static func exit(stored: String, now: ZenSnapshot, onLaunch: Bool) -> Plan {
+        let saved = ZenSnapshot(stored: stored) ?? .allShown
+        var layout = restored(from: saved, now: now)
+        if onLaunch { layout.filled = nil }
+        return Plan(snapshot: "", layout: layout)
+    }
+
+    /// What the iPad's split view shows while the window decides its
+    /// columns (a size change, a fill starting or ending, entering Zen mode):
+    /// hidden in Zen mode, in portrait or narrow Split View, and under a
+    /// fill that hides the sidebar; otherwise the system's choice.
+    static func iPadColumns(inZen: Bool, portrait: Bool, hidesSidebar: Bool) -> SidebarColumns {
+        inZen || portrait || hidesSidebar ? .hidden : .automatic
+    }
+
+    /// The columns on leaving Zen mode, from whether the sidebar showed
+    /// before: the system's choice, which a portrait window hides itself.
+    static func iPadColumnsOnExit(sidebar: Bool) -> SidebarColumns {
+        sidebar ? .automatic : .hidden
+    }
+
     /// Whether the status bar draws: the person's preference, unless Zen
     /// mode is on and the setting hides it there.
     static func showsStatusBar(preference: Bool, zen: Bool, hideInZen: Bool) -> Bool {

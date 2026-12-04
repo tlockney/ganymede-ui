@@ -111,4 +111,85 @@ final class ZenModeTests: XCTestCase {
         XCTAssertEqual(ZenMenu.toolbarTitle(shown: true), "Hide Toolbar")
         XCTAssertEqual(ZenMenu.toolbarTitle(shown: false), "Show Toolbar")
     }
+
+    // MARK: Plans
+
+    func testEnteringStoresTheLayoutAndHidesEverything() throws {
+        let current = snapshot(
+            sidebar: true, inspector: true, panel: true, toolbar: true, filled: .panel)
+        let plan = ZenMode.enter(current: current)
+        XCTAssertEqual(ZenSnapshot(stored: plan.snapshot), current)
+        XCTAssertEqual(plan.layout, snapshot())
+        XCTAssertFalse(plan.snapshot.isEmpty, "a window is in Zen mode while this is stored")
+    }
+
+    func testExitingPutsTheLayoutBackAndClearsTheStore() {
+        let before = snapshot(sidebar: true, panel: true, toolbar: true, filled: .notebook)
+        let stored = before.encoded()
+        let plan = ZenMode.exit(stored: stored, now: snapshot(), onLaunch: false)
+        XCTAssertEqual(plan.snapshot, "")
+        XCTAssertEqual(plan.layout, before, "including the fill")
+    }
+
+    func testExitingKeepsWhatWasShownInZenAndTheFillMadeThere() {
+        let stored = snapshot(sidebar: true, toolbar: true, filled: .notebook).encoded()
+        let during = snapshot(panel: true, filled: .panel)
+        let plan = ZenMode.exit(stored: stored, now: during, onLaunch: false)
+        XCTAssertTrue(plan.layout.panel)
+        XCTAssertEqual(plan.layout.filled, .panel)
+    }
+
+    func testOpeningInZenPutsNoFillBack() {
+        let stored = snapshot(sidebar: true, panel: true, toolbar: true, filled: .notebook).encoded()
+        let plan = ZenMode.exit(stored: stored, now: snapshot(), onLaunch: true)
+        XCTAssertNil(plan.layout.filled, "fills aren't kept across launches")
+        XCTAssertTrue(plan.layout.panel)
+        XCTAssertTrue(plan.layout.toolbar)
+        XCTAssertTrue(plan.layout.sidebar)
+    }
+
+    func testAnUnreadableStoreExitsToEverythingShown() {
+        let plan = ZenMode.exit(stored: "garbage", now: snapshot(), onLaunch: false)
+        XCTAssertEqual(plan.layout, .allShown)
+        XCTAssertEqual(plan.snapshot, "")
+    }
+
+    // MARK: iPad columns
+
+    func testZenKeepsTheColumnHiddenWhateverTheWindowDoes() {
+        for portrait in [true, false] {
+            for hides in [true, false] {
+                XCTAssertEqual(
+                    ZenMode.iPadColumns(inZen: true, portrait: portrait, hidesSidebar: hides),
+                    .hidden,
+                    "portrait \(portrait), fill hides sidebar \(hides)")
+            }
+        }
+    }
+
+    func testWideningOutOfCompactDuringZenKeepsTheColumnHidden() {
+        // Entered while compact, then the window grows: not portrait any
+        // more, but still in Zen mode.
+        XCTAssertEqual(
+            ZenMode.iPadColumns(inZen: true, portrait: false, hidesSidebar: false), .hidden)
+        // Without Zen mode, the same size change brings the column back.
+        XCTAssertEqual(
+            ZenMode.iPadColumns(inZen: false, portrait: false, hidesSidebar: false), .automatic)
+    }
+
+    func testOutsideZenColumnsFollowPortraitAndFill() {
+        XCTAssertEqual(
+            ZenMode.iPadColumns(inZen: false, portrait: true, hidesSidebar: false), .hidden)
+        XCTAssertEqual(
+            ZenMode.iPadColumns(inZen: false, portrait: false, hidesSidebar: true), .hidden)
+        XCTAssertEqual(
+            ZenMode.iPadColumns(inZen: false, portrait: false, hidesSidebar: false), .automatic)
+    }
+
+    func testExitingUsesTheSystemsChoiceNotShown() {
+        // In portrait or compact, `.automatic` hides the column itself and
+        // shows it again once the window is wide; `.shown` would force it.
+        XCTAssertEqual(ZenMode.iPadColumnsOnExit(sidebar: true), .automatic)
+        XCTAssertEqual(ZenMode.iPadColumnsOnExit(sidebar: false), .hidden)
+    }
 }

@@ -175,5 +175,70 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         app.typeKey(.return, modifierFlags: [.command, .shift])
         waitForDisappear(folded, timeout: 10)
     }
+
+    /// Zen mode (#1173): hides the sidebar, inspector and status bar, and
+    /// exiting brings them back, from the View menu and from ⌃⌘Z, and with
+    /// a filled window first.
+    func testZenModeHidesAndRestoresTheLayout() throws {
+        try writeNotebook(
+            relativePath: "zen.ipynb",
+            cells: [
+                markdownCell("# Zen"),
+                codeCell("console.log(1);"),
+            ]
+        )
+
+        launchApp(openPath: "zen.ipynb", windowSize: "1000x700")
+        waitForNotebookOpen(timeout: 30)
+        setSidebarVisible(true)
+
+        let sidebar = element("navigator-sidebar")
+        let inspector = element("inspector-panel")
+        let statusBar = element("status-bar")
+        let folded = element("folded-strip")
+        waitFor(element("inspector-toggle"), timeout: 10).click()
+        waitFor(inspector, timeout: 10)
+        waitFor(statusBar, timeout: 10)
+        waitFor(sidebar, timeout: 10)
+
+        // In through the View menu.
+        app.menuBars.menuBarItems["View"].click()
+        app.menuBars.menuBarItems["View"].menuItems["Enter Zen Mode"].click()
+        waitForDisappear(sidebar, timeout: 10)
+        waitForDisappear(inspector, timeout: 10)
+        waitForDisappear(statusBar, timeout: 10)
+
+        // Out with the key.
+        app.typeKey("z", modifierFlags: [.control, .command])
+        waitFor(sidebar, timeout: 10)
+        waitFor(inspector, timeout: 10)
+        waitFor(statusBar, timeout: 10)
+
+        // In with the key, out through the menu.
+        app.typeKey("z", modifierFlags: [.control, .command])
+        waitForDisappear(sidebar, timeout: 10)
+        waitForDisappear(inspector, timeout: 10)
+        waitForDisappear(statusBar, timeout: 10)
+        app.menuBars.menuBarItems["View"].click()
+        app.menuBars.menuBarItems["View"].menuItems["Exit Zen Mode"].click()
+        waitFor(inspector, timeout: 10)
+        waitFor(statusBar, timeout: 10)
+
+        // A filled window comes back filled.
+        app.typeKey(.return, modifierFlags: [.command, .shift])
+        waitFor(folded, timeout: 10)
+        app.typeKey("z", modifierFlags: [.control, .command])
+        waitForDisappear(inspector, timeout: 10)
+        waitForDisappear(statusBar, timeout: 10)
+        app.typeKey("z", modifierFlags: [.control, .command])
+        waitFor(statusBar, timeout: 10)
+        waitFor(folded, timeout: 10)
+
+        // Restoring the layout brings the sidebar and inspector back, as before.
+        app.typeKey(.return, modifierFlags: [.command, .shift])
+        waitForDisappear(folded, timeout: 10)
+        waitFor(sidebar, timeout: 10)
+        waitFor(inspector, timeout: 10)
+    }
 }
 #endif

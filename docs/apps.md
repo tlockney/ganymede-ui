@@ -1344,8 +1344,9 @@ menu bar, and the palette's **Enter Zen Mode** and **Hide Toolbar**, work as
 on the Mac: Zen mode hides the sidebar column, the inspector, the panel and
 the toolbar (the navigation bar), and Exit Zen Mode brings back the layout
 from before, including a filled screen, keeping a panel you opened in Zen
-mode. A compact window has no sidebar column to hide, so Zen mode leaves
-its list alone there. The iPad has no status bar, so the setting for it is
+mode. Zen mode keeps the sidebar column hidden when the window is resized or
+rotated, and Exit Zen Mode gives the column back to the system, which hides
+it in portrait and narrow Split View as usual. The iPad has no status bar, so the setting for it is
 on the Mac only. Zen mode is per scene and isn't kept across launches.
 
 > [!NOTE]
