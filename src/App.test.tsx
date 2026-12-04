@@ -11,7 +11,7 @@ import {
   within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ServerConnection } from '@jupyterlab/services';
 import type { Backend, BackendConfig } from './lib/backends';
 import { entry, fakeBackend, fakeServices } from './test/fakes';
@@ -26,6 +26,7 @@ import {
 } from './lib/journal';
 import { MOUNTS_EVENT_SCHEMA } from './lib/mounts';
 import { loadRecents, recentsKey } from './lib/recents';
+import { resetKeys, setKeys } from './lib/shortcuts';
 import {
   createMemoryLocalRecoveryStore,
   getLocalRecoveryStore,
@@ -6064,5 +6065,146 @@ describe('ConnectSheet capabilities gating (#706)', () => {
       'The server refused the token.',
     );
     expect(within(dialog).queryByRole('status')).toBeNull();
+  });
+});
+
+describe('keys for the palette’s commands (#1169)', () => {
+  afterEach(() => resetKeys());
+
+  const altKey = (key: string, code: string, keyCode: number) =>
+    fireEvent.keyDown(window, { key, code, keyCode, altKey: true });
+
+  const open = async (controller: (typeof mocks)['controller'], url: string) => {
+    mocks.controller = controller;
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', url);
+    render(<App />);
+    return fake;
+  };
+
+  it('runs an enabled command on its key, and takes the key', async () => {
+    const runAll = vi.fn(async () => {});
+    await open(
+      { dirty: false, save: vi.fn(async () => true), runAll, kernelName: 'python3' },
+      '/?kernels=server&open=Io.ipynb',
+    );
+    await screen.findByTestId('pane');
+    setKeys('palette:run-all', [['Alt F5']]);
+
+    // The command is enabled once the notebook has loaded.
+    await waitFor(() => {
+      const event = new KeyboardEvent('keydown', {
+        key: 'F5',
+        code: 'F5',
+        keyCode: 116,
+        altKey: true,
+        cancelable: true,
+      });
+      act(() => void window.dispatchEvent(event));
+      expect(event.defaultPrevented).toBe(true);
+      expect(runAll).toHaveBeenCalled();
+    });
+  });
+
+  it('does nothing for a disabled command, but still takes the key', async () => {
+    const fake = await open(undefined, '/?kernels=server');
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalled());
+    // No notebook is open, so Run All Cells is disabled.
+    setKeys('palette:run-all', [['Alt F5']]);
+    const event = new KeyboardEvent('keydown', {
+      key: 'F5',
+      code: 'F5',
+      keyCode: 116,
+      altKey: true,
+      cancelable: true,
+    });
+    act(() => void window.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    expect(fake.contents.newUntitled).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('opens the palette on the name prompt for Rename Notebook…', async () => {
+    const rename = vi.fn(async () => true);
+    await open(
+      {
+        dirty: false,
+        save: vi.fn(async () => true),
+        rename,
+        path: 'Io.ipynb',
+        kernelName: 'python3',
+      },
+      '/?kernels=server&open=Io.ipynb',
+    );
+    await screen.findByTestId('pane');
+    setKeys('palette:rename', [['Alt F6']]);
+    // Rename is enabled once the notebook has loaded.
+    const palette = await waitFor(() => {
+      altKey('F6', 'F6', 117);
+      return screen.getByRole('dialog', { name: 'Command palette' });
+    });
+    const field = within(palette).getByPlaceholderText('New name');
+    expect(field).toHaveValue('Io');
+    await userEvent.clear(field);
+    await userEvent.type(field, 'Callisto{Enter}');
+    expect(rename).toHaveBeenCalledWith('Callisto');
+    expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument();
+  });
+
+  it('runs New Notebook with the folder the palette would use', async () => {
+    const fake = await open(undefined, '/?kernels=server&dir=moons');
+    fake.contents.newUntitled.mockResolvedValue(
+      entry({ name: 'Untitled.ipynb', path: 'moons/Untitled.ipynb', type: 'notebook' }),
+    );
+    fake.contents.get.mockImplementation(async (path: string) =>
+      path.endsWith('.ipynb')
+        ? entry({ name: path, type: 'notebook', content: { metadata: {}, cells: [] } })
+        : entry({ name: '', path: '', type: 'directory', content: [] }),
+    );
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalled());
+    setKeys('palette:new-notebook', [['Alt F7']]);
+    await waitFor(() => {
+      altKey('F7', 'F7', 118);
+      expect(fake.contents.newUntitled).toHaveBeenCalledWith({ type: 'notebook', path: 'moons' });
+    });
+    expect(mocks.paletteFolder).toBe('moons');
+  });
+
+  it('runs the export row’s own format', async () => {
+    const exportAs = vi.fn(async () => {});
+    await open(
+      { dirty: false, save: vi.fn(async () => true), exportAs, kernelName: 'python3' },
+      '/?kernels=server&open=Io.ipynb',
+    );
+    await screen.findByTestId('pane');
+    setKeys('palette:export:script', [['Alt F8']]);
+    await waitFor(() => {
+      altKey('F8', 'F8', 119);
+      expect(exportAs).toHaveBeenCalledWith('script');
+    });
+    expect(exportAs).not.toHaveBeenCalledWith('markdown');
+  });
+
+  it('leaves a key alone while a text field outside the notebook has focus, unless it has a modifier', async () => {
+    const runAll = vi.fn(async () => {});
+    await open(
+      { dirty: false, save: vi.fn(async () => true), runAll, kernelName: 'python3' },
+      '/?kernels=server&open=Io.ipynb',
+    );
+    await screen.findByTestId('pane');
+    setKeys('palette:run-all', [['F5']]);
+    const input = document.createElement('input');
+    document.body.append(input);
+    try {
+      fireEvent.keyDown(input, { key: 'F5', code: 'F5', keyCode: 116 });
+      expect(runAll).not.toHaveBeenCalled();
+      await waitFor(() => {
+        fireEvent.keyDown(document.body, { key: 'F5', code: 'F5', keyCode: 116 });
+        expect(runAll).toHaveBeenCalled();
+      });
+    } finally {
+      input.remove();
+    }
   });
 });

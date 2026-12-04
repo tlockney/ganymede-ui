@@ -1,5 +1,6 @@
 import { CommandRegistry } from '@lumino/commands';
 import { DisposableDelegate, DisposableSet, type IDisposable } from '@lumino/disposable';
+import { PALETTE_COMMANDS, paletteRowId } from './palette-commands';
 
 /**
  * Every keyboard shortcut the app binds, in one table: the notebook's
@@ -159,7 +160,37 @@ export const GROUP_NOTES: Readonly<Partial<Record<ShortcutGroup, string>>> = {
  */
 export const SHOW_SHORTCUTS_EVENT = 'ganymede:show-shortcuts';
 
-const byId = new Map(SHORTCUTS.map(s => [s.id, s]));
+/**
+ * The palette's other commands (#1169), as rows with no key by default:
+ * the id is `palette:<command>` (and `:<arg>` for an export format). They
+ * fire while typing, so they count as `typed` in `problemWith`, and they
+ * overlap every group.
+ */
+export type PaletteShortcut = {
+  id: string;
+  label: string;
+  /** The palette's group: File, Cell, Kernel, View or App. */
+  group: string;
+  /** The page command it runs, and its fixed argument. */
+  command: string;
+  arg?: string;
+  keys: Keys;
+};
+
+export const PALETTE_SHORTCUTS: readonly PaletteShortcut[] = PALETTE_COMMANDS.map(c => ({
+  id: paletteRowId(c),
+  label: c.label,
+  group: c.group,
+  command: c.id,
+  ...(c.arg === undefined ? {} : { arg: c.arg }),
+  keys: [],
+}));
+
+type Row = { id: string; label: string; group: ShortcutGroup | 'Palette'; keys: Keys };
+const byId = new Map<string, Row>([
+  ...SHORTCUTS.map((s): [string, Row] => [s.id, s]),
+  ...PALETTE_SHORTCUTS.map((s): [string, Row] => [s.id, { ...s, group: 'Palette' }]),
+]);
 
 export type Keys = readonly (readonly string[])[];
 
@@ -263,7 +294,7 @@ export function subscribe(listener: () => void): () => void {
 export const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
 
 /** Groups whose shortcuts can fire on the same keydown. */
-const overlap = (a: ShortcutGroup, b: ShortcutGroup) =>
+const overlap = (a: Row['group'], b: Row['group']) =>
   !((a === 'Command mode' && b === 'Edit mode') || (a === 'Edit mode' && b === 'Command mode'));
 
 /**
@@ -285,9 +316,11 @@ export function problemWith(id: string, keys: readonly string[]): string | undef
     }
   }
   if (keysFor(id).some(k => sameKeys([k], [keys]))) return undefined;
-  const taken = SHORTCUTS.find(
+  const taken = [...byId.values()].find(
     other =>
-      overlap(shortcut.group, other.group) && keysFor(other.id).some(k => sameKeys([k], [keys])),
+      other.id !== id &&
+      overlap(shortcut.group, other.group) &&
+      keysFor(other.id).some(k => sameKeys([k], [keys])),
   );
   return taken && `${formatKeys(keys)} is already ${taken.label}.`;
 }
