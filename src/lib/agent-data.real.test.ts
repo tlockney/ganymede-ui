@@ -74,7 +74,8 @@ function hookWith(files: Record<string, string | Uint8Array>) {
   });
 }
 
-describe('data_query on the real DuckDB', () => {
+// Each call starts its own engine, and some tests make several: slow on CI, as duckdb-console.real.test.ts allows.
+describe('data_query on the real DuckDB', { timeout: 60_000 }, () => {
   it('describes and queries a CSV, counting all its rows and showing nulls as NULL', async () => {
     const hook = hookWith({
       'work/data/moons.csv': 'name,radius\nIo,1821.6\nEuropa,\n',
