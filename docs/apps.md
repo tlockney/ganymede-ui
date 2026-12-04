@@ -229,7 +229,7 @@ Settings > Remotes.
   rest.
 - Help > API Reference opens the bundled cell API reference (for `device`, and
   for `jupyter` and widgets once their packages include the generated docs) in
-  a tab beside your notebooks, at the page it last showed, completely offline
+  a tab beside your notebooks, at the page you last picked, completely offline
   and synced with your chosen theme and appearance. Settings > Help > API
   Reference opens the same tab, as does the sidebar's Reference tab. With no
   notebook window in front — Settings alone, or none open — it falls back to
@@ -238,10 +238,9 @@ Settings > Remotes.
   browser.
 
   > [!NOTE]
-  > **Unreleased.** Help > API Reference and Settings > Help > API Reference
-  > opening the reference in a tab of the notebook window, and falling back
-  > to its own window only with no notebook window in front, are available
-  > only from a build of `main` (HEAD), not in the latest release.
+  > **Unreleased.** Help > API Reference, Settings > Help > API Reference and
+  > the reference tab are available only from a build of `main` (HEAD), not in
+  > the latest release.
 
 ### Kernels
 
@@ -1010,6 +1009,10 @@ shortcuts and rebinds them. Device manages shared named secrets
 controls the experimental Share Sheet, Shortcuts script runner and
 Notebook Widgets toggles. Developer settings stay hidden until General's
 **Show Developer Settings** is on ([Developer settings](#developer-settings)).
+
+> [!NOTE]
+> **Unreleased.** Settings › Help › API Reference and its bundled reference
+> are available only from a build of `main` (HEAD), not in the latest release.
 
 > [!NOTE]
 > **Unreleased.** Settings › Device › Secrets (adding, changing, revealing

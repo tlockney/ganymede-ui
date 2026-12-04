@@ -384,7 +384,7 @@ struct ContentView: View {
     }
 
     /// Help › API Reference (#423, #1160): the reference opens as a tab of
-    /// this window beside the notebooks, at the page it last showed. The
+    /// this window beside the notebooks, at the page you last picked. The
     /// dedicated window stays for when no notebook window is open.
     private func openReferenceFromHelp() {
         NSApp.activate()

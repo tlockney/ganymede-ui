@@ -10,7 +10,9 @@ struct ReferenceNavigator: View {
     /// reference tab.
     var onOpen: (String?, String?) -> Void
 
-    @State private var query = ""
+    /// The filter survives switching sidebar tabs, like the other
+    /// navigators' queries (`@SceneStorage`, as Find's is).
+    @SceneStorage("navigator.referenceQuery") private var query = ""
     /// The bundled index, read once (#1160): nil until the tab first shows,
     /// and then nil still when this build carries none.
     @State private var index: ReferenceIndex?

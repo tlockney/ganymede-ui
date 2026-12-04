@@ -280,6 +280,10 @@ final class ReferenceTabState: Identifiable {
     /// The sidebar this window had when the tab opened, kept so the sidebar
     /// still lists the notebook's folder while the reference tab is selected.
     var sidebarRoot: URL
+    /// Bumped by every pick, even one that names the page and anchor the tab
+    /// already shows (#1160). The page navigates itself with `pushState` and
+    /// scrolling, so the URL alone cannot say whether a pick needs acting on.
+    var requestToken: Int
 
     init(
         id: UUID = UUID(),
@@ -291,6 +295,15 @@ final class ReferenceTabState: Identifiable {
         self.page = page
         self.anchor = anchor
         self.sidebarRoot = sidebarRoot
+        self.requestToken = 0
+    }
+
+    /// Points the tab at `page`/`anchor` and asks the web view to navigate
+    /// there — loading the page again when that is where it already was.
+    func retarget(page: String?, anchor: String?) {
+        self.page = page
+        self.anchor = anchor
+        requestToken &+= 1
     }
 
     func descriptor() -> WorkspaceTabDescriptor {
@@ -831,9 +844,17 @@ final class WorkspaceTabController {
                     payload: .terminal(terminalTab)
                 ))
             case .reference(let page, let anchor, let sidebarKey):
-                // A reference tab keeps the sidebar root it was opened with;
-                // it has no place of its own to read one from (#1160).
-                let place: Place = .thisDevice
+                // A reference tab keeps the sidebar root it was opened with
+                // (#1160). Derive its place from that saved key, as the
+                // editor and terminal arms do, so a machine's — or this
+                // Mac's background server's — root keeps its place.
+                let place: Place = {
+                    guard let location = FolderEntry.location(storageKey: sidebarKey),
+                          let machine = FolderEntry.machineLocation(location),
+                          let target = WindowTarget.machine(machine.id, path: "/", isFolder: true)
+                    else { return .thisDevice }
+                    return placeResolver(target)
+                }()
                 let sidebarRoot = resolvedSidebar(sidebarKey, in: place, fallback: fallbackRoot)
                 let referenceTab = ReferenceTabState(
                     page: page,
@@ -966,15 +987,15 @@ final class WorkspaceTabController {
     /// Opens the window's API reference tab at `page`, scrolled to `anchor`,
     /// creating it the first time and reusing it after (#1160): picking
     /// another page or entry replaces what it shows rather than stacking
-    /// tabs. `nil` for both — Help › API Reference — leaves the page it
-    /// shows alone and only selects it.
+    /// tabs, and bumps its request token even when the pick names the same
+    /// page and anchor. `nil` for both — Help › API Reference — leaves the
+    /// page it shows alone and only selects it.
     @discardableResult
     func openReference(page: String?, anchor: String? = nil, sidebarRoot: URL? = nil) -> UUID {
         if let existing = sessions.first(where: { $0.referenceTab != nil }),
            let tab = existing.referenceTab {
             if page != nil || anchor != nil {
-                tab.page = page
-                tab.anchor = anchor
+                tab.retarget(page: page, anchor: anchor)
             }
             select(existing.id)
             return existing.id

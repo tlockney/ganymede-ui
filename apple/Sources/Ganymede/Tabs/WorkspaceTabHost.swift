@@ -89,8 +89,11 @@ struct WorkspaceTabHost: View {
         case .reference(let tab):
             // The bundled offline reference (#1160). `page` and `anchor` come
             // from the sidebar's pick; Help's opens (and keeps) the page.
+            // `requestToken` changes on every pick, so picking the page and
+            // anchor already shown still navigates.
             APIReferenceView(
-                url: APIReferenceResources.pageURL(page: tab.page, anchor: tab.anchor)
+                url: APIReferenceResources.pageURL(page: tab.page, anchor: tab.anchor),
+                token: tab.requestToken
             )
         }
     }

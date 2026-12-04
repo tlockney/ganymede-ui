@@ -140,6 +140,22 @@ final class WorkspaceTabHandoff {
 
         let willEmptySource = sourceController.sessions.count == 1
 
+        // One reference tab per window (#1160): the receiving window's existing
+        // tab takes the incoming one's page and anchor, so the move never
+        // leaves two — the same tab is selected and the incoming one dropped.
+        if let incoming = session.referenceTab,
+           let existing = targetController.sessions.first(where: { $0.referenceTab != nil }),
+           let existingTab = existing.referenceTab {
+            existingTab.retarget(page: incoming.page, anchor: incoming.anchor)
+            _ = sourceController.detachSession(sessionID)
+            targetController.select(existing.id)
+            if willEmptySource, let sourceWindow {
+                WorkspaceTabs.closeEmptiedWindow(sourceWindow, controller: sourceController)
+            }
+            targetWindow?.makeKeyAndOrderFront(nil)
+            return true
+        }
+
         if let terminalTab = session.terminalTab,
            TerminalHandoff.shared.canMove(terminalTab.handoffID) {
             let moving = TerminalHandoff.shared.move(terminalTab.handoffID) { [weak targetController, weak targetWindow] in
@@ -191,6 +207,16 @@ final class WorkspaceTabHandoff {
             let sessionIDs = source.controller.sessions.map(\.id)
             for id in sessionIDs {
                 guard let session = source.controller.sessions.first(where: { $0.id == id }) else { continue }
+                // One reference tab per window (#1160): the destination's tab
+                // takes the incoming one's page and anchor and the incoming
+                // one is dropped; the merge keeps the destination's selection.
+                if let incoming = session.referenceTab,
+                   let existing = targetController.sessions.first(where: { $0.referenceTab != nil }),
+                   let existingTab = existing.referenceTab {
+                    existingTab.retarget(page: incoming.page, anchor: incoming.anchor)
+                    _ = source.controller.detachSession(id)
+                    continue
+                }
                 if let terminalTab = session.terminalTab,
                    TerminalHandoff.shared.canMove(terminalTab.handoffID) {
                     let moving = TerminalHandoff.shared.move(terminalTab.handoffID) { [weak targetController] in
