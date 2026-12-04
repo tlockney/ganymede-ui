@@ -146,7 +146,10 @@ final class WorkspaceTabHandoff {
         if let incoming = session.referenceTab,
            let existing = targetController.sessions.first(where: { $0.referenceTab != nil }),
            let existingTab = existing.referenceTab {
-            existingTab.retarget(page: incoming.page, anchor: incoming.anchor)
+            // A tab Help opened (no page or anchor) leaves the existing tab's page alone.
+            if incoming.page != nil || incoming.anchor != nil {
+                existingTab.retarget(page: incoming.page, anchor: incoming.anchor)
+            }
             _ = sourceController.detachSession(sessionID)
             targetController.select(existing.id)
             if willEmptySource, let sourceWindow {
@@ -213,7 +216,10 @@ final class WorkspaceTabHandoff {
                 if let incoming = session.referenceTab,
                    let existing = targetController.sessions.first(where: { $0.referenceTab != nil }),
                    let existingTab = existing.referenceTab {
-                    existingTab.retarget(page: incoming.page, anchor: incoming.anchor)
+                    // A tab Help opened (no page or anchor) leaves the existing tab's page alone.
+                    if incoming.page != nil || incoming.anchor != nil {
+                        existingTab.retarget(page: incoming.page, anchor: incoming.anchor)
+                    }
                     _ = source.controller.detachSession(id)
                     continue
                 }

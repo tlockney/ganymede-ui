@@ -627,7 +627,8 @@ struct APIReferenceView: View {
 
 #if os(macOS)
 /// Help › API Reference (#423, #1160): opens or focuses the API reference in
-/// a notebook window's own tab, at the page you last picked. It only falls
+/// a notebook window's own tab: it selects that window's reference tab as it
+/// is, or opens one at the reference's first page. It only falls
 /// back to the dedicated offline window when no notebook window exists —
 /// with Settings in front of a notebook window, the reference opening routes
 /// to that window's tab, not the dedicated window.

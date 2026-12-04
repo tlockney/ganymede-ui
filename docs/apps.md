@@ -229,8 +229,9 @@ Settings > Remotes.
   rest.
 - Help > API Reference opens the bundled cell API reference (for `device`, and
   for `jupyter` and widgets once their packages include the generated docs) in
-  a tab beside your notebooks, at the page you last picked, completely offline
-  and synced with your chosen theme and appearance. Settings > Help > API
+  a tab beside your notebooks, completely offline and synced with your chosen
+  theme and appearance. It selects the window's reference tab as it is, or
+  opens one at the reference's first page. Settings > Help > API
   Reference opens the same tab, as does the sidebar's Reference tab. With no
   notebook window open, it falls back to the reference's own window. Help >
   Ganymede Website, Ganymede Documentation

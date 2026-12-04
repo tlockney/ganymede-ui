@@ -20,6 +20,11 @@ a `WorkspaceTabKind.reference` tab and selects it, or retargets the window's
 existing reference tab instead of opening a second. The reference tab is opened
 at the window's folder, like New Tab, so the tab set restores it.
 
+Moving a reference tab into a window that already has one (dragging it
+across, or Merge All Windows) retargets the receiving window's tab and drops
+the incoming one; a tab Help opened, with no page or anchor, leaves the
+receiving tab's page alone.
+
 Every pick also bumps the tab's `requestToken` (a counter on
 `ReferenceTabState`), and `APIReferenceView` reloads when either the URL or the
 token changes. The page navigates itself (`pushState`, scrolling) and the
@@ -37,8 +42,10 @@ a machine location through `placeResolver(WindowTarget.machine(id, path: "/",
 isFolder: true))`, and so the tab keeps a machine or background-server root
 instead of snapping to this device. `RestorableTabSet` decodes saved tabs one
 by one and skips one that no longer decodes (a tab kind this build doesn't
-know), then clamps or moves the selection to a survivor, so downgrade skew
-costs one tab rather than the window's whole set.
+know), then clamps or moves the selection to a survivor. That protects a
+downgrade to a future build that has this decoder; going back to v0.19.0 or
+earlier with a reference tab open still loses that window's tab set, since
+those builds decode the whole set at once.
 
 `ReferenceNavigator`'s filter is `@SceneStorage("navigator.referenceQuery")`,
 like Find's, so it survives switching sidebar tabs.
@@ -78,14 +85,19 @@ follows the same rule.
   and `testMergingRetargetsTheDestinationsReferenceTabInsteadOfAddingOne` (one
   reference tab survives, retargeted to the incoming page/anchor);
   `testAnUnknownTabKindIsSkippedAndTheOtherTabsRestore` (one `"futureTab"` in the
-  encoded set; the other tabs restore and the selection stays on a survivor).
+  encoded set; the other tabs restore and the selection stays on a survivor);
+  `testAnUnknownTabKindKeepsTheSelectionOnTheSameKeptTab` (the unknown tab
+  first, in the middle, last, selected or not);
+  `testTransferringAHelpOpenedReferenceTabKeepsThePageAndClosesTheEmptiedWindow`.
+- `APIReferenceTests.testCoordinatorReloadsTheSameURLOnlyForANewToken`: the
+  same URL loads again only when the token changes.
 
 ### Checks
 
 Mac app built from this worktree and launched by full path, with `-UITesting`,
 a private state folder under `/private/tmp` and `moons.ipynb` open; light and
-dark came from `--uitest-appearance`, never a system change. Screenshots and
-what each shows are in `runs/api-ref-1160b3/shots/README.md`. By hand:
+dark came from `--uitest-appearance`, never a system change. The screenshots
+are linked from the pull request. By hand:
 
 - ⌥⌘7 shows the Reference sidebar tab with filter "table": pass.
 - The filter survives switching to Files and back: pass.
@@ -96,13 +108,22 @@ what each shows are in `runs/api-ref-1160b3/shots/README.md`. By hand:
 - Help › API Reference with `moons` selected selected the reference tab at its
   page: pass.
 - Settings › Help › API Reference with the notebook window behind selected the
-  tab in that window: pass.
+  tab in that window: reported as passing, but its screenshot was identical to
+  an earlier one, so it is listed for a by-hand check in #399.
 - With all notebook windows closed (0 windows), Help › API Reference opened the
   dedicated reference window: pass.
 - ⌘W on the reference tab closed it with no prompt and left the notebook
-  alone: pass.
+  alone: reported as passing; its screenshot was also a duplicate, so it is in
+  #399 too.
 - Quit with the reference tab open and relaunch restored the tab at its page:
   not observable under `-UITesting`, which sets `NSQuitAlwaysKeepsWindows` to
   `false` and does not persist it (`UITestHarness.swift`), so every launch is a
   fresh scene. The save/restore path is covered by the controller round-trip
   test above.
+
+### What's left of #1160
+
+Step 3 brings the Reference sidebar tab and the reference tab to iPad and
+iPhone, with Help and Settings on iOS and iPad screenshots. Copy and Insert
+into notebook on examples, with tests for insert, follow as the last step of
+#1160. The browser web app's panel and tab are #1178.
