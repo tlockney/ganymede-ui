@@ -1341,10 +1341,10 @@ to return to the list.
 - **API Reference:** The first screen's Help section has an API Reference
   row that pushes the bundled reference's index, with its filter and
   pages; tap a page or an entry and it opens as a screen, scrolled to it,
-  with the system back button returning to the index. Help > API
-  Reference, with a keyboard, and Settings > Help > API Reference close
-  Settings and push the reference the same way. It is read in the main
-  view, never in a sheet or the list, and works offline.
+  with the system back button returning to the index. Settings > Help >
+  API Reference closes Settings and pushes the reference's first page. It
+  is read in the main view, never in a sheet or the list, and works
+  offline.
 
   > [!NOTE]
   > **Unreleased.** The iPhone's API Reference index and reference screens
@@ -1439,10 +1439,10 @@ Terminals and text files cover the screen.
   beside your notebooks, offline and synced with your chosen theme and
   appearance, as on the Mac: they select the scene's reference tab, or open
   one at the reference's first page. On the iPhone, the first screen's
-  Help section, Help > API Reference, and Settings > Help > API Reference
-  open the reference as a screen from the main list: Settings closes first,
-  the list's row pushes the index, and Help and Settings push a page, with
-  the system back button returning. The other links
+  Help section and Settings > Help > API Reference open the reference as a
+  screen from the main list: Settings closes first, the list's row pushes
+  the index and Settings pushes the reference's first page, with the system
+  back button returning. The other links
   under Settings > Help and the iPad Help menu open ganymede-server.com, its
   docs and this page in Safari.
 

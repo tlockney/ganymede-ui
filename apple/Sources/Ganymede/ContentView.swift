@@ -732,6 +732,21 @@ struct ContentView: View {
                 switch screen {
                 case .notebook:
                     notebook
+                        // A reference pushed over this screen takes its views
+                        // out of the window while SwiftUI still counts it host
+                        // (#1185): the page waits in `parking`, which is in a
+                        // window, and comes back here on Back, still running.
+                        .onChange(of: phonePath) { _, path in
+                            if phoneReferenceCoversNotebook(path) {
+                                phonePage.park(coveredByReference: true)
+                            } else if path.last == .notebook {
+                                phonePage.rehost()
+                            }
+                        }
+                        .onDisappear {
+                            phonePage.park(coveredByReference: phoneReferenceCoversNotebook(phonePath))
+                        }
+                        .onAppear { phonePage.rehost() }
                 case .referenceIndex:
                     // The index lists; a pick pushes the page (#1160, #1185).
                     ReferenceNavigator { page, anchor in
@@ -740,6 +755,7 @@ struct ContentView: View {
                     }
                     .navigationTitle(APIReferenceResources.title)
                     .navigationBarTitleDisplayMode(.inline)
+                    .modifier(PhoneReferenceChrome())
                 case .reference(let page, let anchor):
                     APIReferenceView(
                         url: APIReferenceResources.pageURL(page: page, anchor: anchor),
@@ -747,6 +763,7 @@ struct ContentView: View {
                     )
                     .navigationTitle(APIReferenceResources.title)
                     .navigationBarTitleDisplayMode(.inline)
+                    .modifier(PhoneReferenceChrome())
                 }
             }
         }

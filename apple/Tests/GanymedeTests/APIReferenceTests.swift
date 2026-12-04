@@ -746,6 +746,86 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertEqual(phonePathAfterOpeningReference(showing), showing)
     }
 
+    /// The page must wait in `parking` while a reference covers the notebook
+    /// screen (#1185): UIKit takes a covered screen's views out of the window,
+    /// and WebKit suspends a page in none.
+    func testPhoneReferenceCoveringTheNotebookScreenAsksForTheParkingSpot() {
+        // No notebook to cover.
+        XCTAssertFalse(phoneReferenceCoversNotebook([]))
+        XCTAssertFalse(phoneReferenceCoversNotebook([.reference(page: nil, anchor: nil)]))
+        XCTAssertFalse(phoneReferenceCoversNotebook([.referenceIndex]))
+
+        // The notebook's own screen, uncovered.
+        XCTAssertFalse(phoneReferenceCoversNotebook([.notebook]))
+
+        // Help › API Reference, or Settings › Help › API Reference, from the
+        // notebook: the page is pushed over it, and the index is too.
+        XCTAssertTrue(phoneReferenceCoversNotebook([.notebook, .reference(page: nil, anchor: nil)]))
+        XCTAssertTrue(phoneReferenceCoversNotebook([.notebook, .referenceIndex]))
+        XCTAssertTrue(
+            phoneReferenceCoversNotebook([
+                .notebook, .referenceIndex,
+                .reference(page: "jupyter", anchor: "jupyter-table-value-options"),
+            ])
+        )
+
+        // Back to the notebook: its screen shows again.
+        XCTAssertFalse(phoneReferenceCoversNotebook([.notebook]))
+    }
+
+    /// A cover dismissed behind a Settings request that waits for UIKit leaves
+    /// nothing pending (#1185): the request was for a sheet the cover took.
+    func testIOSSheetCoordinatorDropsPendingSettingsWhenItsCoverDismisses() {
+        var state = IOSSheetCoordinator()
+        state.requestSettings(coverShown: false)
+        XCTAssertTrue(state.settings)
+
+        state.dismissSettings()
+        state.requestSettings(coverShown: false)
+        XCTAssertFalse(state.settings)
+        XCTAssertTrue(state.pendingSettings)
+
+        state.settingsDismissed(coverShown: true)
+        XCTAssertFalse(state.settings)
+        XCTAssertFalse(state.pendingSettings)
+        XCTAssertFalse(state.dismissingSettings)
+        XCTAssertFalse(state.rootAlertsEnabled(coverShown: true))
+    }
+
+    // MARK: - iPhone parking rule (#1185)
+
+    /// UIKit takes a covered screen's views out of the window while SwiftUI
+    /// still counts the screen the page's host (#1185), so parking on the
+    /// host count alone leaves the page in no window, where WebKit suspends
+    /// it. A reference over the notebook screen must ask for `parking` too.
+    func testACoveredPhonePageAsksForTheParkingSpot() {
+        XCTAssertTrue(phonePageShouldPark(hostedCount: 0, coveredByReference: false))
+        XCTAssertTrue(phonePageShouldPark(hostedCount: 1, coveredByReference: true))
+        XCTAssertTrue(phonePageShouldPark(hostedCount: 3, coveredByReference: true))
+        XCTAssertFalse(phonePageShouldPark(hostedCount: 1, coveredByReference: false))
+    }
+
+    /// The two say the same thing: a reference over the notebook screen is
+    /// what asks for the parking spot, and Settings or Help opening a
+    /// reference from the notebook screen is exactly that.
+    func testAReferenceOverTheNotebookAsksForTheParkingSpot() {
+        let covered: [[PhoneScreen]] = [
+            [.notebook, .referenceIndex],
+            [.notebook, .reference(page: nil, anchor: nil)],
+            [.notebook, .referenceIndex, .reference(page: "cells", anchor: "jupyter.table")],
+        ]
+        for path in covered {
+            XCTAssertTrue(
+                phonePageShouldPark(hostedCount: 1, coveredByReference: phoneReferenceCoversNotebook(path)),
+                "\(path) covers the notebook screen"
+            )
+        }
+        XCTAssertFalse(
+            phonePageShouldPark(hostedCount: 1, coveredByReference: phoneReferenceCoversNotebook([.notebook])),
+            "a notebook screen alone is hosting the page"
+        )
+    }
+
     // MARK: - Theme sync bridge
 
     func testAppThemeBridgeScriptsIncludeCuratedThemeAndAppearance() {

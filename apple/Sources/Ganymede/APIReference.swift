@@ -634,6 +634,22 @@ struct APIReferenceWindow: View {
     }
 }
 #else
+/// The iPhone's pushed reference screens (#1185): the theme's window
+/// background behind the index or the page, and the navigation bar drawn in
+/// it, as `APIReferenceScreen` does for a secondary scene's sheet, so both
+/// follow the app theme in light and dark.
+struct PhoneReferenceChrome: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
+
+    func body(content: Content) -> some View {
+        content
+            .background(ThemeColor(.windowBackground), ignoresSafeAreaEdges: .all)
+            .toolbarBackground(appTheme.color(.windowBackground, for: colorScheme), for: .navigationBar)
+            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+    }
+}
+
 /// Offline API reference screen inside a secondary iOS scene's sheet (#423).
 /// The main window's reference is the iPad's tab or the iPhone's pushed
 /// screens (#1160, #1185), not this.

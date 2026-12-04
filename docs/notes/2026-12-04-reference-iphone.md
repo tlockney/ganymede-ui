@@ -20,7 +20,8 @@ twice still reloads.
 The first screen's Help section has an API Reference row (`phone-api-reference`)
 that appends `.referenceIndex`. Help › API Reference (the scene's focused
 value) and Settings › Help › API Reference (`SettingsScreen.openReference`,
-now a required closure) call `openReferenceOnPhone()`: Settings closes, then
+now a required closure) call `openReferenceOnPhone()` (Help can't be reached
+on the iPhone; see Review fixes): Settings closes, then
 `phonePathAfterOpeningReference(_:)` appends `.reference(nil, nil)` unless the
 top is already a reference, so Help while a page shows keeps that page.
 
@@ -87,6 +88,55 @@ a launch argument; system appearance was not changed.
   screen shown at its first page: pass
   (`04-settings-help-reference-light.png`).
 
-Help › API Reference from the menu with a keyboard is not exercised by the
-UI test; it reaches the same `openReferenceOnPhone()` path as Settings ›
-Help, which shot 04 covers.
+Help › API Reference is not reachable on the iPhone (see Review fixes
+below), so it isn't checked here.
+
+### Review fixes
+
+A review of this step asked for the changes below; all are in.
+
+- **The notebook's page stays in a window under a pushed reference.** With
+  a notebook open, pushing the reference over `.notebook` took the covered
+  notebook screen out of the window while `hostedCount` stayed 1, so
+  `WebViewStore.park()` didn't park the web view and the page reloaded on
+  Back. `phoneReferenceCoversNotebook(_:)` and
+  `phonePageShouldPark(hostedCount:coveredByReference:)` in
+  `Touch/PhoneChromeState.swift` decide it without UIKit;
+  `WebView.park(coveredByReference:)` parks at once when a reference covers
+  the notebook, and the `.notebook` destination parks on a `phonePath`
+  change and on disappear, and rehosts on return.
+  `testPhoneReferenceOverANotebookKeepsThePageWithoutReloading` failed
+  before the fix (the cell's output was gone after Back, so the page had
+  reloaded) and passes after it (`gan-probe-1` is still shown).
+- **Theme on the pushed screens.** `.referenceIndex` and `.reference` wear
+  `PhoneReferenceChrome`: the window background and toolbar background the
+  old sheet used, in light and dark.
+- **Settings cover test.**
+  `testIOSSheetCoordinatorDropsPendingSettingsWhenItsCoverDismisses`:
+  `dismissSettings()`, `requestSettings(coverShown: false)`,
+  `settingsDismissed(coverShown: true)` leaves neither `settings` nor
+  `pendingSettings` set.
+- **Call-site tests.**
+  `testPhoneSettingsHelpPushesTheReferenceAndBackReturnsToTheList` taps
+  `settings-api-reference` and checks the reference shows, Settings is
+  gone, and Back returns to the list; the index → pick test now asserts
+  the picked `jupyter.table` heading is visible, so dropping the anchor
+  fails it.
+- **Help › API Reference on the iPhone is not reachable.** The iPhone has
+  no menu bar, and neither `IPadCommands` nor `HelpLinkCommands` gives the
+  item a key equivalent, so holding ⌘ with a hardware keyboard lists
+  nothing to invoke. `docs/apps.md` no longer claims it; the code path is
+  harmless and stays.
+
+Tests, as the run reported them:
+
+- iPhone simulator, `GanymedeTests-iOS` `APIReferenceTests` and
+  `NavigatorTabTests`: 42 tests, 0 failures (with the parking-rule tests
+  and the `settingsDismissed` test).
+- macOS unit tests: 42 tests, 0 failures.
+- iPhone UI tests, all passing: index → pick → Back (24.2 s), Settings →
+  reference → Back (26.8 s), notebook → reference → Back with the run's
+  output intact (31.9 s).
+
+Screenshots for these fixes are in run `api-ref-1185b`'s `shots/` folder
+(iPhone 17, 1206×2622).

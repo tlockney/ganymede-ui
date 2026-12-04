@@ -17,6 +17,28 @@ func phonePathAfterOpeningReference(_ path: [PhoneScreen]) -> [PhoneScreen] {
     return path + [.reference(page: nil, anchor: nil)]
 }
 
+/// Whether a reference screen covers the notebook screen in `path` (#1185):
+/// UIKit takes a covered screen's views out of the window, so the notebook's
+/// page must wait in `parking` there instead of being suspended where it sits
+/// (WebKit suspends a web view in no window, see `KernelHost`).
+func phoneReferenceCoversNotebook(_ path: [PhoneScreen]) -> Bool {
+    guard let notebook = path.lastIndex(of: .notebook) else { return false }
+    return path[(notebook + 1)...].contains { screen in
+        switch screen {
+        case .referenceIndex, .reference: true
+        case .notebook: false
+        }
+    }
+}
+
+/// Whether the page must wait in `parking` (#1185): when no screen hosts it, or
+/// when a reference covers the notebook screen that does. UIKit takes a
+/// covered screen's views out of the window while SwiftUI still counts it
+/// host, and WebKit suspends a web view in no window.
+func phonePageShouldPark(hostedCount: Int, coveredByReference: Bool) -> Bool {
+    hostedCount == 0 || coveredByReference
+}
+
 /// Pure state and palette helpers for the iPhone notebook chrome (#915),
 /// kept free of UIKit so both `GanymedeTests` and `GanymedeTests-iOS` can
 /// exercise them.
