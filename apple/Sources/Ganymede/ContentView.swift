@@ -880,6 +880,12 @@ struct ContentView: View {
                     .keyboardShortcut("4", modifiers: .command)
                 Button("Find in Notebook") { triggerIPadSidebar(.find, focusFind: true) }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
+                // ⌃⌘Z and ⌥⌘T here too, so they reach the scene whatever has
+                // focus, as ⌘4 does (#1073, #1173).
+                Button(ZenMenu.zenTitle(inZen: inZen)) { toggleZen() }
+                    .keyboardShortcut("z", modifiers: [.control, .command])
+                Button(ZenMenu.toolbarTitle(shown: toolbarShown)) { toolbarShown.toggle() }
+                    .keyboardShortcut("t", modifiers: [.command, .option])
             }
             .buttonStyle(.plain)
             .opacity(0)

@@ -20,17 +20,17 @@ final class IOSZenUITests: GanymedeUITestCase {
         // A hidden split-view column stays in the tree, off screen, so
         // "hidden" means not hittable, as the rotation test checks (#208).
         app.typeKey("z", modifierFlags: [.control, .command])
-        XCTAssertTrue(waitUntil(timeout: 10) { !sidebar.isHittable })
-        XCTAssertTrue(waitUntil(timeout: 10) { !toolbarItem.isHittable })
+        XCTAssertTrue(waitUntil(timeout: 10) { !sidebar.exists || !sidebar.isHittable })
+        XCTAssertTrue(waitUntil(timeout: 10) { !toolbarItem.exists || !toolbarItem.isHittable })
 
         // Rotating to portrait and back in Zen mode leaves the sidebar hidden.
         XCUIDevice.shared.orientation = .portrait
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
-        XCTAssertFalse(sidebar.isHittable)
+        XCTAssertFalse(sidebar.exists && sidebar.isHittable)
         XCUIDevice.shared.orientation = .landscapeLeft
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
-        XCTAssertFalse(sidebar.isHittable, "widening in Zen mode keeps the sidebar hidden")
-        XCTAssertFalse(toolbarItem.isHittable)
+        XCTAssertFalse(sidebar.exists && sidebar.isHittable, "widening in Zen mode keeps the sidebar hidden")
+        XCTAssertFalse(toolbarItem.exists && toolbarItem.isHittable)
 
         app.typeKey("z", modifierFlags: [.control, .command])
         XCTAssertTrue(waitUntil(timeout: 10) { sidebar.isHittable })
@@ -53,7 +53,7 @@ final class IOSZenUITests: GanymedeUITestCase {
         waitFor(toolbarItem, timeout: 10)
 
         app.typeKey("t", modifierFlags: [.command, .option])
-        XCTAssertTrue(waitUntil(timeout: 10) { !toolbarItem.isHittable })
+        XCTAssertTrue(waitUntil(timeout: 10) { !toolbarItem.exists || !toolbarItem.isHittable })
         XCTAssertTrue(sidebar.isHittable, "only the toolbar goes")
 
         app.typeKey("t", modifierFlags: [.command, .option])
