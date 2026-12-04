@@ -9,6 +9,9 @@ struct RestorableTabSet: Codable, Equatable {
         case page(target: WindowTarget, sidebarRoot: String)
         case editor(request: EditorRequest, sidebarRoot: String)
         case terminal(target: TerminalTarget, sidebarRoot: String)
+        /// The bundled API reference (#1160): the page and heading it showed,
+        /// and the window's sidebar root, which it keeps while selected.
+        case reference(page: String?, anchor: String?, sidebarRoot: String)
     }
 
     var tabs: [SavedTab]

@@ -613,14 +613,42 @@ struct APIReferenceView: View {
 }
 
 #if os(macOS)
-/// Help › API Reference (#423): opens or focuses the dedicated offline API
-/// reference window, even when no notebook window is open.
+/// Help › API Reference (#423, #1160): opens or focuses the API reference.
+/// A notebook window in front opens it as a tab beside its notebooks, at the
+/// page it last showed; with no such window — Settings frontmost, or none
+/// open — the dedicated offline window opens.
 struct APIReferenceCommand: View {
+    @FocusedValue(\.openReferenceTab) private var openReferenceTab
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Button(APIReferenceResources.title) {
             NSApp.activate()
+            if let openReferenceTab {
+                openReferenceTab.open()
+            } else {
+                APIReferenceOpener.open(openWindow: openWindow)
+            }
+        }
+    }
+}
+
+extension Notification.Name {
+    /// Settings › Help › API Reference asks the frontmost notebook window to
+    /// open its reference tab: Settings has no tab store of its own (#1160).
+    static let openAPIReferenceTab = Notification.Name("ganymede.openAPIReferenceTab")
+}
+
+/// Opens the API reference from outside a notebook window — Settings, or the
+/// Help menu with no notebook window focused (#1160). A notebook window in
+/// front takes it as a tab; with none open, the dedicated window opens.
+@MainActor
+enum APIReferenceOpener {
+    static func open(openWindow: OpenWindowAction) {
+        NSApp.activate()
+        if WorkspaceTabs.frontController() != nil {
+            NotificationCenter.default.post(name: .openAPIReferenceTab, object: nil)
+        } else {
             openWindow(id: APIReferenceResources.windowID)
         }
     }
