@@ -370,11 +370,15 @@ final class TabParityTests: XCTestCase {
             selectedIndex: 1
         )
         let encoded = set.encoded()
-        let marker = #"],"selectedIndex":"#
-        XCTAssertTrue(encoded.contains(marker))
-        let downgraded = encoded.replacingOccurrences(
-            of: marker,
-            with: #",{"futureTab":{"kind":"spaceship"}}],"selectedIndex":"#
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any]
+        )
+        var tabs = try XCTUnwrap(object["tabs"] as? [Any])
+        tabs.append(["futureTab": ["kind": "spaceship"]])
+        object["tabs"] = tabs
+        let downgraded = String(
+            decoding: try JSONSerialization.data(withJSONObject: object),
+            as: UTF8.self
         )
 
         let decoded = try XCTUnwrap(RestorableTabSet(saved: downgraded))
