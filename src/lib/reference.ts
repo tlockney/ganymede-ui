@@ -189,6 +189,137 @@ function getSanitizer(): Sanitizer {
   return cachedSanitizer;
 }
 
+/** A message the API reference's examples post to the app (#1186). */
+export interface ReferenceExampleMessage {
+  readonly action: 'copy' | 'insert';
+  readonly code: string;
+  readonly language: string;
+}
+
+export type ReferenceExamplePost = (message: ReferenceExampleMessage) => void;
+
+type MessageHandler = { postMessage(message: unknown): void };
+
+/**
+ * The app's `referenceExample` handler, which copies an example or inserts it
+ * into the app's notebook (#1186). Undefined in a plain browser.
+ */
+export function referenceExampleHandler(): ReferenceExamplePost | undefined {
+  const webkit = (globalThis as { webkit?: { messageHandlers?: Record<string, MessageHandler> } })
+    .webkit;
+  const handler = webkit?.messageHandlers?.referenceExample;
+  return handler ? message => handler.postMessage(message) : undefined;
+}
+
+interface ReferenceExampleBridge {
+  /** Whether the app has a notebook that can take an Insert (#1186). */
+  setInsertEnabled(enabled: boolean): void;
+}
+
+declare global {
+  interface Window {
+    __ganymedeReference?: ReferenceExampleBridge;
+  }
+}
+
+const INSERT_DISABLED_TITLE = 'Open a notebook to insert';
+const COPY_RESET_MS = 1500;
+
+/** Whether the app's notebook can take an Insert; false until it says so. */
+let insertEnabled = false;
+const insertButtons = new Set<HTMLButtonElement>();
+
+function setInsertEnabled(enabled: boolean): void {
+  insertEnabled = enabled;
+  for (const button of insertButtons) {
+    // Buttons of a page that has since been replaced are gone with it.
+    if (!button.isConnected) {
+      insertButtons.delete(button);
+      continue;
+    }
+    button.disabled = !enabled;
+    if (enabled) button.removeAttribute('title');
+    else button.title = INSERT_DISABLED_TITLE;
+  }
+}
+
+/**
+ * Adds Copy and Insert into notebook buttons to every `pre > code` example
+ * (#1186). Copy posts to `post`, or the app's `referenceExample` handler; in
+ * a plain browser it writes to the clipboard and there is no Insert, which
+ * stays disabled until the app calls `window.__ganymedeReference`'s
+ * `setInsertEnabled(true)`.
+ */
+export function exampleActions(container: ParentNode & Node, post?: ReferenceExamplePost): void {
+  const doc = container.ownerDocument ?? document;
+  const win = doc.defaultView ?? window;
+  const appPost = post ?? referenceExampleHandler();
+  win.__ganymedeReference = { setInsertEnabled };
+
+  for (const codeEl of Array.from(container.querySelectorAll<HTMLElement>('pre > code'))) {
+    const pre = codeEl.parentElement;
+    if (!pre || pre.parentElement?.classList.contains('ref-example')) continue;
+
+    const code = (codeEl.textContent ?? '').replace(/\n$/, '');
+    const language = /\blanguage-([^\s]+)/.exec(codeEl.className)?.[1] ?? 'typescript';
+
+    const wrap = doc.createElement('div');
+    wrap.className = 'ref-example';
+    pre.replaceWith(wrap);
+    wrap.append(pre);
+
+    const actions = doc.createElement('div');
+    actions.className = 'ref-example-actions';
+    actions.setAttribute('role', 'group');
+    actions.setAttribute('aria-label', 'Example actions');
+
+    const copy = doc.createElement('button');
+    copy.type = 'button';
+    copy.className = 'ref-example-button';
+    copy.textContent = 'Copy';
+    copy.setAttribute('aria-label', 'Copy code to clipboard');
+    copy.addEventListener('click', () => {
+      if (appPost) {
+        appPost({ action: 'copy', code, language });
+        return;
+      }
+      const show = (text: string) => {
+        copy.textContent = text;
+        win.setTimeout(() => {
+          copy.textContent = 'Copy';
+        }, COPY_RESET_MS);
+      };
+      const clipboard: Clipboard | undefined = win.navigator?.clipboard;
+      if (typeof clipboard?.writeText !== 'function') {
+        show('Copy failed');
+        return;
+      }
+      clipboard.writeText(code).then(
+        () => show('Copied'),
+        () => show('Copy failed'),
+      );
+    });
+    actions.append(copy);
+
+    if (appPost) {
+      const insert = doc.createElement('button');
+      insert.type = 'button';
+      insert.className = 'ref-example-button';
+      insert.textContent = 'Insert into notebook';
+      insert.setAttribute('aria-label', 'Insert code into notebook');
+      insert.disabled = !insertEnabled;
+      if (!insertEnabled) insert.title = INSERT_DISABLED_TITLE;
+      insertButtons.add(insert);
+      insert.addEventListener('click', () => {
+        appPost({ action: 'insert', code, language });
+      });
+      actions.append(insert);
+    }
+
+    wrap.append(actions);
+  }
+}
+
 async function highlightCodeBlocks(container: ParentNode, doc: Document): Promise<void> {
   const languages = notebookLanguageRegistry();
   const blocks = Array.from(container.querySelectorAll<HTMLElement>('pre > code'));
@@ -384,6 +515,7 @@ export async function renderReferenceFragment(
   const fragDoc = tpl.content.ownerDocument;
   const headings = hardenRenderedDom(tpl.content, fragDoc);
   await highlightCodeBlocks(tpl.content, fragDoc);
+  exampleActions(tpl.content);
 
   return { fragment: tpl.content, headings };
 }

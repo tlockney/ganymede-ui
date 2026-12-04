@@ -110,6 +110,7 @@ import {
   runningSessions,
   runAppCommand,
   searchRequest,
+  referenceSnippet,
   showAppSettings,
   showNativeInspector,
   type AppCommand,
@@ -1343,6 +1344,10 @@ export function App() {
       case 'insert-markdown':
         c.insert('markdown');
         return true;
+      case 'insert-snippet': {
+        const snippet = referenceSnippet(arg);
+        return snippet ? c.insert('code', snippet.code) : false;
+      }
       case 'cell-type':
         if (arg !== 'code' && arg !== 'markdown' && arg !== 'raw') return false;
         c.changeCellType(arg);

@@ -8,6 +8,7 @@ import { buildReferenceIndex } from '../../scripts/reference-docs';
 import { catalogTheme, THEME_STORAGE_KEY as APP_THEME_STORAGE_KEY } from './app-theme';
 import {
   classifyReferenceHref,
+  exampleActions,
   extractMarkdownHeadings,
   installReferenceTheme,
   isSafeReferenceImageSrc,
@@ -29,6 +30,9 @@ const cleanups: Array<() => void> = [];
 
 afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()!();
+  window.__ganymedeReference?.setInsertEnabled(false);
+  delete window.__ganymedeReference;
+  delete (navigator as unknown as { clipboard?: Clipboard }).clipboard;
   document.body.innerHTML = '';
   delete document.documentElement.dataset.theme;
   document.documentElement.style.colorScheme = '';
@@ -733,5 +737,90 @@ describe('mountReferenceApp navigation and filtering', () => {
     expect(root.querySelector('a.ref-toc-link.active')?.getAttribute('data-toc-hash')).toBe(
       'widget-model',
     );
+  });
+});
+
+describe('exampleActions (#1186)', () => {
+  const example = (html: string): HTMLElement => {
+    const host = document.createElement('div');
+    host.innerHTML = html;
+    document.body.append(host);
+    return host;
+  };
+
+  it('adds Copy and Insert buttons to every code block, with its code and language', () => {
+    const host = example(
+      [
+        '<pre><code class="language-python">jupyter.display(1)',
+        '</code></pre>',
+        '<pre><code>plain()',
+        '</code></pre>',
+      ].join('\n'),
+    );
+    const post = vi.fn();
+    exampleActions(host, post);
+
+    const groups = Array.from(host.querySelectorAll('.ref-example-actions'));
+    expect(groups).toHaveLength(2);
+    for (const group of groups) {
+      expect(group.querySelectorAll('button')).toHaveLength(2);
+    }
+
+    const copy = groups[0]!.querySelector<HTMLButtonElement>(
+      'button[aria-label="Copy code to clipboard"]',
+    )!;
+    copy.click();
+    expect(post).toHaveBeenCalledWith({
+      action: 'copy',
+      code: 'jupyter.display(1)',
+      language: 'python',
+    });
+
+    // A fence with no language is TypeScript, the reference's own examples.
+    groups[1]!
+      .querySelector<HTMLButtonElement>('button[aria-label="Copy code to clipboard"]')!
+      .click();
+    expect(post).toHaveBeenLastCalledWith({
+      action: 'copy',
+      code: 'plain()',
+      language: 'typescript',
+    });
+  });
+
+  it('posts insert and stays disabled until the app enables inserting', () => {
+    const host = example('<pre><code class="language-ts">go()\n</code></pre>');
+    const post = vi.fn();
+    exampleActions(host, post);
+
+    const insert = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Insert code into notebook"]',
+    )!;
+    expect(insert).not.toBeNull();
+    expect(insert.disabled).toBe(true);
+    expect(insert.title).toBe('Open a notebook to insert');
+    insert.click();
+    expect(post).not.toHaveBeenCalled();
+
+    window.__ganymedeReference!.setInsertEnabled(true);
+    expect(insert.disabled).toBe(false);
+    expect(insert.title).toBe('');
+    insert.click();
+    expect(post).toHaveBeenCalledWith({ action: 'insert', code: 'go()', language: 'ts' });
+  });
+
+  it('without an app offers Copy alone, writing the code to the clipboard', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+
+    const host = example('<pre><code class="language-ts">x()\n</code></pre>');
+    exampleActions(host);
+
+    expect(host.querySelector('button[aria-label="Insert code into notebook"]')).toBeNull();
+    const copy = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Copy code to clipboard"]',
+    )!;
+    copy.click();
+    expect(writeText).toHaveBeenCalledWith('x()');
+    await expect.poll(() => copy.textContent).toBe('Copied');
   });
 });
