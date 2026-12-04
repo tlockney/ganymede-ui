@@ -202,10 +202,20 @@ final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
         activePresentation = presentation
 
         switch target {
-        case .view(let anchor, _, let hitTarget):
+        case .view(let anchor, let parent, let hitTarget):
             activeHitTarget = hitTarget
-            let edge: NSRectEdge = anchor.isFlipped ? .maxY : .minY
-            popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: edge)
+            // Anchor to the toolbar item itself when the view is its pill:
+            // on macOS 26 the pill view isn't the element the toolbar exposes
+            // to accessibility, so a popover shown relative to the view is
+            // left out of the accessibility tree (VoiceOver, XCUITest) (#1229).
+            if let item = toolbarItem(containing: anchor, in: parent),
+               item.view === anchor,
+               canPresentRelativeToToolbarItem(item, in: parent) {
+                popover.show(relativeTo: item)
+            } else {
+                let edge: NSRectEdge = anchor.isFlipped ? .maxY : .minY
+                popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: edge)
+            }
         case .toolbarItem(let item, _):
             activeHitTarget = item.view
             popover.show(relativeTo: item)
