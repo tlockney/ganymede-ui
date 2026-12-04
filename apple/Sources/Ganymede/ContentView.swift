@@ -937,6 +937,9 @@ struct ContentView: View {
             coverShown ? nil : APIReferenceAction(id: windowID, open: {
                 if isIPadTabbed {
                     iPadTabStore.openReference(page: nil, anchor: nil)
+                    // A filling panel or inspector mustn't hide the tab
+                    // Help just asked for (#1160).
+                    workspaceLayout.noteContentOpened()
                 } else {
                     showAPIReferenceSheet()
                 }
@@ -1089,6 +1092,7 @@ struct ContentView: View {
                 openReference: isIPadTabbed ? {
                     sheetState.dismissSettings()
                     iPadTabStore.openReference(page: nil, anchor: nil)
+                    workspaceLayout.noteContentOpened()
                 } : nil
             )
         }
@@ -1979,6 +1983,11 @@ struct ContentView: View {
                 } : nil,
                 onOpenReference: tabbed ? { page, anchor in
                     iPadTabStore.openReference(page: page, anchor: anchor)
+                    // A pick opens content in a tab too: the sidebar gets
+                    // out of the way in portrait, and a terminal panel or
+                    // inspector doesn't hide the tab (#1160).
+                    workspaceLayout.noteContentOpened()
+                    if portrait { columns = .hidden }
                 } : nil,
                 onFileMoved: tabbed ? { from, to in
                     iPadTabStore.handleFileMoved(from: from, to: to, in: activePlace)

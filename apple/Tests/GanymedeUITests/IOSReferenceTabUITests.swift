@@ -28,6 +28,18 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
         // bundled index, page by page.
         waitFor(element("reference-filter"), timeout: 15)
         waitFor(element("reference-pages"), timeout: 15)
+
+        // A sidebar shortcut still reaches the sidebar while the reference
+        // pane stands in for its list (#1160): ⌘4 switches it to Find at
+        // once, rather than waiting to replay and overriding a later tap.
+        app.typeKey("4", modifierFlags: .command)
+        waitFor(element("find-field"), timeout: 15)
+        XCTAssertFalse(element("reference-pages").exists, "the index gave way to Find")
+
+        // Back to the index for a pick.
+        waitFor(element("sidebar-tab-reference"), timeout: 15).tap()
+        waitFor(element("reference-pages"), timeout: 15)
+
         let entry = app.buttons
             .containing(NSPredicate(format: "label CONTAINS 'jupyter.display'"))
             .firstMatch

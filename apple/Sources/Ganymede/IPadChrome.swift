@@ -226,14 +226,58 @@ struct IPadSidebar: View {
                 filesList
             }
         }
+        // Both panes share these: a selection made in Files mustn't take
+        // Return in Find or Running, a shortcut must reach the list even
+        // while the reference pane stands in for it (#1160), and another
+        // folder's rows are gone whichever pane shows.
+        .onChange(of: shownTab) { _, next in
+            selection = nil
+            if next != .find { findFocus.clear() }
+        }
+        .onChange(of: shortcutAction, initial: true) { _, action in
+            guard tabbed, let action else { return }
+            onConsumeShortcutAction()
+            let previousTab = shownTab
+            tab = action.tab
+            if action.focusFind {
+                switch findFocus.requestFocus(
+                    shownTab: previousTab,
+                    columnShown: columnShown,
+                    sidebarWasHidden: action.sidebarWasHidden,
+                    isFocused: findFocused
+                ) {
+                case .focusNow:
+                    findFocused = true
+                case .focusDeferred:
+                    DispatchQueue.main.async { findFocused = true }
+                case .waitForAppear, .none:
+                    break
+                }
+            } else {
+                findFocus.clear()
+            }
+        }
+        .onChange(of: folder) {
+            selection = nil
+            tree = SidebarTree()
+            invalidateOrRerunSearch()
+        }
     }
 
     /// The Reference tab's index (#1160): the Mac's `ReferenceNavigator`,
     /// under this sidebar's brand header and capsule. It replaces the
     /// sidebar's own `List` rather than nesting in it — a `List` can't hold
-    /// another — so the capsule stays on top, as the Mac's does.
+    /// another — so the capsule stays on top, as the Mac's does. It wears
+    /// the same chrome as the other tabs' list, so it matches in light and
+    /// dark.
     private var referencePane: some View {
         ReferenceNavigator(onOpen: onOpenReference ?? { _, _ in })
+            .background {
+                Rectangle().fill(ThemeColor(.sidebarTint)).ignoresSafeArea()
+            }
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
             .safeAreaInset(edge: .top, spacing: 0) { sidebarHeader }
     }
 
@@ -295,12 +339,8 @@ struct IPadSidebar: View {
                 selection = visible[nextIndex]
                 return .handled
             }
-            // The list is shared by every tab: a selection made in Files
-            // mustn't take Return in Find or Running.
-            .onChange(of: shownTab) { _, next in
-                selection = nil
-                if next != .find { findFocus.clear() }
-            }
+            // A selection made in Files mustn't take Return in Find or
+            // Running: `list` clears it on a tab change, for both panes.
             .onChange(of: findFocused) { _, focused in
                 if focused { findFocus.clear() }
             }
@@ -308,35 +348,6 @@ struct IPadSidebar: View {
                 if findFocus.consumeIfReady(shownTab: shownTab, columnShown: shown) {
                     DispatchQueue.main.async { findFocused = true }
                 }
-            }
-            .onChange(of: shortcutAction, initial: true) { _, action in
-                guard tabbed, let action else { return }
-                onConsumeShortcutAction()
-                let previousTab = shownTab
-                tab = action.tab
-                if action.focusFind {
-                    switch findFocus.requestFocus(
-                        shownTab: previousTab,
-                        columnShown: columnShown,
-                        sidebarWasHidden: action.sidebarWasHidden,
-                        isFocused: findFocused
-                    ) {
-                    case .focusNow:
-                        findFocused = true
-                    case .focusDeferred:
-                        DispatchQueue.main.async { findFocused = true }
-                    case .waitForAppear, .none:
-                        break
-                    }
-                } else {
-                    findFocus.clear()
-                }
-            }
-            // Another folder: the old one's rows are gone.
-            .onChange(of: folder) {
-                selection = nil
-                tree = SidebarTree()
-                invalidateOrRerunSearch()
             }
             .navigationTitle(tabbed ? "" : "Notebooks")
             .navigationBarTitleDisplayMode(tabbed ? .inline : .automatic)

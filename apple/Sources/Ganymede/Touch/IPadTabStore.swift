@@ -296,8 +296,9 @@ final class IPadReferenceTabState: Identifiable {
     /// The heading to scroll to in `page`, when one was picked.
     var anchor: String?
     /// The place the scene was on when the tab opened; nothing in the
-    /// reference belongs to a place, but the sidebar does.
-    let place: Place
+    /// reference belongs to a place, but the sidebar does. It moves to
+    /// `.thisDevice` if that machine goes away (#1160).
+    var place: Place
     /// Bumped by every pick, even one that names the page and anchor the tab
     /// already shows (#1160). The page navigates itself with `pushState` and
     /// scrolling, so the URL alone cannot say whether a pick needs acting on.
@@ -482,40 +483,15 @@ struct IPadRestorableTabSet: Codable, Equatable {
     }
 
     /// Decodes from `@SceneStorage` JSON one tab at a time, as the Mac's
-    /// `RestorableTabSet` does (#1160): a tab of a kind this build doesn't
-    /// know — a downgrade to a build without `.reference` — is dropped, and
-    /// the rest, with the selection moved to a surviving tab, still restore.
-    /// Returns `nil` on empty input, corrupt JSON, or no decodable tab.
+    /// `RestorableTabSet` does, through `LenientTabRestoration` (#1160): a
+    /// tab of a kind a future build adds and this one doesn't know is
+    /// dropped, and the rest, with the selection moved to a surviving tab,
+    /// still restore. That covers a downgrade to this build; v0.19.0 and
+    /// earlier still decode the set strictly, so they lose all of it then.
     init?(saved: String) {
-        guard !saved.isEmpty else { return nil }
-        /// Decodes each element of `tabs` on its own, keeping the ones this
-        /// build understands and `nil` for the ones it doesn't.
-        struct Lenient: Decodable {
-            struct Tab: Decodable {
-                let value: SavedTab?
-                init(from decoder: Decoder) throws {
-                    value = try? SavedTab(from: decoder)
-                }
-            }
-            var tabs: [Tab]
-            var selectedIndex: Int?
-        }
-        guard let decoded = try? JSONDecoder().decode(Lenient.self, from: Data(saved.utf8)) else {
-            return nil
-        }
-        let survivors = decoded.tabs.enumerated().compactMap { offset, tab in
-            tab.value.map { (offset, $0) }
-        }
-        guard !survivors.isEmpty else { return nil }
-        // The selected tab's position among the tabs kept; when it did not
-        // decode, the first kept tab after it. Clamped to the last kept tab.
-        let wanted = decoded.selectedIndex ?? 0
-        let atOrBefore = survivors.prefix { $0.0 <= wanted }.count
-        let index = survivors.contains { $0.0 == wanted } ? atOrBefore - 1 : atOrBefore
-        self = IPadRestorableTabSet(
-            tabs: survivors.map(\.1),
-            selectedIndex: min(index, survivors.count - 1)
-        )
+        guard let restored: LenientTabRestoration.Restored<SavedTab> =
+                LenientTabRestoration.decode(saved) else { return nil }
+        self = IPadRestorableTabSet(tabs: restored.tabs, selectedIndex: restored.selectedIndex)
     }
 }
 
@@ -814,7 +790,9 @@ final class IPadTabStore {
                     select(recentLocal.id)
                     return recentLocal.id
                 }
-                if let anyLocal = allPageTabs.first(where: { $0.place.isThisDevice }) {
+                if let anyLocal = sessions.first(where: {
+                    $0.place.isThisDevice && $0.referenceTab == nil
+                }) {
                     select(anyLocal.id)
                     return anyLocal.id
                 }
@@ -1191,8 +1169,14 @@ final class IPadTabStore {
 
     /// Closes tabs belonging to a disconnected/removed machine. The bundled
     /// reference belongs to no place, though it keeps the scene's while it
-    /// shows, so it stays.
+    /// shows, so it stays — rehomed to this device when it showed the
+    /// removed machine (#1160), or the sidebar would go on listing it.
     func handlePlaceRemoved(_ removed: Place) {
+        for session in sessions {
+            if let reference = session.referenceTab, reference.place == removed {
+                reference.place = .thisDevice
+            }
+        }
         let doomed = sessions
             .filter { $0.place == removed && $0.referenceTab == nil }
             .map(\.id)

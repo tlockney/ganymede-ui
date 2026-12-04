@@ -734,6 +734,43 @@ final class IPadTabStoreTests: XCTestCase {
         XCTAssertNotNil(store.activeReferenceTab, "the bundled reference isn't the place's")
     }
 
+    /// Opened while a machine was the place, it moves to this device when
+    /// that machine goes away (#1160): it stays open, and the sidebar stops
+    /// naming a place the scene no longer has.
+    func testAReferenceTabOpenedOnAMachineRehomesWhenTheMachineIsRemoved() {
+        let store = makeStore()
+        let machine = Place.machine("studio")
+        _ = store.openPlace(machine, machineName: "Studio Mac")
+        let reference = store.openReference(page: "api/index", anchor: nil)
+        XCTAssertEqual(store.session(id: reference)?.referenceTab?.place, machine)
+
+        store.handlePlaceRemoved(machine)
+
+        XCTAssertNotNil(store.session(id: reference), "the reference stays open")
+        XCTAssertEqual(store.session(id: reference)?.referenceTab?.place, .thisDevice)
+    }
+
+    /// A scene whose only local tab is an editor selects it on a switch to
+    /// this device (#1160). The reference tab keeps a place but belongs to
+    /// none, so it isn't picked instead.
+    func testSwitchingToThisDeviceSelectsItsLoneLocalEditorTab() {
+        let store = makeStore()
+        let blank = store.selectedID
+        let machine = Place.machine("studio")
+        let machineTab = store.openPlace(machine, machineName: "Studio Mac")
+        let editor = store.openEditor(request: EditorRequest(path: "Ganymede/notes.md", place: .thisDevice))
+        _ = store.openReference(page: "api/index", anchor: nil)
+
+        // Leave the machine as the active tab, with the editor and the
+        // reference behind it: the blank start tab goes.
+        store.closeTab(blank)
+        store.select(machineTab)
+        XCTAssertEqual(store.selectedSession?.id, machineTab)
+
+        XCTAssertEqual(store.openPlace(.thisDevice), editor, "the lone local editor is this device's")
+        XCTAssertEqual(store.selectedSession?.id, editor)
+    }
+
     func testAReferenceTabRoundTripsThroughRestoration() {
         let store = makeStore()
         _ = store.openNotebook(path: "Ganymede/one.ipynb", place: .thisDevice)
@@ -774,6 +811,37 @@ final class IPadTabStoreTests: XCTestCase {
             let decoded = try XCTUnwrap(IPadRestorableTabSet(saved: json), "position \(position)")
             XCTAssertEqual(decoded.tabs.count, saved.tabs.count, "position \(position): the unknown tab is dropped")
             XCTAssertEqual(decoded.tabs[decoded.selectedIndex], selected, "position \(position): selection kept")
+        }
+    }
+
+    /// The selected tab itself of a kind this build doesn't know (#1160):
+    /// the selection moves to the first kept tab after it, or back to the
+    /// last kept tab when the unknown tab was last.
+    func testAnUnknownSelectedTabKeepsTheSelectionOnAKeptTab() throws {
+        let store = makeStore()
+        _ = store.openNotebook(path: "Ganymede/one.ipynb", place: .thisDevice)
+        _ = store.openNotebook(path: "Ganymede/two.ipynb", place: .thisDevice)
+        _ = store.openNotebook(path: "Ganymede/three.ipynb", place: .thisDevice)
+        let saved = store.restorableTabSet
+        let root = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(saved.encoded().utf8)) as? [String: Any])
+        let tabs = try XCTUnwrap(root["tabs"] as? [Any])
+        XCTAssertEqual(tabs.count, 3)
+
+        // In the middle, then at the end. A kept tab lands on the index the
+        // unknown selected one had, or the last kept tab when it was last.
+        for (position, expected) in [(1, 1), (tabs.count, 2)] {
+            var withUnknown = tabs
+            withUnknown.insert(["chapter": ["number": 3]], at: position)
+            var shifted = root
+            shifted["tabs"] = withUnknown
+            shifted["selectedIndex"] = position
+
+            let json = String(decoding: try JSONSerialization.data(withJSONObject: shifted), as: UTF8.self)
+            let decoded = try XCTUnwrap(IPadRestorableTabSet(saved: json), "position \(position)")
+            XCTAssertEqual(decoded.tabs.count, tabs.count, "position \(position): the unknown tab is dropped")
+            XCTAssertEqual(decoded.selectedIndex, expected, "position \(position)")
+            XCTAssertEqual(decoded.tabs[decoded.selectedIndex], saved.tabs[expected], "position \(position)")
         }
     }
 
