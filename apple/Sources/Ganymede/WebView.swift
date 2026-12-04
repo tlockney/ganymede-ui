@@ -141,6 +141,9 @@ struct WebView: UIViewRepresentable {
     var reloadURL: (() -> URL?)? = nil
     /// Keeps the page alive while it is off screen (the iPhone, #209).
     var store: WebViewStore? = nil
+    /// Whether a reference screen covers this one (#1185): a page waiting in
+    /// `parking` then stays there, since its screen is out of the window.
+    var covered: Bool = false
     /// Persistent live `WKWebView` + coordinator store owned by an iPad tab.
     var tabStore: IPadPageWebViewStore? = nil
     /// Where the window's notebooks live (#701).
@@ -224,6 +227,13 @@ struct WebView: UIViewRepresentable {
         // from under a reference (#1185).
         if let superview = view.superview, superview !== store?.parking {
             store?.hostContainer = superview
+        } else if !covered, view.superview === store?.parking,
+                  let host = store?.hostContainer, host.window != nil {
+            // The page is still waiting in `parking` though the screen this
+            // representable updates is back in the window: its `onAppear`
+            // didn't get it back (a lost `hostContainer`, #1209), so take it
+            // back here. A covered screen's page stays parked.
+            store?.rehost()
         }
         context.coordinator.update(place: place, pageRoot: pageRoot, sharesName: sharesName)
         context.coordinator.page = page
@@ -307,7 +317,8 @@ final class IPadPageWebViewStore: IPadWebViewRetiring {
 ///
 /// WebKit suspends a web view that is in no window (see `KernelHost`), so
 /// while the notebook screen isn't showing, the web view waits in
-/// `parking`, a hidden view behind the list (`ParkedPage`).
+/// `parking`, a hidden view in the stack's background (`ParkedPage`), which
+/// stays in the window under every screen the stack pushes (#1210).
 @MainActor
 final class WebViewStore {
     /// Where the page's notebooks live (#701, #758). Fixed, as the
@@ -394,8 +405,8 @@ final class WebViewStore {
     /// holds it — or when `coveredByReference`, a reference screen covers the
     /// notebook screen that does (#1185). UIKit takes a covered screen's views
     /// out of the window while SwiftUI still counts it host, and WebKit
-    /// suspends a web view in no window: the page waits in `parking`, which is
-    /// kept in a window of its own, so going Back finds it running.
+    /// suspends a web view in no window: the page waits in `parking`, which
+    /// the stack keeps in the window (#1210), so going Back finds it running.
     func park(coveredByReference: Bool = false) {
         guard phonePageShouldPark(hostedCount: coordinator.hostedCount, coveredByReference: coveredByReference)
         else { return }
@@ -422,9 +433,9 @@ final class WebViewStore {
         host.addSubview(view)
     }
 
-    /// Moves `parking` into the scene's window, where a covered page can wait
-    /// in it (#1185). Only when it is out of one: the list's background holds
-    /// it while the list shows.
+    /// Moves `parking` into the scene's window, where a page can wait in it
+    /// when no screen shows the parking view (#1185). Only when it is out of
+    /// one: the stack's background holds it in the window (#1210).
     private func attachParkingToWindow() {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
@@ -435,8 +446,8 @@ final class WebViewStore {
     }
 }
 
-/// The hidden view behind the iPhone's list that keeps its page in the
-/// window (`WebViewStore.parking`).
+/// The hidden view in the iPhone stack's background that keeps its page in
+/// the window (`WebViewStore.parking`).
 struct ParkedPage: UIViewRepresentable {
     let store: WebViewStore
 

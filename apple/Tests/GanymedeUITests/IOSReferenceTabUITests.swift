@@ -154,6 +154,73 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
         XCTAssertFalse(app.navigationBars["Settings"].exists, "no Settings sheet reopened")
     }
 
+    /// A notebook's page while the reference is read from the list (#1210):
+    /// running a cell, going Back to the list, pushing the reference from
+    /// its row, opening an entry and coming Back twice, then running the
+    /// cell again counts on from the first run — the page kept its
+    /// JavaScript state while the list and the reference showed, instead of
+    /// being suspended out of the window and reloaded.
+    func testPhoneNotebookKeepsItsPageUnderAReferenceFromTheList() throws {
+        try XCTSkipUnless(!isPad, "iPhone-only reference screen test")
+
+        try writeNotebook(
+            relativePath: "parked.ipynb",
+            cells: [codeCell(
+                "globalThis.ganProbe = (globalThis.ganProbe ?? 0) + 1;\nconsole.log('gan-probe-' + globalThis.ganProbe);"
+            )]
+        )
+        launchApp()
+
+        // The folder list, then the notebook pushed onto it. The parked page
+        // sits earlier in the window's tree and its own label is the
+        // notebook's title, so look for the row in the list alone.
+        let list = app.collectionViews["navigator-sidebar"]
+        let row = sidebarRow("parked.ipynb", in: list)
+        waitFor(row, timeout: 45)
+        row.tap()
+        waitForNotebookOpen(timeout: 40)
+        waitForTextInWebView("ganProbe", timeout: 30)
+
+        waitFor(element("run-button"), timeout: 15).tap()
+        waitForTextInWebView("gan-probe-1", timeout: 40)
+
+        // Back to the list: the page waits in the parking view behind it.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let referenceRow = waitFor(element("phone-api-reference"), timeout: 20)
+        for _ in 0..<6 where !referenceRow.isHittable {
+            app.swipeUp()
+        }
+        referenceRow.tap()
+        waitFor(element("reference-pages"), timeout: 25)
+
+        // A pick pushes a page, and Back twice returns to the list, with the
+        // reference covering the list, and the parked page behind it, while
+        // each screen showed.
+        let entry = app.buttons
+            .containing(NSPredicate(format: "label CONTAINS 'jupyter.display'"))
+            .firstMatch
+        waitFor(entry, timeout: 20).tap()
+        waitFor(element("api-reference-view"), timeout: 30)
+        add(screenshot("iphone-parked-reference-page.png"))
+
+        // Back to the index, then to the list: both screens covered the list,
+        // and the parking view behind it, while they showed.
+        app.navigationBars["API Reference"].buttons.element(boundBy: 0).tap()
+        waitFor(element("reference-pages"), timeout: 20)
+        app.navigationBars["API Reference"].buttons.element(boundBy: 0).tap()
+        waitFor(element("phone-api-reference"), timeout: 20)
+        let notebookRow = sidebarRow("parked.ipynb", in: list)
+        for _ in 0..<8 where !notebookRow.isHittable {
+            app.swipeDown()
+        }
+        waitFor(notebookRow, timeout: 20).tap()
+        waitFor(element("phone-bottom-bar"), timeout: 20)
+        waitForTextInWebView("gan-probe-1", timeout: 20)
+        runFirstCellAgain()
+        waitForTextInWebView("gan-probe-2", timeout: 40)
+        add(screenshot("iphone-parked-run-2.png"))
+    }
+
     /// A reference pushed over an open notebook (#1185): the page leaves the
     /// window under it, so it waits in the parking view instead of being
     /// suspended there; going Back finds it running, not reloaded — the cell
@@ -193,6 +260,27 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
         // the page is still there to count the second run's output from one.
         waitForTextInWebView("gan-probe-1", timeout: 20)
         add(screenshot("iphone-notebook-output-after-reference.png"))
+
+        // And the page kept its JavaScript state, not only its output: the
+        // cell's counter goes on to two rather than starting over (#1209).
+        runFirstCellAgain()
+        waitForTextInWebView("gan-probe-2", timeout: 40)
+        add(screenshot("iphone-notebook-second-run-after-reference.png"))
+    }
+
+    /// Runs the cell that ran before a round trip. The page has the
+    /// notebook's last, empty cell selected when it comes back, and Run runs
+    /// what is selected, so step to the first cell with the bottom bar's
+    /// stepper first (#1210).
+    private func runFirstCellAgain() {
+        let previous = element("phone-stepper-prev")
+        _ = waitUntil(timeout: 10, condition: { previous.exists })
+        for _ in 0..<10 {
+            guard previous.exists, previous.isEnabled else { break }
+            previous.tap()
+            _ = waitUntil(timeout: 3, condition: { !previous.exists || !previous.isEnabled })
+        }
+        waitFor(element("run-button"), timeout: 15).tap()
     }
 
     /// Opens Settings from the notebook screen's ⋯ menu (#1185). The menu's
