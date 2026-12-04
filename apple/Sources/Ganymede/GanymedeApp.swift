@@ -34,11 +34,16 @@ struct GanymedeApp: App {
         .commands {
             // The window's sidebar, toolbar and notebook menus (#206, #207).
             SidebarCommands()
+            // Show/Hide Toolbar (⌥⌘T) is ours, not the system's (#1173).
+            CommandGroup(replacing: .toolbar) {
+                ToolbarToggleCommand()
+            }
             CommandGroup(after: .sidebar) {
                 PanelCommands(model: model)
                 InspectorCommands()
                 StatusBarCommands()
                 FillCommands()
+                ZenModeCommand()
                 CommandPaletteCommand()
                 JournalCommand()
                 LiveMarkdownCommand()

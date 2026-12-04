@@ -496,6 +496,24 @@ sidebar, panel or inspector brings the layout back.
 > the latest release. Having `⇧⌘↩` fill the window with the inspector
 > when the inspector has the keyboard is not in the latest release.
 
+### Zen mode
+
+View > Enter Zen Mode (`⌃⌘Z`), or Command Palette's **Enter Zen Mode**, hides
+the sidebar, the inspector, the terminal panel and the window's toolbar (the
+title bar stays), and the status bar too unless Settings > General's **Hide
+status bar in Zen mode** is off; it is on by default. View > Exit Zen Mode
+(the same key) puts the layout back as it was, including a filled layout
+(⇧⌘↩). A panel you open while in Zen mode, with `⌃⌘S` or `` ⌃` `` say,
+stays open. View > Hide Toolbar / Show Toolbar (`⌥⌘T`, also in the palette)
+hides or shows just the toolbar, in Zen mode or not. Zen mode is per window,
+works in full screen and out of it, and isn't kept across launches: a window
+that quit in Zen mode opens with its layout back. View > Hide Status Bar
+(`⌘/`) still means what it did; Zen mode doesn't change that choice.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 ### Text files
 
 Other files in the sidebar (not notebooks, and not the [data files](#data-files) below) open in a text editor window:
@@ -1318,6 +1336,21 @@ execution, server shell commands, or workspace file writes).
   your choice to show it, its tab and its column width are kept per
   scene, and variable and agent updates pause whenever the notebook or
   bottom panel fills the screen over the inspector.
+
+#### Zen mode
+
+View › Enter Zen Mode (`⌃⌘Z`) and View › Hide Toolbar (`⌥⌘T`) in the iPadOS
+menu bar, and the palette's **Enter Zen Mode** and **Hide Toolbar**, work as
+on the Mac: Zen mode hides the sidebar column, the inspector, the panel and
+the toolbar (the navigation bar), and Exit Zen Mode brings back the layout
+from before, including a filled screen, keeping a panel you opened in Zen
+mode. A compact window has no sidebar column to hide, so Zen mode leaves
+its list alone there. The iPad has no status bar, so the setting for it is
+on the Mac only. Zen mode is per scene and isn't kept across launches.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
 
 ### iPhone
 
