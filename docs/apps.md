@@ -366,7 +366,8 @@ Settings > Remotes.
 ### Inspector
 
 The inspector on the window's right, shown with View > Show Inspector
-(⌥⌘0) or the toolbar button, shows **Variables**: what the open notebook's
+(⌥⌘0), the toolbar button or Command Palette's **Show or Hide Inspector**,
+shows **Variables**: what the open notebook's
 cells defined (compact single-line rows with syntax-tinted values, count
 badges, inline 50-item paging, context-menu copy actions, Focus drill-in
 breadcrumbs, filter and sort controls with a sticky `ƒ` functions toggle
@@ -1249,8 +1250,9 @@ keys are kept in the keychain too.
 
 The iPad inspector, toggled from the trailing toolbar button, View ›
 Show/Hide Inspector (`⌥⌘0`), or Command Palette's **Show or Hide
-Variables** / **Show or Hide Agent** (which toggle the native inspector
-on their tabs instead of opening a separate web panel), has two tabs:
+Inspector**, **Show or Hide Variables** or **Show or Hide Agent** (the
+last two toggle the native inspector on their tabs instead of opening a
+separate web panel), has two tabs:
 **Variables** (compact single-line rows with syntax-tinted values, count
 badges, inline 50-item paging, Focus drill-in breadcrumbs, filter/sort
 controls with a sticky `ƒ` functions toggle (off by default), pinned

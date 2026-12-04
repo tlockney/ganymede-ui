@@ -1,7 +1,15 @@
 import './test/notebook-env';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { StrictMode } from 'react';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  createEvent,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ServerConnection } from '@jupyterlab/services';
@@ -1068,6 +1076,185 @@ describe('App', () => {
       altKey: true,
     });
     expect(win.classList.contains('sidebar-collapsed')).toBe(collapsed);
+    // Nor the inspector's: no page panel opens, and the cell keeps the key.
+    const zero = createEvent.keyDown(screen.getByTestId('pane'), {
+      key: '0',
+      code: 'Digit0',
+      keyCode: 48,
+      ctrlKey: true,
+      altKey: true,
+    });
+    fireEvent(screen.getByTestId('pane'), zero);
+    expect(zero.defaultPrevented).toBe(false);
+    expect(screen.queryByRole('complementary', { name: 'Variables' })).not.toBeInTheDocument();
+  });
+
+  it('leaves AltGr’s } and ś to the cell, not the page’s toggles (#1166)', async () => {
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    render(<App />);
+    const pane = await screen.findByTestId('pane');
+    // Until the pane's controller has reached the window: the inspector needs
+    // the open notebook, as its palette row does.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Run Cell' })).toBeEnabled());
+    const win = document.querySelector('.window')!;
+    const collapsed = win.classList.contains('sidebar-collapsed');
+
+    // AltGr+0 types } on a German layout, AltGr+S ś on a Polish one: Windows
+    // reports AltGr as Ctrl+Alt, but neither is the page's binding.
+    const brace = createEvent.keyDown(pane, {
+      key: '}',
+      code: 'Digit0',
+      keyCode: 48,
+      ctrlKey: true,
+      altKey: true,
+    });
+    fireEvent(pane, brace);
+    expect(brace.defaultPrevented).toBe(false);
+    const acute = createEvent.keyDown(pane, {
+      key: 'ś',
+      code: 'KeyS',
+      keyCode: 83,
+      ctrlKey: true,
+      altKey: true,
+    });
+    fireEvent(pane, acute);
+    expect(acute.defaultPrevented).toBe(false);
+    expect(win.classList.contains('sidebar-collapsed')).toBe(collapsed);
+    expect(screen.queryByRole('complementary', { name: 'Variables' })).not.toBeInTheDocument();
+
+    // The bindings themselves still work.
+    const zero = createEvent.keyDown(pane, {
+      key: '0',
+      code: 'Digit0',
+      keyCode: 48,
+      ctrlKey: true,
+      altKey: true,
+    });
+    fireEvent(pane, zero);
+    expect(zero.defaultPrevented).toBe(true);
+    expect(screen.getByRole('complementary', { name: 'Variables' })).toBeInTheDocument();
+  });
+
+  it('runs the page’s Show Sidebar and Show Inspector from the palette (#1166)', async () => {
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    // A window opened on a notebook starts with the sidebar away.
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+    const win = document.querySelector('.window')!;
+    expect(win.classList.contains('sidebar-collapsed')).toBe(true);
+
+    const openPalette = async () => {
+      expect(await window.ganymede!.command('command-palette')).toBe(true);
+      return screen.findByRole('combobox', { name: 'Command' });
+    };
+    let input = await openPalette();
+    await userEvent.type(input, 'Sidebar');
+    await userEvent.click(await screen.findByRole('option', { name: /Show Sidebar/ }));
+    expect(win.classList.contains('sidebar-collapsed')).toBe(false);
+
+    input = await openPalette();
+    await userEvent.type(input, 'Inspector');
+    await userEvent.click(await screen.findByRole('option', { name: /Show Inspector/ }));
+    expect(await screen.findByRole('complementary', { name: 'Variables' })).toBeInTheDocument();
+  });
+
+  it('labels the palette’s sidebar and inspector rows by what they would do next (#1166)', async () => {
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    const openWith = async (query: string) => {
+      expect(await window.ganymede!.command('command-palette')).toBe(true);
+      const input = await screen.findByRole('combobox', { name: 'Command' });
+      await userEvent.type(input, query);
+      return input;
+    };
+
+    await openWith('Sidebar');
+    await userEvent.click(await screen.findByRole('option', { name: /Show Sidebar/ }));
+    await openWith('Sidebar');
+    expect(await screen.findByRole('option', { name: /Hide Sidebar/ })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /Show Sidebar/ })).not.toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+
+    await openWith('Inspector');
+    await userEvent.click(await screen.findByRole('option', { name: /Show Inspector/ }));
+    await openWith('Inspector');
+    expect(await screen.findByRole('option', { name: /Hide Inspector/ })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /Show Inspector/ })).not.toBeInTheDocument();
+  });
+
+  it('keeps the page’s inspector in the iPhone app, which has no app command handler (#1166)', async () => {
+    // The iPhone draws native chrome and keeps the page's inspector.
+    vi.stubGlobal('webkit', {
+      messageHandlers: { state: { postMessage: vi.fn() } },
+    });
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?chrome=native&kernels=server&open=Io.ipynb');
+    render(<App />);
+    const pane = await screen.findByTestId('pane');
+
+    // Its sidebar is the app's alone, but the page's inspector is its own.
+    expect(await window.ganymede!.command('command-palette')).toBe(true);
+    const input = await screen.findByRole('combobox', { name: 'Command' });
+    await userEvent.type(input, 'Sidebar');
+    expect(screen.queryByRole('option', { name: /Sidebar/ })).not.toBeInTheDocument();
+    await userEvent.clear(input);
+    await userEvent.type(input, 'Inspector');
+    await userEvent.click(await screen.findByRole('option', { name: /Show Inspector/ }));
+    expect(await screen.findByRole('complementary', { name: 'Variables' })).toBeInTheDocument();
+
+    // And its key is the page's.
+    const zero = createEvent.keyDown(pane, {
+      key: '0',
+      code: 'Digit0',
+      keyCode: 48,
+      ctrlKey: true,
+      altKey: true,
+    });
+    fireEvent(pane, zero);
+    expect(zero.defaultPrevented).toBe(true);
+    expect(screen.queryByRole('complementary', { name: 'Variables' })).not.toBeInTheDocument();
+    vi.unstubAllGlobals();
+  });
+
+  it('lists no page inspector without a notebook, and its key does nothing (#1166)', async () => {
+    const fake = fakeServices({ '': [] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server');
+    render(<App />);
+    await waitFor(() => expect(window.ganymede).toBeDefined());
+
+    expect(await window.ganymede!.command('command-palette')).toBe(true);
+    const input = await screen.findByRole('combobox', { name: 'Command' });
+    await userEvent.type(input, 'Inspector');
+    expect(await screen.findByRole('option', { name: /Show Inspector/ })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    await userEvent.keyboard('{Escape}');
+
+    const zero = createEvent.keyDown(window, {
+      key: '0',
+      code: 'Digit0',
+      keyCode: 48,
+      ctrlKey: true,
+      altKey: true,
+    });
+    fireEvent(window, zero);
+    expect(zero.defaultPrevented).toBe(false);
+    expect(screen.queryByRole('complementary', { name: 'Variables' })).not.toBeInTheDocument();
   });
 
   it('names where the notebook is saved and runs in the toolbar’s status line (#801)', async () => {

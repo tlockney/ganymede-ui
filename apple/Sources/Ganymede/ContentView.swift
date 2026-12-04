@@ -1265,6 +1265,7 @@ struct ContentView: View {
             page: activePage?.id,
             ready: activePage?.page.ready ?? false,
             sidebarShown: sidebarShown && layout.filled == nil,
+            sidebarAvailable: true,
             filled: layout.filled,
             inspectorShown: inspector.isVisible,
             inspectorAvailable: showsNotebook
@@ -1277,6 +1278,7 @@ struct ContentView: View {
         guard let page = activePage?.page else { return }
         page.run("app-commands", arg: AppCommandList.json(AppCommandList.items(
             sidebarShown: appCommandState.sidebarShown,
+            sidebarAvailable: appCommandState.sidebarAvailable,
             inspectorShown: appCommandState.inspectorShown,
             inspectorAvailable: appCommandState.inspectorAvailable
         )))
@@ -1287,7 +1289,11 @@ struct ContentView: View {
     private func runAppCommand(_ id: String) {
         switch id {
         case "toggle-sidebar": toggleSidebarFromCommand()
-        case "toggle-inspector": inspector.toggle()
+        case "toggle-inspector":
+            // As `InspectorCommands` disables View › Show/Hide Inspector for
+            // a tab without a notebook (#729).
+            guard inspector.available else { return }
+            inspector.toggle()
         default: break
         }
     }
@@ -1296,11 +1302,14 @@ struct ContentView: View {
     /// (#1166): a filled area folds it away, so showing it restores the
     /// layout first.
     private func toggleSidebarFromCommand() {
-        if layout.filled != nil {
+        switch SidebarToggle.action(shown: sidebarShown, foldedByFill: layout.filled != nil) {
+        case .hide:
+            sidebarShown = false
+        case .show:
+            sidebarShown = true
+        case .restoreAndShow:
             layout.restore()
             sidebarShown = true
-        } else {
-            sidebarShown.toggle()
         }
     }
 
@@ -2655,16 +2664,24 @@ struct ContentView: View {
     }
 
     /// What the app's commands in the page's palette depend on (#1166), for
-    /// the iPad: its sidebar column, fill and inspector.
+    /// the iPad: its sidebar column, fill and inspector. A filled layout
+    /// folds the sidebar away, so it counts as hidden, as on the Mac.
     private var iPadAppCommandState: AppCommandState {
         AppCommandState(
             page: iPadTabStore.selectedID,
             ready: currentPageModel.ready,
-            sidebarShown: NavigatorTab.sidebarColumnShown(
-                columns, portrait: portrait, compact: sizeClass == .compact),
+            sidebarShown: sidebarColumnShown && !workspaceLayout.hidesSidebar,
+            sidebarAvailable: sizeClass != .compact,
             filled: workspaceLayout.filled,
             inspectorShown: inspectorOnScreen,
             inspectorAvailable: iPadShowsNotebook
+        )
+    }
+
+    /// Whether the iPad's split view shows its sidebar column now.
+    private var sidebarColumnShown: Bool {
+        NavigatorTab.sidebarColumnShown(
+            columns, portrait: portrait, compact: sizeClass == .compact
         )
     }
 
@@ -2672,6 +2689,7 @@ struct ContentView: View {
     private func sendAppCommands() {
         currentPageModel.run("app-commands", arg: AppCommandList.json(AppCommandList.items(
             sidebarShown: iPadAppCommandState.sidebarShown,
+            sidebarAvailable: iPadAppCommandState.sidebarAvailable,
             inspectorShown: iPadAppCommandState.inspectorShown,
             inspectorAvailable: iPadAppCommandState.inspectorAvailable
         )))
@@ -2690,12 +2708,15 @@ struct ContentView: View {
     /// Shows or hides the iPad's sidebar column (#1166): showing it restores
     /// a filled layout first, as the split view's binding setter does.
     private func toggleSidebarFromCommand() {
-        if NavigatorTab.sidebarColumnShown(
-            columns, portrait: portrait, compact: sizeClass == .compact
+        switch SidebarToggle.action(
+            shown: sidebarColumnShown, foldedByFill: workspaceLayout.hidesSidebar
         ) {
+        case .hide:
             columns = .hidden
-        } else {
-            if workspaceLayout.hidesSidebar { workspaceLayout.restore() }
+        case .show:
+            columns = .shown
+        case .restoreAndShow:
+            workspaceLayout.restore()
             columns = .shown
         }
     }

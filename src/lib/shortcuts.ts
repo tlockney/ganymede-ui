@@ -19,8 +19,8 @@ export type Shortcut = {
   keys: readonly (readonly string[])[];
   /**
    * Bound and listed only in a browser (#1166): the apps draw their own
-   * sidebar and inspector, with the same keys, so the page's would be a
-   * second toggle of the wrong one.
+   * sidebar, on the app's own keys, so the page's would be a second
+   * toggle of the wrong one.
    */
   browserOnly?: true;
 };
@@ -333,4 +333,18 @@ export function matches(event: KeyboardEvent, id: string): boolean {
   return keysFor(id).some(
     keys => keys.length === 1 && CommandRegistry.normalizeKeystroke(keys[0]!) === pressed,
   );
+}
+
+/**
+ * Whether a keydown is AltGr typing a character instead of the Ctrl+Alt
+ * binding of `bound` (#1166). Windows reports AltGr as Ctrl+Alt, so
+ * AltGr+0 would look like the inspector's binding and AltGr+S the
+ * sidebar's, swallowing `}` on a German layout, `@` on a French one and
+ * `ś` on a Polish one. `bound` is the binding's character, `s` or `0`.
+ */
+export function isAltGrText(event: KeyboardEvent, bound: string): boolean {
+  if (event.getModifierState?.('AltGraph')) return true;
+  // Off a Mac, a layout that turned Ctrl+Alt into another character made
+  // it: a Mac's ⌃⌥S types nothing, so its character is the key's own.
+  return !IS_MAC && event.key.length === 1 && event.key.toLowerCase() !== bound.toLowerCase();
 }

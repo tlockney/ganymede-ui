@@ -31,11 +31,12 @@ it is when you rebind it.
 
 Show Sidebar and Hide Sidebar, and Show Inspector and Hide Inspector, open
 and close the sidebar and the inspector, labelled by whatever they would do
-next. In the Mac, iPad and iPhone apps those are the apps' own views, drawn
-by the app, so the palette lists the app's View commands in their place:
-`⌃⌘S` and `⌥⌘0`, as the app's menus write them. In a browser they are the
-page's own panels, on `Ctrl+Alt+S` and `Ctrl+Alt+0` (`⌃⌥S` and `⌃⌥0` in a
-Mac browser), and they work while you edit a cell too.
+next. In a browser they are the page's own panels, on `Ctrl+Alt+S` and
+`Ctrl+Alt+0` (`⌃⌥S` and `⌃⌥0` in a Mac browser), and they work while you
+edit a cell too. In the Mac and iPad apps the sidebar and inspector are the
+apps' own, so the palette lists the app's View commands in their place:
+`⌃⌘S` and `⌥⌘0`, as the app's menus write them. The iPhone keeps the page's
+inspector, so its palette keeps Show Inspector and Hide Inspector.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
@@ -132,11 +133,10 @@ origin across launches, so changes there last.
 
 <!-- shortcuts:end -->
 
-The two Toggle rows are a browser's: the Mac, iPad and iPhone apps draw
-their own sidebar and inspector, with the same keys, and the palette lists
-the apps' commands instead.
+The two Toggle rows are a browser's: the Mac and iPad apps draw their own
+sidebar and inspector, and the palette lists the apps' commands instead.
 
 > [!NOTE]
 > **Unreleased.** The two Toggle rows are available only from a build of
 > `main` (HEAD), not in the latest release. In the apps the sheets leave
-> them out, since the keys there are the apps' own.
+> them out.

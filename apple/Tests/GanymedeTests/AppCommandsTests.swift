@@ -6,7 +6,10 @@ import XCTest
 final class AppCommandsTests: XCTestCase {
     func testShownCommandsSayHide() {
         let items = AppCommandList.items(
-            sidebarShown: true, inspectorShown: true, inspectorAvailable: true
+            sidebarShown: true,
+            sidebarAvailable: true,
+            inspectorShown: true,
+            inspectorAvailable: true
         )
         XCTAssertEqual(items.map(\.id), ["toggle-sidebar", "toggle-inspector"])
         XCTAssertEqual(items[0].label, "Hide Sidebar")
@@ -21,7 +24,10 @@ final class AppCommandsTests: XCTestCase {
 
     func testHiddenCommandsSayShow() {
         let items = AppCommandList.items(
-            sidebarShown: false, inspectorShown: false, inspectorAvailable: true
+            sidebarShown: false,
+            sidebarAvailable: true,
+            inspectorShown: false,
+            inspectorAvailable: true
         )
         XCTAssertEqual(items[0].label, "Show Sidebar")
         XCTAssertEqual(items[1].label, "Show Inspector")
@@ -29,15 +35,45 @@ final class AppCommandsTests: XCTestCase {
 
     func testTheInspectorIsDisabledWithoutANotebook() {
         let noNotebook = AppCommandList.items(
-            sidebarShown: true, inspectorShown: false, inspectorAvailable: false
+            sidebarShown: true,
+            sidebarAvailable: true,
+            inspectorShown: false,
+            inspectorAvailable: false
         )
         XCTAssertTrue(noNotebook[0].enabled, "the sidebar is always there")
         XCTAssertFalse(noNotebook[1].enabled, "a console or data file has no inspector")
     }
 
+    func testACompactIPadHasNoSidebarItem() {
+        // Its split view has no sidebar column: the page's own list shows
+        // instead, so the app has no sidebar to show or hide (#1166).
+        let items = AppCommandList.items(
+            sidebarShown: false,
+            sidebarAvailable: false,
+            inspectorShown: false,
+            inspectorAvailable: true
+        )
+        XCTAssertEqual(items.map(\.id), ["toggle-inspector"])
+    }
+
+    func testSidebarToggleAction() {
+        // A filled area folds the sidebar away, so showing it restores first.
+        XCTAssertEqual(
+            SidebarToggle.action(shown: false, foldedByFill: true), .restoreAndShow
+        )
+        XCTAssertEqual(
+            SidebarToggle.action(shown: true, foldedByFill: true), .restoreAndShow
+        )
+        XCTAssertEqual(SidebarToggle.action(shown: true, foldedByFill: false), .hide)
+        XCTAssertEqual(SidebarToggle.action(shown: false, foldedByFill: false), .show)
+    }
+
     func testJSONRoundTrip() throws {
         let items = AppCommandList.items(
-            sidebarShown: false, inspectorShown: true, inspectorAvailable: false
+            sidebarShown: false,
+            sidebarAvailable: true,
+            inspectorShown: true,
+            inspectorAvailable: false
         )
         let json = AppCommandList.json(items)
         let data = try XCTUnwrap(json.data(using: .utf8))

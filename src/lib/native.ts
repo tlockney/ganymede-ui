@@ -106,8 +106,9 @@ export type NativeHooks = {
  * `toggle-agent` shows or hides the browser Agent panel (#123).
  * `app-commands` takes a JSON array of the app's own commands (`AppCommand`)
  * for the command palette (#1166); `toggle-sidebar` and `toggle-inspector`
- * show or hide the page's own sidebar and inspector (a browser's, since the
- * apps draw their own: `Shortcut.browserOnly`).
+ * show or hide the page's own sidebar and inspector. The page's sidebar is
+ * a browser's, since the apps draw theirs; its inspector is a browser's and
+ * the iPhone's, which has no app command handler (`canRunAppCommands`).
  * `agent-open` takes `on` or `off`: whether the app's inspector shows the
  * Agent tab, so the page posts `AgentSnapshot` updates to the `agent`
  * handler (#123, #249). `agent-send` takes a prompt string, `agent-stop`
@@ -943,6 +944,17 @@ export function runAppCommand(id: string): boolean {
   if (!h) return false;
   h.postMessage({ id });
   return true;
+}
+
+/**
+ * Whether the app runs its own commands through an `appCommand` handler
+ * (#1166): the Mac and iPad apps do, and list the View commands they own in
+ * the palette in place of the page's. The iPhone registers none (it has no
+ * sidebar column to toggle and keeps the page's inspector), so there the
+ * page's own `toggle-inspector` stays.
+ */
+export function canRunAppCommands(): boolean {
+  return !!handler('appCommand');
 }
 
 /**

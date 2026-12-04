@@ -110,7 +110,8 @@ describe('paletteEntries', () => {
         enabled: false,
       },
     ];
-    const native = { ...CONTEXT, native: true, appCommands };
+    // A Mac or iPad: it draws its own sidebar and inspector, and its own commands.
+    const native = { ...CONTEXT, native: true, appCommandsAvailable: true, appCommands };
     const entries = paletteEntries(native);
     expect(entries.find(e => e.id === 'app:toggle-sidebar')).toMatchObject({
       label: 'Hide Sidebar',

@@ -74,7 +74,7 @@ import {
   resolveAgentStorageKey,
   resolveAgentWorkspaceRoot,
 } from './lib/agent-workspace';
-import { SHOW_SHORTCUTS_EVENT, matches } from './lib/shortcuts';
+import { SHOW_SHORTCUTS_EVENT, isAltGrText, matches } from './lib/shortcuts';
 import {
   LAUNCH_PARAMS,
   clean,
@@ -92,6 +92,7 @@ import {
   appCommands as parseAppCommands,
   canOpenFiles,
   canOpenTabs,
+  canRunAppCommands,
   exposeHooks,
   nativeChrome,
   openFile,
@@ -234,6 +235,9 @@ export function App() {
   const [launch] = useState<Launch>(() => readLaunch(window.location.search));
   // The Apple apps draw the sidebar, toolbar and menus themselves (#205).
   const [native] = useState(() => nativeChrome());
+  // The Mac and iPad apps run the View commands they own themselves (#1166);
+  // the iPhone has no such handler, so the page's inspector stays its own.
+  const [appCommandsAvailable] = useState(() => canRunAppCommands());
   const [liveMarkdown, setLiveMarkdown] = useState(liveMarkdownEnabled);
   useEffect(() => onLiveMarkdownChange(setLiveMarkdown), []);
   // On the root, so the sheets (outside the window) lose the toolbar's offset too.
@@ -1116,7 +1120,8 @@ export function App() {
         setSidebarOpen(open => !open);
         return true;
       case 'toggle-inspector':
-        // The app's toolbar button (#1166) keeps the tab: open on what it showed.
+        // The page's inspector reopens on the tab it last showed, as its
+        // key does.
         setInspectorOpen(open => !open);
         return true;
       case 'toggle-journal':
@@ -1800,8 +1805,11 @@ export function App() {
   ]);
 
   // ⌘S / Ctrl+S saves, as in any document app; ⇧⌘P opens the command
-  // palette (#211); ⌃⌥S and ⌃⌥0 show and hide the sidebar and inspector
-  // (#1166), where the pages' own are drawn: a browser.
+  // palette (#211); ⌃⌥S and ⌃⌥0 show and hide the page's sidebar and
+  // inspector (#1166), where they are the page's: the sidebar in a browser,
+  // the inspector in a browser or on the iPhone, which has no app command
+  // handler. Windows reports AltGr as Ctrl+Alt, so AltGr+0 and AltGr+S,
+  // which type characters on many layouts, are left to the cell.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (matches(e, 'save')) {
@@ -1811,17 +1819,19 @@ export function App() {
         e.preventDefault();
         // Not over another sheet: its Esc would close it, not the palette.
         if (!otherSheetShown.current) setPaletteOpen(true);
-      } else if (!native && matches(e, 'toggle-sidebar')) {
+      } else if (!native && matches(e, 'toggle-sidebar') && !isAltGrText(e, 's')) {
         e.preventDefault();
         setSidebarOpen(open => !open);
-      } else if (!native && matches(e, 'toggle-inspector')) {
+      } else if (!appCommandsAvailable && matches(e, 'toggle-inspector') && !isAltGrText(e, '0')) {
+        // The inspector is for a notebook, as its palette row is.
+        if (!shown) return;
         e.preventDefault();
         setInspectorOpen(open => !open);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [controller, native]);
+  }, [controller, native, appCommandsAvailable, shown]);
 
   // Esc on a sheet opened from the sidebar closes the sheet, not the sidebar.
   // Notebook Access or Publish.
@@ -2253,6 +2263,7 @@ export function App() {
             inspectorOpen,
             appCommands,
             native,
+            appCommandsAvailable,
           })}
           onRun={(entry, arg) => {
             setPaletteOpen(false);

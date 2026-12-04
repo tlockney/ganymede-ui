@@ -21,17 +21,25 @@ struct AppCommandItem: Encodable, Equatable {
 enum AppCommandList {
     static func items(
         sidebarShown: Bool,
+        sidebarAvailable: Bool,
         inspectorShown: Bool,
         inspectorAvailable: Bool
     ) -> [AppCommandItem] {
-        [
-            AppCommandItem(
-                id: "toggle-sidebar",
-                label: sidebarShown ? "Hide Sidebar" : "Show Sidebar",
-                group: "View",
-                keys: "⌃⌘S",
-                enabled: true
-            ),
+        var items: [AppCommandItem] = []
+        // A compact iPad shows the page's list instead of a sidebar column,
+        // so its sidebar has no Show or Hide there (#1166).
+        if sidebarAvailable {
+            items.append(
+                AppCommandItem(
+                    id: "toggle-sidebar",
+                    label: sidebarShown ? "Hide Sidebar" : "Show Sidebar",
+                    group: "View",
+                    keys: "⌃⌘S",
+                    enabled: true
+                )
+            )
+        }
+        items.append(
             AppCommandItem(
                 id: "toggle-inspector",
                 label: inspectorShown ? "Hide Inspector" : "Show Inspector",
@@ -40,8 +48,9 @@ enum AppCommandList {
                 // Only a tab with a notebook has one, as `InspectorCommands`
                 // disables its item (#729).
                 enabled: inspectorAvailable
-            ),
-        ]
+            )
+        )
+        return items
     }
 
     /// The `app-commands` command's argument: `items` as JSON.
@@ -50,6 +59,26 @@ enum AppCommandList {
         encoder.outputFormatting = [.sortedKeys]
         guard let data = try? encoder.encode(items) else { return "[]" }
         return String(decoding: data, as: UTF8.self)
+    }
+}
+
+/// What showing the sidebar from the palette does (#1166), from whether it
+/// shows and whether a filled area folds it away.
+enum SidebarToggleAction: Equatable {
+    /// A filled area folds the sidebar away: restore the layout, then show it.
+    case restoreAndShow
+    /// It shows without a fill: hide it.
+    case hide
+    /// It is hidden or folded: show it, restoring the layout if a fill folds it.
+    case show
+}
+
+enum SidebarToggle {
+    /// The action for the palette's Show/Hide Sidebar, as the Mac and iPad
+    /// windows' own sidebar toggles do it.
+    static func action(shown: Bool, foldedByFill: Bool) -> SidebarToggleAction {
+        if foldedByFill { return .restoreAndShow }
+        return shown ? .hide : .show
     }
 }
 
@@ -63,6 +92,9 @@ struct AppCommandState: Equatable {
     var ready: Bool
     /// Whether the sidebar shows, which a filled area may fold away.
     var sidebarShown: Bool
+    /// Whether this window has a sidebar to show: the Mac always, the iPad
+    /// only when its split view has a column.
+    var sidebarAvailable: Bool
     /// The area filling the window, if any.
     var filled: WindowArea?
     /// Whether the inspector shows, and whether this tab has one.

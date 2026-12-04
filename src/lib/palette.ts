@@ -72,6 +72,13 @@ export type PaletteContext = {
   appCommands?: AppCommand[];
   /** Whether the app draws the chrome (#1166): its own sidebar and inspector. */
   native?: boolean;
+  /**
+   * Whether the app runs the commands it owns itself (#1166,
+   * `canRunAppCommands`): the Mac and iPad apps list their own View
+   * commands in the palette. The iPhone registers no handler, so the
+   * page's inspector toggle stays its own.
+   */
+  appCommandsAvailable?: boolean;
 };
 
 /**
@@ -221,16 +228,21 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
     app('toggle-live-markdown', 'Show or Hide Live Markdown Preview', 'View'),
     // Wraps long lines in cells instead of scrolling them sideways (#813); the page remembers which.
     app('toggle-wrap-code', 'Wrap Code', 'View'),
-    // The page's sidebar and inspector (#1166), a browser only: the apps
-    // draw their own, with the same keys, and send theirs as `app:` below.
+    // The page's own sidebar and inspector (#1166). The apps draw their
+    // sidebar, on the app's keys, and send their View commands as `app:`
+    // below; the iPhone keeps the page's inspector, since it has no app
+    // command handler. The inspector needs a notebook to show anything.
     ...(context.native
       ? []
+      : [app('toggle-sidebar', context.sidebarOpen ? 'Hide Sidebar' : 'Show Sidebar', 'View')]),
+    ...(context.appCommandsAvailable
+      ? []
       : [
-          app('toggle-sidebar', context.sidebarOpen ? 'Hide Sidebar' : 'Show Sidebar', 'View'),
           app(
             'toggle-inspector',
             context.inspectorOpen ? 'Hide Inspector' : 'Show Inspector',
             'View',
+            { disabled: !open },
           ),
         ]),
     // The app's menus' own commands (#1166), which replace those above.

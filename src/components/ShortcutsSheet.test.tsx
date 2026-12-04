@@ -32,9 +32,10 @@ describe('ShortcutsSheet', () => {
   });
 
   it('leaves the browser’s sidebar and inspector rows out in the apps (#1166)', () => {
-    history.replaceState(null, '', '/?chrome=native');
+    // The URL Settings › Shortcuts loads: `view=shortcuts`, `chrome=native`.
+    history.replaceState(null, '', '/?view=shortcuts&chrome=native');
     try {
-      render(<ShortcutsSheet onClose={vi.fn()} />);
+      render(<ShortcutsSheet embedded onClose={vi.fn()} />);
       expect(screen.queryByText('Toggle Sidebar')).not.toBeInTheDocument();
       expect(screen.queryByText('Toggle Inspector')).not.toBeInTheDocument();
       // The rest of the App group stays.
