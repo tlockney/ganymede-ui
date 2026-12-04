@@ -38,7 +38,7 @@ covers the iPad tab arrays and the reference tab's metadata;
 
 A review of that step asked for six changes; all are in:
 
-- The sidebar's handlers hang on `IPadChrome.list`'s `Group`, not on
+- The sidebar's handlers hang on `IPadChrome.list`'s `ZStack`, not on
   `filesList`, so `⌘4` and `⌘⇧F` reach the sidebar while `referencePane`
   stands in for its list, a tab change clears the selection for either
   pane, and a place switch made while Reference shows leaves no stale
@@ -80,14 +80,10 @@ A review of that step asked for six changes; all are in:
   `WorkspaceTabStoreTests` (30) — 45 tests, 0 failures; they exercise the
   shared restore helper the Mac now decodes through.
 - `IOSReferenceTabUITests` on the iPad simulator, with the new `⌘4`
-  step: not run to a result. The one attempt
-  (`xcodebuild test -scheme GanymedeUITests-iOS -only-testing:GanymedeUITests-iOS/IOSReferenceTabUITests`
-  on a freshly booted iPad Air 11-inch (M4) simulator) built, then stopped
-  before the app launched: xcodebuild couldn't prepare the simulator
-  (permission denied writing `com.apple.dt.automationmode` in the
-  simulator's data folder). That is the environment, not the test; no test
-  ran. The previous version of this test passed in step 3a's run. The UI
-  Tests workflow runs this target nightly and on demand, not on PRs.
+  step: passed in the UI Tests workflow on this branch (run 47293517821, at
+  484288b). A local attempt on the mini couldn't prepare the simulator
+  (permission denied in its data folder), so no test ran there. The run's
+  four other failures also fail in main's nightly (#1190).
 
 ### By-hand checks
 
