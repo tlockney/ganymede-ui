@@ -230,12 +230,15 @@ final class KernelPopoverPresenterTests: XCTestCase {
         defer { presenter.close() }
         presenter.registerAnchor(liveAnchor)
 
-        XCTAssertTrue(presenter.toggle(animates: false, accessibilityIdentifier: "kernel-popover") { _ in
+        XCTAssertTrue(presenter.toggle(
+            animates: false, accessibilityIdentifier: "kernel-popover", accessibilityLabel: "Kernel"
+        ) { _ in
             Text("Kernel").padding()
         })
         let view = presenter.activePopover?.contentViewController?.view
         XCTAssertEqual(view?.accessibilityIdentifier(), "kernel-popover")
         XCTAssertEqual(view?.isAccessibilityElement(), true)
+        XCTAssertEqual(view?.accessibilityLabel(), "Kernel")
     }
 
     func testFailedNSPopoverPresentationCleansUpAndDoesNotBrickLaterToggle() {

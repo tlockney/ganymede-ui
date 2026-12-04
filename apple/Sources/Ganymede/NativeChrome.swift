@@ -1032,7 +1032,7 @@ struct KernelPicker: View {
     var body: some View {
         Button {
             if !popover.isShown { syncModel() }
-            popover.toggle(accessibilityIdentifier: "kernel-popover") { dismiss in
+            popover.toggle(accessibilityIdentifier: "kernel-popover", accessibilityLabel: "Kernel") { dismiss in
                 KernelPopoverHost(model: model, dismiss: dismiss)
                     .appTheme()
                     .uitestEnvironment()
