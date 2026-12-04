@@ -1407,13 +1407,14 @@ Terminals and text files cover the screen.
   as on the Mac. With a keyboard, ⌘+, ⌘− and ⌘0 change the size. On a touch
   screen a cell being edited stays at 16 points or more, so iOS doesn't
   zoom the page.
-- **Help**: Settings > Help > API Reference, and Help > API Reference in the
-  iPad menu bar, open the bundled cell API reference in a tab beside your
-  notebooks, offline and synced with your chosen theme and appearance, as on
-  the Mac: they select the scene's reference tab, or open one at the
-  reference's first page. The other links under Settings > Help
-  and the iPad Help menu open ganymede-server.com, its docs and this page in
-  Safari.
+- **Help**: On the iPad, Settings > Help > API Reference and Help > API
+  Reference in the menu bar open the bundled cell API reference in a tab
+  beside your notebooks, offline and synced with your chosen theme and
+  appearance, as on the Mac: they select the scene's reference tab, or open
+  one at the reference's first page. On the iPhone, Settings > Help > API
+  Reference opens the reference in Settings, as before. The other links
+  under Settings > Help and the iPad Help menu open ganymede-server.com, its
+  docs and this page in Safari.
 
   > [!NOTE]
   > **Unreleased.** Settings > Help > API Reference, the iPad menu bar's
@@ -1807,7 +1808,7 @@ The iPad and iPhone show a machine the same way: the app's own sidebar,
 toolbar and notebook screen in place of the machine page's, listing the
 machine's files, with the same offline line, dimmed file operations,
 error words and Delete that always asks. The iPad's sidebar has the
-same tabs as this device's, Files through Reference, with Journals for the
+same tabs as this device's, all but Recents, with Journals for the
 machine too, and the iPhone's list a Journals section when there are
 journals. The scene shows one place at a time: the place menu (the iPad) or
 the Places section (the iPhone) switches to this device or another

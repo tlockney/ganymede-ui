@@ -30,40 +30,87 @@ select-only, save/restore and the one-per-scene rule; `NavigatorTabTests`
 covers the iPad tab arrays and the reference tab's metadata;
 `IOSReferenceTabUITests` covers the index, picking an entry and retargeting.
 
+### The review's fixes
+
+A review of that step asked for six changes; all are in:
+
+- The sidebar's handlers hang on `IPadChrome.list`'s `Group`, not on
+  `filesList`, so `⌘4` and `⌘⇧F` reach the sidebar while `referencePane`
+  stands in for its list, a tab change clears the selection for either
+  pane, and a place switch made while Reference shows leaves no stale
+  `selection` or `tree` to replay. `IOSReferenceTabUITests` types `⌘4`
+  while the index shows and waits for the find field.
+- A pick opens content the way a notebook does —
+  `workspaceLayout.noteContentOpened()`, and in portrait the sidebar column
+  hides. Help and Settings › Help call `noteContentOpened()` too, so a
+  terminal panel or inspector already filling the window doesn't hide the
+  tab they open.
+- `IPadReferenceTabState.place` is a `var`: `handlePlaceRemoved` moves a
+  reference tab whose machine went away to `.thisDevice` instead of
+  leaving it on a place the scene no longer has.
+- `openPlace` selects this device's lone editor tab again: the fallback
+  skips reference sessions, which keep a place but belong to none, rather
+  than counting them as the local tab.
+- The per-tab decode and the selection maths are
+  `Tabs/LenientTabRestoration.swift`, shared by the Mac's
+  `RestorableTabSet.init?(saved:)` and the iPad's. The comment says what
+  the leniency covers — a downgrade to this build — and that earlier
+  builds still decode the set strictly.
+- `referencePane` wears `filesList`'s chrome: the `sidebarTint` background,
+  `.navigationTitle("")`, the inline title display and the hidden toolbar
+  background, so Reference matches the other tabs in light and dark.
+
 ### Tests
 
 - `xcodebuild build` for macOS: pass.
 - `xcodebuild build` for Ganymede-iOS on the iPad Pro 11-inch (M5)
   simulator: pass.
-- iPad simulator, `GanymedeTests-iOS`: `IPadTabStoreTests`,
-  `NavigatorTabTests` and `ReferenceIndexTests` — 62 tests, 0 failures.
-- macOS, `GanymedeTests`: `NavigatorTabTests` and
-  `WorkspaceTabStoreTests` — 50 tests, 0 failures.
-- `IOSReferenceTabUITests` on the iPad simulator: 1 test, pass (24.0 s).
-  It is part of the `GanymedeUITests-iOS` target, and the `UI Tests`
-  workflow (`apple/scripts/run-uitests.sh ios`, iPad included) runs that
-  scheme nightly and on demand; it does not run on pull requests.
+- iPad simulator, `GanymedeTests-iOS`: `IPadTabStoreTests` (34),
+  `NavigatorTabTests` (20) and `ReferenceIndexTests` (11) — 65 tests, 0
+  failures. The new cases are
+  `testAReferenceTabOpenedOnAMachineRehomesWhenTheMachineIsRemoved`,
+  `testSwitchingToThisDeviceSelectsItsLoneLocalEditorTab` and
+  `testAnUnknownSelectedTabKeepsTheSelectionOnAKeptTab` (the unknown tab
+  selected in the middle and last).
+- macOS, `GanymedeTests`: `TabParityTests` (15) and
+  `WorkspaceTabStoreTests` (30) — 45 tests, 0 failures; they exercise the
+  shared restore helper the Mac now decodes through.
+- `IOSReferenceTabUITests` on the iPad simulator, with the new `⌘4`
+  step: not run to a result. The one attempt
+  (`xcodebuild test -scheme GanymedeUITests-iOS -only-testing:GanymedeUITests-iOS/IOSReferenceTabUITests`
+  on a freshly booted iPad Air 11-inch (M4) simulator) built, then stopped
+  before the app launched: xcodebuild couldn't prepare the simulator
+  (permission denied writing `com.apple.dt.automationmode` in the
+  simulator's data folder). That is the environment, not the test; no test
+  ran. The previous version of this test passed in step 3a's run. The UI
+  Tests workflow runs this target nightly and on demand, not on PRs.
 
 ### By-hand checks
 
-Screenshots are in the run's `shots/` folder; light and dark came from the
-app's `--uitest-appearance` launch argument, never system settings.
+Screenshots are in the run's `shots/` folder (run `api-ref-1160c3`), taken
+on the iPad Pro 11-inch (M5) simulator; light and dark came from the app's
+`--uitest-appearance` launch argument, never system settings.
 
-- The sidebar's Reference tab with filter "table" lists only the matching
-  entry: pass (`01-sidebar-reference-filter-table-light.png`).
+- The sidebar's Reference tab with filter "table" lists only
+  `jupyter.table(value, options?)` under the `jupyter` page, on the same
+  tint as the Files tab: pass (`01-sidebar-reference-filter-table-light.png`).
+- The same in dark: pass (`02-sidebar-reference-filter-table-dark.png`).
 - Picking `jupyter.display` opens the reference in a main-view tab beside
-  the `guide` notebook tab, scrolled to the entry, index still in the
-  sidebar: pass (`02-reference-tab-beside-notebook-light.png`).
-- The same in dark: pass (`03-reference-tab-beside-notebook-dark.png`).
+  the `Guide` notebook tab, scrolled to the entry, the index still in the
+  sidebar: pass (`03-reference-tab-beside-notebook-light.png`).
+- In portrait, a pick hides the sidebar and shows the reference tab at
+  `jupyter.display`: pass (`04-portrait-pick-hides-sidebar-light.png`).
 - Settings › Help › API Reference (opened from the iPad toolbar's More
-  menu) closes Settings, selects the scene's reference tab and opens it at
-  the reference's first page: pass
-  (`04-settings-help-opens-reference-tab-light.png`).
+  menu) closes Settings and selects the scene's reference tab at the
+  reference's first page: pass
+  (`05-settings-help-selects-reference-tab-light.png`).
 - `IPadChrome.referencePane` shows only the index — `ReferenceNavigator`'s
   filter and page/entry list under the sidebar's header — and nothing of
   the reference's content, which is the main view tab's.
-- Picking a second entry retargeted the same reference tab instead of
-  opening a second: pass (asserted by the UI test).
+- Help › API Reference from the iPad menu bar: not exercised. The menu bar
+  needs a pointer at the top edge or ⌘ held, which the headless UI tests
+  can't do. It calls the same `openReference(nil, nil)` path as
+  Settings › Help (shot 05), and it is a by-hand line in #273.
 
 ### What's left of #1160
 
