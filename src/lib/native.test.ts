@@ -191,6 +191,8 @@ describe('native', () => {
           { ...command, label: '' },
           { ...command, group: undefined },
           { ...command, keys: 7 },
+          { ...command, enabled: 'yes' },
+          { ...command, enabled: undefined },
           null,
           'toggle-inspector',
         ]),
