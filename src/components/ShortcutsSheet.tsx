@@ -161,7 +161,12 @@ export function ShortcutsSheet({ onClose, embedded = false }: Props) {
               pressed, so it needs {IS_MAC ? '⌘, ⌃ or ⌥' : 'Ctrl or Alt'} (or a key like F5).
             </p>
           )}
-          <dl>{PALETTE_SHORTCUTS.filter(s => s.group === group).map(row)}</dl>
+          <dl>
+            {PALETTE_SHORTCUTS.filter(
+              // The Mac lists its own Settings…, and the apps draw the page's (#1169).
+              s => s.group === group && !(s.command === 'show-settings' && native),
+            ).map(row)}
+          </dl>
         </section>
       ))}
     </div>

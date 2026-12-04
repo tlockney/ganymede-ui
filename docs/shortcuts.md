@@ -101,15 +101,19 @@ Any command in the [command palette](#command-palette) can take a key too.
 The sheet lists them after the shortcuts above, in a section for each of the
 palette's groups (File, Cell, Kernel, View and App), with no key until you
 add one: New Notebook, Rename Notebook…, Run All Cells, Restart Kernel,
-Export as Markdown and Export as Script (one row each), Settings… and the
-rest. The key runs the command, in command mode and in a cell, and shows
+Export as Markdown and Export as Script (one row each), Connect to a
+Server… and the rest (Settings… too, in a browser). The key runs the command, in command mode and in a cell, and shows
 beside the command in the palette. It does what picking the command does:
 it does nothing when the palette shows the command dimmed (Run All Cells
 with no notebook open), and Rename Notebook… opens the palette on the name
 field. A palette command's key needs ⌘, ⌃ or ⌥ (or a key such as `F5`)
 because it works while you type, and it can't be one another shortcut
 already has. The app's own menu commands in the palette keep their menu
-keys.
+keys. In a cell, the editor's own keys (such as `Ctrl+/` for a comment or
+`Alt+↑` to move a line) win over a palette command bound to the same key.
+Outside the notebook's cells, in a text field such as the sidebar's search,
+a palette key needs ⌘ or ⌃ on a Mac (`Ctrl`, `Alt` or ⌘ elsewhere), since
+⌥ types characters there.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in

@@ -305,7 +305,6 @@ const EDITING_KEYS = new Set([
   'Backspace',
   'Delete',
   'Space',
-  ' ',
   'ArrowUp',
   'ArrowDown',
   'ArrowLeft',
@@ -349,9 +348,7 @@ export function problemWith(id: string, keys: readonly string[]): string | undef
   if (keysFor(id).some(k => sameKeys([k], [keys]))) return undefined;
   const taken = [...byId.values()].find(
     other =>
-      other.id !== id &&
-      overlap(shortcut.group, other.group) &&
-      keysFor(other.id).some(k => sameKeys([k], [keys])),
+      overlap(shortcut.group, other.group) && keysFor(other.id).some(k => sameKeys([k], [keys])),
   );
   return taken && `${formatKeys(keys)} is already ${taken.label}.`;
 }
@@ -397,6 +394,18 @@ export function matches(event: KeyboardEvent, id: string): boolean {
   return keysFor(id).some(
     keys => keys.length === 1 && CommandRegistry.normalizeKeystroke(keys[0]!) === pressed,
   );
+}
+
+/**
+ * Whether a keydown with a modifier can be a command's, not typing, in a
+ * text field that isn't a cell editor (#1169): ⌘ or ⌃ on a Mac, where ⌥
+ * types characters (⌥E, ⌥2); Ctrl, Alt or ⌘ elsewhere.
+ */
+export function firesInTextField(
+  event: Pick<KeyboardEvent, 'ctrlKey' | 'altKey' | 'metaKey'>,
+  mac = IS_MAC,
+): boolean {
+  return mac ? event.metaKey || event.ctrlKey : event.ctrlKey || event.altKey || event.metaKey;
 }
 
 /**

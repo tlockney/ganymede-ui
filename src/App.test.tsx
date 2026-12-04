@@ -6071,8 +6071,27 @@ describe('ConnectSheet capabilities gating (#706)', () => {
 describe('keys for the palette’s commands (#1169)', () => {
   afterEach(() => resetKeys());
 
-  const altKey = (key: string, code: string, keyCode: number) =>
-    fireEvent.keyDown(window, { key, code, keyCode, altKey: true });
+  type Mods = { altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean };
+  const press = (
+    key: string,
+    keyCode: number,
+    mods: Mods = {},
+    target: EventTarget = window,
+  ): KeyboardEvent => {
+    const event = new KeyboardEvent('keydown', {
+      key,
+      code: key,
+      keyCode,
+      bubbles: true,
+      cancelable: true,
+      ...mods,
+    });
+    act(() => void target.dispatchEvent(event));
+    return event;
+  };
+  const F5 = (mods: Mods = {}, target?: EventTarget) => press('F5', 116, mods, target);
+  const F6 = (mods: Mods = {}, target?: EventTarget) => press('F6', 117, mods, target);
+  const alt = { altKey: true };
 
   const open = async (controller: (typeof mocks)['controller'], url: string) => {
     mocks.controller = controller;
@@ -6082,66 +6101,51 @@ describe('keys for the palette’s commands (#1169)', () => {
     render(<App />);
     return fake;
   };
+  const NOTEBOOK = '/?kernels=server&open=Io.ipynb';
+  const base = () => ({ dirty: false, save: vi.fn(async () => true), kernelName: 'python3' });
+
+  /** Presses `key` until the command it is bound to has run: the notebook has loaded. */
+  const untilRuns = async (fn: ReturnType<typeof vi.fn>, press: () => void) => {
+    await waitFor(() => {
+      press();
+      expect(fn).toHaveBeenCalled();
+    });
+    fn.mockClear();
+  };
 
   it('runs an enabled command on its key, and takes the key', async () => {
     const runAll = vi.fn(async () => {});
-    await open(
-      { dirty: false, save: vi.fn(async () => true), runAll, kernelName: 'python3' },
-      '/?kernels=server&open=Io.ipynb',
-    );
+    await open({ ...base(), runAll }, NOTEBOOK);
     await screen.findByTestId('pane');
     setKeys('palette:run-all', [['Alt F5']]);
-
-    // The command is enabled once the notebook has loaded.
     await waitFor(() => {
-      const event = new KeyboardEvent('keydown', {
-        key: 'F5',
-        code: 'F5',
-        keyCode: 116,
-        altKey: true,
-        cancelable: true,
-      });
-      act(() => void window.dispatchEvent(event));
+      const event = F5(alt);
       expect(event.defaultPrevented).toBe(true);
       expect(runAll).toHaveBeenCalled();
     });
   });
 
   it('does nothing for a disabled command, but still takes the key', async () => {
-    const fake = await open(undefined, '/?kernels=server');
-    await waitFor(() => expect(mocks.connect).toHaveBeenCalled());
-    // No notebook is open, so Run All Cells is disabled.
-    setKeys('palette:run-all', [['Alt F5']]);
-    const event = new KeyboardEvent('keydown', {
-      key: 'F5',
-      code: 'F5',
-      keyCode: 116,
-      altKey: true,
-      cancelable: true,
-    });
-    act(() => void window.dispatchEvent(event));
+    const interrupt = vi.fn(async () => {});
+    const trust = vi.fn(async () => {});
+    // A trusted notebook: Trust Notebook is dimmed, Interrupt Kernel isn't.
+    await open({ ...base(), interrupt, trust }, NOTEBOOK);
+    await screen.findByTestId('pane');
+    setKeys('palette:interrupt', [['Alt F5']]);
+    setKeys('palette:trust', [['Alt F6']]);
+    await untilRuns(interrupt, () => F5(alt));
+    const event = F6(alt);
     expect(event.defaultPrevented).toBe(true);
-    expect(fake.contents.newUntitled).not.toHaveBeenCalled();
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(trust).not.toHaveBeenCalled();
   });
 
   it('opens the palette on the name prompt for Rename Notebook…', async () => {
     const rename = vi.fn(async () => true);
-    await open(
-      {
-        dirty: false,
-        save: vi.fn(async () => true),
-        rename,
-        path: 'Io.ipynb',
-        kernelName: 'python3',
-      },
-      '/?kernels=server&open=Io.ipynb',
-    );
+    await open({ ...base(), rename, path: 'Io.ipynb' }, NOTEBOOK);
     await screen.findByTestId('pane');
     setKeys('palette:rename', [['Alt F6']]);
-    // Rename is enabled once the notebook has loaded.
     const palette = await waitFor(() => {
-      altKey('F6', 'F6', 117);
+      F6(alt);
       return screen.getByRole('dialog', { name: 'Command palette' });
     });
     const field = within(palette).getByPlaceholderText('New name');
@@ -6150,6 +6154,49 @@ describe('keys for the palette’s commands (#1169)', () => {
     await userEvent.type(field, 'Callisto{Enter}');
     expect(rename).toHaveBeenCalledWith('Callisto');
     expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument();
+  });
+
+  const paletteKey = () =>
+    fireEvent.keyDown(window, {
+      key: 'P',
+      code: 'KeyP',
+      keyCode: 80,
+      ctrlKey: true,
+      shiftKey: true,
+    });
+
+  it('opens the palette on its list, not the old prompt, after Rename was closed', async () => {
+    await open({ ...base(), rename: vi.fn(async () => true), path: 'Io.ipynb' }, NOTEBOOK);
+    await screen.findByTestId('pane');
+    setKeys('palette:rename', [['Alt F6']]);
+    await waitFor(() => {
+      F6(alt);
+      screen.getByPlaceholderText('New name');
+    });
+    // Esc leaves the prompt for the list, and Esc again closes the palette.
+    await userEvent.keyboard('{Escape}');
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument();
+    paletteKey();
+    expect(await screen.findByRole('combobox', { name: 'Command' })).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('New name')).not.toBeInTheDocument();
+  });
+
+  it('opens the palette on its list, not the old prompt, after Rename was run', async () => {
+    const rename = vi.fn(async () => true);
+    await open({ ...base(), rename, path: 'Io.ipynb' }, NOTEBOOK);
+    await screen.findByTestId('pane');
+    setKeys('palette:rename', [['Alt F6']]);
+    await waitFor(() => {
+      F6(alt);
+      screen.getByPlaceholderText('New name');
+    });
+    await userEvent.keyboard('{Enter}');
+    expect(rename).toHaveBeenCalledWith('Io');
+    expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument();
+    paletteKey();
+    expect(await screen.findByRole('combobox', { name: 'Command' })).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('New name')).not.toBeInTheDocument();
   });
 
   it('runs New Notebook with the folder the palette would use', async () => {
@@ -6165,7 +6212,7 @@ describe('keys for the palette’s commands (#1169)', () => {
     await waitFor(() => expect(mocks.connect).toHaveBeenCalled());
     setKeys('palette:new-notebook', [['Alt F7']]);
     await waitFor(() => {
-      altKey('F7', 'F7', 118);
+      press('F7', 118, alt);
       expect(fake.contents.newUntitled).toHaveBeenCalledWith({ type: 'notebook', path: 'moons' });
     });
     expect(mocks.paletteFolder).toBe('moons');
@@ -6173,38 +6220,77 @@ describe('keys for the palette’s commands (#1169)', () => {
 
   it('runs the export row’s own format', async () => {
     const exportAs = vi.fn(async () => {});
-    await open(
-      { dirty: false, save: vi.fn(async () => true), exportAs, kernelName: 'python3' },
-      '/?kernels=server&open=Io.ipynb',
-    );
+    await open({ ...base(), exportAs }, NOTEBOOK);
     await screen.findByTestId('pane');
     setKeys('palette:export:script', [['Alt F8']]);
     await waitFor(() => {
-      altKey('F8', 'F8', 119);
+      press('F8', 119, alt);
       expect(exportAs).toHaveBeenCalledWith('script');
     });
     expect(exportAs).not.toHaveBeenCalledWith('markdown');
   });
 
-  it('leaves a key alone while a text field outside the notebook has focus, unless it has a modifier', async () => {
-    const runAll = vi.fn(async () => {});
-    await open(
-      { dirty: false, save: vi.fn(async () => true), runAll, kernelName: 'python3' },
-      '/?kernels=server&open=Io.ipynb',
-    );
-    await screen.findByTestId('pane');
-    setKeys('palette:run-all', [['F5']]);
-    const input = document.createElement('input');
-    document.body.append(input);
-    try {
-      fireEvent.keyDown(input, { key: 'F5', code: 'F5', keyCode: 116 });
+  describe('in a text field', () => {
+    let input: HTMLInputElement;
+    let runAll: ReturnType<typeof vi.fn>;
+    const setup = async () => {
+      runAll = vi.fn(async () => {});
+      await open({ ...base(), runAll }, NOTEBOOK);
+      await screen.findByTestId('pane');
+      setKeys('palette:run-all', [['F5']]);
+      input = document.createElement('input');
+      document.body.append(input);
+      // The notebook has loaded when a press outside any field runs it.
+      await untilRuns(runAll, () => F5({}, document.body));
+    };
+    afterEach(() => input?.remove());
+
+    it('leaves a bare key to the field, and runs a Ctrl press', async () => {
+      await setup();
+      expect(F5({}, input).defaultPrevented).toBe(false);
       expect(runAll).not.toHaveBeenCalled();
-      await waitFor(() => {
-        fireEvent.keyDown(document.body, { key: 'F5', code: 'F5', keyCode: 116 });
-        expect(runAll).toHaveBeenCalled();
-      });
-    } finally {
-      input.remove();
-    }
+      setKeys('palette:run-all', [['Ctrl F5']]);
+      F5({ ctrlKey: true }, input);
+      expect(runAll).toHaveBeenCalledOnce();
+    });
+
+    it('runs a bare key inside a cell editor', async () => {
+      await setup();
+      const editor = document.createElement('div');
+      editor.className = 'cm-editor';
+      const content = document.createElement('input');
+      editor.append(content);
+      document.body.append(editor);
+      try {
+        F5({}, content);
+        expect(runAll).toHaveBeenCalledOnce();
+      } finally {
+        editor.remove();
+      }
+    });
+  });
+
+  it('runs nothing while Settings › Shortcuts is open', async () => {
+    const runAll = vi.fn(async () => {});
+    await open({ ...base(), runAll }, NOTEBOOK);
+    await screen.findByTestId('pane');
+    setKeys('palette:run-all', [['Alt F5']]);
+    await untilRuns(runAll, () => F5(alt));
+    act(() => void window.dispatchEvent(new Event('ganymede:show-shortcuts')));
+    await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' });
+    F5(alt);
+    expect(runAll).not.toHaveBeenCalled();
+  });
+
+  it('runs nothing while the palette is open and focus is outside its field', async () => {
+    const runAll = vi.fn(async () => {});
+    await open({ ...base(), runAll }, NOTEBOOK);
+    await screen.findByTestId('pane');
+    setKeys('palette:run-all', [['Alt F5']]);
+    await untilRuns(runAll, () => F5(alt));
+    paletteKey();
+    await screen.findByRole('dialog', { name: 'Command palette' });
+    F5(alt, document.body);
+    expect(runAll).not.toHaveBeenCalled();
   });
 });

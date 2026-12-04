@@ -6,6 +6,7 @@ import {
   SHORTCUTS,
   bindShortcuts,
   customizations,
+  firesInTextField,
   formatKeys,
   isAltGrText,
   isCustomized,
@@ -385,5 +386,17 @@ describe('keys for the palette’s commands (#1169)', () => {
         'palette:run-all',
       ),
     ).toBe(true);
+  });
+
+  it('wants ⌘ or ⌃ in a text field on a Mac, where ⌥ types, and Ctrl, Alt or ⌘ elsewhere', () => {
+    const none = { ctrlKey: false, altKey: false, metaKey: false };
+    expect(firesInTextField(none, true)).toBe(false);
+    expect(firesInTextField({ ...none, altKey: true }, true)).toBe(false);
+    expect(firesInTextField({ ...none, metaKey: true }, true)).toBe(true);
+    expect(firesInTextField({ ...none, ctrlKey: true }, true)).toBe(true);
+    expect(firesInTextField(none, false)).toBe(false);
+    expect(firesInTextField({ ...none, altKey: true }, false)).toBe(true);
+    expect(firesInTextField({ ...none, ctrlKey: true }, false)).toBe(true);
+    expect(firesInTextField({ ...none, metaKey: true }, false)).toBe(true);
   });
 });

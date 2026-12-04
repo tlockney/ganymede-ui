@@ -38,6 +38,9 @@ describe('ShortcutsSheet', () => {
       render(<ShortcutsSheet embedded onClose={vi.fn()} />);
       expect(screen.queryByText('Toggle Sidebar')).not.toBeInTheDocument();
       expect(screen.queryByText('Toggle Inspector')).not.toBeInTheDocument();
+      // The Mac lists its own Settings…, and the other apps' palettes keep the page's (#1169).
+      expect(screen.queryByText('Settings…')).not.toBeInTheDocument();
+      expect(screen.getByText('Connect to a Server…')).toBeInTheDocument();
       // The rest of the App group stays.
       expect(screen.getByText('Command palette')).toBeInTheDocument();
     } finally {
@@ -111,6 +114,8 @@ describe('ShortcutsSheet', () => {
         within(dialog).getByRole('heading', { name: `${group} commands` }),
       ).toBeInTheDocument();
     }
+    // In a browser, Settings… is the page's own.
+    expect(screen.getByText('Settings…')).toBeInTheDocument();
     const row = screen.getByText('Run All Cells').closest('.shortcut-row') as HTMLElement;
     expect(row).toHaveTextContent('None');
     expect(

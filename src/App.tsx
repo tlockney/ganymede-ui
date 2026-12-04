@@ -78,6 +78,7 @@ import {
   PALETTE_SHORTCUTS,
   SHOW_SHORTCUTS_EVENT,
   customizations,
+  firesInTextField,
   isAltGrText,
   matches,
 } from './lib/shortcuts';
@@ -515,8 +516,10 @@ export function App() {
   );
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  /** A command a key opened the palette on, to ask for its text (#1169). */
+  /** Whether the palette shows, for the key handler (#1169). */
   const paletteOpenRef = useRef(false);
+  paletteOpenRef.current = paletteOpen;
+  /** A command a key opened the palette on, to ask for its text (#1169). */
   const [paletteStart, setPaletteStart] = useState<PaletteEntry>();
   /** The app's own commands for the palette, from its `app-commands` message (#1166). */
   const [appCommands, setAppCommands] = useState<AppCommand[]>([]);
@@ -1921,7 +1924,7 @@ export function App() {
       target instanceof HTMLElement &&
       (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) &&
       !target.closest('.cm-editor');
-    if (typing && !(e.ctrlKey || e.metaKey || e.altKey)) return;
+    if (typing && !firesInTextField(e)) return;
     // Not over a sheet or the palette: its own keys come first, as for ⇧⌘P.
     if (otherSheetShown.current || paletteOpenRef.current) return;
     e.preventDefault();
