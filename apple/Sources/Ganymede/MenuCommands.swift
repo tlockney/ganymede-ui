@@ -51,26 +51,47 @@ enum MenuCommandTable {
         // View
         MenuCommandEntry(
             id: "menu:terminal-panel", menu: "View",
-            titles: ["Show Terminal Panel", "Hide Terminal Panel"], group: "View"),
+            titles: [ToolbarMenu.showTerminalPanel, ToolbarMenu.hideTerminalPanel], group: "View"),
         MenuCommandEntry(
             id: "menu:status-bar", menu: "View",
-            titles: ["Show Status Bar", "Hide Status Bar"], group: "View"),
+            titles: [StatusBarContent.menuTitle(shown: false), StatusBarContent.menuTitle(shown: true)], group: "View"),
         MenuCommandEntry(
             id: "menu:fill-window", menu: "View",
-            titles: ["Fill Window", "Restore Layout"], group: "View"),
+            titles: [FillWindowTitle.fill, FillWindowTitle.restore], group: "View"),
         MenuCommandEntry(
-            id: "menu:code-font-bigger", menu: "View", titles: ["Bigger Code Font"], group: "View"),
+            id: "menu:code-font-bigger", menu: "View", titles: [CodeFontMenuTitle.bigger], group: "View"),
         MenuCommandEntry(
-            id: "menu:code-font-smaller", menu: "View", titles: ["Smaller Code Font"], group: "View"),
+            id: "menu:code-font-smaller", menu: "View", titles: [CodeFontMenuTitle.smaller], group: "View"),
         MenuCommandEntry(
             id: "menu:code-font-actual-size", menu: "View",
-            titles: ["Actual Code Font Size"], group: "View"),
-        // Help and App. The page's palette lists Settings… itself.
+            titles: [CodeFontMenuTitle.actualSize], group: "View"),
+        // Help and App. The app's Settings… replaces the page's own row.
         MenuCommandEntry(id: "menu:api-reference", menu: "Help", titles: ["API Reference"], group: "Help"),
+        MenuCommandEntry(
+            id: "menu:settings", menu: MenuCommandTable.appMenu,
+            titles: ["Settings…"], group: "App"),
         MenuCommandEntry(
             id: "menu:agent-settings", menu: MenuCommandTable.appMenu,
             titles: ["Agent Settings…"], group: "App"),
     ]
+}
+
+/// What the Mac window does with an id from the page's `appCommand`
+/// handler (#1167). Any main-frame page can post one, so only a table
+/// entry's menu item runs, never another menu item.
+enum AppCommandRoute: Equatable {
+    /// Run the menu item for this `menu:` id.
+    case menu(String)
+    /// Send the page a fresh `app-commands` list.
+    case resend
+    /// One of the window's own View commands, as `AppCommandList` names it.
+    case view(String)
+
+    static func route(_ id: String) -> AppCommandRoute {
+        if id.hasPrefix("menu:") { return .menu(id) }
+        if id == "app-commands" { return .resend }
+        return .view(id)
+    }
 }
 
 /// The Mac's menu items for the page's palette (#1167), read from the menu
@@ -149,18 +170,23 @@ enum MenuCommands {
         let mask = item.keyEquivalentModifierMask
         // A capital letter is typed with ⇧.
         let capital = key.count == 1 && key != key.lowercased() && key == key.uppercased()
+        // Back-tab is ⇧⇥.
+        let backTab = key == "\u{19}"
         var text = ""
         if mask.contains(.control) { text += "⌃" }
         if mask.contains(.option) { text += "⌥" }
-        if mask.contains(.shift) || capital { text += "⇧" }
+        if mask.contains(.shift) || capital || backTab { text += "⇧" }
         if mask.contains(.command) { text += "⌘" }
         return text + keyName(key)
     }
 
     private static func keyName(_ key: String) -> String {
         switch key {
-        case "\t": return "⇥"
+        case "\t", "\u{19}": return "⇥"
         case "\r": return "↩"
+        case "\u{3}": return "⌤"
+        case "\u{8}", "\u{7f}": return "⌫"
+        case " ": return "Space"
         case "\u{1b}": return "⎋"
         case arrow(NSUpArrowFunctionKey): return "↑"
         case arrow(NSDownArrowFunctionKey): return "↓"

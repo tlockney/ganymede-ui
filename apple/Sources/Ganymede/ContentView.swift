@@ -1290,15 +1290,27 @@ struct ContentView: View {
     /// Runs one of the app's commands from the page's palette (#1166), as the
     /// View menu item it stands for does.
     private func runAppCommand(_ id: String) {
-        // A menu item runs as the menu runs it (#1167).
-        if id.hasPrefix("menu:") {
-            if let menu = NSApp.mainMenu { MenuCommands.run(id: id, in: menu) }
+        let view: String
+        switch AppCommandRoute.route(id) {
+        case .menu(let id):
+            // A menu item runs as the menu runs it (#1167), after this
+            // WebKit callback returns: Close or Open… would otherwise run
+            // inside it.
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if let menu = NSApp.mainMenu { _ = MenuCommands.run(id: id, in: menu) }
+                }
+            }
             return
+        case .resend:
+            // The page asks for a fresh list when its palette opens, as the
+            // menus' state may have changed without the window's (#1167).
+            sendAppCommands()
+            return
+        case .view(let id):
+            view = id
         }
-        switch id {
-        // The page asks for a fresh list when its palette opens, as the
-        // menus' state may have changed without the window's (#1167).
-        case "app-commands": sendAppCommands()
+        switch view {
         case "toggle-sidebar": toggleSidebarFromCommand()
         case "toggle-inspector":
             // As `InspectorCommands` disables View › Show/Hide Inspector for

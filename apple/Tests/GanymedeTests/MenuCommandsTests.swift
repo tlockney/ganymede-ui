@@ -14,9 +14,16 @@ final class MenuCommandsTests: XCTestCase {
         @objc func showAllTabs(_ sender: Any?) { fired.append("Show All Tabs") }
         @objc func mergeAllWindows(_ sender: Any?) { fired.append("Merge All Windows") }
         @objc func openFolder(_ sender: Any?) { fired.append("Open Folder…") }
+        @objc func agentSettings(_ sender: Any?) { fired.append("Agent Settings…") }
+        @objc func settings(_ sender: Any?) { fired.append("Settings…") }
     }
 
     private let target = Target()
+
+    override func setUp() {
+        super.setUp()
+        _ = NSApplication.shared
+    }
 
     private func item(
         _ title: String,
@@ -34,12 +41,22 @@ final class MenuCommandsTests: XCTestCase {
         return item
     }
 
-    /// A menu bar: File with New Tab, a disabled Close, a hidden Open…, and
+    /// A menu bar: the app menu, with Settings… and Agent Settings…; File with New Tab, a disabled Close, a hidden Open…, and
     /// a submenu holding Open Folder…; Window with a toggle and Merge All
     /// Windows.
     private func menuBar(showAllTabsTitle: String = "Show All Tabs") -> NSMenu {
         let bar = NSMenu(title: "")
         bar.autoenablesItems = false
+
+        // The first menu is the app's, whatever its title.
+        let app = NSMenu(title: "Ganymede")
+        app.autoenablesItems = false
+        app.addItem(item("Settings…", #selector(Target.settings), key: ",", modifiers: .command))
+        app.addItem(item(
+            "Agent Settings…", #selector(Target.agentSettings), key: ",", modifiers: [.command, .option]))
+        let appItem = NSMenuItem(title: "Ganymede", action: nil, keyEquivalent: "")
+        appItem.submenu = app
+        bar.addItem(appItem)
 
         let file = NSMenu(title: "File")
         file.autoenablesItems = false
@@ -82,7 +99,13 @@ final class MenuCommandsTests: XCTestCase {
             byID["menu:open-folder"],
             AppCommandItem(id: "menu:open-folder", label: "Open Folder…", group: "File", keys: "⇧⌘O", enabled: true))
         XCTAssertEqual(byID["menu:show-all-tabs"]?.keys, "⇧⌘\\")
-        XCTAssertEqual(byID["menu:merge-all-windows"]?.keys, "⌘")
+        // No key.
+        XCTAssertEqual(byID["menu:merge-all-windows"]?.keys, "")
+        // The app menu is the first, whatever its title.
+        XCTAssertEqual(
+            byID["menu:agent-settings"],
+            AppCommandItem(id: "menu:agent-settings", label: "Agent Settings…", group: "App", keys: "⌥⌘,", enabled: true))
+        XCTAssertEqual(byID["menu:settings"]?.keys, "⌘,")
     }
 
     func testAToggleSaysWhatItSaysNow() {
@@ -101,7 +124,30 @@ final class MenuCommandsTests: XCTestCase {
         XCTAssertFalse(ids.contains("menu:api-reference"))
         XCTAssertEqual(
             ids,
-            ["menu:new-tab", "menu:close-tab", "menu:show-all-tabs", "menu:merge-all-windows", "menu:open-folder"])
+            [
+                "menu:new-tab", "menu:close-tab", "menu:show-all-tabs", "menu:merge-all-windows",
+                "menu:open-folder", "menu:settings", "menu:agent-settings",
+            ])
+    }
+
+    func testAMenusOwnItemBeatsASubmenusOfTheSameTitle() {
+        let bar = NSMenu(title: "")
+        bar.autoenablesItems = false
+        bar.addItem(NSMenuItem(title: "Ganymede", action: nil, keyEquivalent: ""))
+        let file = NSMenu(title: "File")
+        file.autoenablesItems = false
+        // The submenu comes first, so a depth-first search would find it.
+        let more = NSMenu(title: "More")
+        more.autoenablesItems = false
+        more.addItem(item("New Tab", #selector(Target.newTab), key: "x"))
+        let moreItem = NSMenuItem(title: "More", action: nil, keyEquivalent: "")
+        moreItem.submenu = more
+        file.addItem(moreItem)
+        file.addItem(item("New Tab", #selector(Target.newTab), key: "t"))
+        let fileItem = NSMenuItem(title: "File", action: nil, keyEquivalent: "")
+        fileItem.submenu = file
+        bar.addItem(fileItem)
+        XCTAssertEqual(MenuCommands.items(in: bar).map(\.keys), ["⌘T"])
     }
 
     func testAnEmptyMenuBarHasNoItems() {
@@ -128,6 +174,12 @@ final class MenuCommandsTests: XCTestCase {
         XCTAssertEqual(keys("S", [.command]), "⇧⌘S")
         XCTAssertEqual(keys("S", [.command, .shift]), "⇧⌘S")
         XCTAssertEqual(MenuCommands.keys(for: item("X", nil)), "")
+        // Back-tab is ⇧⇥.
+        XCTAssertEqual(keys("\u{19}", [.control]), "⌃⇧⇥")
+        XCTAssertEqual(keys(" ", [.command]), "⌘Space")
+        XCTAssertEqual(keys("\u{7f}", [.command]), "⌘⌫")
+        XCTAssertEqual(keys("\u{8}", [.command]), "⌘⌫")
+        XCTAssertEqual(keys("\u{3}", [.command]), "⌘⌤")
     }
 
     func testRunFiresAnEnabledItem() {
@@ -144,6 +196,38 @@ final class MenuCommandsTests: XCTestCase {
         XCTAssertFalse(MenuCommands.run(id: "menu:nope", in: bar))
         XCTAssertFalse(MenuCommands.run(id: "toggle-sidebar", in: bar))
         XCTAssertEqual(target.fired, [])
+    }
+
+    func testRunFiresTheAppMenusItems() {
+        let bar = menuBar()
+        XCTAssertTrue(MenuCommands.run(id: "menu:settings", in: bar))
+        XCTAssertTrue(MenuCommands.run(id: "menu:agent-settings", in: bar))
+        XCTAssertEqual(target.fired, ["Settings…", "Agent Settings…"])
+    }
+
+    func testIDsRouteToTheMenuTheRefreshOrTheViewCommands() {
+        XCTAssertEqual(AppCommandRoute.route("menu:new-tab"), .menu("menu:new-tab"))
+        XCTAssertEqual(AppCommandRoute.route("app-commands"), .resend)
+        XCTAssertEqual(AppCommandRoute.route("toggle-sidebar"), .view("toggle-sidebar"))
+        XCTAssertEqual(AppCommandRoute.route("toggle-inspector"), .view("toggle-inspector"))
+        XCTAssertEqual(AppCommandRoute.route(""), .view(""))
+    }
+
+    /// The table finds items by the titles the menus' source writes, so a
+    /// rename there must not leave a row behind.
+    func testTheTableKeepsTheTitlesTheMenusUse() {
+        func titles(_ id: String) -> [String] {
+            MenuCommandTable.entries.first { $0.id == id }?.titles ?? []
+        }
+        for shown in [true, false] {
+            XCTAssertTrue(titles("menu:status-bar").contains(StatusBarContent.menuTitle(shown: shown)))
+            XCTAssertTrue(titles("menu:terminal-panel").contains(ToolbarMenu.terminalPanelTitle(shown: shown)))
+        }
+        XCTAssertTrue(titles("menu:fill-window").contains(FillWindowTitle.fill))
+        XCTAssertTrue(titles("menu:fill-window").contains(FillWindowTitle.restore))
+        XCTAssertEqual(titles("menu:code-font-bigger"), [CodeFontMenuTitle.bigger])
+        XCTAssertEqual(titles("menu:code-font-smaller"), [CodeFontMenuTitle.smaller])
+        XCTAssertEqual(titles("menu:code-font-actual-size"), [CodeFontMenuTitle.actualSize])
     }
 
     func testTheTableHasUniqueMenuIDs() {
