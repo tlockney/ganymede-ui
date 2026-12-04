@@ -31,8 +31,14 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         let save = element("editor-save-button")
         waitFor(save, timeout: 5)
         save.tap()
-        waitForDisabled(save, timeout: 15)
-        XCTAssertTrue(try String(contentsOf: draftURL, encoding: .utf8).contains("EDITED_IN_STACK"))
+        // Check the file on disk rather than the Save button's enabled state,
+        // which didn't turn off in time on the CI simulator.
+        XCTAssertTrue(
+            waitUntil(timeout: 15) {
+                ((try? String(contentsOf: draftURL, encoding: .utf8)) ?? "").contains("EDITED_IN_STACK")
+            },
+            "draft.txt on disk never got the edit after Save"
+        )
 
         // Navigate back to the notebook via the sidebar, then reopen
         // draft.txt and confirm the edit survived (#251, #357).

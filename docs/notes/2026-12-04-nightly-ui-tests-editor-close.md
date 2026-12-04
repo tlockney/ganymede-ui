@@ -18,7 +18,9 @@ Fix, in the tests only:
 - `UITestCase.closeEditor()` taps `ipad-tab-close` on iPad and
   `editor-close-button` on iPhone. All four call sites use it.
 - The iPad-only file-stack test taps Save (`editor-save-button`) before
-  going back to the notebook and checks the file on disk. The editor tab
+  going back to the notebook and waits for the edit to reach the file on
+  disk. A first version waited for Save to turn disabled, which timed out on
+  the CI simulator (UI Tests run 47380069859). The editor tab
   stays open with its edits, and closing it dirty asks Save / Don't Save, so
   the test saves explicitly.
 
@@ -42,4 +44,11 @@ the heading, moved on, and the code cell never ran. The test was wrong, not
 the app. The code cell now comes first. It passed once on the mini without
 this change; that run's starting active cell isn't known.
 
-Still failing, tracked in #1190: the Mac kernel popover test.
+Still failing, tracked in #1190:
+
+- the Mac kernel popover test;
+- `IOSConnectedMachineUITests.testConnectedMachineFilesTerminalsLinksAndDevicePrompts`
+  on iPad now gets past the editor and fails later, at line 118: the
+  `ios-links` notebook's text `jupyter.display` never shows (run
+  47380069859). That part of the test hasn't run on iPad since the tab strip
+  landed, so it is a separate failure the editor one hid.
