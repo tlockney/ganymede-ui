@@ -32,6 +32,14 @@ so it says nothing about the Mac test.
 listed in #1190, passed in the 2026-12-04 nightly (run 47299710653), so this
 change leaves it alone.
 
-Still failing, tracked separately: the iPad multi-tab Run test (#1215, an app
-bug where Run in a tab can start no kernel) and the Mac kernel popover test
-(#1190).
+`IOSNavigationUITests.testIPadMultiTabSwitchingPreservesStateAndClosesTab`
+timed out at line 106 waiting for `ALPHA_LIVE_42`. A debug run on m4mini
+showed the Run tap reach the page, the active cell move from 0 to 1, and no
+kernel request reach the app. The fixture's first cell was the `# Alpha
+Notebook` heading, and Run runs the active cell: the page's `ensureKernel()`
+starts a kernel only when a selected or active cell is code, so Run rendered
+the heading, moved on, and the code cell never ran. The test was wrong, not
+the app. The code cell now comes first. It passed once on the mini without
+this change; that run's starting active cell isn't known.
+
+Still failing, tracked in #1190: the Mac kernel popover test.
