@@ -227,6 +227,17 @@ Settings > Remotes.
 - View > Command Palette… (⇧⌘P) finds and runs the notebook, cell and
   kernel commands by name. [Keyboard shortcuts](shortcuts.md) lists the
   rest.
+
+  The palette also lists the app's menu commands, such as New Tab, Open
+  Folder…, Show Status Bar, Bigger Code Font and API Reference, each
+  with its menu key. It reads them from the menus when it opens, so a
+  row says what its menu item says now, is dimmed when the item is, and
+  runs the item.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
+
 - Help > API Reference opens the bundled cell API reference (for `device`, and
   for `jupyter` and widgets once their packages include the generated docs) in
   a tab beside your notebooks, completely offline and synced with your chosen
@@ -1348,6 +1359,19 @@ to return to the list.
   > Recovery Copies…** in the kernel chip menu, are available only from a
   > build of `main` (HEAD), not in the latest release.
 
+- **API Reference:** The first screen's Help section has an API Reference
+  row that pushes the bundled reference's index, with its filter and
+  pages; tap a page or an entry and it opens as a screen, scrolled to it,
+  with the system back button returning to the index. Settings > Help >
+  API Reference closes Settings and pushes the reference's first page. It
+  is read in the main view, never in a sheet or the list, and works
+  offline.
+
+  > [!NOTE]
+  > **Unreleased.** The iPhone's API Reference index and reference screens
+  > are available only from a build of `main` (HEAD), not in the latest
+  > release.
+
 - **Floating glass bottom bar:** In Notebook mode, one floating glass
   capsule holds the **Outline** button, a **`< 3 / 14 >` cell stepper**
   (stepping cells with previous/next buttons and showing the current
@@ -1439,14 +1463,18 @@ Terminals and text files cover the screen.
   button, which puts its code on the clipboard, and an Insert into notebook
   button, which adds a code cell below the active cell of the most recently
   used TypeScript notebook tab in that scene and switches to it. Insert is
-  disabled while no TypeScript notebook is open, and on the iPhone for now
-  (#1211). On the iPhone, Settings > Help > API
-  Reference opens the reference in Settings, as before. The other links
+  disabled while no TypeScript notebook is open or its tab is asleep, and on
+  the iPhone for now (#1211). On the iPhone, the first screen's
+  Help section and Settings > Help > API Reference open the reference as a
+  screen from the main list: Settings closes first, the list's row pushes
+  the index and Settings pushes the reference's first page, with the system
+  back button returning. The other links
   under Settings > Help and the iPad Help menu open ganymede-server.com, its
   docs and this page in Safari.
 
   > [!NOTE]
-  > **Unreleased.** Settings > Help > API Reference, the iPad menu bar's
+  > **Unreleased.** Settings > Help > API Reference, the iPhone's reference
+  > screens, the iPad menu bar's
   > Help > API Reference and the reference tab are available only from a
   > build of `main` (HEAD), not in the latest release.
 
