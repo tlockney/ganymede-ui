@@ -64,6 +64,14 @@ export type PaletteContext = {
   canCreate?: boolean;
   /** Whether a backend is connected. */
   connected: boolean;
+  /** Whether the open notebook has a running kernel session (#1168). */
+  hasSession?: boolean;
+  /** How many running kernel sessions belong to other notebooks (#1168). */
+  otherSessions?: number;
+  /** Whether the built-in agent is on in Settings and a notebook is open for it (#1168). */
+  agentAvailable?: boolean;
+  /** Whether the agent is mid-run (#1168). */
+  agentRunning?: boolean;
   /** Whether the page's sidebar is open (#1166), for the toggle's label. */
   sidebarOpen?: boolean;
   /** Whether the page's inspector is open (#1166), for the toggle's label. */
@@ -163,6 +171,8 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
     ...(context.consoles?.length
       ? [app('clear-recent-consoles', 'Clear Recent Consoles', 'File')]
       : []),
+    ...(context.recents.length ? [app('clear-recents', 'Clear Recent Notebooks', 'File')] : []),
+    app('close', 'Close Notebook', 'File', { disabled: !open }),
     app('save', 'Save', 'File', { disabled: !open || readOnly }),
     app('rename', 'Rename Notebook…', 'File', {
       prompt: 'New name',
@@ -186,8 +196,23 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
     app('insert-code', 'Insert Code Cell', 'Cell', { disabled: !editCells }),
     app('insert-markdown', 'Insert Markdown Cell', 'Cell', { disabled: !editCells }),
     app('expand-source', 'Expand Source', 'Cell', { disabled: !cells }),
+    // A cell's index, from 0, as the page command takes it (#1168).
+    app('go-to-cell', 'Go to Cell…', 'Cell', {
+      prompt: 'Cell index (0 is the first)',
+      disabled: !cells,
+    }),
     app('interrupt', 'Interrupt Kernel', 'Kernel', { disabled: !open }),
     app('restart', 'Restart Kernel', 'Kernel', { disabled: !open }),
+    app('restart-run-all', 'Restart Kernel and Run All Cells', 'Kernel', { disabled: !editCells }),
+    // By the open notebook's path, as `shutdown-kernel` takes it (#1168).
+    app('shutdown-kernel', 'Shut Down Kernel', 'Kernel', {
+      arg: context.path,
+      disabled: !open || !context.hasSession,
+    }),
+    app('shutdown-others', 'Shut Down Other Kernels', 'Kernel', {
+      disabled: !context.otherSessions,
+    }),
+    app('refresh-kernels', 'Refresh Kernel List', 'Kernel', { disabled: !context.connected }),
     ...context.kernels.map(k =>
       app(
         'change-kernel',
@@ -222,6 +247,10 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
     }),
     app('toggle-variables', 'Show or Hide Variables', 'View', { disabled: !open }),
     app('toggle-agent', 'Show or Hide Agent', 'View', { disabled: !open }),
+    app('agent-stop', 'Stop Agent', 'Agent', {
+      disabled: !context.agentAvailable || !context.agentRunning,
+    }),
+    app('agent-reset', 'New Agent Conversation', 'Agent', { disabled: !context.agentAvailable }),
     // Switches type errors on or off (#669); the page remembers which.
     app('toggle-type-errors', 'Show or Hide Type Errors', 'View'),
     // Switches the live Markdown preview on or off (#672); the page remembers which.
