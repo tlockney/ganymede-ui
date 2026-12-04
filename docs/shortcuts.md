@@ -35,7 +35,9 @@ and Run All Cells, Shut Down Kernel, Shut Down Other Kernels, Refresh Kernel
 List, Go to Cell… (it asks for the cell's number, counting from 1), Search Files… (in a browser, where it opens the sidebar on its file search; the apps' sidebars
 have their own), and, with
 the built-in agent on, Stop Agent (while it runs) and New Agent Conversation.
-Each is dimmed when its menu item or button is.
+Each is dimmed when it can't run: Close Notebook without a notebook, Shut Down
+Other Kernels without other kernels running, and so on, as the menus do where
+they have the item. Close Notebook saves first, and asks when it can't.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in

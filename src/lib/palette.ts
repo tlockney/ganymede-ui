@@ -68,7 +68,7 @@ export type PaletteContext = {
   hasSession?: boolean;
   /** How many running kernel sessions belong to other notebooks (#1168). */
   otherSessions?: number;
-  /** Whether the built-in agent is on in Settings and a notebook is open for it (#1168). */
+  /** Whether the built-in agent is on in Settings and its session has loaded (#1168). */
   agentAvailable?: boolean;
   /** Whether the agent is mid-run (#1168). */
   agentRunning?: boolean;
@@ -172,7 +172,7 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
       ? [app('clear-recent-consoles', 'Clear Recent Consoles', 'File')]
       : []),
     ...(context.recents.length ? [app('clear-recents', 'Clear Recent Notebooks', 'File')] : []),
-    app('close', 'Close Notebook', 'File', { disabled: !open }),
+    app('close-notebook', 'Close Notebook', 'File', { disabled: !open }),
     // The page's own sidebar; the apps' Find tab is ui#1193 (#1168).
     ...(context.native
       ? []

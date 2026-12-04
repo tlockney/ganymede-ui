@@ -65,7 +65,7 @@ describe('paletteEntries', () => {
       ['Restart Kernel and Run All Cells', 'restart-run-all', 'Kernel'],
       ['Shut Down Kernel', 'shutdown-kernel', 'Kernel'],
       ['Shut Down Other Kernels', 'shutdown-others', 'Kernel'],
-      ['Close Notebook', 'close', 'File'],
+      ['Close Notebook', 'close-notebook', 'File'],
       ['Refresh Kernel List', 'refresh-kernels', 'Kernel'],
       ['Clear Recent Notebooks', 'clear-recents', 'File'],
       ['Stop Agent', 'agent-stop', 'Agent'],

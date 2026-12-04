@@ -466,8 +466,8 @@ export function Sidebar({
   const searchInput = useRef<HTMLInputElement>(null);
   // A machine's sidebar keeps Search on its own tab; the others show it always.
   useEffect(() => {
-    if (searchFocus) setTab('search');
-  }, [searchFocus]);
+    if (searchFocus && machine) setTab('search');
+  }, [searchFocus, machine]);
   useEffect(() => {
     if (searchFocus) searchInput.current?.focus();
   }, [searchFocus, tab]);

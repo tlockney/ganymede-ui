@@ -73,6 +73,8 @@ export type NativeHooks = {
  * cell's index, as `PageState.outline` gives it (#212); `find-in-notebook`
  * takes the query the Mac or iPad app's Find field holds (an empty one clears
  * it) and answers with `PageState.notebookFind` (#879).
+ * `close-notebook` closes the open notebook after saving it, and asks first when
+ * the save fails, as opening another does; `close` doesn't ask (#1168).
  * `go-to-cell-number` takes the number a person counts by (1 is the first
  * cell) and goes to that cell, quietly doing nothing for text that isn't one in
  * range (#1168); `search-files` opens the page's own sidebar on its file search
@@ -124,6 +126,7 @@ export type NativeHooks = {
 export const PAGE_COMMANDS = {
   open: 'arg',
   close: '',
+  'close-notebook': '',
   rename: 'arg',
   'shutdown-kernel': 'arg',
   'shutdown-others': '',

@@ -1020,6 +1020,18 @@ export function App() {
         c?.discard();
         setOpenPath(undefined);
         return true;
+      case 'close-notebook': {
+        // The palette's Close Notebook (#1168): saves first, and a failed save
+        // asks, as opening another notebook does. `close` discards, for the
+        // app's trash.
+        if (consoleTab || !openPath) return false;
+        const currentBackend = backend;
+        return guardClose(() => {
+          if (backendRef.current !== currentBackend) return false;
+          setOpenPath(undefined);
+          return true;
+        });
+      }
       case 'new-notebook':
         if (!backend) return false;
         // A failure shows the page's notice (#195) and returns false.
@@ -2303,7 +2315,8 @@ export function App() {
             connected: !!backend,
             hasSession: running.some(r => r.path === openPath),
             otherSessions: running.filter(r => r.path !== openPath).length,
-            agentAvailable: agentSettings.enabled && !!agentKey,
+            // As the panel's New button: once the session has loaded.
+            agentAvailable: agentSettings.enabled && !!loadedAgentKey,
             agentRunning: agentSnapshot.status === 'running',
             sidebarOpen,
             inspectorOpen,
