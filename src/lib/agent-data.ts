@@ -25,7 +25,7 @@ import {
   type ResultRows,
 } from './duckdb-console';
 import { kernelModules } from './kernel-modules';
-import { type ArrowLike, type Engine, plain } from './parquet';
+import { type Engine, plain } from './parquet';
 import { messageOf } from './problems';
 
 /** How long one `data_query` may run before its engine is closed (#1157). */
@@ -254,7 +254,9 @@ export function createAgentDataQuery(
       );
       return { ...result, files };
     } catch (error) {
-      throw new Error(error instanceof Stopped ? error.message : messageOf(error));
+      throw new Error(error instanceof Stopped ? error.message : messageOf(error), {
+        cause: error,
+      });
     } finally {
       await close();
     }

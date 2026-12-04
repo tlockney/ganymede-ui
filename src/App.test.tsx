@@ -1813,6 +1813,7 @@ describe('App', () => {
         restartAndRunAll: (signal?: AbortSignal) => Promise<unknown>;
         publishPage?: (opts: Record<string, unknown>) => Promise<string>;
         languageService: () => unknown;
+        dataQuery?: (sql: string, options: { maxRows: number }) => Promise<unknown>;
       };
     };
     expect(createdOptions.target.notebook()).toBe(sharedModel);
@@ -1840,6 +1841,8 @@ describe('App', () => {
     expect(publishedPage).toHaveBeenCalledWith(publishOptions);
     // The code tools reach the pane's language service (#1151).
     expect(createdOptions.target.languageService()).toBe(agentLanguage);
+    // And `data_query` is wired to the console's DuckDB reading (#1157).
+    expect(typeof createdOptions.target.dataQuery).toBe('function');
 
     await waitFor(() =>
       expect(postedAgent.at(-1)).toMatchObject({
@@ -1953,6 +1956,60 @@ describe('App', () => {
       results: [],
       error: 'No notebook is open.',
     });
+  });
+
+  it("wires the agent's data_query, which refuses a write before DuckDB opens (#1157)", async () => {
+    saveAgentSettings({ ...DEFAULT_SETTINGS, enabled: true });
+    const fakeSession = {
+      snapshot: {
+        enabled: true,
+        status: 'idle' as const,
+        messages: [],
+        pendingApproval: null,
+        pendingEdits: [],
+        sessionAllowed: false,
+        approvalMode: 'ask' as const,
+        sessionScopes: [],
+        autoRunCount: 0,
+        maxAutoRuns: 8,
+        modelLabel: 'Anthropic · claude-sonnet-5-5',
+      },
+      subscribe: vi.fn(() => () => {}),
+      ready: vi.fn(async () => {}),
+      send: vi.fn(async () => {}),
+      stop: vi.fn(async () => {}),
+      resolveApproval: vi.fn(() => true),
+      resolveEdit: vi.fn(() => true),
+      setApprovalMode: vi.fn(),
+      refreshTargetState: vi.fn(),
+      reset: vi.fn(async () => {}),
+      dispose: vi.fn(async () => {}),
+    } as unknown as AgentSessionHandle;
+    mocks.createAgentSession.mockReturnValue(fakeSession);
+
+    mocks.controller = { dirty: false, save: vi.fn(async () => true) };
+    const fake = fakeServices({
+      'Users/me/project': [{ name: 'Io.ipynb', type: 'notebook' }],
+    });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services, { kind: 'browser' }));
+    history.replaceState(
+      null,
+      '',
+      '/?kernels=server&dir=/Users/me/project&open=/Users/me/project/Io.ipynb',
+    );
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    expect(await window.ganymede!.command('agent-open', 'on')).toBe(true);
+    await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledTimes(1));
+    const createdOptions = mocks.createAgentSession.mock.calls[0]![0] as {
+      target: { dataQuery?: (sql: string, options: { maxRows: number }) => Promise<unknown> };
+    };
+    expect(createdOptions.target.dataQuery).toBeTypeOf('function');
+    // Refused before any DuckDB work, so this needs no engine in the page.
+    await expect(
+      createdOptions.target.dataQuery!('drop table moons', { maxRows: 20 }),
+    ).rejects.toThrow('data_query only reads: DROP is not allowed.');
   });
 
   it('preserves the durable agent storageKey when an enclosing folder is renamed via file-moved (#123, #249)', async () => {

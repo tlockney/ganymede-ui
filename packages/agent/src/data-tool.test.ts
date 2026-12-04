@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_DATA_ROWS, MAX_DATA_CELL_CHARS } from './data-tool';
 import { createNotebookExtension, RUNS_CODE, type NotebookTarget } from './index';
+import { scopeForTool } from './policy';
 import type { DataQueryResult } from './types';
 
 type Result = { output?: { type: string; text: string }[]; isError?: boolean };
@@ -244,6 +245,7 @@ describe('data_query', () => {
     const { extension: tools, approve } = extension(target({ dataQuery: answering() }));
     expect(tools.tools!.map(tool => tool.name)).toContain('data_query');
     expect(RUNS_CODE.has('data_query')).toBe(false);
+    expect(scopeForTool('data_query')).toBeUndefined();
     await run('data_query', { sql: 'select 1' }, target({ dataQuery: answering() }));
     expect(approve).not.toHaveBeenCalled();
   });
