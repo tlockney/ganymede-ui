@@ -132,6 +132,15 @@ describe('parseReferencePage', () => {
     expect(page.entries.map(entry => entry.level)).toEqual([2, 3, 3, 3, 3, 3, 2, 3]);
   });
 
+  it('ends a ## entry at the next ## heading, holding its ### entries', () => {
+    const page = parseReferencePage(JUPYTER.markdown);
+    const helpers = page.entries.find(entry => entry.name === 'jupyter')!;
+
+    expect(helpers.body).toContain('### `jupyter.widgets()`');
+    expect(helpers.body).not.toContain('## Types');
+    expect(helpers.body).not.toContain('TableOptions');
+  });
+
   it('ignores headings inside fenced code blocks', () => {
     const page = parseReferencePage(JUPYTER.markdown);
 
@@ -182,14 +191,14 @@ describe('reference_read', () => {
   it('keeps the closing line when the index is clipped', async () => {
     const huge: ReferencePage = {
       ...JUPYTER,
-      markdown: `## ${'x'.repeat(5000)}\n`,
+      markdown: `## ${'x'.repeat(7000)}\n`,
     };
     const { text, error } = await read({}, [huge, huge]);
 
     expect(error).toBe(false);
     expect(text).toContain('[... ');
     expect(text.endsWith('Read an entry with reference_read(page, entry).')).toBe(true);
-    expect(text.length).toBeLessThanOrEqual(MAX_TEXT);
+    expect(text.length).toBeLessThanOrEqual(12_100);
   });
 
   it('answers a page with its intro and entries, ### entries indented', async () => {
@@ -307,8 +316,46 @@ describe('reference_read', () => {
 
     expect(error).toBe(false);
     expect(text).toContain('[... ');
+    // The intro is cut, never the entry list after it.
+    expect(text).toContain('Entries:\nOne');
     expect(text.endsWith('Read single entries with reference_read(page, entry).')).toBe(true);
     expect(text.length).toBeLessThanOrEqual(MAX_TEXT);
+  });
+
+  it('reads entries that share a name as Parent > Child, and lists them that way', async () => {
+    const twins: ReferencePage = {
+      ...JUPYTER,
+      id: 'device',
+      markdown: [
+        '# device',
+        '',
+        '## Location',
+        '',
+        '### Properties',
+        '',
+        'Latitude and longitude.',
+        '',
+        '## Motion',
+        '',
+        '### Properties',
+        '',
+        'Acceleration.',
+      ].join('\n'),
+    };
+    const both = await read({ page: 'device', entry: 'Properties' }, [twins]);
+    expect(both.error).toBe(true);
+    expect(both.text).toBe(
+      '"Properties" matches several entries: Location > Properties, Motion > Properties. ' +
+        'Pass one of them.',
+    );
+
+    const motion = await read({ page: 'device', entry: 'motion > Properties' }, [twins]);
+    expect(motion.error).toBe(false);
+    expect(motion.text).toContain('Acceleration.');
+    expect(motion.text).not.toContain('Latitude');
+
+    const none = await read({ page: 'device', entry: 'Battery > Properties' }, [twins]);
+    expect(none.error).toBe(true);
   });
 
   it('fails when the build bundles no reference pages', async () => {
@@ -347,7 +394,7 @@ describe('preamble', () => {
     );
 
     expect(preamble).toContain(
-      'API reference: reference_read has the full jupyter, widgets and device APIs ' +
+      'API reference: reference_read has the full jupyter and widgets APIs ' +
         '(pages: jupyter, widgets).',
     );
   });
@@ -361,8 +408,12 @@ describe('preamble', () => {
   it('builds one line from the page ids', () => {
     expect(referencePreamble([])).toBeUndefined();
     expect(referencePreamble(PAGES)).toBe(
-      'API reference: reference_read has the full jupyter, widgets and device APIs ' +
+      'API reference: reference_read has the full jupyter and widgets APIs ' +
         '(pages: jupyter, widgets).',
+    );
+    expect(referencePreamble([JUPYTER, WIDGETS, { ...WIDGETS, id: 'device' }])).toBe(
+      'API reference: reference_read has the full jupyter, widgets and device APIs ' +
+        '(pages: jupyter, widgets, device).',
     );
   });
 });
@@ -389,6 +440,23 @@ describe('the real bundled jupyter reference', () => {
     expect(parsed.entries.length).toBeGreaterThan(30);
     expect(parsed.entries.map(entry => entry.name)).toContain('jupyter.table(value, options?)');
     expect(parsed.entries.map(entry => entry.name)).not.toContain('jupyter.table');
+  });
+
+  it('reads a ## section without the sections after it', async () => {
+    const { text, error } = await read({ page: 'jupyter', entry: 'Sql' }, [page]);
+
+    expect(error).toBe(false);
+    expect(text.startsWith('## `Sql`')).toBe(true);
+    expect(text).not.toContain('## `Host`');
+  });
+
+  it('answers the page with its whole entry list despite a long intro', async () => {
+    const parsed = parseReferencePage(page.markdown);
+    const { text, error } = await read({ page: 'jupyter' }, [page]);
+
+    expect(error).toBe(false);
+    expect(parsed.intro.length).toBeGreaterThan(4000);
+    for (const entry of parsed.entries) expect(text).toContain(entry.name);
   });
 
   it('reads jupyter.table by its short name', async () => {

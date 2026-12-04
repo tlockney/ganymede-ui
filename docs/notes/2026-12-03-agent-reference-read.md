@@ -24,9 +24,13 @@ plain package and the Markdown stays where the app puts it:
 options.reference ?? pages })`. `App.tsx` is unchanged.
 
 `agent-runtime` is only reached through
-`import('./lib/agent-runtime')`, so the Markdown lands in an `agent-*`
-chunk (or a chunk shared with `reference.html`), not the main page's
-start-up graph. `npm run check:agent-reference` guards that.
+`import('./lib/agent-runtime')`, so the Markdown stays out of the main
+page's start-up graph. On this build it sits in the virtual module's own
+chunk, which `reference.html` also loads and the service worker precaches
+as before; it is not an `agent-*` chunk, and must not be one, or offline
+`reference.html` would lose it. The issue asked for "an `agent-*` chunk
+only"; what that wording was after, keeping it out of the app's start-up,
+is what `npm run check:agent-reference` guards.
 
 `reference_read` (`packages/agent/src/reference-tool.ts`) is registered
 next to `skill_read`: `replay: 'safe'`, not in `RUNS_CODE`, and
@@ -37,7 +41,9 @@ approval.
 
 Parsing is exported pure functions over the Markdown: `##` and `###`
 headings outside ``` / ~~~ fences are entries, each section running to the
-next heading of its level or higher, or the page's end. An entry's name
+next heading of its level or higher, or the page's end: a `##` entry
+holds its `###` entries and stops at the next `##` (the pre-push review
+found it running to the page's end, past the next `##`). An entry's name
 drops backticks, a trailing `{#anchor}` and closing hashes. The intro is
 everything before the first entry, without leading comments or the `#`
 title.
@@ -50,19 +56,27 @@ exact tier and doesn't collide with `TableOptions` (a prefix-only match,
 one tier down). A query with arguments still matches its signature. The
 winning tier decides; several matches at it fail with the names, and no
 match fails with up to five names containing the query (or the first ten
-entries).
+entries). Entries can share a name (the device page has several
+`Properties`), so a query written `Parent > Child`, as the index prints
+nested names, matches the child under that `##` parent only, and an
+ambiguous answer lists repeated names in that form.
 
-Results go through `output.ts`'s `clip`. A clipped page answer adds
-`Read single entries with reference_read(page, entry).` so the agent
-knows to narrow, and a clipped index clips the page blocks but keeps its
-closing line, so the instruction survives on the full bundle.
+An entry goes through `output.ts`'s `clip` (4,000 characters). Entry
+lists get more room (12,000), since a list cut short hides the names the
+agent needs to ask for: the device page lists over 200 entries. A page
+answer cuts the intro to 2,000 characters first and keeps the whole entry
+list (the jupyter intro is 6 KB, the device intro 20 KB), adding `Read
+single entries with reference_read(page, entry).` when it cut. The index
+keeps its closing line after any clip. The preamble names the pages this
+build has, from their ids.
 
 ### The bundle check
 
 `scripts/check-agent-reference.mjs` (`npm run check:agent-reference`, run
 in CI's build job right after `npm run build`) reads `dist/index.html`,
 takes every `<script src>` and `<link rel="modulepreload">`, follows their
-static `import ... from "./x.js"` / `import "./x.js"` statements
+static `import ... from "./x.js"` / `import "./x.js"` statements and
+re-exports (`export ... from "./x.js"`, `scripts/static-imports.mjs`)
 transitively (not `import(...)`), and fails if any reachable module
 contains a marker heading from the package's jupyter reference
 (`jupyter.broadcast(msgType, content, options?)`, read from
@@ -84,8 +98,19 @@ start-up modules.
   short-name matches, ambiguity, unknown entry with close matches and
   with no matches, unknown page, entry without a page on one and on two
   pages, clipping with the note, no pages, no approval, `RUNS_CODE`, and
-  the preamble only when pages are present. One test reads the real
-  bundled jupyter page from `node_modules` and reads `table` through it.
+  the preamble only when pages are present, worded from the ids. A `##`
+  entry ending at the next `##`; entries sharing a name read as
+  `Parent > Child`. Tests on the real bundled jupyter page from
+  `node_modules`: `table` by its short name, `Sql` without `## Host`
+  after it, and the page answer keeping every entry name despite its long
+  intro.
+- `packages/agent/src/controller.test.ts` and `agent.test.ts`: the
+  controller and `openAgent` pass `reference` through to the tool (a faux
+  model calls `reference_read` and reads the entry).
+- `src/components/AgentPanel.test.tsx`: `reference_read` shows **Read
+  reference**.
+- `scripts/static-imports.test.mjs`: the bundle check follows imports and
+  re-exports, not `import(...)`.
 - `src/lib/agent-runtime.test.ts`: `createAgentSession` passes the
   bundled pages when the caller gives none, and keeps the ones it gives.
 - `apple/Tests/GanymedeTests/AgentInspectorTests.swift`: `reference_read`
@@ -94,7 +119,7 @@ start-up modules.
 ### Commands
 
 - `npm run check` — passed.
-- `npm test` — passed, 173 files, 3091 tests.
+- `npm test` — passed (after the review fixes: 174 files, 3098 tests).
 - `npm run build` — passed.
 - `node scripts/check-agent-reference.mjs` — passed (output above).
 - `node scripts/check-agent-skills.mjs` — passed; the journal copy still
@@ -110,3 +135,4 @@ waits for CI's macOS job.
 
 On the Mac, ask the agent which options `jupyter.table` takes: it calls
 **Read reference** without an approval card and answers from the entry.
+Listed in #399.

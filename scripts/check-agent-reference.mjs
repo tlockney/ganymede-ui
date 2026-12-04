@@ -13,6 +13,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { staticImports } from './static-imports.mjs';
 
 const root = dirname(fileURLToPath(new URL('../package.json', import.meta.url)));
 const distDir = join(root, 'dist');
@@ -80,14 +81,6 @@ function startUpFiles(html) {
   return files;
 }
 
-/** Static `import ... from "./x.js"` and `import "./x.js"` specifiers, not `import(...)`. */
-function staticImports(code) {
-  const specifiers = [];
-  const re = /\bimport\s*(?:[^;()]*?\bfrom\s*)?["'](\.{1,2}\/[^"']+)["']/g;
-  for (const match of code.matchAll(re)) specifiers.push(match[1]);
-  return specifiers;
-}
-
 function reachableModules(entries) {
   const seen = new Set();
   const queue = [...entries];
@@ -106,42 +99,48 @@ function relativeToRoot(file) {
   return relative(root, file).split(sep).join('/');
 }
 
-if (!existsSync(join(distDir, 'index.html'))) {
-  fail('dist/index.html is missing; run `npm run build` first.');
-} else if (!existsSync(packageDoc)) {
-  fail(`the bundled jupyter reference is missing: ${relativeToRoot(packageDoc)}`);
-} else {
-  const marker = markerFrom(readFileSync(packageDoc, 'utf8'));
-  if (!marker) {
-    fail(`${relativeToRoot(packageDoc)} has no "${MARKER_HEADING}" heading to use as its marker.`);
+function main() {
+  if (!existsSync(join(distDir, 'index.html'))) {
+    fail('dist/index.html is missing; run `npm run build` first.');
+  } else if (!existsSync(packageDoc)) {
+    fail(`the bundled jupyter reference is missing: ${relativeToRoot(packageDoc)}`);
   } else {
-    const entries = startUpFiles(readFileSync(join(distDir, 'index.html'), 'utf8'));
-    const reachable = [...reachableModules(entries)].sort();
-    const bundles = readdirSync(assetsDir)
-      .filter(name => name.endsWith('.js'))
-      .map(name => join(assetsDir, name));
-    const withMarker = bundles.filter(file => readFileSync(file, 'utf8').includes(marker));
-    const leaked = reachable.filter(file => readFileSync(file, 'utf8').includes(marker));
-
-    console.log(`check-agent-reference: marker "${marker}"`);
-    console.log(
-      `  dist/index.html loads ${entries.size} start-up scripts; ` +
-        `${reachable.length} modules in their static import graph:`,
-    );
-    for (const file of reachable) console.log(`    ${relativeToRoot(file)}`);
-    console.log(
-      `  the marker is in ${withMarker.length} of ${bundles.length} dist/assets/*.js files`,
-    );
-
-    if (leaked.length > 0) {
+    const marker = markerFrom(readFileSync(packageDoc, 'utf8'));
+    if (!marker) {
       fail(
-        'the jupyter reference is in a module dist/index.html loads at start-up:\n' +
-          leaked.map(file => `    ${relativeToRoot(file)}`).join('\n'),
+        `${relativeToRoot(packageDoc)} has no "${MARKER_HEADING}" heading to use as its marker.`,
       );
-    } else if (withMarker.length === 0) {
-      fail(`no dist/assets/*.js contains "${marker}", so reference_read has no pages to read.`);
     } else {
-      console.log('  the reference is bundled, and not in any start-up module.');
+      const entries = startUpFiles(readFileSync(join(distDir, 'index.html'), 'utf8'));
+      const reachable = [...reachableModules(entries)].sort();
+      const bundles = readdirSync(assetsDir)
+        .filter(name => name.endsWith('.js'))
+        .map(name => join(assetsDir, name));
+      const withMarker = bundles.filter(file => readFileSync(file, 'utf8').includes(marker));
+      const leaked = reachable.filter(file => readFileSync(file, 'utf8').includes(marker));
+
+      console.log(`check-agent-reference: marker "${marker}"`);
+      console.log(
+        `  dist/index.html loads ${entries.size} start-up scripts; ` +
+          `${reachable.length} modules in their static import graph:`,
+      );
+      for (const file of reachable) console.log(`    ${relativeToRoot(file)}`);
+      console.log(
+        `  the marker is in ${withMarker.length} of ${bundles.length} dist/assets/*.js files`,
+      );
+
+      if (leaked.length > 0) {
+        fail(
+          'the jupyter reference is in a module dist/index.html loads at start-up:\n' +
+            leaked.map(file => `    ${relativeToRoot(file)}`).join('\n'),
+        );
+      } else if (withMarker.length === 0) {
+        fail(`no dist/assets/*.js contains "${marker}", so reference_read has no pages to read.`);
+      } else {
+        console.log('  the reference is bundled, and not in any start-up module.');
+      }
     }
   }
 }
+
+main();

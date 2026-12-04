@@ -11,7 +11,7 @@
 
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
-import { clip, fail, text, MAX_TEXT } from './output';
+import { clip, fail, text } from './output';
 import type { ReferencePage } from './types';
 
 /** One `##` or `###` section of a reference page. */
@@ -37,6 +37,16 @@ const READ_SINGLE = 'Read single entries with reference_read(page, entry).';
 
 /** A nested (`parent > child`) entry list is used only when it stays this short. */
 const MAX_NESTED_NAMES = 240;
+
+/**
+ * How much of an entry list the index and a page answer keep. Longer than
+ * other tools' 4,000-character clip: the device page alone lists over 200 entries, and a list cut
+ * short hides the very names the agent needs to ask for.
+ */
+const MAX_LIST = 12_000;
+
+/** How much of a page's intro a page answer keeps, ahead of its entry list. */
+const MAX_INTRO = 2_000;
 
 const HEADING_RE = /^(#{1,6})[ \t]+(.+?)\s*$/;
 
@@ -95,8 +105,9 @@ export function parseReferencePage(markdown: string): ParsedReferencePage {
 
   const entries = entryHeadings.map(heading => {
     const at = headings.indexOf(heading);
-    const next = headings[at + 1];
-    const end = next && next.level <= heading.level ? next.line : lines.length;
+    // The next heading of this level or higher; a `##` entry holds its `###` entries.
+    const next = headings.slice(at + 1).find(later => later.level <= heading.level);
+    const end = next ? next.line : lines.length;
     return {
       name: heading.name,
       level: heading.level as 2 | 3,
@@ -162,12 +173,38 @@ function matchTier(query: string, name: string): 0 | 1 | 2 | undefined {
   return undefined;
 }
 
-/** The entries that match best on their page, at the winning tier. */
+/** Each entry's `##` parent: the nearest `##` entry before a `###` one. */
+function parentsOf(entries: readonly ReferenceEntry[]): Map<ReferenceEntry, string> {
+  const parents = new Map<ReferenceEntry, string>();
+  let parent: string | undefined;
+  for (const entry of entries) {
+    if (entry.level === 2) parent = entry.name;
+    else if (parent !== undefined) parents.set(entry, parent);
+  }
+  return parents;
+}
+
+/**
+ * The entries that match best on their page, at the winning tier. A query
+ * written `Parent > Child`, as the index and an ambiguous answer print it,
+ * matches the child under that parent only, so entries that share a name
+ * (the device page's several `Properties`) can each be read.
+ */
 function bestMatches(entries: readonly ReferenceEntry[], query: string): ReferenceEntry[] {
+  const parents = parentsOf(entries);
+  const split = query.split(' > ');
+  const parentQuery = split.length === 2 ? split[0]!.trim() : undefined;
+  const childQuery = split.length === 2 ? split[1]!.trim() : query;
   let best: 0 | 1 | 2 | undefined;
   let matches: ReferenceEntry[] = [];
   for (const entry of entries) {
-    const tier = matchTier(query, entry.name);
+    if (parentQuery !== undefined) {
+      // The parent is named in full (any case), as the index prints it.
+      const parent = parents.get(entry);
+      const tier = parent === undefined ? undefined : matchTier(parentQuery, parent);
+      if (tier === undefined || tier > 1) continue;
+    }
+    const tier = matchTier(childQuery, entry.name);
     if (tier === undefined) continue;
     if (best === undefined || tier < best) {
       best = tier;
@@ -224,21 +261,23 @@ export function referenceIndex(pages: readonly ParsedPage[]): string {
       ].join('\n'),
     )
     .join('\n\n');
-  const full = `${body}\n\n${READ_ENTRY}`;
-  if (full.length <= MAX_TEXT) return full;
-  // Keep the closing line after clip's note, inside MAX_TEXT.
-  return `${clip(body, MAX_TEXT - READ_ENTRY.length - 45)}\n\n${READ_ENTRY}`;
+  return `${clip(body, MAX_LIST)}\n\n${READ_ENTRY}`;
 }
 
-/** A page's intro and its entry names, `###` entries indented. */
+/**
+ * A page's intro and its entry names, `###` entries indented. The intro is
+ * cut first, so a long intro (the device page's is 20 KB) never pushes the
+ * entry list out of the answer.
+ */
 function pageAnswer({ intro, entries }: ParsedPage): string {
-  const list = entries
-    .map(entry => (entry.level === 3 ? `  ${entry.name}` : entry.name))
-    .join('\n');
-  const body = intro ? `${intro}\n\nEntries:\n${list}` : `Entries:\n${list}`;
-  if (body.length <= MAX_TEXT) return body;
-  // Keep the whole answer, including clip's note and the line below, inside MAX_TEXT.
-  return `${clip(body, MAX_TEXT - READ_SINGLE.length - 40)}\n${READ_SINGLE}`;
+  const list = clip(
+    entries.map(entry => (entry.level === 3 ? `  ${entry.name}` : entry.name)).join('\n'),
+    MAX_LIST,
+  );
+  const cut = intro.length > MAX_INTRO;
+  const head = clip(intro, MAX_INTRO);
+  const body = head ? `${head}\n\nEntries:\n${list}` : `Entries:\n${list}`;
+  return cut ? `${body}\n\n${READ_SINGLE}` : body;
 }
 
 /** The close matches for a failed lookup: names containing `query`, or the first ten. */
@@ -257,17 +296,34 @@ function noEntry(where: string, query: string, all: readonly ReferenceEntry[]): 
     .join(', ')}`;
 }
 
-function ambiguous(query: string, matches: readonly ReferenceEntry[]): string {
-  return `"${query}" matches several entries: ${names(matches)}. Pass one of them.`;
+/** Matches as the agent can pass them back: `Parent > Child` where names repeat. */
+function matchNames(all: readonly ReferenceEntry[], matches: readonly ReferenceEntry[]): string {
+  const parents = parentsOf(all);
+  const repeated = new Set(
+    matches.map(entry => entry.name).filter((name, i, list) => list.indexOf(name) !== i),
+  );
+  return matches
+    .map(entry => {
+      const parent = parents.get(entry);
+      return repeated.has(entry.name) && parent ? `${parent} > ${entry.name}` : entry.name;
+    })
+    .join(', ');
+}
+
+function ambiguous(
+  query: string,
+  all: readonly ReferenceEntry[],
+  matches: readonly ReferenceEntry[],
+): string {
+  return `"${query}" matches several entries: ${matchNames(all, matches)}. Pass one of them.`;
 }
 
 /** The preamble line announcing the reference, when this build bundles it. */
 export function referencePreamble(pages: readonly ReferencePage[]): string | undefined {
   if (pages.length === 0) return undefined;
-  return (
-    'API reference: reference_read has the full jupyter, widgets and device APIs ' +
-    `(pages: ${pages.map(page => page.id).join(', ')}).`
-  );
+  const ids = pages.map(page => page.id);
+  const listed = ids.length === 1 ? ids[0]! : `${ids.slice(0, -1).join(', ')} and ${ids.at(-1)}`;
+  return `API reference: reference_read has the full ${listed} APIs (pages: ${ids.join(', ')}).`;
 }
 
 /** The read-only `reference_read` tool (#1158). */
@@ -307,7 +363,9 @@ export function createReferenceTool(pages: readonly ReferencePage[] = []) {
           );
         }
         const hit = hits[0]!;
-        if (hit.matches.length > 1) return fail(ambiguous(entry, hit.matches));
+        if (hit.matches.length > 1) {
+          return fail(ambiguous(entry, hit.candidate.entries, hit.matches));
+        }
         return text(clip(hit.matches[0]!.body));
       }
 
@@ -317,7 +375,7 @@ export function createReferenceTool(pages: readonly ReferencePage[] = []) {
       if (args.entry === undefined) return text(pageAnswer(found));
 
       const matches = bestMatches(found.entries, args.entry);
-      if (matches.length > 1) return fail(ambiguous(args.entry, matches));
+      if (matches.length > 1) return fail(ambiguous(args.entry, found.entries, matches));
       if (matches.length === 0) return fail(noEntry(found.page.id, args.entry, found.entries));
       return text(clip(matches[0]!.body));
     },
