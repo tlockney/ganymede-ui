@@ -155,18 +155,19 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
     }
 
     /// A notebook's page while the reference is read from the list (#1210):
-    /// running a cell, going Back to the list, pushing the reference from
-    /// its row, opening an entry and coming Back twice, then running the
-    /// cell again counts on from the first run — the page kept its
-    /// JavaScript state while the list and the reference showed, instead of
-    /// being suspended out of the window and reloaded.
+    /// a cell that ticks for two minutes keeps adding ticks to the page
+    /// while the list and the reference show. A page that stayed live still
+    /// has the run's output stream, so ticks from after the round trip
+    /// appear; a reloaded page shows only what was saved and gets no new
+    /// ones. (The kernel runs in `AppKernels`' own web view and outlives a
+    /// reload, so a counter in it can't tell the two apart.)
     func testPhoneNotebookKeepsItsPageUnderAReferenceFromTheList() throws {
         try XCTSkipUnless(!isPad, "iPhone-only reference screen test")
 
         try writeNotebook(
             relativePath: "parked.ipynb",
             cells: [codeCell(
-                "globalThis.ganProbe = (globalThis.ganProbe ?? 0) + 1;\nconsole.log('gan-probe-' + globalThis.ganProbe);"
+                "for (let i = 1; i <= 240; i++) {\n  console.log('gan-tick-' + i + '.');\n  await new Promise(r => setTimeout(r, 500));\n}"
             )]
         )
         launchApp()
@@ -179,12 +180,13 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
         waitFor(row, timeout: 45)
         row.tap()
         waitForNotebookOpen(timeout: 40)
-        waitForTextInWebView("ganProbe", timeout: 30)
+        waitForTextInWebView("gan-tick-", timeout: 30)
 
         waitFor(element("run-button"), timeout: 15).tap()
-        waitForTextInWebView("gan-probe-1", timeout: 40)
+        waitForTextInWebView("gan-tick-3.", timeout: 40)
 
-        // Back to the list: the page waits in the parking view behind it.
+        // Back to the list while the cell runs: the page waits in the
+        // parking view behind it.
         app.navigationBars.buttons.element(boundBy: 0).tap()
         let referenceRow = waitFor(element("phone-api-reference"), timeout: 20)
         for _ in 0..<6 where !referenceRow.isHittable {
@@ -215,10 +217,10 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
         }
         waitFor(notebookRow, timeout: 20).tap()
         waitFor(element("phone-bottom-bar"), timeout: 20)
-        waitForTextInWebView("gan-probe-1", timeout: 20)
-        runFirstCellAgain()
-        waitForTextInWebView("gan-probe-2", timeout: 40)
-        add(screenshot("iphone-parked-run-2.png"))
+        // Tick 200 comes 100 s after the run started, well after the round
+        // trip: only a page that kept the run's output stream shows it.
+        waitForTextInWebView("gan-tick-200.", timeout: 110)
+        add(screenshot("iphone-parked-ticks.png"))
     }
 
     /// A reference pushed over an open notebook (#1185): the page leaves the
@@ -261,8 +263,10 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
         waitForTextInWebView("gan-probe-1", timeout: 20)
         add(screenshot("iphone-notebook-output-after-reference.png"))
 
-        // And the page kept its JavaScript state, not only its output: the
-        // cell's counter goes on to two rather than starting over (#1209).
+        // And the kernel kept its state: the cell's counter goes on to two
+        // rather than starting over (#1209). The kernel lives in its own web
+        // view, so this shows the session survived, not that this page did;
+        // the output above, still shown without a rerun, is the page's.
         runFirstCellAgain()
         waitForTextInWebView("gan-probe-2", timeout: 40)
         add(screenshot("iphone-notebook-second-run-after-reference.png"))
