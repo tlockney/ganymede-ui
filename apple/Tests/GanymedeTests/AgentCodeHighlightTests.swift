@@ -380,6 +380,17 @@ final class AgentCodeHighlightTests: XCTestCase {
             return XCTFail(grammarFailure("TypeScript"))
         }
         XCTAssertEqual(color(of: "Tt}", in: typed), palette.definition.color)
+        // So do `import x = require('y')` and `import y = A.B`; `Aa` is read.
+        guard let aliased = AgentCodeHighlighter.highlight(
+            "import rq = require('y')\nimport al = Aa.Bb\nimport al2 = Ab", language: .typescript, palette: palette)
+        else {
+            return XCTFail(grammarFailure("TypeScript"))
+        }
+        XCTAssertEqual(color(of: "rq =", in: aliased), palette.definition.color)
+        XCTAssertEqual(color(of: "al =", in: aliased), palette.definition.color)
+        XCTAssertEqual(color(of: "al2 =", in: aliased), palette.definition.color)
+        XCTAssertNotEqual(color(of: "Aa.", in: aliased), palette.definition.color)
+        XCTAssertNotEqual(color(of: "Ab", in: aliased), palette.definition.color)
     }
 
     func testGeneratorNamesAreDefinitionsLikeCells() {

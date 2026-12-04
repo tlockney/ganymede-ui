@@ -174,6 +174,8 @@ enum AgentCodeHighlighter {
     /// name: the default (`import a`), the namespace (`* as c`), and a named
     /// import's alias, or its name when it has none (`{a as b}` binds `b`,
     /// `{c}` binds `c`); `a` in `{a as b}` stays plain, as in a cell.
+    /// TypeScript's `import x = require('y')` and `import y = A.B` bind `x`
+    /// and `y`.
     static func isBinding(_ node: Node) -> Bool {
         var current = node
         var inPattern = false
@@ -206,6 +208,10 @@ enum AgentCodeHighlighter {
                         return fills(current, "alias", of: parent)
                     }
                     return fills(current, "name", of: parent)
+                case "import_require_clause", "import_alias":
+                    // TypeScript's `import x = require('y')` and `import y = A.B`
+                    // bind their first name; `A` in `= A` is a read.
+                    return parent.namedChild(at: 0)?.range == current.range
                 default:
                     return false
                 }
