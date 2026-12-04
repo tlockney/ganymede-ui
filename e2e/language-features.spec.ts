@@ -131,6 +131,9 @@ const cell = (type: 'code' | 'markdown', id: string, source: string) => ({
 test('agent code tools: check and definition against the real kernel (#1174)', async ({ page }) => {
   const notebook = JSON.parse(EMPTY_NOTEBOOK) as Record<string, unknown>;
   notebook.cells = [
+    // Markdown before the definition too, so a notebook index (1) and the
+    // kernel's code-cell index (0) differ.
+    cell('markdown', 'cell-intro', 'A Markdown cell before the code cells.'),
     cell('code', 'cell-answer', 'const answer: number = 42;'),
     cell('markdown', 'cell-note', 'A Markdown cell between the code cells.'),
     cell('code', 'cell-use', 'answer.toFixed(1);'),
@@ -156,8 +159,8 @@ test('agent code tools: check and definition against the real kernel (#1174)', a
 
     const cells = page.locator('.jp-CodeCell');
     await expect(cells).toHaveCount(3);
-    await selectCell(page, 3);
-    await page.keyboard.press('Control+Enter');
+    await selectCell(page, 4);
+    await page.keyboard.press('ControlOrMeta+Enter');
     await waitForIdle(page);
     await expect(cells.nth(2).locator('.gn-cell-meta')).toContainText('In [1]');
 
@@ -189,18 +192,18 @@ test('agent code tools: check and definition against the real kernel (#1174)', a
     await expect(cells.nth(0).locator('.gn-cell-meta')).not.toContainText('In [');
     await expect(cells.nth(1).locator('.gn-cell-meta')).not.toContainText('In [');
 
-    // definition: `answer` in notebook cell 2 is declared in cell 0, across the
-    // Markdown cell at index 1.
-    const spots = await call<Spot[] | null | 'unavailable'>('definition', [2, 2]);
+    // definition: `answer` in notebook cell 3 is declared in notebook cell 1
+    // (code cell 0), across the Markdown cell at index 2.
+    const spots = await call<Spot[] | null | 'unavailable'>('definition', [3, 2]);
     expect(Array.isArray(spots)).toBe(true);
     const found = spots as Spot[];
     expect(found.length).toBeGreaterThan(0);
-    for (const spot of found) expect(spot.cell).toBe(0);
+    for (const spot of found) expect(spot.cell).toBe(1);
     const source = 'const answer: number = 42;';
     const from = source.indexOf('answer');
     expect(found.some(s => s.start <= from && s.end >= from + 'answer'.length)).toBe(true);
-    // The Markdown and the other code cell are not definitions; a Markdown cell has none.
-    expect(await call('definition', [1, 0])).toBeNull();
+    // A Markdown cell has no definitions.
+    expect(await call('definition', [2, 0])).toBeNull();
   } finally {
     await removeFromServer(AGENT_NOTEBOOK);
   }

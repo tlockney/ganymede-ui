@@ -27,24 +27,26 @@ production window hook is not wanted. So there is a build mode for tests:
   with `build:e2e`. `release.yml` and the other builds stay plain.
   `scripts/ci-changes.sh` needed no change: `src/` and `scripts/` paths
   fall to the default case, which runs every job.
-- CONTRIBUTING.md and docs/architecture.md say to build with `build:e2e`
-  before `npm run e2e`.
+- CONTRIBUTING.md, docs/architecture.md and the comment in
+  `playwright.config.ts` say to build with `build:e2e` before `npm run e2e`.
 
 ### What the test covers
 
 `e2e/language-features.spec.ts`, "agent code tools: check and definition
-against the real kernel": a notebook with a code cell
+against the real kernel": a notebook with a Markdown cell, a code cell
 (`const answer: number = 42;`), a Markdown cell, a code cell
-(`answer.toFixed(1);`) and a last code cell (`1;`). Only the last one runs,
-to start the kernel; the test then asserts that the first and third code
-cells have no execution count.
+(`answer.toFixed(1);`) and a last code cell (`1;`). Only the last one runs
+(`ControlOrMeta+Enter`, so it also runs on a Mac and in nightly WebKit), to
+start the kernel; the test then asserts that the first and second code cells
+have no execution count.
 
 - `check('const n: number = "x";')` returns an error diagnostic whose message
   mentions the type mismatch; `check('const ok: number = 1;')` returns `[]`;
   no `.cm-lintRange` appears on any cell.
-- `definition(2, 2)` (notebook index 2, across the Markdown cell at index 1)
-  returns spots that all name cell 0, one of which covers `answer`.
-  `definition(1, 0)` (the Markdown cell) returns null.
+- `definition(3, 2)` (notebook index 3) returns spots that all name notebook
+  cell 1, one of which covers `answer`. The defining cell is code cell 0 to
+  the kernel, so a mapping that returned the kernel's index would fail.
+  `definition(2, 0)` (a Markdown cell) returns null.
 - With no hook (a plain build), the test fails and says to build with
   `npm run build:e2e`; it never skips.
 
@@ -62,3 +64,6 @@ cells have no execution count.
   fail on a plain build of origin/main in this container, so they are not
   from this change.
 - `npm run check`, `npm test` and `npm run build` pass.
+- After the pre-push review: with the test's new fixture, changing
+  `createAgentLanguageService` to return the kernel's code-cell index fails
+  the test; restored, `e2e/language-features.spec.ts` passes 2 of 2.
