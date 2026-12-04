@@ -125,3 +125,80 @@ struct AppCommandState: Equatable {
     var zen: Bool
     var toolbarShown: Bool
 }
+
+/// The iPad menu's titles that the menu and the palette both say (#1167), so
+/// the two can't drift. The iPad's Fill Screen is not the Mac's Fill Window.
+enum IPadMenuTitle {
+    static let newTab = "New Tab"
+    static let closeTab = "Close Tab"
+    static let nextTab = "Select Next Tab"
+    static let previousTab = "Select Previous Tab"
+    static let fillScreen = "Fill Screen"
+    static let restoreLayout = FillWindowTitle.restore
+}
+
+/// What the iPad menu's commands in the page's palette depend on (#1167); a
+/// change resends the list.
+struct IPadMenuState: Equatable {
+    /// Whether the bottom panel shows.
+    var panelShown: Bool
+    /// Whether an area fills the window (`workspaceLayout.filled != nil`).
+    var filled: Bool
+    /// Whether the scene has iPad tabs, so New Tab, Close Tab and the tab
+    /// cycling exist (`iPadTabCommands` is published).
+    var hasTabs: Bool
+    var canClose: Bool
+    var canCycle: Bool
+    /// Whether Help › API Reference can open (not under a full-screen cover).
+    var apiReferenceAvailable: Bool
+}
+
+/// The iPad menu's commands that the page's palette doesn't list itself
+/// (#1167), with the menu's titles and keys, in the Mac's `menu:` ids. Left
+/// out: what the page lists (New Notebook, Save, journal, the Cell and
+/// Kernel menus, Find, New DuckDB Console), and the sidebar, inspector,
+/// Zen and toolbar rows (`AppCommandList`).
+enum IPadMenuCommands {
+    static func items(_ s: IPadMenuState) -> [AppCommandItem] {
+        var items: [AppCommandItem] = []
+        if s.hasTabs {
+            items += [
+                AppCommandItem(
+                    id: "menu:new-tab", label: IPadMenuTitle.newTab, group: "Window",
+                    keys: "⌘T", enabled: true),
+                AppCommandItem(
+                    id: "menu:close-tab", label: IPadMenuTitle.closeTab, group: "Window",
+                    keys: "⌘W", enabled: s.canClose),
+                AppCommandItem(
+                    id: "menu:next-tab", label: IPadMenuTitle.nextTab, group: "Window",
+                    keys: "⌃⇥", enabled: s.canCycle),
+                AppCommandItem(
+                    id: "menu:previous-tab", label: IPadMenuTitle.previousTab, group: "Window",
+                    keys: "⌃⇧⇥", enabled: s.canCycle),
+            ]
+        }
+        items += [
+            AppCommandItem(
+                id: "menu:terminal-panel",
+                label: ToolbarMenu.terminalPanelTitle(shown: s.panelShown), group: "View",
+                keys: "⌃`", enabled: true),
+            AppCommandItem(
+                id: "menu:fill-window",
+                label: s.filled ? IPadMenuTitle.restoreLayout : IPadMenuTitle.fillScreen,
+                group: "View", keys: "", enabled: true),
+            AppCommandItem(
+                id: "menu:code-font-bigger", label: CodeFontMenuTitle.bigger, group: "View",
+                keys: "⌘+", enabled: true),
+            AppCommandItem(
+                id: "menu:code-font-smaller", label: CodeFontMenuTitle.smaller, group: "View",
+                keys: "⌘-", enabled: true),
+            AppCommandItem(
+                id: "menu:code-font-actual-size", label: CodeFontMenuTitle.actualSize,
+                group: "View", keys: "⌘0", enabled: true),
+            AppCommandItem(
+                id: "menu:api-reference", label: APIReferenceResources.title, group: "Help",
+                keys: "", enabled: s.apiReferenceAvailable),
+        ]
+        return items
+    }
+}

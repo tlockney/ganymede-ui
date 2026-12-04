@@ -2032,7 +2032,7 @@ private struct IPadPanelButton: View {
     @FocusedValue(\.iPadPanel) private var panel
 
     var body: some View {
-        Button(panel?.shown == true ? "Hide Terminal Panel" : "Show Terminal Panel") { panel?.toggle() }
+        Button(ToolbarMenu.terminalPanelTitle(shown: panel?.shown == true)) { panel?.toggle() }
             .keyboardShortcut("`", modifiers: [.control])
             .disabled(panel == nil)
     }
@@ -2093,7 +2093,7 @@ private struct IPadFillButton: View {
     @FocusedValue(\.iPadFill) private var fill
 
     var body: some View {
-        Button(fill?.filled == nil ? "Fill Screen" : "Restore Layout") {
+        Button(fill?.filled == nil ? IPadMenuTitle.fillScreen : IPadMenuTitle.restoreLayout) {
             fill?.toggle()
         }
         .disabled(fill == nil)
@@ -2115,10 +2115,10 @@ private struct IPadTabNavigationButtons: View {
     @FocusedValue(\.iPadTabCommands) private var tabs
 
     var body: some View {
-        Button("Select Previous Tab") { tabs?.previousTab() }
+        Button(IPadMenuTitle.previousTab) { tabs?.previousTab() }
             .keyboardShortcut(.tab, modifiers: [.control, .shift])
             .disabled(tabs?.canCycle != true)
-        Button("Select Next Tab") { tabs?.nextTab() }
+        Button(IPadMenuTitle.nextTab) { tabs?.nextTab() }
             .keyboardShortcut(.tab, modifiers: [.control])
             .disabled(tabs?.canCycle != true)
     }
@@ -2166,7 +2166,7 @@ private struct IPadNewNotebook: View {
         .disabled(tabs == nil && page == nil)
 
         if let tabs {
-            Button("New Tab") { tabs.newTab() }
+            Button(IPadMenuTitle.newTab) { tabs.newTab() }
                 .keyboardShortcut("t")
         }
 
@@ -2186,7 +2186,7 @@ private struct IPadNewNotebook: View {
 
         if let tabs {
             Divider()
-            Button("Close Tab") { tabs.closeTab() }
+            Button(IPadMenuTitle.closeTab) { tabs.closeTab() }
                 .keyboardShortcut("w")
                 .disabled(!tabs.canClose)
         }
