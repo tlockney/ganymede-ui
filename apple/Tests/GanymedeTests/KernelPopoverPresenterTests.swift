@@ -215,6 +215,29 @@ final class KernelPopoverPresenterTests: XCTestCase {
         XCTAssertTrue(presenter.isShown)
     }
 
+    func testPublishesAccessibilityIdentifierOnTheHostingView() {
+        // UI tests find the kernel popover by this identifier; set inside the
+        // SwiftUI content it doesn't reach the popover window on macOS 26 (#1190).
+        let window = makeWindow()
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        let liveAnchor = NSView(frame: NSRect(x: 40, y: 300, width: 184, height: 16))
+        content.addSubview(liveAnchor)
+        window.contentView = content
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+
+        let presenter = KernelPopoverPresenter()
+        defer { presenter.close() }
+        presenter.registerAnchor(liveAnchor)
+
+        XCTAssertTrue(presenter.toggle(animates: false, accessibilityIdentifier: "kernel-popover") { _ in
+            Text("Kernel").padding()
+        })
+        let view = presenter.activePopover?.contentViewController?.view
+        XCTAssertEqual(view?.accessibilityIdentifier(), "kernel-popover")
+        XCTAssertEqual(view?.isAccessibilityElement(), true)
+    }
+
     func testFailedNSPopoverPresentationCleansUpAndDoesNotBrickLaterToggle() {
         let window = makeWindow()
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))

@@ -167,18 +167,20 @@ final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
     @discardableResult
     func toggle<Content: View>(
         animates: Bool = !UITestHarness.isActive,
+        accessibilityIdentifier: String? = nil,
         @ViewBuilder content: (@escaping () -> Void) -> Content
     ) -> Bool {
         if isShown {
             close()
             return false
         }
-        return show(animates: animates, content: content)
+        return show(animates: animates, accessibilityIdentifier: accessibilityIdentifier, content: content)
     }
 
     @discardableResult
     func show<Content: View>(
         animates: Bool = !UITestHarness.isActive,
+        accessibilityIdentifier: String? = nil,
         @ViewBuilder content: (@escaping () -> Void) -> Content
     ) -> Bool {
         close()
@@ -189,6 +191,14 @@ final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
         }
         let hostingController = NSHostingController(rootView: root)
         hostingController.sizingOptions = .preferredContentSize
+        // An identifier set inside the SwiftUI content doesn't reach the
+        // popover window's accessibility tree on macOS 26, so the hosting
+        // view carries it, as one group element (#1190).
+        if let accessibilityIdentifier {
+            hostingController.view.setAccessibilityElement(true)
+            hostingController.view.setAccessibilityRole(.group)
+            hostingController.view.setAccessibilityIdentifier(accessibilityIdentifier)
+        }
 
         let popover = NSPopover()
         popover.behavior = .applicationDefined

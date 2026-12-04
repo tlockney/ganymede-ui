@@ -1032,7 +1032,7 @@ struct KernelPicker: View {
     var body: some View {
         Button {
             if !popover.isShown { syncModel() }
-            popover.toggle { dismiss in
+            popover.toggle(accessibilityIdentifier: "kernel-popover") { dismiss in
                 KernelPopoverHost(model: model, dismiss: dismiss)
                     .appTheme()
                     .uitestEnvironment()
@@ -1180,7 +1180,8 @@ private struct KernelPopover: View {
         .padding()
         .frame(minWidth: 260, maxWidth: 380, alignment: .leading)
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("kernel-popover")
+        // `kernel-popover` is set on the popover's hosting view by
+        // `KernelPopoverPresenter` (#1190).
         // The kernels' memory is read only while this shows.
         .onAppear { page.watchMemory(true) }
         .onDisappear { page.watchMemory(false) }
