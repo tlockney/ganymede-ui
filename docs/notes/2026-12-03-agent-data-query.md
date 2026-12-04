@@ -42,7 +42,7 @@ The agent's module, DuckDB and all, loads on the first query (`App.tsx` imports 
 
 ### Commands
 
-`npm ci`, `npm run check`, `npm test`, `npm run build`, `node scripts/check-agent-skills.mjs`.
+`npm run check` (types, notes, unreleased notes, lint, Prettier), `npm test` (3055 tests), `npm run build`, `node scripts/check-agent-skills.mjs`. The Apple test builds and runs in Xcode on CI, not here.
 
 ### Not done
 
