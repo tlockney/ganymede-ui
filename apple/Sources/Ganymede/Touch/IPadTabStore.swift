@@ -584,6 +584,17 @@ final class IPadTabStore {
         sessions.compactMap(\.editorTab)
     }
 
+    /// The tab Insert into notebook goes to (#1186): the scene's most recently
+    /// focused page tab whose notebook edits cells. The reference and editor
+    /// tabs take no insert, and with no such notebook there is none — Insert
+    /// stays disabled.
+    func referenceInsertTarget() -> UUID? {
+        allPageTabs
+            .filter { $0.page.state.editsCells }
+            .max(by: { $0.lastFocusedAt < $1.lastFocusedAt })?
+            .id
+    }
+
     var livePageTabs: [IPadPageTabState] {
         allPageTabs.filter(\.isHydrated)
     }

@@ -1,8 +1,9 @@
 ## 2026-12-04, Copy and Insert on reference examples (#1186)
 
 Every fenced example on the offline API Reference page now has Copy and
-Insert into notebook buttons at its top-right. The native side of the
-insert is part 2; this is the web half.
+Insert into notebook buttons at its top-right. The web half posts the
+button's message; the app copies it, or inserts a cell into the window's
+most recently used notebook. It landed in two parts.
 
 ### Part 1: web
 
@@ -43,3 +44,41 @@ messages, the disabled Insert and the browser's clipboard path;
 `src/App.test.tsx` covers `insert-snippet`'s argument and bad JSON;
 `src/components/NotebookPane.test.tsx` covers the cell it adds, command
 mode, and the journal's refusal.
+
+### Part 2: app
+
+`APIReferenceWebCoordinator` registers a `referenceExample` script
+message handler and a proxy object, because `WKUserContentController`
+holds its handlers strongly: the proxy keeps the coordinator weak, and
+`dismantleNSView` calls `teardown()` to remove it. The message body is
+parsed by `APIReferenceExampleMessage`, which takes only a known `action`
+(`copy` or `insert`) and string `code` and `language`, and rejects an
+empty code or one over 100 KB. Anything else is ignored: the page is a
+document, not a trusted caller.
+
+Copy writes the code to the pasteboard in every presentation of the
+reference, on both platforms, through `APIReferencePasteboard`.
+
+Insert is the tab's business. `WorkspaceTabHost` and `IPadTabHost` pass
+`insertTarget`, which asks the window for
+`referenceInsertTarget()` — the most recently used page tab whose
+`page.state.editsCells`, so reference and editor tabs, a journal,
+a read-only notebook, and a console or folder tab all take none — and
+`onInserted`, which selects that tab so you see the new cell. The
+coordinator runs the page's `insert-snippet` command with the example's
+`{ code, language }` as a JSON argument, then calls `onInserted`. With no
+target the closure stays a no-op and Insert stays disabled.
+
+`insertEnabled` is pushed to the page as
+`window.__ganymedeReference.setInsertEnabled(enabled)` when it changes
+and after each load, so Insert follows notebooks opening and closing.
+The page renders its examples after `didFinish` and assigns
+`window.__ganymedeReference` itself, later than the app could push to it;
+an injected user script therefore installs a stub up front that buffers
+the last value and hands it to the page's bridge when that appears.
+
+Tests: `APIReferenceTests.swift` covers the message's parsing, its
+rejections, and insert running `insert-snippet` with the right argument
+only when there is a target; `IPadTabStoreTests.swift` and
+`WorkspaceTabStoreTests.swift` cover which tab `referenceInsertTarget()`
+returns, and when it is nil.

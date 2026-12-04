@@ -994,6 +994,117 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertFalse(presentingSettings.pendingAPIReference)
     }
 
+    // MARK: - Example Copy and Insert messages (#1186)
+
+    func testExampleMessagesParseCopyAndInsert() throws {
+        let copy = try XCTUnwrap(APIReferenceExampleMessage(body: [
+            "action": "copy", "code": "1 + 1", "language": "typescript",
+        ]))
+        XCTAssertEqual(copy.action, .copy)
+        XCTAssertEqual(copy.code, "1 + 1")
+        XCTAssertEqual(copy.language, "typescript")
+
+        let insert = try XCTUnwrap(APIReferenceExampleMessage(body: [
+            "action": "insert",
+            "code": "const view = new CellView()\nview.render()",
+            "language": "typescript",
+        ]))
+        XCTAssertEqual(insert.action, .insert)
+        XCTAssertEqual(insert.code, "const view = new CellView()\nview.render()")
+        XCTAssertEqual(insert.language, "typescript")
+
+        // The argument is the JSON the page's `insert-snippet` parses, with the
+        // code's own quotes, newlines and backslashes escaped.
+        let tricky = try XCTUnwrap(APIReferenceExampleMessage(body: [
+            "action": "insert", "code": "print(\"a\\b\")\n", "language": "python",
+        ]))
+        let data = try XCTUnwrap(tricky.insertArgument.data(using: .utf8))
+        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: String])
+        XCTAssertEqual(parsed["code"], "print(\"a\\b\")\n")
+        XCTAssertEqual(parsed["language"], "python")
+    }
+
+    func testExampleMessagesRejectWrongTypesUnknownActionsAndOversizeCode() {
+        let rejected: [Any] = [
+            // An action the app doesn't know, and one that isn't a string.
+            ["action": "delete", "code": "x", "language": "typescript"],
+            ["action": 1, "code": "x", "language": "typescript"],
+            // Anything that isn't a string, or is missing.
+            ["action": "copy", "code": 42, "language": "typescript"],
+            ["action": "insert", "code": ["x"], "language": "typescript"],
+            ["action": "copy", "code": "x", "language": true],
+            ["action": "copy", "code": "x"],
+            ["action": "copy", "language": "typescript"],
+            ["code": "x", "language": "typescript"],
+            // Nothing to copy or insert.
+            ["action": "copy", "code": "", "language": "typescript"],
+            // Not a message at all.
+            "copy",
+            [["action": "copy"]],
+            NSNull(),
+        ]
+        for body in rejected {
+            XCTAssertNil(APIReferenceExampleMessage(body: body), "\(body)")
+        }
+
+        // The limit is bytes of code: exactly 100 KB passes, one more doesn't,
+        // and four-byte characters count four.
+        let limit = APIReferenceExampleMessage.maximumCodeBytes
+        XCTAssertNotNil(APIReferenceExampleMessage(body: [
+            "action": "copy",
+            "code": String(repeating: "a", count: limit),
+            "language": "typescript",
+        ]))
+        XCTAssertNil(APIReferenceExampleMessage(body: [
+            "action": "copy",
+            "code": String(repeating: "a", count: limit + 1),
+            "language": "typescript",
+        ]))
+        XCTAssertNil(APIReferenceExampleMessage(body: [
+            "action": "copy",
+            "code": String(repeating: "🙂", count: limit / 4 + 1),
+            "language": "typescript",
+        ]))
+    }
+
+    /// Insert runs `insert-snippet` with the example's JSON on the page the
+    /// view names, then tells the view to show that notebook (#1186).
+    @MainActor
+    func testConfiguredInsertRunsInsertSnippetOnTheTargetsPage() throws {
+        let page = PageModel()
+        var inserted = 0
+        let coordinator = APIReferenceWebCoordinator(root: root)
+        coordinator.configure(
+            insertEnabled: true,
+            insertTarget: { page },
+            onInserted: { inserted += 1 }
+        )
+
+        coordinator.onInsert("x = 1", "python")
+
+        XCTAssertEqual(inserted, 1)
+        XCTAssertEqual(
+            page.pendingCommands.last,
+            PageCommand.script(
+                "insert-snippet",
+                arg: APIReferenceExampleMessage.insertArgument(code: "x = 1", language: "python")
+            )
+        )
+
+        // With no notebook to insert into there is no command, whatever the
+        // page posts.
+        let lonely = APIReferenceWebCoordinator(root: root)
+        var lonelyInserts = 0
+        lonely.configure(
+            insertEnabled: false,
+            insertTarget: nil,
+            onInserted: { lonelyInserts += 1 }
+        )
+        lonely.onInsert("x = 1", "python")
+        XCTAssertFalse(lonely.insertEnabled)
+        XCTAssertEqual(lonelyInserts, 0)
+    }
+
     // MARK: - Theme sync bridge
 
     func testAppThemeBridgeScriptsIncludeCuratedThemeAndAppearance() {

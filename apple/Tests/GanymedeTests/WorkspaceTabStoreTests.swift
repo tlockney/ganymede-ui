@@ -1271,5 +1271,88 @@ final class WorkspaceTabStoreTests: XCTestCase {
         XCTAssertEqual(editorRerouted.target, .machineFolder(machine: bgID, path: "/proj"))
         XCTAssertEqual(editorRerouted.serverFolder, "proj")
     }
+
+    // MARK: - Insert into notebook (#1186)
+
+    /// Insert goes to the window's most recently focused notebook tab — the
+    /// reference and editor tabs take none — and only a notebook that edits
+    /// cells; with none open there is no target.
+    func testReferenceInsertTargetPicksTheMostRecentlyFocusedNotebookTab() {
+        let root = URL(fileURLWithPath: "/Users/tester/Notebooks", isDirectory: true)
+        let alphaTarget = WindowTarget.file(root.appendingPathComponent("Alpha.ipynb"))
+        let controller = WorkspaceTabController(target: alphaTarget, root: root)
+        let alpha = controller.sessions[0].id
+        var alphaState = readyPageState
+        alphaState.path = "Users/tester/Notebooks/Alpha.ipynb"
+        controller.sessions[0].pageTab?.page.update(alphaState)
+
+        let beta = controller.addPageTab(
+            target: .file(root.appendingPathComponent("Beta.ipynb")),
+            place: .thisDevice,
+            machineName: nil
+        )
+        var betaState = readyPageState
+        betaState.path = "Users/tester/Notebooks/Beta.ipynb"
+        controller.sessions.first { $0.id == beta }?.pageTab?.page.update(betaState)
+
+        // The reference tab is not a target: the notebook it was opened from is.
+        let reference = controller.openReference(page: "api/tabs", sidebarRoot: root)
+        XCTAssertEqual(controller.selectedID, reference)
+        XCTAssertEqual(controller.referenceInsertTarget(), beta)
+
+        // Focus moves back to alpha, so alpha takes the insert; visiting the
+        // reference again leaves alpha the most recent notebook.
+        controller.select(alpha)
+        XCTAssertEqual(controller.referenceInsertTarget(), alpha)
+        controller.select(reference)
+        XCTAssertEqual(controller.referenceInsertTarget(), alpha)
+        controller.select(beta)
+        XCTAssertEqual(controller.referenceInsertTarget(), beta)
+
+        // An editor tab takes none either.
+        _ = controller.addEditorTab(
+            request: EditorRequest(path: root.appendingPathComponent("notes.md").path, machine: nil),
+            machineName: nil,
+            sidebarRoot: root
+        )
+        XCTAssertEqual(controller.referenceInsertTarget(), beta)
+    }
+
+    func testReferenceInsertTargetIsNilWithoutANotebookThatEditsCells() {
+        let root = URL(fileURLWithPath: "/Users/tester/Notebooks", isDirectory: true)
+        // A folder tab has no notebook.
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        XCTAssertNil(controller.referenceInsertTarget())
+
+        _ = controller.openReference(page: "api/tabs", sidebarRoot: root)
+        XCTAssertNil(controller.referenceInsertTarget(), "the reference tab takes no insert")
+
+        // A notebook whose page can't edit cells takes no insert: read-only,
+        // and the journal view.
+        let notebook = controller.addPageTab(
+            target: .file(root.appendingPathComponent("Alpha.ipynb")),
+            place: .thisDevice,
+            machineName: nil
+        )
+        var readOnly = readyPageState
+        readOnly.path = "Users/tester/Notebooks/Alpha.ipynb"
+        readOnly.readOnly = true
+        controller.sessions.first { $0.id == notebook }?.pageTab?.page.update(readOnly)
+        XCTAssertNil(controller.referenceInsertTarget())
+
+        var journal = readyPageState
+        journal.path = "Users/tester/Notebooks/Alpha.ipynb"
+        journal.journal = true
+        controller.sessions.first { $0.id == notebook }?.pageTab?.page.update(journal)
+        XCTAssertNil(controller.referenceInsertTarget())
+
+        // An editor tab takes none.
+        _ = controller.addEditorTab(
+            request: EditorRequest(path: root.appendingPathComponent("notes.md").path, machine: nil),
+            machineName: nil,
+            sidebarRoot: root
+        )
+        XCTAssertNil(controller.referenceInsertTarget())
+    }
 }
 #endif

@@ -236,12 +236,20 @@ Settings > Remotes.
   notebook window open, it falls back to the reference's own window. Help >
   Ganymede Website, Ganymede Documentation
   and Apps Guide open ganymede-server.com, its docs and this page in the
-  browser.
+  browser. Every example in the reference has a Copy button, which puts its
+  code on the clipboard, and an Insert into notebook button, which adds a code
+  cell below the active cell of the most recently used notebook tab and
+  switches to it; Insert is disabled while no notebook is open.
 
   > [!NOTE]
   > **Unreleased.** Help > API Reference, Settings > Help > API Reference and
   > the reference tab are available only from a build of `main` (HEAD), not in
   > the latest release.
+
+  > [!NOTE]
+  > **Unreleased.** The Copy and Insert buttons on the reference's examples
+  > are available only from a build of `main` (HEAD), not in the latest
+  > release.
 
 ### Kernels
 
@@ -1425,7 +1433,11 @@ Terminals and text files cover the screen.
   Reference in the menu bar open the bundled cell API reference in a tab
   beside your notebooks, offline and synced with your chosen theme and
   appearance, as on the Mac: they select the scene's reference tab, or open
-  one at the reference's first page. On the iPhone, Settings > Help > API
+  one at the reference's first page. Every example in the reference has a Copy
+  button, which puts its code on the clipboard, and an Insert into notebook
+  button, which adds a code cell below the active cell of the most recently
+  used notebook tab and switches to it; Insert is disabled while no notebook
+  is open. On the iPhone, Settings > Help > API
   Reference opens the reference in Settings, as before. The other links
   under Settings > Help and the iPad Help menu open ganymede-server.com, its
   docs and this page in Safari.
@@ -1434,6 +1446,11 @@ Terminals and text files cover the screen.
   > **Unreleased.** Settings > Help > API Reference, the iPad menu bar's
   > Help > API Reference and the reference tab are available only from a
   > build of `main` (HEAD), not in the latest release.
+
+  > [!NOTE]
+  > **Unreleased.** The Copy and Insert buttons on the reference's examples
+  > are available only from a build of `main` (HEAD), not in the latest
+  > release.
 
 - **Terminals**: the terminal button opens a shell on a remote, over SSH
   or on its server's terminals. SSH signs in with an ed25519 key the app

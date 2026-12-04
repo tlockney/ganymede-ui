@@ -95,10 +95,23 @@ struct WorkspaceTabHost: View {
             // The bundled offline reference (#1160). `page` and `anchor` come
             // from the sidebar's pick; Help's opens (and keeps) the page.
             // `requestToken` changes on every pick, so picking the page and
-            // anchor already shown still navigates.
+            // anchor already shown still navigates. Its examples insert into
+            // the window's most recently focused notebook tab (#1186).
             APIReferenceView(
                 url: APIReferenceResources.pageURL(page: tab.page, anchor: tab.anchor),
-                token: tab.requestToken
+                token: tab.requestToken,
+                insertTarget: { [weak controller] in
+                    guard let controller,
+                          let id = controller.referenceInsertTarget()
+                    else { return nil }
+                    return controller.sessions.first { $0.id == id }?.pageTab?.page
+                },
+                onInserted: { [weak controller] in
+                    guard let controller,
+                          let id = controller.referenceInsertTarget()
+                    else { return }
+                    controller.select(id)
+                }
             )
         }
     }

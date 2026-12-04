@@ -538,6 +538,21 @@ final class WorkspaceTabController {
         activePage?.page.webView
     }
 
+    /// Where Insert into notebook goes (#1186): the most recently focused page
+    /// tab whose notebook edits cells — the selected tab first, then the visit
+    /// history newest first, then any such tab. The reference and editor tabs
+    /// take no insert, and with no such notebook there is none — Insert stays
+    /// disabled.
+    func referenceInsertTarget() -> UUID? {
+        for id in [selectedID] + Array(selectionHistory.reversed()) {
+            if let tab = sessions.first(where: { $0.id == id })?.pageTab,
+               tab.page.state.editsCells {
+                return id
+            }
+        }
+        return sessions.first { $0.pageTab?.page.state.editsCells == true }?.id
+    }
+
     /// Resolves the active tab's `Place` across page, editor, and terminal tabs,
     /// including machine-scoped sidebars for local background-server tabs (#954).
     func activePlace(using placeResolver: (WindowTarget) -> Place) -> Place {
