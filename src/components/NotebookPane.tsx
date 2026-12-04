@@ -8,6 +8,7 @@ import type { IDisposable } from '@lumino/disposable';
 import type { CommandRegistry } from '@lumino/commands';
 import { Widget } from '@lumino/widgets';
 import type {
+  AgentLanguageService,
   CellRunResult,
   EditDecision,
   PendingEdit,
@@ -30,7 +31,9 @@ import {
   attachOutputLabels,
 } from '../lib/output-labels';
 import { attachSourceExpand } from '../lib/source-expand';
-import { attachTypeErrors } from '../lib/type-errors';
+import { createAgentLanguageService } from '../lib/agent-language';
+import { LANGUAGES } from '../lib/kernel-comm';
+import { attachTypeErrors, type TypeErrorsHandle } from '../lib/type-errors';
 import { attachLanguageFeatures, type LanguageFeatures } from '../lib/language-editor';
 import { installTableOutput } from '../lib/table-output';
 import { CellMenu } from './CellMenu';
@@ -239,6 +242,12 @@ export type NotebookController = {
    * `<name>.html`. Rejects with what went wrong.
    */
   publish(opts: PublishOptions): Promise<void>;
+  /**
+   * The notebook's published page's HTML, from the server, without
+   * downloading it (#1150): what `notebook_publish` writes beside the
+   * notebook. Saves unsaved edits first. Rejects with what went wrong.
+   */
+  publishedPage(opts: PublishOptions): Promise<string>;
   /** Trust the notebook: render its outputs in full, and sign it on the server. */
   trust(): Promise<void>;
   /** The parameters the notebook last ran with, as the Run with Parameters sheet starts. */
@@ -252,6 +261,12 @@ export type NotebookController = {
    * outputs and execution counts update in place (#1121).
    */
   runCells?(indices: number[], signal?: AbortSignal): Promise<RunCellsResult>;
+  /**
+   * Restart the kernel, then run every cell in order through the notebook,
+   * as Restart Kernel and Run All does (#1150). Rejects when the restart
+   * fails; the cells don't run then.
+   */
+  restartAndRunCells?(signal?: AbortSignal): Promise<RunCellsResult>;
   /** Clear every cell's outputs and execution counts: an edit, saved as one. */
   clearOutputs(): void;
   insert(type: 'code' | 'markdown'): void;
@@ -305,6 +320,12 @@ export type NotebookController = {
   kernel?: Kernel.IKernelConnection;
   /** The open notebook's shared Yjs model, for built-in agent tools (#123). */
   sharedModel?: ISharedNotebook;
+  /**
+   * The kernel's language service for the built-in agent's code tools
+   * (#1151): type checks and go-to-definition, or undefined when the open
+   * notebook's kernel isn't one the app serves those for.
+   */
+  languageService?(): AgentLanguageService | undefined;
   /** The Markdown cells' headings, in order (#212). */
   outline: OutlineItem[];
   /**
@@ -432,6 +453,8 @@ type Open = {
   commands: CommandRegistry;
   /** Go to definition and rename, through the kernel's language service (#676). */
   language: LanguageFeatures;
+  /** The kernel's diagnostics comm, for type errors and the agent's check (#669, #1151). */
+  typeErrors: TypeErrorsHandle;
   /** Which cells run and wait, shown on them. */
   runStatus: RunStatus;
   /** Each code cell's left-margin Run button, refreshed when read-only changes. */
@@ -1152,6 +1175,7 @@ export function NotebookPane({
         runActive,
         commands,
         language,
+        typeErrors,
         runStatus,
         cellGutter,
         cellProposals,
@@ -2277,6 +2301,10 @@ export function NotebookPane({
       if (!saved && locked.current) throw lockedError();
       if (!saved) throw new Error('The notebook couldn’t be saved first.');
     };
+    const publishedPage = async (opts: PublishOptions): Promise<string> => {
+      await saveForServer();
+      return fetchPublished(backend, saver.path, opts);
+    };
     // An export's failure shows as the pane's notice, with Retry; a locked
     // file leaves the lock notice (Reload, Unlock) up instead.
     const reportExport = async (format: ExportFormat): Promise<void> => {
@@ -2467,6 +2495,38 @@ export function NotebookPane({
         await runAll();
       })();
     };
+    // The agent's `notebook_run_all` (#1150): restart, then run every cell
+    // through the notebook so outputs update in place, stopping at the first
+    // error. A failed restart rejects with why (the agent shows it); unlike
+    // `restartAndRunAll`, nothing is turned into a pane notice.
+    const restartAndRunCells = async (signal?: AbortSignal): Promise<RunCellsResult> => {
+      if (signal?.aborted) return { ok: false, results: [], error: 'Execution aborted.' };
+      if (journal) {
+        return { ok: false, results: [], error: 'Journal view can’t run cells.' };
+      }
+      if (away()) {
+        return {
+          ok: false,
+          results: [],
+          error: 'This notebook is read-only; running cells is disabled.',
+        };
+      }
+      if (!session.session?.kernel) {
+        return { ok: false, results: [], error: 'The notebook has no running kernel.' };
+      }
+      // Stop ends the wait on a restart that never settles.
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => reject(new Error('Execution aborted.'));
+        signal?.addEventListener('abort', onAbort, { once: true });
+        restartKernel()
+          .then(resolve, reject)
+          .finally(() => {
+            signal?.removeEventListener('abort', onAbort);
+          });
+      });
+      const indices = Array.from({ length: notebook.widgets.length }, (_, idx) => idx);
+      return { ...(await runCells(indices, signal)), restarted: true };
+    };
     // Move the file to `to` with `rename` (the file's own rename, or its
     // folder's in the sidebar), taking the saves and the kernel along.
     const moved = async (to: string, rename: () => Promise<unknown>) => {
@@ -2610,10 +2670,10 @@ export function NotebookPane({
         downloadFile(basename(path), text, 'application/x-ipynb+json');
       },
       publish: async opts => {
-        await saveForServer();
-        const page = await fetchPublished(backend, saver.path, opts);
+        const page = await publishedPage(opts);
         downloadFile(pageName(saver.path), page, 'text/html');
       },
+      publishedPage,
       exportAs: format => reportExport(format),
       trust: report(`trust ${fileName}`, async () => {
         // As NotebookActions.trust, without its dialog: trusting a cell
@@ -2634,6 +2694,11 @@ export function NotebookPane({
       }),
       runAll: reportRun('run all cells', runAll),
       runCells,
+      languageService: () =>
+        language && LANGUAGES.test(language)
+          ? createAgentLanguageService(notebook, open.typeErrors, open.language.service)
+          : undefined,
+      restartAndRunCells,
       clearOutputs: () => {
         if (journal || away()) return;
         // As NotebookActions.clearAllOutputs, which needs an active cell;

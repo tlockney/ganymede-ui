@@ -45,8 +45,9 @@ its `files` map by file name; `skill_read(name, file)` returns one.
    `files` map when it has other files.
 
 3. Add tests to `src/skills.test.ts` if the skill names tools or has
-   files worth checking. The tool-name test covers the journal skill
-   only; a skill that names agent tools should get its own.
+   files worth checking. The tool-name test checks every skill that
+   names agent tools — the journal copy and the TypeScript notebooks
+   copy — and a new skill that names tools should be added to its list.
 
 4. Run `npm run check && npm test && npm run build`. The build must keep
    the Markdown in `agent-*` chunks, out of the main bundle and the PWA
@@ -58,9 +59,10 @@ its `files` map by file name; `skill_read(name, file)` returns one.
 `plugins/ganymede-journal/skills/journal/` (tlockney/ganymede). The
 plugin's version names MCP tools the built-in agent doesn't have, so the
 copy maps them onto this agent's tools: `notebook_edit`,
-`notebook_run_cells`, `kernel_execute`, `notebook_read`, `file_list` and
-`file_read`. Keep its method, order and wording where they still fit;
-change only what the built-in agent can't do.
+`notebook_run_cells`, `notebook_run_all`, `notebook_publish`,
+`kernel_execute`, `notebook_read`, `file_list` and `file_read`. Keep its
+method, order and wording where they still fit; change only what the
+built-in agent can't do.
 
 `UPSTREAM.json` records the Ganymede ref (`GANYMEDE_REF`: a commit, or a release tag after a release moves the pin) the copy follows and the
 sha256 of each upstream file at that commit. CI runs:

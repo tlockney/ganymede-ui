@@ -93,7 +93,7 @@ others the symbol alone, and Running counts what is running. The column
 is a warm cream over the system's sidebar glass in the light, and navy
 in the dark.
 
-The sidebar has five tabs (`⌥⌘1` to `⌥⌘6`, with `⌥⌘4` also opening Find,
+The sidebar has six tabs (`⌥⌘1` to `⌥⌘7`, with `⌥⌘4` also opening Find,
 leaving `⌘1`–`⌘9` for workspace tabs). Each window keeps its sidebar shown or
 hidden, its tab and its expanded folders across launches.
 
@@ -141,6 +141,16 @@ hidden, its tab and its expanded folders across launches.
   asked every 5 seconds while the tab shows; a server without the rooms
   list (a standard Jupyter server or Ganymede before ganymede#893) says
   journals aren't available on that server.
+- **Reference** (`⌥⌘7`) lists the bundled cell API reference's pages and
+  their entries, with a filter at its top. Click a page or an entry and
+  the reference opens in a tab beside your notebooks, scrolled to it;
+  picking another retargets that same tab rather than opening a second.
+  The sidebar tab only lists; the reference itself is read in the main
+  view.
+
+  > [!NOTE]
+  > **Unreleased.** The sidebar's Reference tab is available only from a
+  > build of `main` (HEAD), not in the latest release.
 
 The foot of the sidebar names the window's folder: its name, over the
 folder it is in and the place, as "moons" over "~/notes · This Mac" (the
@@ -219,13 +229,19 @@ Settings > Remotes.
   rest.
 - Help > API Reference opens the bundled cell API reference (for `device`, and
   for `jupyter` and widgets once their packages include the generated docs) in
-  a dedicated window, completely offline and synced with your chosen theme and
-  appearance. Help > Ganymede Website, Ganymede Documentation and Apps Guide
-  open ganymede-server.com, its docs and this page in the browser.
+  a tab beside your notebooks, completely offline and synced with your chosen
+  theme and appearance. It selects the window's reference tab as it is, or
+  opens one at the reference's first page. Settings > Help > API
+  Reference opens the same tab, as does the sidebar's Reference tab. With no
+  notebook window open, it falls back to the reference's own window. Help >
+  Ganymede Website, Ganymede Documentation
+  and Apps Guide open ganymede-server.com, its docs and this page in the
+  browser.
 
   > [!NOTE]
-  > **Unreleased.** Help > API Reference (bundled offline cell API reference)
-  > is available only from a build of `main` (HEAD), not in the latest release.
+  > **Unreleased.** Help > API Reference, Settings > Help > API Reference and
+  > the reference tab are available only from a build of `main` (HEAD), not in
+  > the latest release.
 
 ### Kernels
 
@@ -377,7 +393,11 @@ panel.
 > Settings > Agent (off by default, with zero agent runtime code loaded
 > until enabled), the Agent tab lets you chat about the open notebook,
 > inspect workspace files, run existing cells in batches (updating
-> outputs in place), and approve kernel execution, server shell commands,
+> outputs in place), restart the kernel and run every cell, and publish
+> the notebook as a page beside it (on a Ganymede server), each with the
+> same approval as running cells or writing a file; folding a helper
+> cell's code is an edit proposal you accept or reject like any other.
+> You approve kernel execution, server shell commands,
 > or workspace file writes. Settings > Agent configures the default
 > approval mode (**Ask every time**, **Auto-run notebook**, or **Full
 > auto (guarded)**) and per-request auto-run safety-valve limit, with a
@@ -390,7 +410,14 @@ panel.
 > guides for keeping a journal, writing TypeScript notebook cells, and
 > running a notebook as a program with parameters and results. Its
 > instructions list them by name and description, and it reads one in
-> full with its `skill_read` tool when a task calls for it.
+> full with its `skill_read` tool when a task calls for it. It can also
+> ask the kernel to check code for type errors, describe or complete a
+> name, and find a definition (type errors and definitions on TypeScript
+> or JavaScript cdp-kernel notebooks; type errors need type errors
+> on), with no approval: no
+> cell runs. On cdp-kernel these lookups are side-effect free; on other
+> kernels, describing or completing a name can evaluate attribute
+> lookups, as the editor's tooltip and completer already do.
 
 On the Mac the inspector is only for a tab that shows a notebook. A DuckDB
 console, a data file and the start screen have no Variables, so they show
@@ -976,7 +1003,8 @@ turns crash reports on or off, installs the command line tool
 running in the background ([Background server](#background-server)), lists the notebooks links may run
 ([Links](#links)), turns on MCP for agents
 ([Agents over MCP](#agents-over-mcp)), and shares Ganymede on your
-tailnet ([Sharing on your tailnet](#sharing-on-your-tailnet)). Appearance
+tailnet ([Sharing on your tailnet](#sharing-on-your-tailnet)), and opens
+the bundled cell API reference under Help. Appearance
 sets the theme, appearance, and code font (below). Kernels
 picks where kernels run, this Mac or, as on iPadOS, one remote's server,
 and lists the kernels installed there. Remotes keeps a list of remotes:
@@ -989,6 +1017,10 @@ shortcuts and rebinds them. Device manages shared named secrets
 controls the experimental Share Sheet, Shortcuts script runner and
 Notebook Widgets toggles. Developer settings stay hidden until General's
 **Show Developer Settings** is on ([Developer settings](#developer-settings)).
+
+> [!NOTE]
+> **Unreleased.** Settings › Help › API Reference and its bundled reference
+> are available only from a build of `main` (HEAD), not in the latest release.
 
 > [!NOTE]
 > **Unreleased.** Settings › Device › Secrets (adding, changing, revealing

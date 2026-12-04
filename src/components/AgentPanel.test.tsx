@@ -110,6 +110,33 @@ describe('AgentPanel', () => {
     expect(onStop).toHaveBeenCalledOnce();
   });
 
+  it('names the code tools’ calls (#1151)', () => {
+    renderPanel({
+      messages: [
+        {
+          id: '1',
+          role: 'assistant',
+          text: '',
+          toolCalls: [
+            { id: 'a', name: 'code_check', arguments: { cell: 2 }, status: 'done' },
+            { id: 'b', name: 'code_inspect', arguments: { code: 'total' }, status: 'done' },
+            { id: 'c', name: 'code_complete', arguments: { code: 'total.' }, status: 'done' },
+            {
+              id: 'd',
+              name: 'code_definition',
+              arguments: { cell: 2, line: 1, column: 7 },
+              status: 'done',
+            },
+          ],
+        },
+      ],
+    });
+
+    for (const label of ['Check code', 'Inspect name', 'Complete code', 'Find definition']) {
+      expect(screen.getByText(label)).toBeInTheDocument();
+    }
+  });
+
   it('clears extra session scopes without downgrading approvalMode (#1121)', async () => {
     const { onSetApprovalMode } = renderPanel({
       status: 'idle',
@@ -120,6 +147,45 @@ describe('AgentPanel', () => {
 
     await userEvent.click(screen.getByRole('button', { name: /Auto: shell/ }));
     expect(onSetApprovalMode).toHaveBeenCalledWith('notebook');
+  });
+
+  it('names folds and unfolds on edit proposals', () => {
+    renderPanel({
+      status: 'running',
+      pendingEdits: [
+        {
+          id: 'fold',
+          op: 'replace',
+          index: 1,
+          cellType: 'code',
+          originalSource: 'x = 1',
+          proposedSource: 'x = 1',
+          collapse: true,
+        },
+        {
+          id: 'unfold',
+          op: 'replace',
+          index: 2,
+          cellType: 'code',
+          originalSource: 'y = 1',
+          proposedSource: 'y = 1',
+          collapse: false,
+        },
+        {
+          id: 'edit-fold',
+          op: 'replace',
+          index: 3,
+          cellType: 'code',
+          originalSource: 'z = 1',
+          proposedSource: 'z = 2',
+          collapse: true,
+        },
+      ],
+    });
+
+    expect(screen.getByText('Fold code cell 1')).toBeInTheDocument();
+    expect(screen.getByText('Unfold code cell 2')).toBeInTheDocument();
+    expect(screen.getByText('Edit and fold code cell 3')).toBeInTheDocument();
   });
 
   it('renders inline approval actions and pending edit cards', async () => {
@@ -162,6 +228,41 @@ describe('AgentPanel', () => {
     expect(onResolveEdit).toHaveBeenCalledWith('edit-1', 'reject');
 
     expect(screen.getByRole('alert')).toHaveTextContent('Something happened');
+  });
+
+  it('names and describes the agent’s run-all and publish calls, and asks before each (#1150)', async () => {
+    renderPanel({
+      status: 'running',
+      messages: [
+        {
+          id: '1',
+          role: 'assistant',
+          text: 'Checking the notebook.',
+          toolCalls: [
+            { id: 'tc-a', name: 'notebook_run_all', arguments: {}, status: 'done' },
+            {
+              id: 'tc-b',
+              name: 'notebook_publish',
+              arguments: { code: 'shown', byline: '3 December 2026' },
+              status: 'done',
+            },
+          ],
+        },
+      ],
+      pendingApproval: {
+        id: 'apr-publish',
+        toolName: 'notebook_publish',
+        scope: 'file_write',
+        summary: 'Code: folded',
+        arguments: {},
+      },
+    });
+
+    expect(screen.getByText('Run all cells')).toBeInTheDocument();
+    expect(screen.getByText('All cells, after a kernel restart')).toBeInTheDocument();
+    expect(screen.getByText('Publish notebook')).toBeInTheDocument();
+    expect(screen.getByText('Code: shown Byline: 3 December 2026')).toBeInTheDocument();
+    expect(screen.getByText('Publish notebook as a page?')).toBeInTheDocument();
   });
 
   it('renders safety-valve notices, hides session bypass on hard valves, and shows Continue auto-run on soft valves (#1121)', async () => {
