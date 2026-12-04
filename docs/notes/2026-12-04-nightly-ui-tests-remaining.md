@@ -1,25 +1,18 @@
-## 2026-12-04, Nightly UI Tests: Mac kernel popover and iPad connected machine (#1190)
+## 2026-12-04, Nightly UI Tests: iPad connected machine picks the visible web view (#1190)
 
-Two tests still failed in the nightly UI Tests run after the iPad editor-close
-fix.
+`IOSConnectedMachineUITests` failed every night on iPad at the line that
+looks up the links notebook's `RefusedRun` link. The test used
+`app.webViews.firstMatch`. With iPad tabs, hidden tabs keep their web views
+in the accessibility tree (12 web views at that point), so `firstMatch` was
+another tab's and the link never appeared. `UITestCase.selectedWebView(timeout:)`
+returns the first hittable web view, falling back to `firstMatch`, and this
+test uses it. On the mini the test failed at that line before and passed
+after; the UI Tests run on this branch passed every iPad test. Why hidden tabs
+stay in the tree is #1227.
 
-**Mac, `MacWorkspaceUITests` (kernel popover).** The test waits for
-`kernel-popover` after clicking the kernel pill. The popover is SwiftUI hosted
-in an `NSPopover` through `NSHostingController`; on the CI runners' macOS 26 the
-SwiftUI `.accessibilityIdentifier("kernel-popover")` is not published in the
-popover window's accessibility tree (the xcresult of CI run 47299710653 shows
-the popover's contents without the identifier). `KernelPopoverPresenter` now
-takes an `accessibilityIdentifier` and sets it on the hosting view, made a
-group element labeled Kernel, and `KernelPicker` passes `kernel-popover`. The SwiftUI modifier
-is removed so there is one element with that identifier. A presenter unit test
-checks the hosting view carries it. macOS 27 on the mini passed before and
-after, so the CI run is the check for this one.
-
-**iPad, `IOSConnectedMachineUITests` (links notebook).** The test looked up
-`app.webViews.firstMatch` for the notebook's links. With iPad tabs, hidden
-tabs keep their web views in the accessibility tree (12 web views at that
-point), so `firstMatch` was another tab's and `RefusedRun` never appeared.
-`UITestCase.selectedWebView(timeout:)` returns the first hittable web view,
-falling back to `firstMatch`, and this test uses it. `waitForTextInWebView`
-keeps `firstMatch`, since it also searches the whole app for the text. On
-the mini the test failed at that line before and passed after.
+The Mac kernel popover failure is not fixed here. A UI Tests run on the
+branch with `kernel-popover` set on the popover's hosting view still failed,
+and the run's screen recording and UI hierarchy show why: the popover is on
+screen, but on the macOS 26 runner its whole window is missing from the
+app's accessibility tree, not only the identifier. It's tracked in #1229, since VoiceOver
+likely can't reach the popover either.
