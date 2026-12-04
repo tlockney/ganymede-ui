@@ -990,7 +990,10 @@ final class IPadTabStoreTests: XCTestCase {
         store.session(id: python)?.pageTab?.page.update(
             makeState(path: "Ganymede/python.ipynb", language: "JavaScript")
         )
-        XCTAssertEqual(store.referenceInsertTarget(), python, "JavaScript takes them too")
+        XCTAssertEqual(
+            store.referenceInsertTarget(), typed,
+            "JavaScript is skipped: the examples are TypeScript"
+        )
 
         store.closeTab(typed)
         XCTAssertNil(store.referenceInsertTarget(), "only Python is open")

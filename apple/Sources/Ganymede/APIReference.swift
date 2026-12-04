@@ -789,8 +789,8 @@ struct APIReferenceView: View {
     var token: Int = 0
     /// Where Insert into notebook goes (#1186): the page that takes the
     /// example's cell, or nil when no open notebook can. The Mac's reference
-    /// window, the iPhone sheet and Settings › Help have none, and Insert
-    /// stays disabled there.
+    /// window, the iPhone's reference screens and a secondary iOS scene's
+    /// sheet have none, and Insert stays disabled there (#1211).
     var insertTarget: (() -> PageModel?)? = nil
     /// Shows the notebook that took the insert, once the command is queued.
     var onInserted: (() -> Void)? = nil

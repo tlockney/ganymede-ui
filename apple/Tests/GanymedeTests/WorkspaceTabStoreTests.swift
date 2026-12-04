@@ -1394,11 +1394,11 @@ final class WorkspaceTabStoreTests: XCTestCase {
         controller.sessions.first { $0.id == python }?.pageTab?.page.update(pythonState)
         XCTAssertEqual(controller.referenceInsertTarget(), typed)
 
-        // JavaScript notebooks take them as well.
+        // JavaScript notebooks are skipped too: the examples are TypeScript.
         controller.select(python)
         pythonState.kernelLanguage = "javascript"
         controller.sessions.first { $0.id == python }?.pageTab?.page.update(pythonState)
-        XCTAssertEqual(controller.referenceInsertTarget(), python)
+        XCTAssertEqual(controller.referenceInsertTarget(), typed)
 
         // With no such notebook the reference has no target.
         pythonState.kernelLanguage = "python"

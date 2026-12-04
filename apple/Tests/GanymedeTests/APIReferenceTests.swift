@@ -9,6 +9,51 @@ import XCTest
 final class APIReferenceTests: XCTestCase {
     private var root: URL!
 
+    /// The hops between the tab hosts, the reference view and its web view's
+    /// coordinator (#1186). Each is one line that could go without any
+    /// behaviour test failing, and Insert would silently stay disabled, so
+    /// the sources are checked for them.
+    func testReferenceExampleWiringReachesTheCoordinator() throws {
+        let sourcesDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/Ganymede", isDirectory: true)
+        func source(_ path: String) throws -> String {
+            try String(contentsOf: sourcesDir.appendingPathComponent(path), encoding: .utf8)
+        }
+
+        let macHost = try source("Tabs/WorkspaceTabHost.swift")
+        XCTAssertTrue(macHost.contains("let insertion = controller.referenceExampleInsertion"))
+        XCTAssertTrue(macHost.contains("insertTarget: insertion.insertTarget"))
+        XCTAssertTrue(macHost.contains("onInserted: insertion.onInserted"))
+
+        let iPadHost = try source("Touch/IPadTabHost.swift")
+        XCTAssertTrue(iPadHost.contains("insertTarget: tabStore.referenceExampleInsertion.insertTarget"))
+        XCTAssertTrue(iPadHost.contains("onInserted: tabStore.referenceExampleInsertion.onInserted"))
+
+        let reference = try source("APIReference.swift")
+        XCTAssertTrue(
+            reference.contains("let insertEnabled = insertTarget.map { $0() != nil } ?? false"),
+            "APIReferenceView must enable Insert from its target"
+        )
+        let configure = """
+        context.coordinator.configure(
+                    insertEnabled: insertEnabled,
+                    insertTarget: insertTarget,
+                    onInserted: onInserted
+                )
+        """
+        // make and update, on each of macOS and iOS.
+        XCTAssertEqual(reference.components(separatedBy: configure).count - 1, 4)
+        XCTAssertTrue(reference.contains(
+            "static func dismantleNSView(_ view: WKWebView, coordinator: APIReferenceWebCoordinator) {\n        coordinator.teardown()"
+        ))
+        XCTAssertTrue(reference.contains(
+            "static func dismantleUIView(_ view: WKWebView, coordinator: APIReferenceWebCoordinator) {\n        coordinator.teardown()"
+        ))
+    }
+
     override func setUpWithError() throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ganymede-api-ref-\(UUID().uuidString)", isDirectory: true)
@@ -1250,4 +1295,3 @@ private final class SpyWebView: WKWebView {
         return nil
     }
 }
-

@@ -467,58 +467,41 @@ body.reference-body {
   font-size: inherit;
 }
 
-/* Example actions: Copy and Insert into notebook, over each code block (#1186). */
+/* Example actions: Copy and Insert into notebook, in a right-aligned row
+ * above each code block (#1186). The row always takes its space, so showing
+ * it moves nothing and covers no line of code. */
 
 .ref-example {
-  position: relative;
+  display: flex;
+  flex-direction: column;
   margin: 1em 0;
 }
 
 .ref-example > pre {
   margin: 0;
-  transition: padding-top 120ms ease;
 }
 
 .ref-example-actions {
-  position: absolute;
-  top: 7px;
-  right: 7px;
+  order: -1;
+  align-self: flex-end;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 4px;
-  opacity: 0;
-  transition: opacity 120ms ease;
+  padding-bottom: 6px;
 }
 
-.ref-example:hover .ref-example-actions,
-.ref-example:focus-within .ref-example-actions {
-  opacity: 1;
-}
-
-/* Pointer devices show the actions over the code's top-right corner; the
- * block moves its first line down while they show, so they cover no text. */
+/* Pointer devices show the row while the pointer or focus is on the
+ * example; touch has no hover, so it always shows there. */
 @media (hover: hover) {
-  .ref-example:hover > pre,
-  .ref-example:focus-within > pre {
-    padding-top: 40px;
-  }
-}
-
-/* Touch has no hover: the actions sit in their own right-aligned row above
- * the code, where they cover no line of it. */
-@media (hover: none) {
-  .ref-example {
-    display: flex;
-    flex-direction: column;
-  }
-
   .ref-example-actions {
-    position: static;
-    order: -1;
-    align-self: flex-end;
-    padding-bottom: 6px;
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+
+  .ref-example:hover .ref-example-actions,
+  .ref-example:focus-within .ref-example-actions {
     opacity: 1;
-    flex-wrap: wrap;
-    justify-content: flex-end;
   }
 }
 

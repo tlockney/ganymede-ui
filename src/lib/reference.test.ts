@@ -873,6 +873,87 @@ describe('exampleActions (#1186)', () => {
     await expect.poll(() => copy.textContent).toBe('Copy failed');
   });
 
+  it('rendered pages get the buttons and post to the app handler', async () => {
+    const postMessage = vi.fn();
+    const g = globalThis as { webkit?: unknown };
+    g.webkit = { messageHandlers: { referenceExample: { postMessage } } };
+    try {
+      const rendered = await renderReferenceFragment(
+        document,
+        '# Page\n\n```ts\nconst x: number = 1;\n```\n',
+      );
+      const host = document.createElement('div');
+      host.append(rendered.fragment);
+      document.body.append(host);
+
+      const group = groups(host)[0]!;
+      button(group, 'Copy').click();
+      expect(postMessage).toHaveBeenCalledWith({
+        action: 'copy',
+        code: 'const x: number = 1;',
+        language: 'typescript',
+      });
+
+      window.__ganymedeReference!.setInsertEnabled(true);
+      button(group, 'Insert into notebook').click();
+      expect(postMessage).toHaveBeenLastCalledWith({
+        action: 'insert',
+        code: 'const x: number = 1;',
+        language: 'typescript',
+      });
+    } finally {
+      delete g.webkit;
+    }
+  });
+
+  it('skips an empty block, which has nothing to copy', () => {
+    const host = example('<pre><code class="language-ts">  \n</code></pre>');
+    exampleActions(host, vi.fn());
+    expect(groups(host)).toHaveLength(0);
+  });
+
+  it('a second Copy restarts the Copied wait', () => {
+    vi.useFakeTimers();
+    try {
+      const host = example('<pre><code class="language-ts">x()\n</code></pre>');
+      exampleActions(host, vi.fn());
+      const copy = button(groups(host)[0]!, 'Copy');
+
+      copy.click();
+      vi.advanceTimersByTime(COPY_RESET_MS - 100);
+      copy.click();
+      vi.advanceTimersByTime(100);
+      expect(copy.textContent).toBe('Copied');
+      vi.advanceTimersByTime(COPY_RESET_MS - 100);
+      expect(copy.textContent).toBe('Copy');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('upper-case fence names normalise too', () => {
+    const host = example('<pre><code class="language-TS">x()\n</code></pre>');
+    const post = vi.fn();
+    exampleActions(host, post);
+    button(groups(host)[0]!, 'Copy').click();
+    expect(post).toHaveBeenCalledWith({ action: 'copy', code: 'x()', language: 'typescript' });
+  });
+
+  it('forgets the Insert buttons of a page that was replaced', () => {
+    const first = example('<pre><code class="language-ts">a()\n</code></pre>');
+    exampleActions(first, vi.fn());
+    const stale = button(groups(first)[0]!, 'Insert into notebook');
+    first.remove();
+
+    const second = example('<pre><code class="language-ts">b()\n</code></pre>');
+    exampleActions(second, vi.fn());
+    window.__ganymedeReference!.setInsertEnabled(true);
+
+    // The detached button is pruned, not updated.
+    expect(stale.disabled).toBe(true);
+    expect(button(groups(second)[0]!, 'Insert into notebook').disabled).toBe(false);
+  });
+
   it('adds nothing more on a second call', () => {
     const host = example('<pre><code class="language-ts">x()\n</code></pre>');
     exampleActions(host, vi.fn());

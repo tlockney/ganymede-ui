@@ -543,16 +543,17 @@ struct PageState: Decodable, Equatable {
     var editsCells: Bool { hasNotebook && journal != true && readOnly != true }
 
     /// Whether the API reference's Insert can add a cell here (#1186): the
-    /// notebook edits cells, and its kernel runs TypeScript or JavaScript —
-    /// the languages every bundled example is written in. A page that hasn't
-    /// said its language yet takes none.
+    /// notebook edits cells, and its kernel runs TypeScript, the language
+    /// every bundled example is written in (JavaScript kernels can't parse
+    /// their type annotations). A page that hasn't said its language yet
+    /// takes none.
     var takesReferenceExample: Bool {
         guard editsCells else { return false }
         guard let language = kernelLanguage?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         else { return false }
-        return ["typescript", "javascript", "ts", "js"].contains(language)
+        return ["typescript", "ts"].contains(language)
     }
 
     /// Whether the toolbar or header shows the `Notebook | Journal` switch:

@@ -68,9 +68,9 @@ selects that tab so you see the new cell. `referenceInsertTarget()` takes the
 most recently used page tab whose `page.state.takesReferenceExample`: it
 edits cells (so reference and editor tabs, a journal, a read-only notebook,
 and a console or folder tab all take none) and its `kernelLanguage` is
-TypeScript or JavaScript, compared case-insensitively against `typescript`,
-`javascript`, `ts` and `js` — every bundled example is TypeScript, so a Python
-notebook takes none. The Mac falls back to any such tab when the visit
+TypeScript, compared case-insensitively against `typescript` and `ts`. Every
+bundled example is TypeScript, with type annotations a JavaScript kernel can't
+parse, so a Python or JavaScript notebook takes none. The Mac falls back to any such tab when the visit
 history is empty, as it is after a restore. The coordinator runs the page's
 `insert-snippet` command with the example's `{ code, language }` as a JSON
 argument, then calls `onInserted`. With no target the closure stays a no-op
@@ -105,7 +105,8 @@ insertion closures the hosts pass.
   `setInsertEnabled` value and forwards it, and the setter gives each new
   bridge the latest one. This fixes Insert turning back off after an
   in-page navigation set a false before the page's bridge existed.
-- Insert targets only a TypeScript or JavaScript notebook on Mac and iPad;
+- Insert targets only a TypeScript notebook on Mac and iPad (JavaScript was
+  allowed in this round and dropped in the next);
   `PageState.takesReferenceExample` holds the rule. The disabled title reads
   "Open a TypeScript notebook to insert".
 - The page posts `typescript`/`javascript`, normalised from `ts`/`js` with
@@ -113,11 +114,38 @@ insertion closures the hosts pass.
 - Copy in the app shows "Copied" for `COPY_RESET_MS`, the browser path's
   1.5 s, and the aria-label is gone so screen readers get the visible text.
 - On touch the actions are a static row above the code; on pointer devices
-  the block pads its code down while they overlay it.
+  the block padded its code down while they overlaid it (replaced in the next
+  round).
 - `PAGE_COMMANDS`' doc comment documents `insert-snippet`'s argument.
 - `docs/apps.md` (Mac and iPad) says which notebook Insert targets and where
   it is disabled.
 - Tests: `npm run check`, `npm test` and `npm run build` pass; on the Mac
   `xcodebuild test` passes `APIReferenceTests`, `WorkspaceTabStoreTests` and
-  `TabParityTests`; on an iPad simulator it passes `APIReferenceTests` and
-  `IPadTabStoreTests`. Exact counts are in the run's report.
+  `TabParityTests`. The iPad simulator run used the wrong scheme and didn't
+  run; it is repeated on the final commit.
+
+### Second fix round
+
+- Insert takes only TypeScript notebooks (`typescript`, `ts`). The examples'
+  type annotations don't parse in a JavaScript kernel, and they use the
+  `jupyter` and `device` globals only cdp-kernel's TypeScript kernel has.
+- The actions are a right-aligned row above the code everywhere, so showing
+  them moves nothing: the hover padding made the page jump while the pointer
+  crossed code. Pointer devices fade the row in on hover or focus; touch
+  shows it always.
+- An empty block gets no actions (the app refuses empty code, and the page
+  showed "Copied" anyway). A second Copy restarts the "Copied" wait. Insert's
+  aria-label is gone, so its accessible name is its visible text.
+- Copy and Insert show on every TypeScript block, member signatures included.
+  Inserting a signature adds a cell that declares nothing useful; telling
+  examples from signatures would need markup the reference doesn't have, so
+  that is left as is.
+- Tests: a rendered page (`renderReferenceFragment`) gets the buttons and
+  posts to the app's handler; empty blocks, the restarted wait, upper-case
+  fence names and the pruning of a replaced page's buttons are covered.
+  `APIReferenceTests.testReferenceExampleWiringReachesTheCoordinator` checks
+  the sources for each hop from the tab hosts to the coordinator (insertion
+  closures, `insertEnabled` from the target, `configure` in make and update,
+  `teardown` in dismantle), which no behaviour test can reach.
+- Merged main (the iPhone reference screens, #1208) and kept its iPhone text
+  in `docs/apps.md`.

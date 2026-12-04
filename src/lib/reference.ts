@@ -278,6 +278,8 @@ export function exampleActions(container: ParentNode & Node, post?: ReferenceExa
     if (!pre || pre.parentElement?.classList.contains('ref-example')) continue;
 
     const code = (codeEl.textContent ?? '').replace(/\n$/, '');
+    // An empty block has nothing to copy or insert (the app refuses it).
+    if (!code.trim()) continue;
     const language = normalizeExampleLanguage(codeBlockLanguage(codeEl) ?? 'typescript');
 
     const wrap = doc.createElement('div');
@@ -294,10 +296,13 @@ export function exampleActions(container: ParentNode & Node, post?: ReferenceExa
     copy.type = 'button';
     copy.className = 'ref-example-button';
     copy.textContent = 'Copy';
+    let resetTimer: number | undefined;
     copy.addEventListener('click', () => {
       const show = (text: string) => {
         copy.textContent = text;
-        win.setTimeout(() => {
+        // A second click restarts the wait, so an earlier one can't cut it short.
+        win.clearTimeout(resetTimer);
+        resetTimer = win.setTimeout(() => {
           copy.textContent = 'Copy';
         }, COPY_RESET_MS);
       };
@@ -323,7 +328,6 @@ export function exampleActions(container: ParentNode & Node, post?: ReferenceExa
       insert.type = 'button';
       insert.className = 'ref-example-button';
       insert.textContent = 'Insert into notebook';
-      insert.setAttribute('aria-label', 'Insert code into notebook');
       insert.disabled = !insertEnabled;
       if (!insertEnabled) insert.title = INSERT_DISABLED_TITLE;
       insertButtons.add(insert);
