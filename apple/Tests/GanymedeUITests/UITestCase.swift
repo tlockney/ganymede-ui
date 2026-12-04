@@ -163,6 +163,30 @@ class GanymedeUITestCase: XCTestCase {
         return condition()
     }
 
+    /// Types a shortcut, and types it again (up to `retries` more times)
+    /// while `condition` doesn't hold (#1218). On iPadOS 26 UIKit registers
+    /// an app's key commands with the system only once it believes a
+    /// hardware keyboard is attached, and it doesn't count XCUITest's
+    /// synthetic keyboard as one. Until the app registers, a few keys
+    /// later, the system sends ⌘, ⌃ and ⌥ to its own ⌘ overlay and the app
+    /// gets the bare letter, which does nothing. A lost press changes
+    /// nothing, so typing it again can't undo one that worked; `wait` is
+    /// long enough for a press that worked to show.
+    @discardableResult
+    func typeShortcut(
+        _ key: String,
+        modifierFlags: XCUIElement.KeyModifierFlags,
+        retries: Int = 5,
+        wait: TimeInterval = 3,
+        until condition: () -> Bool
+    ) -> Bool {
+        for _ in 0...retries {
+            app.typeKey(key, modifierFlags: modifierFlags)
+            if waitUntil(timeout: wait, condition: condition) { return true }
+        }
+        return false
+    }
+
     func waitForNotebookOpen(timeout: TimeInterval = 30) {
         waitForEnabled(element("run-button"), timeout: timeout)
     }
