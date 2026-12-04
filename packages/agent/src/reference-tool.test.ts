@@ -499,7 +499,7 @@ describe('reference_read across pages', () => {
     );
   });
 
-  it('reads host, prompt and widget from the real pages, not failing on prefixes', async () => {
+  it('reads host and prompt from the real pages, and lists both widget APIs', async () => {
     const jupyter = page(
       'jupyter',
       readFileSync(realDoc('jupyter-reference.md'), 'utf8').split('\n'),
@@ -508,17 +508,29 @@ describe('reference_read across pages', () => {
       'widgets',
       readFileSync(realDoc('widgets-reference.md'), 'utf8').split('\n'),
     );
-    const other = page('device', ['## `HostEvents`', '', 'e.', '', '## `PromptOptions`', '', 'p.']);
+    const device = page(
+      'device',
+      readFileSync(new URL('../../device/docs/reference.md', import.meta.url), 'utf8').split('\n'),
+    );
+    const pages = [jupyter, widgets, device];
 
     for (const [entry, heading] of [
       ['host', '### `jupyter.host('],
       ['prompt', '### `prompt('],
-      ['widget', '### `jupyter.widget('],
     ] as const) {
-      const { text, error } = await read({ entry }, [jupyter, widgets, other]);
+      const { text, error } = await read({ entry }, pages);
       expect(error).toBe(false);
       expect(text.startsWith(heading)).toBe(true);
     }
+
+    // `widget` is exact on two pages (jupyter.widget and device.widget), two
+    // different APIs, so it still asks for a page; WidgetOptions no longer counts.
+    const { text, error } = await read({ entry: 'widget' }, pages);
+    expect(error).toBe(true);
+    expect(text).toBe(
+      '"widget" matches entries on several pages. Pass page and entry: ' +
+        'jupyter: jupyter.widget(options); device: device.widget.',
+    );
   });
 });
 
@@ -549,7 +561,7 @@ describe('reference_read clipped ## entries', () => {
   it('adds no hint to a clipped ### entry', async () => {
     const { text } = await read(
       { page: 'a', entry: 'Small' },
-      one('## Big', '', '### Small', '', long),
+      one('## Big', '', '### Small', '', long, '', '### Other', '', 'o.'),
     );
     expect(text).toContain('more characters]');
     expect(text).not.toContain(HINT);

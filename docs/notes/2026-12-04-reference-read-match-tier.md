@@ -7,9 +7,11 @@ Two follow-ups from the review of #1189 (which added `reference_read`, #1158).
 `reference_read` with `entry` and no `page` now compares match tiers across
 pages. Before, any entry matching on two pages failed as "matches entries
 on several pages", even when one page matched exactly and the other only as
-a prefix: `host`, `prompt` and `widget` failed because jupyter has the
-entry and the widgets/device pages have `HostEvents`, `PromptOptions` or
-`WidgetOptions`. Now only the pages whose best tier is the lowest count.
+a prefix: `host` and `prompt` failed because jupyter has the entry and
+another page has `HostEvents` or `PromptOptions`. `widget` still asks for a
+page: it is exact on both jupyter (`jupyter.widget(options)`) and device
+(`device.widget`), two different APIs; only the `WidgetOptions` prefix match
+stopped counting. Now only the pages whose best tier is the lowest count.
 One page left reads as it does for a single page (its body, or the
 ambiguous answer if several of its entries tie). Several pages left still
 fail, and now list each page's matches with `Parent > Child` where names
@@ -32,7 +34,7 @@ answers. The existing Unreleased note on `reference_read` covers it.
 one page and prefix on another, exact on both, prefix on both, repeated
 names, ambiguity on the winning page only, and the hint on a long `##`
 with and without `###` entries, a long `###`, and a short `##`. A test reads
-`host`, `prompt` and `widget` against the real bundled jupyter and widgets
-pages plus a synthetic page with the prefix-only names (the device page is
-not in the installed package). Run with the source change stashed, the new
+`host` and `prompt` against the real bundled jupyter, widgets and device
+pages, and checks that `widget` there lists both `jupyter.widget(options)`
+and `device.widget`. Run with the source change stashed, the new
 behavior tests fail.
