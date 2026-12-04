@@ -930,7 +930,18 @@ struct ContentView: View {
             \.iPadServerFolder,
             currentPlace.isMachine ? sidebarScope.map { FolderEntry.serverPath($0.folder) } : MountedFolders.appFolderName
         )
-        .focusedSceneValue(\.showAPIReference, coverShown ? nil : APIReferenceAction(id: windowID, open: showAPIReferenceSheet))
+        // Help › API Reference (#423, #1160): on the iPad it opens the scene's
+        // reference tab, beside the notebooks; on the iPhone, still the sheet.
+        .focusedSceneValue(
+            \.showAPIReference,
+            coverShown ? nil : APIReferenceAction(id: windowID, open: {
+                if isIPadTabbed {
+                    iPadTabStore.openReference(page: nil, anchor: nil)
+                } else {
+                    showAPIReferenceSheet()
+                }
+            })
+        )
         .modifier(KeychainAlert(model: model))
         // A link's alert shows on the topmost thing presented: the window,
         // the Settings sheet, or a cover. Only one of them takes it.
@@ -1069,7 +1080,17 @@ struct ContentView: View {
 
     private var iOSSettingsSheet: some View {
         NavigationStack(path: $settingsPath) {
-            SettingsScreen(page: currentPageModel) { sheetState.dismissSettings() }
+            SettingsScreen(
+                page: currentPageModel,
+                done: { sheetState.dismissSettings() },
+                // Settings › Help › API Reference on the iPad (#1160): the
+                // sheet closes and the scene's reference tab opens or is
+                // selected, as the Mac's Settings does through its window.
+                openReference: isIPadTabbed ? {
+                    sheetState.dismissSettings()
+                    iPadTabStore.openReference(page: nil, anchor: nil)
+                } : nil
+            )
         }
         .environment(model)
         .modifier(LinkAlert(links: links, isEnabled: !coverShown, grant: startGrant, change: changeFolder))
@@ -1886,7 +1907,10 @@ struct ContentView: View {
     /// the active tab's place and the kernel location setting, not the page's
     /// own words; nil with no notebook open or when an editor tab is active.
     private var headerStatus: HeaderStatus? {
-        if isIPadTabbed, iPadTabStore.activeEditorTab != nil { return nil }
+        if isIPadTabbed,
+           iPadTabStore.activeEditorTab != nil || iPadTabStore.activeReferenceTab != nil {
+            return nil
+        }
         let names = HeaderStatus.places(
             place: currentPlace, machineName: currentMachineName, deviceName: Places.deviceName,
             locations: model.kernelLocations, kernel: currentPageModel.state.kernel)
@@ -1952,6 +1976,9 @@ struct ContentView: View {
                         place: activePlace,
                         machineName: currentMachineName
                     )
+                } : nil,
+                onOpenReference: tabbed ? { page, anchor in
+                    iPadTabStore.openReference(page: page, anchor: anchor)
                 } : nil,
                 onFileMoved: tabbed ? { from, to in
                     iPadTabStore.handleFileMoved(from: from, to: to, in: activePlace)
@@ -2292,6 +2319,9 @@ struct ContentView: View {
 
     /// Short display title for the iPad toolbar and window (#867, #914).
     private var iPadDisplayTitle: String {
+        if iPadTabStore.activeReferenceTab != nil {
+            return APIReferenceResources.title
+        }
         if let editor = iPadTabStore.activeEditorTab {
             return editor.document.name
         }
@@ -2401,6 +2431,10 @@ struct ContentView: View {
             }
             iPadTabStore.select(id)
             pendingEditorClose = PendingIPadEditorClose(tabID: id, document: tab.document, closeOthers: nil)
+        case .reference:
+            // Nothing to lose: the page it shows is restored from the bundled
+            // copy (#1160).
+            iPadTabStore.closeTab(id)
         }
     }
 

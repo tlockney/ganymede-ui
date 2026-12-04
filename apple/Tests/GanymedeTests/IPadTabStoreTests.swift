@@ -658,6 +658,125 @@ final class IPadTabStoreTests: XCTestCase {
         XCTAssertEqual(fresh.activePageTab?.cachedLanguage, "python")
     }
 
+    /// The reference tab (#1160): one per scene, retargeted rather than
+    /// stacked, and its request token bumped on every pick — the page
+    /// navigates itself, so the page and anchor alone can't say a pick is new.
+    func testTheReferenceTabOpensOnceAndRetargetsItself() {
+        let store = makeStore()
+        _ = store.openNotebook(path: "Ganymede/a.ipynb", place: .thisDevice)
+        let opened = store.sessions.count
+
+        let first = store.openReference(page: "api/index", anchor: "cells")
+        XCTAssertTrue(store.session(id: first)?.referenceTab != nil)
+        XCTAssertEqual(store.sessions.count, opened + 1)
+        XCTAssertEqual(store.activeReferenceTab?.page, "api/index")
+        XCTAssertEqual(store.activeReferenceTab?.anchor, "cells")
+
+        let token = store.activeReferenceTab?.requestToken
+        XCTAssertEqual(store.openReference(page: "api/index", anchor: "cells"), first)
+        XCTAssertEqual(store.sessions.count, opened + 1, "a second pick reuses the tab")
+        XCTAssertNotEqual(store.activeReferenceTab?.requestToken, token, "the same page still needs acting on")
+
+        XCTAssertEqual(store.openReference(page: "notebooks", anchor: nil), first)
+        XCTAssertEqual(store.activeReferenceTab?.page, "notebooks")
+        XCTAssertNil(store.activeReferenceTab?.anchor)
+
+        // Help › API Reference and Settings › Help pass no page: the tab is
+        // opened or selected, keeping whatever it shows.
+        XCTAssertEqual(store.openReference(page: nil, anchor: nil), first)
+        XCTAssertEqual(store.activeReferenceTab?.page, "notebooks")
+    }
+
+    /// The openReference case table (#1160): opened last and selected with no
+    /// reference tab, retargeted and selected when it is open behind another
+    /// tab, and only selected when Help names no page.
+    func testOpenReferenceSelectsTheTabItRetargetsOrLeaves() {
+        let store = makeStore()
+        let notebook = store.openNotebook(path: "Ganymede/a.ipynb", place: .thisDevice)
+
+        let reference = store.openReference(page: "api/index", anchor: "cells")
+        XCTAssertEqual(store.sessions.last?.id, reference, "appended after the notebook")
+        XCTAssertEqual(store.selectedSession?.id, reference, "and selected")
+
+        store.select(notebook)
+        XCTAssertEqual(store.selectedSession?.id, notebook)
+        XCTAssertEqual(store.openReference(page: "notebooks", anchor: nil), reference)
+        XCTAssertEqual(store.selectedSession?.id, reference, "a pick in the sidebar selects it")
+        XCTAssertEqual(store.sessions.count, 2, "still one reference tab")
+
+        store.select(notebook)
+        XCTAssertEqual(store.openReference(page: nil, anchor: nil), reference)
+        XCTAssertEqual(store.selectedSession?.id, reference, "Help selects it")
+        XCTAssertEqual(store.session(id: reference)?.referenceTab?.page, "notebooks", "Help keeps the page")
+        XCTAssertEqual(store.sessions.count, 2)
+    }
+
+    /// Closing it takes nothing with it: the page comes from the bundled copy.
+    func testClosingTheReferenceTabSelectsItsNeighbour() {
+        let store = makeStore()
+        let notebook = store.openNotebook(path: "Ganymede/a.ipynb", place: .thisDevice)
+        let reference = store.openReference(page: "api/index", anchor: nil)
+
+        store.closeTab(reference)
+        XCTAssertNil(store.session(id: reference))
+        XCTAssertEqual(store.sessions.count, 1)
+        XCTAssertEqual(store.selectedSession?.id, notebook)
+    }
+
+    /// The reference belongs to no place: it keeps the scene's so the sidebar
+    /// still lists its folder, but a machine going away doesn't close it.
+    func testTheReferenceTabOutlivesAPlaceRemoval() {
+        let store = makeStore()
+        _ = store.openReference(page: "api/index", anchor: nil)
+        XCTAssertEqual(store.activeReferenceTab?.place, .thisDevice)
+
+        store.handlePlaceRemoved(.thisDevice)
+        XCTAssertNotNil(store.activeReferenceTab, "the bundled reference isn't the place's")
+    }
+
+    func testAReferenceTabRoundTripsThroughRestoration() {
+        let store = makeStore()
+        _ = store.openNotebook(path: "Ganymede/one.ipynb", place: .thisDevice)
+        _ = store.openReference(page: "api/index", anchor: "cells")
+
+        let decoded = IPadRestorableTabSet(saved: store.restorableTabSet.encoded())!
+        XCTAssertEqual(decoded.tabs.count, 2)
+
+        let fresh = makeStore()
+        fresh.restore(from: decoded)
+        XCTAssertEqual(fresh.sessions.count, 2)
+        XCTAssertEqual(fresh.activeReferenceTab?.page, "api/index")
+        XCTAssertEqual(fresh.activeReferenceTab?.anchor, "cells")
+    }
+
+    /// A saved tab of a kind this build doesn't know — the reference in a
+    /// build older than #1160, say — is skipped rather than failing the set,
+    /// wherever it sits, and the selection stays on the same kept tab.
+    func testASavedTabOfAnUnknownKindKeepsTheSelectionOnTheSameKeptTab() throws {
+        let store = makeStore()
+        _ = store.openNotebook(path: "Ganymede/one.ipynb", place: .thisDevice)
+        _ = store.openNotebook(path: "Ganymede/two.ipynb", place: .thisDevice)
+        _ = store.openReference(page: "api/index", anchor: nil)
+        let saved = store.restorableTabSet
+        let selected = saved.tabs[saved.clampedSelectedIndex]
+        let root = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(saved.encoded().utf8)) as? [String: Any])
+
+        for position in [0, 1, saved.tabs.count] {
+            var tabs = try XCTUnwrap(root["tabs"] as? [Any])
+            tabs.insert(["chapter": ["number": 3]], at: position)
+            var shifted = root
+            shifted["tabs"] = tabs
+            // The selected tab moves along when a tab lands at or before it.
+            shifted["selectedIndex"] = saved.selectedIndex + (position <= saved.selectedIndex ? 1 : 0)
+
+            let json = String(decoding: try JSONSerialization.data(withJSONObject: shifted), as: UTF8.self)
+            let decoded = try XCTUnwrap(IPadRestorableTabSet(saved: json), "position \(position)")
+            XCTAssertEqual(decoded.tabs.count, saved.tabs.count, "position \(position): the unknown tab is dropped")
+            XCTAssertEqual(decoded.tabs[decoded.selectedIndex], selected, "position \(position): selection kept")
+        }
+    }
+
     func testDescriptorLayoutFoldsBelow600pt() {
         let store = makeStore()
         _ = store.openNotebook(path: "Ganymede/a.ipynb", place: .thisDevice)

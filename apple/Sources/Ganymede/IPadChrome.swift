@@ -51,6 +51,10 @@ struct IPadSidebar: View {
     var onOpenNotebook: ((String) -> Void)? = nil
     /// Creates a new notebook in a tab on iPad; nil on iPhone (falls back to `page.run("new-notebook", arg:)`).
     var onNewNotebook: ((String) -> Void)? = nil
+    /// Opens a reference page, or one of its entries, in the scene's reference
+    /// tab: the page's id, and the heading's anchor when one is picked
+    /// (#1160). Nil on the iPhone, whose list has no Reference tab yet.
+    var onOpenReference: ((String?, String?) -> Void)? = nil
     /// Notifies all tabs on this place after a sidebar rename or delete.
     var onFileMoved: ((String, String?) -> Void)? = nil
     /// Checks whether any open tab (active or background) at/inside `serverPath` is open.
@@ -215,6 +219,44 @@ struct IPadSidebar: View {
     }
 
     private var list: some View {
+        Group {
+            if tabbed, shownTab == .reference {
+                referencePane
+            } else {
+                filesList
+            }
+        }
+    }
+
+    /// The Reference tab's index (#1160): the Mac's `ReferenceNavigator`,
+    /// under this sidebar's brand header and capsule. It replaces the
+    /// sidebar's own `List` rather than nesting in it — a `List` can't hold
+    /// another — so the capsule stays on top, as the Mac's does.
+    private var referencePane: some View {
+        ReferenceNavigator(onOpen: onOpenReference ?? { _, _ in })
+            .safeAreaInset(edge: .top, spacing: 0) { sidebarHeader }
+    }
+
+    /// The brand header and capsule tabs over whichever pane shows (#251,
+    /// #914).
+    @ViewBuilder
+    private var sidebarHeader: some View {
+        if tabbed {
+            IPadSidebarHeader(
+                tabs: tabs,
+                shownTab: shownTab,
+                runningCount: runningCount,
+                select: {
+                    findFocus.clear()
+                    showSidebar()
+                    tab = $0
+                }
+            )
+        }
+    }
+
+    /// The selected navigator tab's list, the reference excepted.
+    private var filesList: some View {
         // Without `List(selection:)` UIKit `UICollectionView` does not intercept
         // single taps on `.tag(entry)` cells, so tapping files opens them
         // reliably while `selection` still drives keyboard navigation (#787, #919).
@@ -300,20 +342,7 @@ struct IPadSidebar: View {
             .navigationBarTitleDisplayMode(tabbed ? .inline : .automatic)
             .toolbarBackground(tabbed ? .hidden : .automatic, for: .navigationBar)
             // The iPad's brand header + capsule navigator tabs (#251, #914).
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if tabbed {
-                    IPadSidebarHeader(
-                        tabs: tabs,
-                        shownTab: shownTab,
-                        runningCount: runningCount,
-                        select: {
-                            findFocus.clear()
-                            showSidebar()
-                            tab = $0
-                        }
-                    )
-                }
-            }
+            .safeAreaInset(edge: .top, spacing: 0) { sidebarHeader }
     }
 
     /// Whether the Files tab shows in the iPad's tabbed list: the only
@@ -555,9 +584,9 @@ struct IPadSidebar: View {
                 Text("Notebooks you open show here").foregroundStyle(SidebarCaption())
             }
         case .reference:
-            // The iPad's sidebar doesn't list the reference yet (#1160):
-            // shown here only so the switch is exhaustive. `NavigatorTab.shown`
-            // maps a stored reference to Files, so this never appears.
+            // The reference tab's index is a pane of its own (`referencePane`,
+            // #1160): it replaces this list, so there are no rows to return
+            // here. The case stays for the switch's exhaustiveness.
             EmptyView()
         }
     }
