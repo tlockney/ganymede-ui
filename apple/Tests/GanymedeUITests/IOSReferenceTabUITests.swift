@@ -66,6 +66,45 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
         XCTAssertEqual(tabStripButtons(containing: "API Reference").count, stripMatches, "one reference tab")
     }
 
+    /// The iPhone's reference (#1185): the list's API Reference row pushes the
+    /// index, a pick pushes the page, and Back returns to the index. The
+    /// screen is the main view's, as the rule from #1160 says.
+    func testThePhoneReferenceIndexPushesAPageAndBackReturns() throws {
+        try XCTSkipUnless(!isPad, "iPhone-only reference screen test")
+
+        launchApp()
+        let row = waitFor(element("phone-api-reference"), timeout: 45)
+        for _ in 0..<6 where !row.isHittable {
+            app.swipeUp()
+        }
+        row.tap()
+
+        let filter = waitFor(element("reference-filter"), timeout: 20)
+        waitFor(element("reference-pages"), timeout: 20)
+        add(screenshot("iphone-reference-index.png"))
+        filter.tap()
+        filter.typeText("table")
+
+        let entry = app.buttons
+            .containing(NSPredicate(format: "label CONTAINS 'jupyter.table'"))
+            .firstMatch
+        waitFor(entry, timeout: 20).tap()
+
+        waitFor(element("api-reference-view"), timeout: 30)
+        XCTAssertTrue(
+            app.navigationBars["API Reference"].waitForExistence(timeout: 20),
+            "the page is titled API Reference"
+        )
+        add(screenshot("iphone-reference-page.png"))
+
+        // The system back button, not a Done: the page is a pushed screen.
+        let back = app.navigationBars["API Reference"].buttons.element(boundBy: 0)
+        waitFor(back, timeout: 10).tap()
+        waitFor(element("reference-pages"), timeout: 20)
+        XCTAssertTrue(element("reference-filter").exists, "Back returned to the index")
+        add(screenshot("iphone-reference-index-after-back.png"))
+    }
+
     /// The tab strip's button whose label names `text`.
     private func tabStripButtons(containing text: String) -> XCUIElementQuery {
         element("ipad-tab-strip")
