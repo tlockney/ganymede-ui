@@ -72,20 +72,23 @@ test('the overlay opens and closes on its key, in a cell editor too', async ({ p
   await page.keyboard.press(key);
   await expect(overlay).toHaveCount(0);
 
-  // Inside a cell editor, where a bare key would type.
-  await page.locator('.jp-Cell .cm-content').first().click();
+  // Inside a code cell's editor, where a bare key would type. (The first
+  // cell is rendered Markdown, whose editor is hidden.)
+  const editor = page.locator('.jp-CodeCell .jp-InputArea-editor:visible').first();
+  await editor.click();
   await page.keyboard.press(key);
   await expect(overlay).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(overlay).toHaveCount(0);
-  await expect(page.locator('.jp-Cell .cm-content').first()).toBeFocused();
+  await expect(editor.locator('.cm-content')).toBeFocused();
 });
 
 test('the overlay fits a phone-width window and its filter works', async ({ page }) => {
   await openWithToken(page);
   await openNotebook(page, FIXTURE);
-  await page.setViewportSize({ width: 390, height: 844 });
+  // Select first: at phone width the cell can sit under the floating sidebar.
   await selectCell(page, 0);
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.keyboard.press('Control+Alt+/');
   const overlay = page.getByRole('dialog', { name: 'Keyboard Shortcuts' });
   await expect(overlay).toBeVisible();
