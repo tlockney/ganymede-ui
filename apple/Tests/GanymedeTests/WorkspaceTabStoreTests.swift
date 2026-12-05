@@ -1359,6 +1359,21 @@ final class WorkspaceTabStoreTests: XCTestCase {
         XCTAssertNil(controller.referenceInsertTarget())
     }
 
+    /// The language rule ignores case and surrounding whitespace, and accepts
+    /// the `ts` alias, but not JavaScript or an empty language (#1186).
+    func testTakesReferenceExampleNormalizesTheKernelLanguage() {
+        var state = readyPageState
+        state.path = "Users/tester/Notebooks/Typed.ipynb"
+        for language in ["typescript", "TypeScript", " ts ", "TS"] {
+            state.kernelLanguage = language
+            XCTAssertTrue(state.takesReferenceExample, "\(language) should take an example")
+        }
+        for language in ["javascript", "python", "", "  "] {
+            state.kernelLanguage = language
+            XCTAssertFalse(state.takesReferenceExample, "\(language) should not take an example")
+        }
+    }
+
     /// Only a notebook whose kernel runs the language the examples are written
     /// in takes the insert, whatever tab focus did (#1186).
     func testReferenceInsertTargetSkipsANotebookInAnotherLanguage() {

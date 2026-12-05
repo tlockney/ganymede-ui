@@ -539,8 +539,8 @@ final class WorkspaceTabController {
     }
 
     /// Where Insert into notebook goes (#1186): the most recently focused page
-    /// tab whose notebook edits cells in TypeScript or JavaScript, the
-    /// languages the reference's examples are written in — the selected tab
+    /// tab whose notebook edits cells in TypeScript, the
+    /// language the reference's examples are written in — the selected tab
     /// first, then the visit history newest first, then any such tab (which is
     /// what a restore leaves, with its selection history already cleared). The
     /// reference and editor tabs take no insert, and with no such notebook

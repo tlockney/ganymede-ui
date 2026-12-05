@@ -1100,6 +1100,55 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertEqual(removed, "undefined")
     }
 
+    /// The whole native hop: the page's `postMessage` reaches the registered
+    /// script handler, then the coordinator's Copy and Insert paths (#1186).
+    @MainActor
+    func testPageMessagesReachCopyAndInsertThroughTheWebView() async throws {
+        let coordinator = APIReferenceWebCoordinator(root: root)
+        var copied: [String] = []
+        var inserted: [(String, String)] = []
+        coordinator.onCopy = { copied.append($0) }
+        coordinator.onInsert = { inserted.append(($0, $1)) }
+        let webView = try await loadStubPage(coordinator)
+
+        func post(_ action: String) async throws {
+            _ = try await webView.evaluateJavaScript(
+                "window.webkit.messageHandlers.referenceExample.postMessage("
+                    + "{action:'\(action)',code:'x()',language:'typescript'})"
+            )
+        }
+        func waitUntil(_ condition: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(5)
+            while Date() < deadline, !condition() {
+                try await Task.sleep(nanoseconds: 30_000_000)
+            }
+        }
+
+        try await post("copy")
+        try await waitUntil { !copied.isEmpty }
+        XCTAssertEqual(copied, ["x()"])
+
+        // Insert is ignored while disabled; the Copy after it proves the
+        // earlier message was already delivered.
+        coordinator.insertEnabled = false
+        try await post("insert")
+        try await post("copy")
+        try await waitUntil { copied.count == 2 }
+        XCTAssertEqual(copied.count, 2)
+        XCTAssertTrue(inserted.isEmpty, "Insert must not run while disabled")
+
+        coordinator.insertEnabled = true
+        try await post("insert")
+        try await waitUntil { !inserted.isEmpty }
+        XCTAssertEqual(inserted.count, 1)
+        XCTAssertEqual(inserted.first?.0, "x()")
+        XCTAssertEqual(inserted.first?.1, "typescript")
+    }
+
+    private enum StubPageError: Error {
+        case didNotLoad
+    }
+
     @MainActor
     private func loadStubPage(_ coordinator: APIReferenceWebCoordinator) async throws -> WKWebView {
         let webView = coordinator.makeWebView()
@@ -1115,7 +1164,8 @@ final class APIReferenceTests: XCTestCase {
             }
             try await Task.sleep(nanoseconds: 30_000_000)
         }
-        throw XCTSkip("the stub reference page did not load")
+        XCTFail("the stub reference page did not load")
+        throw StubPageError.didNotLoad
     }
 
     @MainActor

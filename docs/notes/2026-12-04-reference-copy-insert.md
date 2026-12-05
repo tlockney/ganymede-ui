@@ -27,11 +27,10 @@ notebook to insert", and turns on once the app says its notebook can take
 one. Copy stays enabled either way.
 
 `src/styles/reference.css` styles the buttons with the theme's variables.
-On a pointer device they overlay the code's top-right corner on hover and
-keyboard focus, and the block pads its first line down while they show so
-they cover no text. On touch (`@media (hover: none)`) they sit in their own
-right-aligned row above the code instead of over it. No colour is
-hard-coded, so light and dark themes both work.
+They sit in a right-aligned row above each code block on every device, so
+showing them moves nothing: pointer devices fade the row in on hover and
+keyboard focus, and touch devices always show it. No colour is hard-coded, so
+light and dark themes both work.
 
 The notebook end is the new `insert-snippet` command (`arg`), which parses
 its `{ code, language }` argument (`referenceSnippet` in
@@ -59,7 +58,7 @@ empty code or one over 100 KB. Anything else is ignored: the page is a
 document, not a trusted caller.
 
 Copy writes the code to the pasteboard in every presentation of the
-reference, on both platforms, through `APIReferencePasteboard`.
+reference, on both platforms, through the app's `copyToPasteboard`.
 
 Insert is the tab's business. `WorkspaceTabHost` and `IPadTabHost` pass the
 window's (Mac) or scene's (iPad) `referenceExampleInsertion` — `insertTarget`,
@@ -128,7 +127,8 @@ insertion closures the hosts pass.
 
 - Insert takes only TypeScript notebooks (`typescript`, `ts`). The examples'
   type annotations don't parse in a JavaScript kernel, and they use the
-  `jupyter` and `device` globals only cdp-kernel's TypeScript kernel has.
+  `jupyter` and `device` globals that the apps' in-app TypeScript kernel
+  provides.
 - The actions are a right-aligned row above the code everywhere, so showing
   them moves nothing: the hover padding made the page jump while the pointer
   crossed code. Pointer devices fade the row in on hover or focus; touch
@@ -136,7 +136,7 @@ insertion closures the hosts pass.
 - An empty block gets no actions (the app refuses empty code, and the page
   showed "Copied" anyway). A second Copy restarts the "Copied" wait. Insert's
   aria-label is gone, so its accessible name is its visible text.
-- Copy and Insert show on every TypeScript block, member signatures included.
+- Copy and Insert show on every non-empty code block, member signatures included.
   Inserting a signature adds a cell that declares nothing useful; telling
   examples from signatures would need markup the reference doesn't have, so
   that is left as is.
@@ -149,3 +149,23 @@ insertion closures the hosts pass.
   `teardown` in dismantle), which no behaviour test can reach.
 - Merged main (the iPhone reference screens, #1208) and kept its iPhone text
   in `docs/apps.md`.
+
+### Third fix round
+
+1. `APIReferenceTests`: a live web view posts `copy` and `insert` messages
+   to the `referenceExample` handler and checks that the coordinator's Copy
+   and Insert paths run, with Insert only while enabled.
+2. `loadStubPage` fails the test with `XCTFail` when the stub page doesn't
+   load, instead of skipping it.
+3. The doc comments on `referenceInsertTarget()` in `WorkspaceTabStore` and
+   `IPadTabStore` say TypeScript only, as `takesReferenceExample` does.
+4. `WorkspaceTabStoreTests` checks that `"TypeScript"` and `" ts "` are
+   accepted, and that JavaScript and blank languages are not.
+5. Copy uses the existing `copyToPasteboard` helper; `APIReferencePasteboard`
+   is gone, and `onCopy` stays the test hook.
+6. Docs: the iPad Help paragraph in `docs/apps.md` says Insert targets the
+   most recently used awake TypeScript tab and is disabled in a second iPad
+   window's reference sheet and on the iPhone (#1211), and this note's stale
+   text is fixed.
+
+Test results: see the pull request.

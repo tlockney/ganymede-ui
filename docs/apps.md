@@ -1507,9 +1507,9 @@ Terminals and text files cover the screen.
   one at the reference's first page. Every example in the reference has a Copy
   button, which puts its code on the clipboard, and an Insert into notebook
   button, which adds a code cell below the active cell of the most recently
-  used TypeScript notebook tab in that scene and switches to it. Insert is
-  disabled while no TypeScript notebook is open or its tab is asleep, and on
-  the iPhone for now (#1211). On the iPhone, the first screen's
+  used awake TypeScript notebook tab in that scene and switches to it. Insert
+  is disabled when there is no such tab, in a second iPad window's reference
+  sheet, and on the iPhone for now (#1211). On the iPhone, the first screen's
   Help section and Settings > Help > API Reference open the reference as a
   screen from the main list: Settings closes first, the list's row pushes
   the index and Settings pushes the reference's first page, with the system
