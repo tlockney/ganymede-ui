@@ -188,6 +188,30 @@ final class MenuCommandsTests: XCTestCase {
         XCTAssertEqual(MenuCommands.items(in: bar).map(\.keys), ["⌘T"])
     }
 
+    #if DEBUG
+    /// The DEBUG readout the Mac UI test reads (#1169): each rebindable entry's
+    /// key as the menu writes it, and `absent`, `hidden` or `none` apart from a
+    /// key, so a missing item doesn't look like a wrong key.
+    func testTheMenuKeysReadoutSaysWhatEachItemShows() {
+        XCTAssertEqual(
+            MenuKeysReadout.text(menu: menuBar()),
+            "menu:new-tab=⌘T;menu:new-window=absent;menu:close-tab=⌘W;"
+                + "menu:next-tab=absent;menu:previous-tab=absent;menu:show-all-tabs=⇧⌘\\;"
+                + "menu:move-tab-to-new-window=absent;menu:merge-all-windows=none;"
+                + "menu:open=hidden;menu:open-folder=⇧⌘O;menu:new-terminal=absent;"
+                + "menu:terminal-panel=absent;menu:status-bar=absent;menu:fill-window=absent;"
+                + "menu:code-font-bigger=absent;menu:code-font-smaller=absent;"
+                + "menu:code-font-actual-size=absent;menu:api-reference=absent;"
+                + "menu:agent-settings=⌥⌘,;")
+        // Settings… isn't rebindable, so it isn't listed.
+        XCTAssertFalse(MenuKeysReadout.text(menu: menuBar()).contains("menu:settings"))
+        // No menu bar: every entry is absent.
+        let none = MenuKeysReadout.text(menu: nil)
+        XCTAssertEqual(none.split(separator: ";").count, MenuCommandTable.entries.filter(\.rebindable).count)
+        XCTAssertTrue(none.split(separator: ";").allSatisfy { $0.hasSuffix("=absent") })
+    }
+    #endif
+
     func testAnEmptyMenuBarHasNoItems() {
         XCTAssertEqual(MenuCommands.items(in: NSMenu(title: "")), [])
     }

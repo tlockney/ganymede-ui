@@ -277,8 +277,9 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
     /// Every menu item of ours that takes a key from Settings › Shortcuts has
     /// the person's key, not only Zen's (#1169). Seeds a distinct key (⌃⌥⌘ and
     /// a letter, which nothing else on the Mac uses) for each rebindable
-    /// `menu:` command, opens the palette, whose rows take their keys from the
-    /// menu items (`MenuCommands.items(in:)`), and reads each key there. A
+    /// `menu:` command and reads each menu item's key from the app's DEBUG
+    /// readout of the real menu bar (`MenuKeysReadout`). The page's palette
+    /// can't show it: its storage is seeded with the same keys. A
     /// `.userMenuKey` call site that went back to a fixed key shows that key
     /// instead. The ids are the rebindable ones of `MenuCommandTable`; the
     /// unit test `testTheMacUITestSeedsEveryRebindableMenuCommand` keeps this
@@ -314,28 +315,30 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
             extraArguments: ["--uitest-menu-keys", "{\(json)}"])
         waitForNotebookOpen(timeout: 30)
 
-        // What the palette's rows show: `⌃⌥⌘` and the letter, as the menu writes it.
-        let shown = seeded.map { (id: $0.id, glyphs: "⌃⌥⌘\($0.letter)") }
-        let web = app.webViews.firstMatch
-        func showing(_ glyphs: String) -> Bool {
-            let predicate = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", glyphs, glyphs)
-            return web.staticTexts.containing(predicate).firstMatch.exists
-                || web.descendants(matching: .any).containing(predicate).firstMatch.exists
+        // What the menu writes for ⌃⌥⌘ and the letter.
+        let expected = seeded.map { (id: $0.id, glyphs: "⌃⌥⌘\($0.letter)") }
+        // The debug readout lists each menu item's key as read from the real
+        // menu bar (`MenuKeysReadout`, `id=glyphs;`; `absent` for an item the
+        // menu doesn't have), which the app refreshes twice a second.
+        let readout = element("uitest-menu-keys")
+        waitFor(readout, timeout: 10)
+        func shownKeys() -> [String: String] {
+            let text = (readout.value as? String) ?? readout.label
+            var keys: [String: String] = [:]
+            for part in text.split(separator: ";") {
+                let pair = part.split(separator: "=", maxSplits: 1).map(String.init)
+                if pair.count == 2 { keys[pair[0]] = pair[1] }
+            }
+            return keys
         }
-        func missing() -> [String] { shown.filter { !showing($0.glyphs) }.map { $0.id } }
-
-        // The list is sent when the palette opens: a second look if the first
-        // was before the menus took the keys.
-        var absent = shown.map { $0.id }
-        for _ in 0..<3 where !absent.isEmpty {
-            app.menuBars.menuBarItems["View"].click()
-            app.menuBars.menuBarItems["View"].menuItems["Command Palette…"].click()
-            waitFor(app.webViews.firstMatch, timeout: 10)
-            _ = waitUntil(timeout: 8) { missing().isEmpty }
-            absent = missing()
-            if !absent.isEmpty { app.typeKey(.escape, modifierFlags: []) }
+        func wrong() -> [String] {
+            let keys = shownKeys()
+            return expected.filter { keys[$0.id] != $0.glyphs }.map {
+                "\($0.id): wanted \($0.glyphs), the menu shows \(keys[$0.id] ?? "nothing (not in the readout)")"
+            }
         }
-        XCTAssertEqual(absent, [], "the palette rows of these menu commands don't show the user's key")
+        _ = waitUntil(timeout: 15) { wrong().isEmpty }
+        XCTAssertEqual(wrong(), [], "these menu items don't have the user's key")
     }
 
     /// ⌥⌘T and View › Hide/Show Toolbar hide and show the window's toolbar (#1173).

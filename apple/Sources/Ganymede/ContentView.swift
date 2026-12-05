@@ -680,6 +680,7 @@ struct ContentView: View {
         // In three parts: as one expression the type checker gave up
         // (#356).
         macZenSync
+        .menuKeysReadout()
         .focusedSceneValue(\.inspectorController, activePage != nil ? inspector : nil)
         .modifier(InspectorAvailability(
             inspector: inspector, shows: showsNotebook, fillsWindow: layout.filled == .inspector
