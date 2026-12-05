@@ -610,11 +610,13 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         app.typeKey("/", modifierFlags: [.command, .option])
         waitFor(overlay, timeout: 10)
         // The key is a <kbd> of the row, in the Mac's glyphs.
-        // Label only: the overlay has an element with a numeric value, which
+        // WebKit puts a static text's words in its value. Only static texts:
+        // the overlay has an element with a numeric value, which
         // `value CONTAINS` throws on.
         waitFor(
-            app.webViews.firstMatch.descendants(matching: .any)
-                .matching(NSPredicate(format: "label CONTAINS %@", "⌥ ⌘ Y")).firstMatch,
+            app.webViews.firstMatch.staticTexts
+                .matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "⌥ ⌘ Y", "⌥ ⌘ Y"))
+                .firstMatch,
             timeout: 10)
     }
 
