@@ -179,7 +179,7 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
     func testKernelBusyInterruptAndSettingsRemotesCRUD() throws {
         try writeNotebook(
             relativePath: "busy.ipynb",
-            cells: [codeCell("await new Promise(r => setTimeout(r, 60000));\nconsole.log('ios-done');")]
+            cells: [codeCell("await new Promise(r => setTimeout(r, 300000));\nconsole.log('ios-done');")]
         )
 
         XCUIDevice.shared.orientation = isPad ? .landscapeLeft : .portrait
@@ -192,7 +192,8 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         run.tap()
         // While the in-app kernel runs the cell, one accessibility lookup on
         // the CI simulators can take over 10 s, so 20 s left room for only
-        // two checks (#1190, #1230). The cell runs 60 s, so it's still running.
+        // two checks (#1190, #1230). The cell runs 300 s, longer than both
+        // waits, so only Interrupt can stop it in time.
         waitForEnabled(interrupt, timeout: 45)
         interrupt.tap()
         waitForDisappearOrDisabledInterrupt(interrupt)
