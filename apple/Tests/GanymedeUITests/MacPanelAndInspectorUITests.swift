@@ -551,8 +551,14 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         waitFor(overlay, timeout: 10)
 
         // A menu key row (View › Show or Hide Inspector, which takes a user
-        // key, so it is always listed), and none of the system's.
-        waitFor(webTextExactly("Show or Hide Inspector"), timeout: 10)
+        // key, so it is always listed; the notebook window sends its current
+        // title), and none of the system's.
+        waitFor(
+            app.webViews.firstMatch.descendants(matching: .any).matching(
+                NSPredicate(
+                    format: "label IN %@ OR value IN %@",
+                    ["Show Inspector", "Hide Inspector"], ["Show Inspector", "Hide Inspector"])
+            ).firstMatch, timeout: 10)
         for system in ["Quit", "Hide", "Hide Others", "Copy", "Paste", "Cut", "Select All"] {
             XCTAssertFalse(webTextExactly(system).exists, "\(system) is the system's, not listed")
         }
