@@ -240,7 +240,8 @@ origin across launches, so changes there last.
 
 <!-- shortcuts:end -->
 
-Show keyboard shortcuts in command mode is `H` or `⇧/` (`?`).
+Show keyboard shortcuts in command mode is `H` or `⇧/` (`?`); `⇧/` steps
+aside when you already gave it to another command.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in

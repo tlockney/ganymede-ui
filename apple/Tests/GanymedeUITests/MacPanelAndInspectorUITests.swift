@@ -568,6 +568,51 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         XCTAssertFalse(overlay.exists, "Customize… closed the overlay")
     }
 
+    /// Help › Keyboard Shortcuts with the keyboard focus in the native sidebar
+    /// (#1170): the page is given the keyboard first, so Esc reaches it and
+    /// closes the overlay. Guards `makeFirstResponder(web)` in
+    /// `KeyboardShortcutsCommand`: without it Esc goes to the sidebar's outline.
+    func testHelpKeyboardShortcutsWithFocusInTheSidebarOpensAndEscCloses() throws {
+        try writeNotebook(relativePath: "sidebar-focus.ipynb", cells: [markdownCell("Sidebar focus prose")])
+        launchApp(openPath: "sidebar-focus.ipynb", windowSize: "1000x700")
+        waitForNotebookOpen(timeout: 30)
+        waitForTextInWebView("Sidebar focus prose", timeout: 25)
+        setSidebarVisible(true)
+        let sidebar = element("navigator-sidebar")
+        waitFor(sidebar, timeout: 10)
+        let overlay = shortcutsOverlay
+
+        // A click on a row of the native sidebar takes the first responder.
+        let row = sidebarRow("sidebar-focus.ipynb", in: sidebar)
+        waitFor(row, timeout: 10).click()
+
+        app.menuBars.menuBarItems["Help"].click()
+        app.menuBars.menuBarItems["Help"].menuItems["Keyboard Shortcuts"].click()
+        waitFor(overlay, timeout: 10)
+        app.typeKey(.escape, modifierFlags: [])
+        waitForDisappear(overlay, timeout: 10)
+    }
+
+    /// A key a person gave in Settings › Shortcuts shows in the overlay's list
+    /// (#1170). The launch argument seeds the app's store and the page's own
+    /// storage with ⌥⌘Y for Zen mode, as testAKeyFromSettingsIsTheZenMenuItemsKey
+    /// does, so the row of that menu item shows it instead of its default.
+    func testAKeyFromSettingsShowsInTheOverlay() throws {
+        try writeNotebook(relativePath: "overlay-key.ipynb", cells: [markdownCell("Overlay key prose")])
+        launchApp(
+            openPath: "overlay-key.ipynb", windowSize: "1000x700",
+            extraArguments: ["--uitest-menu-keys", #"{"toggle-zen":"Accel Alt Y"}"#])
+        waitForNotebookOpen(timeout: 30)
+        waitForTextInWebView("Overlay key prose", timeout: 25)
+        let overlay = shortcutsOverlay
+
+        waitFor(webText("Overlay key prose"), timeout: 10).click()
+        app.typeKey("/", modifierFlags: [.command, .option])
+        waitFor(overlay, timeout: 10)
+        // The key is a <kbd> of the row, in the Mac's glyphs.
+        waitFor(webText("⌥ ⌘ Y"), timeout: 10)
+    }
+
     /// Esc closes the overlay and the cell has the keyboard back (#1170): a
     /// capital Q types into the cell, which command mode would ignore.
     func testEscapeFromTheOverlayReturnsFocusToTheCell() throws {

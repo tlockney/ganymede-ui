@@ -6563,6 +6563,27 @@ describe('keys for the palette’s commands (#1169)', () => {
       }
     });
 
+    it('in the apps, the Help item closes the overlay when it is the sheet up, not Settings (#1170)', async () => {
+      const asked: unknown[] = [];
+      vi.stubGlobal('webkit', {
+        messageHandlers: { settings: { postMessage: (m: unknown) => asked.push(m) } },
+      });
+      try {
+        await loaded();
+        await waitFor(() => expect(window.ganymede).toBeDefined());
+        expect(await window.ganymede!.command('show-shortcuts')).toBe(true);
+        expect(
+          await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' }),
+        ).toBeInTheDocument();
+        expect(await window.ganymede!.command('show-shortcuts')).toBe(true);
+        await act(async () => {});
+        expect(overlay()).not.toBeInTheDocument();
+        expect(asked).toEqual([]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it('Esc closes the overlay and leaves a floating sidebar open', async () => {
       vi.stubGlobal(
         'matchMedia',

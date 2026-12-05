@@ -579,6 +579,8 @@ export function App() {
   const agentReadyRef = useRef<Promise<AgentSessionHandle | null> | null>(null);
   const otherSheetShown = useRef(false);
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
+  const overlayOpenRef = useRef(false);
+  overlayOpenRef.current = overlayOpen;
   const closeOverlay = useCallback(() => setOverlayOpen(false), []);
   const showOverlay = useCallback(() => setOverlayOpen(true), []);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -1150,8 +1152,11 @@ export function App() {
         // The read-only overlay, in the apps too: editing is Customize… (#1170).
         // Not over another sheet or the palette, as `command-palette` isn't: the
         // apps' Help item then opens Settings › Shortcuts, as it did before the
-        // overlay, rather than nothing. A browser has no such screen.
-        if (!otherSheetShown.current && !paletteOpenRef.current) showOverlay();
+        // overlay, rather than nothing. A browser has no such screen. With the
+        // overlay itself up, the item closes it, as its key does: not a swap
+        // for Settings, whose close would hand focus back behind it.
+        if (overlayOpenRef.current) closeOverlay();
+        else if (!otherSheetShown.current && !paletteOpenRef.current) showOverlay();
         else if (showAppSettings('shortcuts')) setOverlayOpen(false);
         return true;
       case 'show-settings':
