@@ -182,6 +182,23 @@ describe('AltGr (#1166)', () => {
     expect(isAltGrText(acute, 'toggle-sidebar')).toBe(true);
   });
 
+  it('on a Mac, ⌘ with a reported AltGraph is not text (#1170)', async () => {
+    const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    try {
+      vi.resetModules();
+      const fresh = await import('./shortcuts');
+      const init = { key: '/', code: 'Slash', metaKey: true, altKey: true, modifierAltGraph: true };
+      expect(fresh.isAltGrText(key(init), 'palette:show-shortcuts')).toBe(false);
+      // Without ⌘ the report stands.
+      expect(fresh.isAltGrText(key({ ...init, metaKey: false }), 'palette:show-shortcuts')).toBe(
+        true,
+      );
+    } finally {
+      platform.mockRestore();
+      vi.resetModules();
+    }
+  });
+
   it('takes the bound key’s own character, in either case', () => {
     const ctrlAlt = { ctrlKey: true, altKey: true };
     expect(
@@ -313,6 +330,27 @@ describe('keys for the palette’s commands (#1169)', () => {
     // Its own override is the person's, whatever the others hold.
     setKeys('palette:show-shortcuts', [['Alt F6']]);
     expect(keysFor('palette:show-shortcuts')).toEqual([['Alt F6']]);
+  });
+
+  it('drops the notebook’s `?` default when the person gave it to another command row (#1170)', () => {
+    expect(keysFor('show-shortcuts')).toEqual([['H'], ['Shift /']]);
+    setKeys('edit-mode', [['Enter'], ['Shift /']]);
+    try {
+      expect(keysFor('edit-mode')).toEqual([['Enter'], ['Shift /']]);
+      expect(keysFor('show-shortcuts')).toEqual([['H']]);
+      expect(isCustomized('show-shortcuts')).toBe(false);
+    } finally {
+      resetKeys();
+    }
+    expect(keysFor('show-shortcuts')).toEqual([['H'], ['Shift /']]);
+    // Its own override is the person's, whatever the others hold.
+    setKeys('edit-mode', [['Shift /']]);
+    setKeys('show-shortcuts', [['G'], ['Shift /']]);
+    try {
+      expect(keysFor('show-shortcuts')).toEqual([['G'], ['Shift /']]);
+    } finally {
+      resetKeys();
+    }
   });
 
   it('keeps a key set for one, and resets it alone or with the rest', () => {

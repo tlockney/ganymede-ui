@@ -1518,6 +1518,13 @@ struct KeyboardShortcutsCommand: View {
             // A page that hasn't loaded would queue the command and open the
             // overlay later, long after the person gave up: use Settings.
             if let page, page.ready {
+                // With focus in the sidebar, inspector or a terminal the
+                // overlay's filter would take DOM focus while the web view
+                // isn't first responder, so typing and Esc would go to the
+                // native view: the page gets the keyboard first.
+                if let web = page.webView {
+                    _ = web.window?.makeFirstResponder(web)
+                }
                 page.run("show-shortcuts")
             } else {
                 SettingsOpener.show(.shortcuts)

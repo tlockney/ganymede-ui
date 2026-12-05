@@ -1148,8 +1148,11 @@ export function App() {
       }
       case 'show-shortcuts':
         // The read-only overlay, in the apps too: editing is Customize… (#1170).
-        // Not over another sheet or the palette, as `command-palette` isn't.
+        // Not over another sheet or the palette, as `command-palette` isn't: the
+        // apps' Help item then opens Settings › Shortcuts, as it did before the
+        // overlay, rather than nothing. A browser has no such screen.
         if (!otherSheetShown.current && !paletteOpenRef.current) showOverlay();
+        else if (showAppSettings('shortcuts')) setOverlayOpen(false);
         return true;
       case 'show-settings':
         openSettings();

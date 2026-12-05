@@ -1453,6 +1453,12 @@ Terminals and text files cover the screen.
   in place. The API key goes to the Keychain. The page's own Settings and
   Connect open this screen, and so does Customize… in the Keyboard
   Shortcuts list (see [Keyboard shortcuts](shortcuts.md)).
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release, where the page's Keyboard Shortcuts opens the
+  > Shortcuts tab of this screen directly.
+
 - **Shortcuts**:
 
   > [!NOTE]

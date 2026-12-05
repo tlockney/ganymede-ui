@@ -31,6 +31,9 @@ export function ShortcutsOverlay({ onClose, onCustomize }: Props) {
   const dialog = useRef<HTMLDivElement>(null);
   const filter = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
+  // Set when Customize… closes the overlay: Settings is up then, and the
+  // keyboard stays there rather than going back to the page behind it.
+  const customizing = useRef(false);
   // Re-read the keys when the person's bindings or the app's list change.
   const overrides = useSyncExternalStore(subscribe, customizations);
   const appRows = useSyncExternalStore(subscribe, appShortcuts);
@@ -57,7 +60,7 @@ export function ShortcutsOverlay({ onClose, onCustomize }: Props) {
       target?.focus();
       // The removed field may have taken the web view's keyboard focus with
       // it (iPad): the app gives it back once WebKit has handled the blur.
-      window.setTimeout(returnKeyboardToPage, 50);
+      if (!customizing.current) window.setTimeout(returnKeyboardToPage, 50);
     };
   }, []);
 
@@ -147,7 +150,14 @@ export function ShortcutsOverlay({ onClose, onCustomize }: Props) {
           )}
         </div>
         <div className="sheet-buttons">
-          <button type="button" className="push-button" onClick={onCustomize}>
+          <button
+            type="button"
+            className="push-button"
+            onClick={() => {
+              customizing.current = true;
+              onCustomize();
+            }}
+          >
             Customize…
           </button>
           <button type="button" className="push-button primary" onClick={onClose}>

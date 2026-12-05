@@ -111,6 +111,16 @@ describe('ShortcutsOverlay (#1170)', () => {
     await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith({ id: 'focus-page' }));
   });
 
+  it('leaves the keyboard with Settings when Customize… closed it', async () => {
+    const postMessage = vi.fn();
+    vi.stubGlobal('webkit', { messageHandlers: { appCommand: { postMessage } } });
+    const { unmount } = show();
+    await userEvent.click(screen.getByRole('button', { name: 'Customize…' }));
+    unmount();
+    await new Promise(r => setTimeout(r, 150));
+    expect(postMessage).not.toHaveBeenCalled();
+  });
+
   it('closes with Escape, with the same key, and with Done', async () => {
     const { onClose } = show();
     fireEvent.keyDown(document.body, { key: 'Escape' });

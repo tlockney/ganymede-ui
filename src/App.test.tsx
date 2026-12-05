@@ -6544,6 +6544,25 @@ describe('keys for the palette’s commands (#1169)', () => {
       expect(screen.queryByRole('button', { name: 'Customize…' })).not.toBeInTheDocument();
     });
 
+    it('in the apps, the Help item opens Settings › Shortcuts when the palette is up (#1170)', async () => {
+      const asked: unknown[] = [];
+      vi.stubGlobal('webkit', {
+        messageHandlers: { settings: { postMessage: (m: unknown) => asked.push(m) } },
+      });
+      try {
+        await loaded();
+        await waitFor(() => expect(window.ganymede).toBeDefined());
+        paletteKey();
+        await screen.findByRole('dialog', { name: 'Command palette' });
+        expect(await window.ganymede!.command('show-shortcuts')).toBe(true);
+        await act(async () => {});
+        expect(overlay()).not.toBeInTheDocument();
+        expect(asked).toEqual(['shortcuts']);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it('Esc closes the overlay and leaves a floating sidebar open', async () => {
       vi.stubGlobal(
         'matchMedia',
