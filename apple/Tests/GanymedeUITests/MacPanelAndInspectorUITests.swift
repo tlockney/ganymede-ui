@@ -550,8 +550,9 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         app.typeKey("/", modifierFlags: [.command, .option])
         waitFor(overlay, timeout: 10)
 
-        // A menu key row (View › Show or Hide Sidebar), and none of the system's.
-        waitFor(webTextExactly("Show or Hide Sidebar"), timeout: 10)
+        // A menu key row (View › Show or Hide Inspector, which takes a user
+        // key, so it is always listed), and none of the system's.
+        waitFor(webTextExactly("Show or Hide Inspector"), timeout: 10)
         for system in ["Quit", "Hide", "Hide Others", "Copy", "Paste", "Cut", "Select All"] {
             XCTAssertFalse(webTextExactly(system).exists, "\(system) is the system's, not listed")
         }
