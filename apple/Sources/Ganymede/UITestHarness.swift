@@ -37,6 +37,9 @@ enum UITestHarness {
         let windowSize: CGSize?
         let keepState: Bool
         let includeExamples: Bool
+        /// Keys for the app's commands, as the page's `app-command-keys`
+        /// message would have set them (#1169): command id to Lumino keystroke.
+        let userMenuKeys: [String: String]
         let suiteName: String
 
         var configDirectory: URL {
@@ -97,6 +100,9 @@ enum UITestHarness {
             windowSize: value(after: "--uitest-window-size").flatMap(parseSize),
             keepState: arguments.contains("--uitest-keep-state"),
             includeExamples: arguments.contains("--uitest-examples"),
+            // `--uitest-menu-keys '{"toggle-zen":"Accel Alt Y"}'`: the keys the
+            // person would have set in Settings › Shortcuts.
+            userMenuKeys: UserMenuKeys.decode(value(after: "--uitest-menu-keys").map { Data($0.utf8) }),
             suiteName: "com.ganymede-server.Ganymede.uitesting.\(digest)"
         )
     }
@@ -338,6 +344,11 @@ enum UITestHarness {
             defaults.set(true, forKey: "examplesAdded")
         }
         defaults.set(false, forKey: "NSQuitAlwaysKeepsWindows")
+        // Keys for the app's commands (#1169), in the isolated defaults the
+        // `UserMenuKeyStore` reads under `-UITesting`, never the real ones.
+        if !config.userMenuKeys.isEmpty {
+            defaults.set(UserMenuKeys.encode(config.userMenuKeys), forKey: UserMenuKeyStore.defaultsKey)
+        }
         // Do not write ApplePersistenceIgnoreState or NSQuitAlwaysKeepsWindows to
         // the persistent app domain: UI tests share the app bundle ID on developer
         // Macs, so persisting them would alter window restoration for normal

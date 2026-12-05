@@ -241,6 +241,39 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         waitFor(inspector, timeout: 10)
     }
 
+    /// A key given to Enter or Exit Zen Mode in Settings › Shortcuts is the
+    /// menu item's key (#1169). The launch argument seeds the store as the
+    /// page's `app-command-keys` message would (`UserMenuKeys.receive`,
+    /// covered by `UserMenuKeysTests`), then the menu is the one that runs
+    /// the key. XCUITest can't read a menu item's key, so this checks what
+    /// the key does: ⌥⌘Y runs Zen mode and ⌃⌘Z, the item's own key, no longer
+    /// does. The glyph in the menu is for a person to look at.
+    func testAKeyFromSettingsIsTheZenMenuItemsKey() throws {
+        // A code cell only: the first press may reach the page as a bare Y.
+        try writeNotebook(relativePath: "zen-key.ipynb", cells: [codeCell("console.log(1);")])
+        launchApp(
+            openPath: "zen-key.ipynb", windowSize: "1000x700",
+            extraArguments: ["--uitest-menu-keys", #"{"toggle-zen":"Accel Alt Y"}"#])
+        waitForNotebookOpen(timeout: 30)
+        setSidebarVisible(true)
+        let sidebar = element("navigator-sidebar")
+        waitFor(sidebar, timeout: 10)
+
+        // In and out with the user's key.
+        XCTAssertTrue(typeShortcut("y", modifierFlags: [.command, .option]) { !sidebar.exists })
+        app.typeKey("y", modifierFlags: [.command, .option])
+        waitFor(sidebar, timeout: 10)
+
+        // The menu item has the user's key in place of its own.
+        app.typeKey("z", modifierFlags: [.control, .command])
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        XCTAssertTrue(sidebar.exists, "⌃⌘Z is no longer Zen mode's key")
+        app.menuBars.menuBarItems["View"].click()
+        XCTAssertTrue(
+            app.menuBars.menuBarItems["View"].menuItems["Enter Zen Mode"].waitForExistence(timeout: 5))
+        app.typeKey(.escape, modifierFlags: [])
+    }
+
     /// ⌥⌘T and View › Hide/Show Toolbar hide and show the window's toolbar (#1173).
     func testToolbarToggleHidesAndShowsTheWindowToolbar() throws {
         try writeNotebook(relativePath: "bar.ipynb", cells: [codeCell("console.log(1);")])

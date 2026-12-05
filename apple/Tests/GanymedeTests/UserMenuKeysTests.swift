@@ -149,6 +149,60 @@ final class UserMenuKeysTests: XCTestCase {
             UserMenuKeys.parse("Accel ="), MenuShortcut(key: "=", modifiers: .command))
     }
 
+    /// The page's message reaches the store (#1169): both the notebook page's
+    /// handler and Settings' call `UserMenuKeys.receive`, so removing the
+    /// `apply` in it, or either call, fails here or in the UI test.
+    func testThePagesMessageIsAppliedToTheStoreFromTheMainFrameOnly() throws {
+        let suite = "UserMenuKeysTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = UserMenuKeyStore(defaults: defaults)
+
+        func message(_ keys: [String: Any]) -> [String: Any] { ["id": "app-command-keys", "keys": keys] }
+
+        // A keystroke sets, as does '' for none.
+        XCTAssertTrue(
+            UserMenuKeys.receive(
+                message(["toggle-zen": "Accel Alt Y", "menu:open": ""]), isMainFrame: true, store: store))
+        XCTAssertEqual(store.keys, ["toggle-zen": "Accel Alt Y", "menu:open": ""])
+        XCTAssertEqual(
+            store.shortcut(for: "toggle-zen", fixed: AppMenuShortcut.zen),
+            MenuShortcut(key: "y", modifiers: [.command, .option]))
+        // And it is kept, as the next launch reads it.
+        XCTAssertEqual(UserMenuKeyStore(defaults: defaults).keys, store.keys)
+
+        // Another frame, as an output could be, changes nothing.
+        XCTAssertFalse(
+            UserMenuKeys.receive(message(["toggle-zen": "Accel Alt U"]), isMainFrame: false, store: store))
+        XCTAssertEqual(store.keys["toggle-zen"], "Accel Alt Y")
+
+        // Not the message, or malformed: ignored.
+        XCTAssertFalse(UserMenuKeys.receive(["id": "toggle-zen"], isMainFrame: true, store: store))
+        XCTAssertFalse(
+            UserMenuKeys.receive(["id": "app-command-keys", "keys": "x"], isMainFrame: true, store: store))
+        XCTAssertFalse(UserMenuKeys.receive("app-command-keys", isMainFrame: true, store: store))
+        XCTAssertFalse(UserMenuKeys.receive(NSNull(), isMainFrame: true, store: store))
+        XCTAssertEqual(store.keys, ["toggle-zen": "Accel Alt Y", "menu:open": ""])
+
+        // null resets one to the app's own key.
+        XCTAssertTrue(
+            UserMenuKeys.receive(message(["toggle-zen": NSNull()]), isMainFrame: true, store: store))
+        XCTAssertEqual(store.keys, ["menu:open": ""])
+        XCTAssertEqual(store.shortcut(for: "toggle-zen", fixed: AppMenuShortcut.zen), AppMenuShortcut.zen)
+    }
+
+    func testTheMacCountsTheSystemMenuKeysAsTaken() {
+        let mac = Dictionary(uniqueKeysWithValues: FixedMenuKeys.items(FixedMenuKeys.mac).map { ($0.id, $0.keystroke) })
+        XCTAssertEqual(mac["key:quit"], "Accel Q")
+        XCTAssertEqual(mac["key:hide"], "Accel H")
+        XCTAssertEqual(mac["key:hide-others"], "Accel Alt H")
+        XCTAssertEqual(mac["key:minimize"], "Accel M")
+        XCTAssertEqual(mac["key:enter-full-screen"], "Accel Ctrl F")
+        XCTAssertEqual(mac["key:command-palette"], "Accel Shift P")
+        // None of them is an iPad key, which has no such menus.
+        XCTAssertNil(FixedMenuKeys.iPad.first { $0.id == "key:quit" })
+    }
+
     func testTheFixedKeysOfOursEachHaveAKeystrokeThatParsesBack() {
         let keys: [MenuShortcut] = [
             AppMenuShortcut.sidebar, AppMenuShortcut.inspector, AppMenuShortcut.zen,

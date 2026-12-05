@@ -62,6 +62,17 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertNil(config?.windowSize)
         XCTAssertEqual(config?.keepState, false)
         XCTAssertEqual(config?.includeExamples, false)
+        XCTAssertEqual(config?.userMenuKeys, [:])
+    }
+
+    /// `--uitest-menu-keys` seeds the keys of the app's commands (#1169).
+    func testParseMenuKeys() {
+        let config = UITestHarness.parse(
+            arguments: ["-UITesting", "--uitest-menu-keys", #"{"toggle-zen":"Accel Alt Y"}"#])
+        XCTAssertEqual(config?.userMenuKeys, ["toggle-zen": "Accel Alt Y"])
+        // Unreadable is no keys.
+        XCTAssertEqual(
+            UITestHarness.parse(arguments: ["-UITesting", "--uitest-menu-keys", "nope"])?.userMenuKeys, [:])
     }
 
     #if DEBUG

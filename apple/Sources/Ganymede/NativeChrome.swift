@@ -1500,7 +1500,7 @@ struct CommandPaletteCommand: View {
 
     var body: some View {
         Button("Command Palette…") { page?.run("command-palette") }
-            .keyboardShortcut("p", modifiers: [.command, .shift])
+            .keyboardShortcut(AppMenuShortcut.commandPalette)
             .disabled(page == nil)
     }
 }

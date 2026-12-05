@@ -215,6 +215,14 @@ enum AppMenuShortcut {
     static let findTabIPad = MenuShortcut(key: "4")
     /// The iPad's Cell › Find….
     static let find = MenuShortcut(key: "f")
+    // The Mac's system menu items, which the app doesn't draw or replace.
+    static let quit = MenuShortcut(key: "q")
+    static let hide = MenuShortcut(key: "h")
+    static let hideOthers = MenuShortcut(key: "h", modifiers: [.command, .option])
+    static let minimize = MenuShortcut(key: "m")
+    static let enterFullScreen = MenuShortcut(key: "f", modifiers: [.control, .command])
+    /// View › Command Palette…, which is fixed in the menu.
+    static let commandPalette = MenuShortcut(key: "p", modifiers: [.command, .shift])
 }
 
 /// The app's menu keys that Settings can't change (#1169), sent as
@@ -260,6 +268,24 @@ enum FixedMenuKeys {
         Key(id: "key:select-all", label: "Select All", group: "Edit", shortcut: MenuShortcut(key: "a")),
     ]
 
+    /// The Mac menus' keys the app doesn't draw or replace: the system's app
+    /// menu (Quit, Hide, Hide Others), Window › Minimize, View › Enter Full
+    /// Screen, and our View › Command Palette…, whose key is fixed. A menu
+    /// holding a key twice fires the first item in menu order, so a command
+    /// given one of these would shadow it or never run.
+    private static let macSystem: [Key] = [
+        Key(id: "key:quit", label: "Quit", group: "App", shortcut: AppMenuShortcut.quit),
+        Key(id: "key:hide", label: "Hide", group: "App", shortcut: AppMenuShortcut.hide),
+        Key(id: "key:hide-others", label: "Hide Others", group: "App", shortcut: AppMenuShortcut.hideOthers),
+        Key(id: "key:minimize", label: "Minimize", group: "Window", shortcut: AppMenuShortcut.minimize),
+        Key(
+            id: "key:enter-full-screen", label: "Enter Full Screen", group: "View",
+            shortcut: AppMenuShortcut.enterFullScreen),
+        Key(
+            id: "key:command-palette", label: "Command Palette…", group: "View",
+            shortcut: AppMenuShortcut.commandPalette),
+    ]
+
     static var mac: [Key] {
         let tabs = (1...9).map { digit in
             Key(
@@ -272,7 +298,7 @@ enum FixedMenuKeys {
             Key(id: "key:interrupt", label: "Interrupt", group: "Kernel", shortcut: AppMenuShortcut.interrupt),
             Key(id: "key:find", label: "Find", group: "View", shortcut: AppMenuShortcut.findTabMac),
             Key(id: "key:find-in-notebook", label: "Find in Notebook", group: "View", shortcut: AppMenuShortcut.findInNotebook),
-        ] + tabs + sidebarTabs(.mac) + edit
+        ] + tabs + sidebarTabs(.mac) + edit + macSystem
     }
 
     static var iPad: [Key] {

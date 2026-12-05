@@ -134,7 +134,9 @@ a notebook shortcut or another menu command has. The system's items
 (Show/Hide Sidebar, Settings…) have no row, since the app doesn't draw
 them, and neither do the menu keys that stay fixed (⌘N New Notebook,
 ⌘1–⌘9 Select Tab, ⌘. Interrupt, the sidebar's ⌥⌘1–⌥⌘7, Find on ⌥⌘4 and ⇧⌘F,
-and the Edit menu's ⌘C, ⌘V, ⌘X, ⌘Z, ⇧⌘Z and ⌘A), but their keys count as taken.
+the Edit menu's ⌘C, ⌘V, ⌘X, ⌘Z, ⇧⌘Z and ⌘A, and, on the Mac, the system's
+⌘Q Quit, ⌘H Hide, ⌥⌘H Hide Others, ⌘M Minimize and ⌃⌘F Enter Full Screen,
+and ⇧⌘P Command Palette…), but their keys count as taken.
 A key you give a notebook command, such as Run All Cells, runs it but does
 not yet show in the Cell menu.
 

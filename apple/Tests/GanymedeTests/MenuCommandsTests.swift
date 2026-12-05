@@ -121,7 +121,13 @@ final class MenuCommandsTests: XCTestCase {
     func testSettingsListsEveryEntryWithItsFixedKey() {
         let items = MenuCommands.settingsItems(userKeys: [:])
         let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
-        XCTAssertEqual(items.count, MenuCommandTable.entries.count + 4)
+        // The menu's entries and the four View rows, then the fixed keys only
+        // the conflict check reads: each counted apart, so a new fixed key
+        // changes neither.
+        let fixed = items.filter { $0.id.hasPrefix(FixedMenuKeys.idPrefix) }
+        let listed = items.filter { !$0.id.hasPrefix(FixedMenuKeys.idPrefix) }
+        XCTAssertEqual(listed.count, MenuCommandTable.entries.count + 4)
+        XCTAssertEqual(fixed.map(\.id), FixedMenuKeys.mac.map(\.id))
         for entry in MenuCommandTable.entries {
             XCTAssertNotNil(byID[entry.id], entry.id)
         }

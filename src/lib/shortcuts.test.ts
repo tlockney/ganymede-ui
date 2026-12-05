@@ -440,6 +440,46 @@ describe('the app’s own commands (#1169)', () => {
     expect(problemWith('app:menu:open', ['Accel O'])).toBeUndefined();
   });
 
+  it('refuses the Mac system’s menu keys the app lists for the check (⌘Q, ⌘M, …)', async () => {
+    // On a Mac, where ⌘ is Accel: elsewhere Ctrl+M is the notebook's own key.
+    const { Platform } = await import('@lumino/domutils');
+    const wasMac = Platform.IS_MAC;
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    Reflect.set(Platform, 'IS_MAC', true);
+    vi.resetModules();
+    const fresh = await import('./shortcuts');
+    const { problemWith, registerAppCommands } = fresh;
+    try {
+      registerAppCommands([
+        app('toggle-zen', 'Enter or Exit Zen Mode', 'Accel Ctrl Z'),
+        app('toggle-toolbar', 'Show or Hide Toolbar', 'Accel Alt T'),
+        app('key:quit', 'Quit', 'Accel Q', false),
+        app('key:minimize', 'Minimize', 'Accel M', false),
+        app('key:enter-full-screen', 'Enter Full Screen', 'Accel Ctrl F', false),
+        app('key:command-palette', 'Command Palette…', 'Accel Shift P', false),
+      ]);
+      expect(problemWith('app:toggle-zen', ['Accel M'])).toMatch(/is already Minimize\.$/);
+      expect(problemWith('app:toggle-toolbar', ['Accel Q'])).toMatch(/is already Quit\.$/);
+      expect(problemWith('app:toggle-zen', ['Accel Ctrl F'])).toMatch(
+        /is already Enter Full Screen\.$/,
+      );
+      // The page's palette rebound, the menu's fixed ⇧⌘P is still taken.
+      fresh.setKeys('command-palette', [['Accel Alt P']]);
+      expect(problemWith('app:toggle-zen', ['Accel Shift P'])).toMatch(
+        /is already Command Palette…\.$/,
+      );
+      // Without the rows the keys are free, which is what the app's list fixes.
+      registerAppCommands([app('toggle-zen', 'Enter or Exit Zen Mode', 'Accel Ctrl Z')]);
+      expect(problemWith('app:toggle-zen', ['Accel M'])).toBeUndefined();
+      expect(problemWith('app:toggle-zen', ['Accel Q'])).toBeUndefined();
+    } finally {
+      // This module's own listeners must not outlive the test.
+      registerAppCommands([]);
+      fresh.resetKeys();
+      Reflect.set(Platform, 'IS_MAC', wasMac);
+    }
+  });
+
   it('refuses a second keystroke, a function key, and Shift with a symbol or digit', () => {
     registerAppCommands([app('toggle-zen', 'Enter Zen Mode', 'Accel Ctrl Z')]);
     expect(problemWith('app:toggle-zen', ['Ctrl K', 'Ctrl L'])).toBe(

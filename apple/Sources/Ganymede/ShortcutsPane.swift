@@ -103,12 +103,11 @@ private final class ShortcutsAppCommandHandler: NSObject, WKScriptMessageHandler
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any] else { return }
-        if let changes = UserMenuKeys.changes(in: body) {
-            UserMenuKeyStore.shared.apply(changes)
-        } else if body["id"] as? String == "app-commands" {
-            coordinator?.sendAppCommands()
-        }
+        if UserMenuKeys.receive(message.body, isMainFrame: message.frameInfo.isMainFrame) { return }
+        guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any],
+            body["id"] as? String == "app-commands"
+        else { return }
+        coordinator?.sendAppCommands()
     }
 }
 

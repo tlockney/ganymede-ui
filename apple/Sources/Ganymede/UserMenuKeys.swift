@@ -117,6 +117,24 @@ enum UserMenuKeys {
         return out
     }
 
+    /// Handles a page's message `body` for the store: applies the keys of an
+    /// `app-command-keys` message and says so. Only the page itself may send
+    /// it, not an output frame, so a body from another frame, and one that
+    /// isn't the message (any other id, or keys that aren't a map), change
+    /// nothing and give false. One function for both places a page's messages
+    /// arrive, a notebook's and Settings', so a test covers both.
+    @MainActor
+    @discardableResult
+    static func receive(
+        _ body: Any, isMainFrame: Bool, store: UserMenuKeyStore = .shared
+    ) -> Bool {
+        guard isMainFrame, let body = body as? [String: Any], let changes = changes(in: body) else {
+            return false
+        }
+        store.apply(changes)
+        return true
+    }
+
     /// `changes` applied to `keys`: a nil removes the id.
     static func applying(_ changes: [String: String?], to keys: [String: String]) -> [String: String] {
         var out = keys
@@ -146,7 +164,9 @@ enum UserMenuKeys {
 @MainActor
 @Observable
 final class UserMenuKeyStore {
-    static let shared = UserMenuKeyStore()
+    /// Under `-UITesting` the isolated defaults, so a test's keys never reach
+    /// the real ones; otherwise `UserDefaults.standard`.
+    static let shared = UserMenuKeyStore(defaults: UITestHarness.defaults)
     /// The one `UserDefaults` key: the map as JSON.
     nonisolated static let defaultsKey = "ganymede.userMenuKeys"
 
