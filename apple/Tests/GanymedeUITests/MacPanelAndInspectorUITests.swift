@@ -610,14 +610,9 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         app.typeKey("/", modifierFlags: [.command, .option])
         waitFor(overlay, timeout: 10)
         // The key is a <kbd> of the row, in the Mac's glyphs.
-        // WebKit puts a static text's words in its value. Only static texts:
-        // the overlay has an element with a numeric value, which
-        // `value CONTAINS` throws on.
-        waitFor(
-            app.webViews.firstMatch.staticTexts
-                .matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "⌥ ⌘ Y", "⌥ ⌘ Y"))
-                .firstMatch,
-            timeout: 10)
+        // The <kbd> is exactly the key. An equality match: some element in
+        // the overlay has a numeric value, which `CONTAINS` throws on.
+        waitFor(webTextExactly("⌥ ⌘ Y"), timeout: 10)
     }
 
     /// Esc closes the overlay and the cell has the keyboard back (#1170): a
