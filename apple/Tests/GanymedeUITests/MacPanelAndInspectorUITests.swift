@@ -274,6 +274,70 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         app.typeKey(.escape, modifierFlags: [])
     }
 
+    /// Every menu item of ours that takes a key from Settings › Shortcuts has
+    /// the person's key, not only Zen's (#1169). Seeds a distinct key (⌃⌥⌘ and
+    /// a letter, which nothing else on the Mac uses) for each rebindable
+    /// `menu:` command, opens the palette, whose rows take their keys from the
+    /// menu items (`MenuCommands.items(in:)`), and reads each key there. A
+    /// `.userMenuKey` call site that went back to a fixed key shows that key
+    /// instead. The ids are the rebindable ones of `MenuCommandTable`; the
+    /// unit test `testTheMacUITestSeedsEveryRebindableMenuCommand` keeps this
+    /// list in step with it.
+    private static let seededMenuKeys: [(id: String, letter: String)] = [
+        ("menu:new-tab", "A"),
+        ("menu:new-window", "B"),
+        ("menu:close-tab", "C"),
+        ("menu:next-tab", "E"),
+        ("menu:previous-tab", "G"),
+        ("menu:show-all-tabs", "J"),
+        ("menu:move-tab-to-new-window", "K"),
+        ("menu:merge-all-windows", "L"),
+        ("menu:open", "M"),
+        ("menu:open-folder", "N"),
+        ("menu:new-terminal", "O"),
+        ("menu:terminal-panel", "P"),
+        ("menu:status-bar", "Q"),
+        ("menu:fill-window", "R"),
+        ("menu:code-font-bigger", "S"),
+        ("menu:code-font-smaller", "U"),
+        ("menu:code-font-actual-size", "V"),
+        ("menu:api-reference", "W"),
+        ("menu:agent-settings", "X"),
+    ]
+
+    func testEveryMenuCommandShowsItsKeyFromSettings() throws {
+        try writeNotebook(relativePath: "menu-keys.ipynb", cells: [codeCell("console.log(1);")])
+        let seeded = Self.seededMenuKeys
+        let json = seeded.map { "\"\($0.id)\":\"Accel Ctrl Alt \($0.letter)\"" }.joined(separator: ",")
+        launchApp(
+            openPath: "menu-keys.ipynb", windowSize: "1000x700",
+            extraArguments: ["--uitest-menu-keys", "{\(json)}"])
+        waitForNotebookOpen(timeout: 30)
+
+        // What the palette's rows show: `⌃⌥⌘` and the letter, as the menu writes it.
+        let shown = seeded.map { (id: $0.id, glyphs: "⌃⌥⌘\($0.letter)") }
+        let web = app.webViews.firstMatch
+        func showing(_ glyphs: String) -> Bool {
+            let predicate = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", glyphs, glyphs)
+            return web.staticTexts.containing(predicate).firstMatch.exists
+                || web.descendants(matching: .any).containing(predicate).firstMatch.exists
+        }
+        func missing() -> [String] { shown.filter { !showing($0.glyphs) }.map { $0.id } }
+
+        // The list is sent when the palette opens: a second look if the first
+        // was before the menus took the keys.
+        var absent = shown.map { $0.id }
+        for _ in 0..<3 where !absent.isEmpty {
+            app.menuBars.menuBarItems["View"].click()
+            app.menuBars.menuBarItems["View"].menuItems["Command Palette…"].click()
+            waitFor(app.webViews.firstMatch, timeout: 10)
+            _ = waitUntil(timeout: 8) { missing().isEmpty }
+            absent = missing()
+            if !absent.isEmpty { app.typeKey(.escape, modifierFlags: []) }
+        }
+        XCTAssertEqual(absent, [], "the palette rows of these menu commands don't show the user's key")
+    }
+
     /// ⌥⌘T and View › Hide/Show Toolbar hide and show the window's toolbar (#1173).
     func testToolbarToggleHidesAndShowsTheWindowToolbar() throws {
         try writeNotebook(relativePath: "bar.ipynb", cells: [codeCell("console.log(1);")])

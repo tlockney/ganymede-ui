@@ -274,5 +274,35 @@ final class MenuCommandsTests: XCTestCase {
         XCTAssertTrue(ids.allSatisfy { $0.hasPrefix("menu:") })
         XCTAssertTrue(MenuCommandTable.entries.allSatisfy { !$0.titles.isEmpty })
     }
+
+    /// The Mac UI test `testEveryMenuCommandShowsItsKeyFromSettings` seeds a
+    /// key for each of these ids (`MacPanelAndInspectorUITests.seededMenuKeys`;
+    /// it can't see the table). A command added or made fixed fails here until
+    /// that list follows.
+    func testTheMacUITestSeedsEveryRebindableMenuCommand() {
+        let seeded = [
+            "menu:new-tab",
+            "menu:new-window",
+            "menu:close-tab",
+            "menu:next-tab",
+            "menu:previous-tab",
+            "menu:show-all-tabs",
+            "menu:move-tab-to-new-window",
+            "menu:merge-all-windows",
+            "menu:open",
+            "menu:open-folder",
+            "menu:new-terminal",
+            "menu:terminal-panel",
+            "menu:status-bar",
+            "menu:fill-window",
+            "menu:code-font-bigger",
+            "menu:code-font-smaller",
+            "menu:code-font-actual-size",
+            "menu:api-reference",
+            "menu:agent-settings",
+        ]
+        let rebindable = MenuCommandTable.entries.filter(\.rebindable).map(\.id)
+        XCTAssertEqual(seeded, rebindable)
+    }
 }
 #endif
