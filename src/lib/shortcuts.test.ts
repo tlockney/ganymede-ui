@@ -47,6 +47,20 @@ describe('shortcuts', () => {
     }
   });
 
+  it('reads an app command key from page storage in the shape the Apple harness seeds (#1169)', async () => {
+    // The same literal as `UITestHarnessTests.testMenuKeysScriptSource`: the
+    // app's UI-test seed writes this into storage before the page loads.
+    localStorage.setItem('ganymede-ui:shortcuts', '{"app:toggle-zen":[["Accel Alt Y"]]}');
+    try {
+      vi.resetModules();
+      const fresh = await import('./shortcuts');
+      expect(fresh.customizations()).toEqual({ 'app:toggle-zen': [['Accel Alt Y']] });
+    } finally {
+      localStorage.removeItem('ganymede-ui:shortcuts');
+      vi.resetModules();
+    }
+  });
+
   it('looks up keys by command', () => {
     expect(keysFor('delete')).toEqual([['D', 'D']]);
     expect(keysFor('no-such-command')).toEqual([]);

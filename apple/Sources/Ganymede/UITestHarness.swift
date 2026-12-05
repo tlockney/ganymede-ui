@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import SwiftUI
+import WebKit
 #if canImport(AppKit)
 import AppKit
 #elseif canImport(UIKit)
@@ -440,6 +441,56 @@ final class FileSecretStore: SecretStore, @unchecked Sendable {
         let data = try JSONEncoder().encode(map)
         try data.write(to: fileURL, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+    }
+}
+#endif
+
+#if DEBUG
+extension UITestHarness {
+    /// The page's own storage key for its shortcut overrides
+    /// (`KEY` in `src/lib/shortcuts.ts`).
+    static let pageShortcutsStorageKey = "ganymede-ui:shortcuts"
+
+    /// A document-start script that writes the seeded menu keys (command id
+    /// to Lumino keystroke) into the page's shortcut overrides, as
+    /// `app:<id>` rows holding one single-keystroke binding (`[["Accel Alt Y"]]`,
+    /// the shape `load()` reads), merged over what is there. The page's
+    /// first sync tells the app its overrides and resets the keys it has
+    /// none for, so the seed must live in the page's storage (#1169). `nil`
+    /// for no keys.
+    static func menuKeysScriptSource(_ keys: [String: String]) -> String? {
+        guard !keys.isEmpty else { return nil }
+        var seeded: [String: [[String]]] = [:]
+        for (id, keystroke) in keys {
+            seeded["app:" + id] = [[keystroke]]
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(seeded), let literal = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        let storageKey = pageShortcutsStorageKey
+        return """
+        (function () {
+          try {
+            var seeded = \(literal);
+            var current = {};
+            try {
+              var raw = JSON.parse(localStorage.getItem("\(storageKey)") || "{}");
+              if (raw && typeof raw === "object" && !Array.isArray(raw)) { current = raw; }
+            } catch (e) {}
+            Object.keys(seeded).forEach(function (id) { current[id] = seeded[id]; });
+            localStorage.setItem("\(storageKey)", JSON.stringify(current));
+          } catch (e) {}
+        })();
+        """
+    }
+
+    /// The seed as a user script, under `-UITesting` with `--uitest-menu-keys`.
+    @MainActor
+    static func menuKeysPageScript() -> WKUserScript? {
+        guard let keys = active?.userMenuKeys, let source = menuKeysScriptSource(keys) else { return nil }
+        return WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
     }
 }
 #endif
