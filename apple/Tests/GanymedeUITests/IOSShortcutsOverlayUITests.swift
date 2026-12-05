@@ -25,11 +25,15 @@ final class IOSShortcutsOverlayUITests: GanymedeUITestCase {
         waitFor(webText("Overlay prose"), timeout: 10).tap()
         XCTAssertTrue(typeShortcut("/", modifierFlags: [.command, .option]) { overlay.exists })
 
-        // Keys are registered by now: the same key closes it, and Esc does too.
+        // The same key closes it and opens it again, and Esc closes it too.
+        // A run on CI had the reopening press come to nothing once, so it
+        // gets the same retries; a page that lost the keyboard would still
+        // fail here.
         app.typeKey("/", modifierFlags: [.command, .option])
         waitForDisappear(overlay, timeout: 10)
-        app.typeKey("/", modifierFlags: [.command, .option])
-        waitFor(overlay, timeout: 10)
+        XCTAssertTrue(
+            typeShortcut("/", modifierFlags: [.command, .option], retries: 2) { overlay.exists },
+            "⌥⌘/ didn't open the overlay again after it closed")
         app.typeKey(.escape, modifierFlags: [])
         waitForDisappear(overlay, timeout: 10)
     }
