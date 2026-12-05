@@ -40,7 +40,9 @@ private struct MenuKeysReadoutOverlay: ViewModifier {
                     .frame(width: 1, height: 1)
                     .allowsHitTesting(false)
                     .accessibilityElement()
-                    .accessibilityLabel("Menu keys")
+                    // The label, not the value: XCUITest reads a plain
+                    // element's label but not always its value.
+                    .accessibilityLabel(readout.isEmpty ? "Menu keys" : readout)
                     .accessibilityValue(readout)
                     .accessibilityIdentifier(MenuKeysReadout.identifier)
                     .task {

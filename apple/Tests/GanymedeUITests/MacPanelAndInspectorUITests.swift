@@ -323,7 +323,8 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         let readout = element("uitest-menu-keys")
         waitFor(readout, timeout: 10)
         func shownKeys() -> [String: String] {
-            let text = (readout.value as? String) ?? readout.label
+            let value = (readout.value as? String) ?? ""
+            let text = value.contains("=") ? value : readout.label
             var keys: [String: String] = [:]
             for part in text.split(separator: ";") {
                 let pair = part.split(separator: "=", maxSplits: 1).map(String.init)
@@ -338,7 +339,9 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
             }
         }
         _ = waitUntil(timeout: 15) { wrong().isEmpty }
-        XCTAssertEqual(wrong(), [], "these menu items don't have the user's key")
+        XCTAssertEqual(
+            wrong(), [],
+            "these menu items don't have the user's key; readout label '\(readout.label)', value '\(String(describing: readout.value))'")
     }
 
     /// ⌥⌘T and View › Hide/Show Toolbar hide and show the window's toolbar (#1173).
