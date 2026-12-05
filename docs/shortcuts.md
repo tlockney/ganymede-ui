@@ -108,8 +108,7 @@ it does nothing when the palette shows the command dimmed (Run All Cells
 with no notebook open), and Rename Notebook… opens the palette on the name
 field. A palette command's key needs ⌘, ⌃ or ⌥ (or a key such as `F5`)
 because it works while you type, and it can't be one another shortcut
-already has. The app's own menu commands in the palette keep their menu
-keys. In a cell, the editor's own keys (such as `Ctrl+/` for a comment or
+already has. In a cell, the editor's own keys (such as `Ctrl+/` for a comment or
 `Alt+↑` to move a line) win over a palette command bound to the same key.
 Outside the notebook's cells, in a text field such as the sidebar's search,
 a palette key needs ⌘ or ⌃ on a Mac (`Ctrl`, `Alt` or ⌘ elsewhere), since
@@ -118,6 +117,23 @@ a palette key needs ⌘ or ⌃ on a Mac (`Ctrl`, `Alt` or ⌘ elsewhere), since
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release, whose sheet lists only the shortcuts above.
+
+In the Mac and iPad apps, Settings › Shortcuts also lists the app's own
+menu commands, such as New Tab, Close, Open…, Show/Hide Inspector, Enter
+Zen Mode, Show/Hide Toolbar, Show/Hide Terminal Panel and the code font
+sizes, in sections named for the menu they are in ("View commands (app)",
+"Window commands (app)" and so on). A key you add there becomes the menu
+item's key, shown in the menu and beside the command in the palette, and
+works wherever the window is. A menu item has one key: remove its key to
+choose another, and Reset puts the menu's own back. The key can't be
+a bare letter or an `F` key, and the sheet refuses one that a notebook
+shortcut or another menu command has, the menu's own keys included. The
+system's own items (Show/Hide Sidebar, Settings…) have no row, since the
+app doesn't draw them, but their keys count as taken.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release, whose menu keys are fixed.
 
 Changes are kept in the browser's local storage (`ganymede-ui:shortcuts`),
 so they belong to one browser and one origin: the same app served from

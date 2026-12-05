@@ -89,23 +89,55 @@ final class MenuCommandsTests: XCTestCase {
 
         XCTAssertEqual(
             byID["menu:new-tab"],
-            AppCommandItem(id: "menu:new-tab", label: "New Tab", group: "Window", keys: "⌘T", enabled: true))
+            AppCommandItem(id: "menu:new-tab", label: "New Tab", group: "Window", keys: "⌘T", enabled: true,
+                keystroke: "Accel T", rebindable: true))
         // A disabled item is listed, disabled.
         XCTAssertEqual(
             byID["menu:close-tab"],
-            AppCommandItem(id: "menu:close-tab", label: "Close", group: "Window", keys: "⌘W", enabled: false))
+            AppCommandItem(id: "menu:close-tab", label: "Close", group: "Window", keys: "⌘W", enabled: false,
+                keystroke: "Accel W", rebindable: true))
         // In a submenu.
         XCTAssertEqual(
             byID["menu:open-folder"],
-            AppCommandItem(id: "menu:open-folder", label: "Open Folder…", group: "File", keys: "⇧⌘O", enabled: true))
+            AppCommandItem(id: "menu:open-folder", label: "Open Folder…", group: "File", keys: "⇧⌘O", enabled: true,
+                keystroke: "Accel Shift O", rebindable: true))
         XCTAssertEqual(byID["menu:show-all-tabs"]?.keys, "⇧⌘\\")
         // No key.
         XCTAssertEqual(byID["menu:merge-all-windows"]?.keys, "")
         // The app menu is the first, whatever its title.
         XCTAssertEqual(
             byID["menu:agent-settings"],
-            AppCommandItem(id: "menu:agent-settings", label: "Agent Settings…", group: "App", keys: "⌥⌘,", enabled: true))
+            AppCommandItem(id: "menu:agent-settings", label: "Agent Settings…", group: "App", keys: "⌥⌘,", enabled: true,
+                keystroke: "Accel Alt ,", rebindable: true))
         XCTAssertEqual(byID["menu:settings"]?.keys, "⌘,")
+        // The system's Settings… has a key Settings can't change (#1169).
+        XCTAssertEqual(byID["menu:settings"]?.keystroke, "Accel ,")
+        XCTAssertEqual(byID["menu:settings"]?.rebindable, false)
+        // The key shown is the menu's own, so it follows a user key; Reset's is the fixed one.
+        XCTAssertEqual(byID["menu:merge-all-windows"]?.keystroke, "")
+        XCTAssertEqual(byID["menu:merge-all-windows"]?.rebindable, true)
+    }
+
+    func testSettingsListsEveryEntryWithItsFixedKey() {
+        let items = MenuCommands.settingsItems(userKeys: [:])
+        let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        XCTAssertEqual(items.count, MenuCommandTable.entries.count + 4)
+        for entry in MenuCommandTable.entries {
+            XCTAssertNotNil(byID[entry.id], entry.id)
+        }
+        XCTAssertEqual(byID["menu:close-tab"]?.keystroke, "Accel W")
+        XCTAssertEqual(byID["menu:fill-window"]?.keystroke, "Accel Shift Enter")
+        XCTAssertEqual(byID["menu:fill-window"]?.keys, "⇧⌘↩")
+        XCTAssertEqual(byID["menu:terminal-panel"]?.label, "Show or Hide Terminal Panel")
+        XCTAssertEqual(byID["menu:settings"]?.rebindable, false)
+        XCTAssertEqual(byID["toggle-sidebar"]?.rebindable, false)
+        XCTAssertEqual(byID["toggle-zen"]?.rebindable, true)
+        // The person's key shows, and Reset's is still the fixed one.
+        let user = MenuCommands.settingsItems(userKeys: ["menu:close-tab": "Accel Shift K", "toggle-zen": ""])
+        let changed = Dictionary(uniqueKeysWithValues: user.map { ($0.id, $0) })
+        XCTAssertEqual(changed["menu:close-tab"]?.keys, "⇧⌘K")
+        XCTAssertEqual(changed["menu:close-tab"]?.keystroke, "Accel W")
+        XCTAssertEqual(changed["toggle-zen"]?.keys, "")
     }
 
     func testAToggleSaysWhatItSaysNow() {

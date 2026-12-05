@@ -1356,12 +1356,12 @@ struct NewCommands: View {
         Button("New Tab") {
             WorkspaceTabs.open(target: newTarget, alone: false) { openWindow(id: $0) }
         }
-        .keyboardShortcut("t")
+        .userMenuKey("menu:new-tab", fixed: IPadMenuShortcut.newTab)
         Button("New Window") {
             // A window of its own, not a tab of the front one (#247).
             WorkspaceTabs.open(target: newTarget, alone: true) { openWindow(id: $0) }
         }
-        .keyboardShortcut("n", modifiers: [.command, .option])
+        .userMenuKey("menu:new-window", fixed: AppMenuShortcut.newWindow)
     }
 }
 
@@ -1389,7 +1389,7 @@ struct CloseCommand: View {
         Button("Close") {
             WorkspaceTabs.close(NSApp.keyWindow)
         }
-        .keyboardShortcut("w")
+        .userMenuKey("menu:close-tab", fixed: IPadMenuShortcut.closeTab)
     }
 }
 

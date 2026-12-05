@@ -2005,6 +2005,7 @@ private struct IPadAPIReferenceButton: View {
         Button(APIReferenceResources.title) {
             showAPIReference?.open()
         }
+        .userMenuKey("menu:api-reference", fixed: nil)
         .disabled(showAPIReference == nil)
     }
 }
@@ -2033,7 +2034,7 @@ private struct IPadPanelButton: View {
 
     var body: some View {
         Button(ToolbarMenu.terminalPanelTitle(shown: panel?.shown == true)) { panel?.toggle() }
-            .keyboardShortcut(IPadMenuShortcut.terminalPanel)
+            .userMenuKey("menu:terminal-panel", fixed: IPadMenuShortcut.terminalPanel)
             .disabled(panel == nil)
     }
 }
@@ -2082,7 +2083,7 @@ private struct IPadInspectorButton: View {
         Button(inspector?.shown == true ? "Hide Inspector" : "Show Inspector") {
             inspector?.toggle()
         }
-        .keyboardShortcut("0", modifiers: [.command, .option])
+        .userMenuKey("toggle-inspector", fixed: AppMenuShortcut.inspector)
         .disabled(inspector?.available != true)
     }
 }
@@ -2096,6 +2097,8 @@ private struct IPadFillButton: View {
         Button(fill?.filled == nil ? IPadMenuTitle.fillScreen : IPadMenuTitle.restoreLayout) {
             fill?.toggle()
         }
+        // No key until the person gives one: ⇧⌘↩ is Cell › Run All Cells here.
+        .userMenuKey("menu:fill-window", fixed: nil)
         .disabled(fill == nil)
     }
 }
@@ -2116,10 +2119,10 @@ private struct IPadTabNavigationButtons: View {
 
     var body: some View {
         Button(IPadMenuTitle.previousTab) { tabs?.previousTab() }
-            .keyboardShortcut(IPadMenuShortcut.previousTab)
+            .userMenuKey("menu:previous-tab", fixed: IPadMenuShortcut.previousTab)
             .disabled(tabs?.canCycle != true)
         Button(IPadMenuTitle.nextTab) { tabs?.nextTab() }
-            .keyboardShortcut(IPadMenuShortcut.nextTab)
+            .userMenuKey("menu:next-tab", fixed: IPadMenuShortcut.nextTab)
             .disabled(tabs?.canCycle != true)
     }
 }
@@ -2167,7 +2170,7 @@ private struct IPadNewNotebook: View {
 
         if let tabs {
             Button(IPadMenuTitle.newTab) { tabs.newTab() }
-                .keyboardShortcut(IPadMenuShortcut.newTab)
+                .userMenuKey("menu:new-tab", fixed: IPadMenuShortcut.newTab)
         }
 
         // A DuckDB prompt in the page, for the notebook folder (#679).
@@ -2187,7 +2190,7 @@ private struct IPadNewNotebook: View {
         if let tabs {
             Divider()
             Button(IPadMenuTitle.closeTab) { tabs.closeTab() }
-                .keyboardShortcut(IPadMenuShortcut.closeTab)
+                .userMenuKey("menu:close-tab", fixed: IPadMenuShortcut.closeTab)
                 .disabled(!tabs.canClose)
         }
     }

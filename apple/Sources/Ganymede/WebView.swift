@@ -1370,6 +1370,13 @@ extension WebViewCoordinator {
               let body = message.body as? [String: Any],
               let id = body["id"] as? String, !id.isEmpty
         else { return }
+        // The keys the person gave the app's commands (#1169): the app's
+        // own, whichever tab's page sends them, so no tab check.
+        if let changes = UserMenuKeys.changes(in: body) {
+            UserMenuKeyStore.shared.apply(changes)
+            return
+        }
+        if id == UserMenuKeys.messageID { return }
         onAppCommand?(id)
     }
 }

@@ -12,9 +12,31 @@ struct AppCommandItem: Encodable, Equatable {
     let label: String
     /// The palette group: `View`.
     let group: String
-    /// The menu's key as the menu writes it, `⌃⌘S`; `""` for none.
+    /// The menu's key as the menu writes it now, `⌃⌘S` (the person's, if
+    /// they chose one); `""` for none.
     let keys: String
     let enabled: Bool
+    /// The menu's own key as a Lumino keystroke, `Accel Ctrl S`, which Reset
+    /// restores in Settings (#1169); `""` for none.
+    var keystroke: String = ""
+    /// Whether Settings can give it a key (#1169): false for the system's
+    /// own menu items and any the app doesn't draw with a key of its own.
+    var rebindable: Bool = false
+}
+
+extension AppCommandItem {
+    /// A command with a key equivalent of the app's own (#1169): `fixed` is
+    /// its key until the person's `user` map says another, and `rebindable`
+    /// says whether Settings may.
+    init(
+        id: String, label: String, group: String, fixed: MenuShortcut?, rebindable: Bool = true,
+        enabled: Bool, user: [String: String]
+    ) {
+        self.init(
+            id: id, label: label, group: group,
+            keys: UserMenuKeys.glyphs(id: id, fixed: fixed, user: user), enabled: enabled,
+            keystroke: fixed.flatMap(UserMenuKeys.keystroke(for:)) ?? "", rebindable: rebindable)
+    }
 }
 
 /// The View commands the app hands its page's palette (#1166, #1173), each doing
@@ -26,19 +48,23 @@ enum AppCommandList {
         inspectorShown: Bool,
         inspectorAvailable: Bool,
         zen: Bool,
-        toolbarShown: Bool
+        toolbarShown: Bool,
+        userKeys: [String: String] = [:]
     ) -> [AppCommandItem] {
         var items: [AppCommandItem] = []
         // A compact iPad collapses the split view to one stack that shows
         // the sidebar's list, so its sidebar has no Show or Hide there (#1166).
         if sidebarAvailable {
+            // The system's Show/Hide Sidebar owns its key (`SidebarCommands`).
             items.append(
                 AppCommandItem(
                     id: "toggle-sidebar",
                     label: sidebarShown ? "Hide Sidebar" : "Show Sidebar",
                     group: "View",
-                    keys: "⌃⌘S",
-                    enabled: true
+                    fixed: AppMenuShortcut.sidebar,
+                    rebindable: false,
+                    enabled: true,
+                    user: userKeys
                 )
             )
         }
@@ -47,10 +73,11 @@ enum AppCommandList {
                 id: "toggle-inspector",
                 label: inspectorShown ? "Hide Inspector" : "Show Inspector",
                 group: "View",
-                keys: "⌥⌘0",
+                fixed: AppMenuShortcut.inspector,
                 // Only a tab with a notebook has one, as `InspectorCommands`
                 // disables its item (#729).
-                enabled: inspectorAvailable
+                enabled: inspectorAvailable,
+                user: userKeys
             )
         )
         // Zen mode and the toolbar are the window's, on every tab (#1173).
@@ -59,8 +86,9 @@ enum AppCommandList {
                 id: ZenMenu.zenID,
                 label: ZenMenu.zenTitle(inZen: zen),
                 group: "View",
-                keys: ZenMenu.zenKeys,
-                enabled: true
+                fixed: AppMenuShortcut.zen,
+                enabled: true,
+                user: userKeys
             )
         )
         items.append(
@@ -68,8 +96,9 @@ enum AppCommandList {
                 id: ZenMenu.toolbarID,
                 label: ZenMenu.toolbarTitle(shown: toolbarShown),
                 group: "View",
-                keys: ZenMenu.toolbarKeys,
-                enabled: true
+                fixed: AppMenuShortcut.toolbar,
+                enabled: true,
+                user: userKeys
             )
         )
         return items
@@ -140,10 +169,39 @@ struct MenuShortcut: Equatable {
         if modifiers.contains(.option) { out += "⌥" }
         if modifiers.contains(.shift) { out += "⇧" }
         if modifiers.contains(.command) { out += "⌘" }
-        let c = key.character
-        out += c == "\t" ? "⇥" : String(c).uppercased()
-        return out
+        if let name = Self.keyNames.first(where: { $0.key == key })?.glyph { return out + name }
+        return out + String(key.character).uppercased()
     }
+
+    /// The glyphs of the keys that aren't one character, as the Mac's menus
+    /// write them.
+    private static let keyNames: [(key: KeyEquivalent, glyph: String)] = [
+        (.tab, "⇥"), (.return, "↩"), (.space, "Space"), (.delete, "⌫"), (.deleteForward, "⌦"),
+        (.escape, "⎋"), (.upArrow, "↑"), (.downArrow, "↓"), (.leftArrow, "←"), (.rightArrow, "→"),
+        (.home, "↖"), (.end, "↘"), (.pageUp, "⇞"), (.pageDown, "⇟"),
+    ]
+}
+
+/// The fixed keys of the app's commands that the palette lists (#1169),
+/// shared by the menus that draw them and the rows that name them, so the
+/// two can't drift. The sidebar's is the system's, so the person can't
+/// change it; a command with no key here has none until the person gives it
+/// one. The tab, panel and code font keys are `IPadMenuShortcut`'s.
+enum AppMenuShortcut {
+    static let sidebar = MenuShortcut(key: "s", modifiers: [.control, .command])
+    static let inspector = MenuShortcut(key: "0", modifiers: [.command, .option])
+    static let zen = MenuShortcut(key: "z", modifiers: [.control, .command])
+    static let toolbar = MenuShortcut(key: "t", modifiers: [.command, .option])
+    static let newWindow = MenuShortcut(key: "n", modifiers: [.command, .option])
+    static let showAllTabs = MenuShortcut(key: "\\", modifiers: [.command, .shift])
+    static let open = MenuShortcut(key: "o")
+    static let openFolder = MenuShortcut(key: "o", modifiers: [.command, .shift])
+    static let newTerminal = MenuShortcut(key: "`", modifiers: [.control, .shift])
+    static let statusBar = MenuShortcut(key: "/")
+    static let fillWindow = MenuShortcut(key: .return, modifiers: [.command, .shift])
+    /// The system's Settings… item.
+    static let settings = MenuShortcut(key: ",")
+    static let agentSettings = MenuShortcut(key: ",", modifiers: [.command, .option])
 }
 
 extension View {
@@ -200,45 +258,45 @@ struct IPadMenuState: Equatable {
 /// Kernel menus, Find, New DuckDB Console), and the sidebar, inspector,
 /// Zen and toolbar rows (`AppCommandList`).
 enum IPadMenuCommands {
-    static func items(_ s: IPadMenuState) -> [AppCommandItem] {
+    static func items(_ s: IPadMenuState, userKeys: [String: String] = [:]) -> [AppCommandItem] {
+        func row(
+            _ id: String, _ label: String, _ group: String, _ fixed: MenuShortcut?, enabled: Bool = true
+        ) -> AppCommandItem {
+            AppCommandItem(
+                id: id, label: label, group: group, fixed: fixed, enabled: enabled, user: userKeys)
+        }
         var items: [AppCommandItem] = []
         if s.hasTabs {
             items += [
-                AppCommandItem(
-                    id: "menu:new-tab", label: IPadMenuTitle.newTab, group: "Window",
-                    keys: IPadMenuShortcut.newTab.glyphs, enabled: true),
-                AppCommandItem(
-                    id: "menu:close-tab", label: IPadMenuTitle.closeTab, group: "Window",
-                    keys: IPadMenuShortcut.closeTab.glyphs, enabled: s.canClose),
-                AppCommandItem(
-                    id: "menu:next-tab", label: IPadMenuTitle.nextTab, group: "Window",
-                    keys: IPadMenuShortcut.nextTab.glyphs, enabled: s.canCycle),
-                AppCommandItem(
-                    id: "menu:previous-tab", label: IPadMenuTitle.previousTab, group: "Window",
-                    keys: IPadMenuShortcut.previousTab.glyphs, enabled: s.canCycle),
+                row("menu:new-tab", IPadMenuTitle.newTab, "Window", IPadMenuShortcut.newTab),
+                row(
+                    "menu:close-tab", IPadMenuTitle.closeTab, "Window", IPadMenuShortcut.closeTab,
+                    enabled: s.canClose),
+                row(
+                    "menu:next-tab", IPadMenuTitle.nextTab, "Window", IPadMenuShortcut.nextTab,
+                    enabled: s.canCycle),
+                row(
+                    "menu:previous-tab", IPadMenuTitle.previousTab, "Window",
+                    IPadMenuShortcut.previousTab, enabled: s.canCycle),
             ]
         }
         items += [
-            AppCommandItem(
-                id: "menu:terminal-panel",
-                label: ToolbarMenu.terminalPanelTitle(shown: s.panelShown), group: "View",
-                keys: IPadMenuShortcut.terminalPanel.glyphs, enabled: true),
-            AppCommandItem(
-                id: "menu:fill-window",
-                label: s.filled ? IPadMenuTitle.restoreLayout : IPadMenuTitle.fillScreen,
-                group: "View", keys: "", enabled: true),
-            AppCommandItem(
-                id: "menu:code-font-bigger", label: CodeFontMenuTitle.bigger, group: "View",
-                keys: IPadMenuShortcut.codeFontBigger.glyphs, enabled: true),
-            AppCommandItem(
-                id: "menu:code-font-smaller", label: CodeFontMenuTitle.smaller, group: "View",
-                keys: IPadMenuShortcut.codeFontSmaller.glyphs, enabled: true),
-            AppCommandItem(
-                id: "menu:code-font-actual-size", label: CodeFontMenuTitle.actualSize,
-                group: "View", keys: IPadMenuShortcut.codeFontActualSize.glyphs, enabled: true),
-            AppCommandItem(
-                id: "menu:api-reference", label: APIReferenceResources.title, group: "Help",
-                keys: "", enabled: s.apiReferenceAvailable),
+            row(
+                "menu:terminal-panel", ToolbarMenu.terminalPanelTitle(shown: s.panelShown), "View",
+                IPadMenuShortcut.terminalPanel),
+            row(
+                "menu:fill-window", s.filled ? IPadMenuTitle.restoreLayout : IPadMenuTitle.fillScreen,
+                "View", nil),
+            row("menu:code-font-bigger", CodeFontMenuTitle.bigger, "View", IPadMenuShortcut.codeFontBigger),
+            row(
+                "menu:code-font-smaller", CodeFontMenuTitle.smaller, "View",
+                IPadMenuShortcut.codeFontSmaller),
+            row(
+                "menu:code-font-actual-size", CodeFontMenuTitle.actualSize, "View",
+                IPadMenuShortcut.codeFontActualSize),
+            row(
+                "menu:api-reference", APIReferenceResources.title, "Help", nil,
+                enabled: s.apiReferenceAvailable),
         ]
         return items
     }
@@ -276,14 +334,51 @@ extension IPadMenuCommands {
 
     /// The whole list the iPad sends: the window's View commands, then the
     /// menu's.
-    static func sentItems(app: AppCommandState, menu: IPadMenuState) -> [AppCommandItem] {
+    static func sentItems(
+        app: AppCommandState, menu: IPadMenuState, userKeys: [String: String] = [:]
+    ) -> [AppCommandItem] {
         AppCommandList.items(
             sidebarShown: app.sidebarShown,
             sidebarAvailable: app.sidebarAvailable,
             inspectorShown: app.inspectorShown,
             inspectorAvailable: app.inspectorAvailable,
             zen: app.zen,
-            toolbarShown: app.toolbarShown
-        ) + items(menu)
+            toolbarShown: app.toolbarShown,
+            userKeys: userKeys
+        ) + items(menu, userKeys: userKeys)
+    }
+}
+
+extension IPadMenuCommands {
+    /// What Settings › Shortcuts lists on the iPad (#1169): the page asks the
+    /// app, and the app answers with the commands whose keys it can change,
+    /// and those whose fixed keys the check must know, with neutral titles.
+    static func settingsItems(userKeys: [String: String]) -> [AppCommandItem] {
+        func row(
+            _ id: String, _ label: String, _ group: String, _ fixed: MenuShortcut?,
+            rebindable: Bool = true
+        ) -> AppCommandItem {
+            AppCommandItem(
+                id: id, label: label, group: group, fixed: fixed, rebindable: rebindable,
+                enabled: true, user: userKeys)
+        }
+        return [
+            row("toggle-sidebar", "Show or Hide Sidebar", "View", AppMenuShortcut.sidebar, rebindable: false),
+            row("toggle-inspector", "Show or Hide Inspector", "View", AppMenuShortcut.inspector),
+            row(ZenMenu.zenID, "Enter or Exit Zen Mode", "View", AppMenuShortcut.zen),
+            row(ZenMenu.toolbarID, "Show or Hide Toolbar", "View", AppMenuShortcut.toolbar),
+            row("menu:new-tab", IPadMenuTitle.newTab, "Window", IPadMenuShortcut.newTab),
+            row("menu:close-tab", IPadMenuTitle.closeTab, "Window", IPadMenuShortcut.closeTab),
+            row("menu:next-tab", IPadMenuTitle.nextTab, "Window", IPadMenuShortcut.nextTab),
+            row("menu:previous-tab", IPadMenuTitle.previousTab, "Window", IPadMenuShortcut.previousTab),
+            row("menu:terminal-panel", "Show or Hide Terminal Panel", "View", IPadMenuShortcut.terminalPanel),
+            row("menu:fill-window", "Fill Screen or Restore Layout", "View", nil),
+            row("menu:code-font-bigger", CodeFontMenuTitle.bigger, "View", IPadMenuShortcut.codeFontBigger),
+            row("menu:code-font-smaller", CodeFontMenuTitle.smaller, "View", IPadMenuShortcut.codeFontSmaller),
+            row(
+                "menu:code-font-actual-size", CodeFontMenuTitle.actualSize, "View",
+                IPadMenuShortcut.codeFontActualSize),
+            row("menu:api-reference", APIReferenceResources.title, "Help", nil),
+        ]
     }
 }

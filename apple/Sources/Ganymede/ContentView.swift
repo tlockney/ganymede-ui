@@ -928,9 +928,9 @@ struct ContentView: View {
                 // ⌃⌘Z and ⌥⌘T here too, so they reach the scene whatever has
                 // focus, as ⌘4 does (#1073, #1173).
                 Button(ZenMenu.zenTitle(inZen: inZen)) { toggleZen() }
-                    .keyboardShortcut("z", modifiers: [.control, .command])
+                    .userMenuKey(ZenMenu.zenID, fixed: AppMenuShortcut.zen)
                 Button(ZenMenu.toolbarTitle(shown: toolbarShown)) { toolbarShown.toggle() }
-                    .keyboardShortcut("t", modifiers: [.command, .option])
+                    .userMenuKey(ZenMenu.toolbarID, fixed: AppMenuShortcut.toolbar)
             }
             .buttonStyle(.plain)
             .opacity(0)
@@ -1422,7 +1422,8 @@ struct ContentView: View {
             inspectorShown: appCommandState.inspectorShown,
             inspectorAvailable: appCommandState.inspectorAvailable,
             zen: appCommandState.zen,
-            toolbarShown: appCommandState.toolbarShown
+            toolbarShown: appCommandState.toolbarShown,
+            userKeys: UserMenuKeyStore.shared.keys
         )
         // The menu bar's own items, with their current titles and state (#1167).
         if let menu = NSApp.mainMenu { items += MenuCommands.items(in: menu) }
@@ -2942,7 +2943,8 @@ struct ContentView: View {
     /// Sends the active page the app's commands (#1166), for its palette.
     private func sendAppCommands() {
         currentPageModel.run("app-commands", arg: AppCommandList.json(
-            IPadMenuCommands.sentItems(app: iPadAppCommandState, menu: iPadMenuState)))
+            IPadMenuCommands.sentItems(
+                app: iPadAppCommandState, menu: iPadMenuState, userKeys: UserMenuKeyStore.shared.keys)))
     }
 
     /// What the iPad menu's commands in the page's palette depend on (#1167).
