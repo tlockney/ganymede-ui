@@ -79,7 +79,7 @@ final class IOSConnectedMachineUITests: GanymedeUITestCase {
         noteRow.tap()
         let noteEditor = app.textViews["editor-text-view"].firstMatch
         waitFor(noteEditor, timeout: 15)
-        element("editor-close-button").tap()
+        closeEditor()
 
         // Verify #858 machine terminal menu (no Kernel Log tab on iPad panel).
         if isPad {
@@ -118,7 +118,7 @@ final class IOSConnectedMachineUITests: GanymedeUITestCase {
         waitForTextInWebView("jupyter.display", timeout: 25)
         element("run-button").tap()
 
-        let web = app.webViews.firstMatch
+        let web = selectedWebView(timeout: 25)
         waitFor(web.links["RefusedRun"], timeout: 25)
         web.links["RefusedRun"].tap()
         let refusedAlert = app.alerts.staticTexts.containing(

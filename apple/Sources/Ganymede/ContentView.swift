@@ -48,6 +48,18 @@ struct ContentView: View {
     @State private var didEnsureUITestLayout = false
     /// Whether the bottom status bar shows, kept across launches (#882).
     @AppStorage(StatusBarContent.shownKey, store: UITestHarness.defaults) private var statusBarShown = true
+    /// Whether the window's toolbar shows (#1173), kept with the window.
+    @SceneStorage("toolbar.shown") private var toolbarShown = true
+    /// Zen mode (#1173): the layout from before, as JSON, while the window
+    /// is in it; `""` when it isn't. Kept so a window that quit in Zen mode
+    /// can put its layout back when it opens.
+    @SceneStorage("zen.snapshot") private var zenSnapshot = ""
+    /// Settings › General's "Hide status bar in Zen mode" (#1173).
+    @AppStorage(ZenMode.hidesStatusBarKey, store: UITestHarness.defaults) private var zenHidesStatusBar = true
+    /// A fill to put back once leaving Zen mode has shown its panels (#1173).
+    @State private var zenRefill: WindowArea?
+    /// Whether this window has already left a Zen mode it was restored in.
+    @State private var didExitZenOnLaunch = false
     /// A newer release, once a check found it (#411).
     private let updater = AppUpdater.shared
 
@@ -162,6 +174,16 @@ struct ContentView: View {
     @SceneStorage("inspector.width") private var inspectorWidth = InspectorController.defaultWidth
     /// Synchronizes `inspect-variables` commands with the iPad's page (#276).
     @State private var variablesSync = VariablesInspectionSync()
+    /// Whether the scene's toolbar (its navigation bar) shows (#1173), kept per scene.
+    @SceneStorage("toolbar.shown") private var toolbarShown = true
+    /// Zen mode (#1173): the layout from before, as JSON, while the scene is
+    /// in it; `""` when it isn't. Kept so a scene that quit in Zen mode
+    /// can put its layout back when it opens.
+    @SceneStorage("zen.snapshot") private var zenSnapshot = ""
+    /// A fill to put back once leaving Zen mode has shown its panels (#1173).
+    @State private var zenRefill: WindowArea?
+    /// Whether this scene has already left a Zen mode it was restored in.
+    @State private var didExitZenOnLaunch = false
     /// Synchronizes `agent-open` commands with the iPad's page (#123, #276).
     @State private var agentSync = AgentInspectionSync()
     /// Multi-WebView tab store for iPad scenes (notebooks, DuckDB consoles,
@@ -280,6 +302,8 @@ struct ContentView: View {
         // them would rebuild the window's web view when a notebook opens or
         // closes in place.
         .toolbar(removing: showsNotebook ? .title : nil)
+        // Zen mode and View › Hide Toolbar (#1173): the title bar stays.
+        .toolbar(toolbarShown ? .automatic : .hidden, for: .windowToolbar)
         // The toolbar's band takes the page's own window colour from frame 0
         // for notebook, folder, loading, and editor tabs (#892, #905), so the
         // toolbar, custom tab strip, and detail canvas read as one continuous
@@ -625,11 +649,37 @@ struct ContentView: View {
     }
     #endif
 
+    #if os(macOS)
+    /// `macPanelSync` with Zen mode: its View menu items, the fill it puts
+    /// back, and leaving it when a window opens in it (#1173).
+    private var macZenSync: some View {
+        macPanelSync
+        .focusedSceneValue(\.zenToggles, ZenToggles(
+            zen: inZen,
+            toolbarShown: toolbarShown,
+            toggleZen: toggleZen,
+            toggleToolbar: { toolbarShown.toggle() }
+        ))
+        // After this update's other handlers: showing the panel or inspector
+        // restores a layout, so the fill goes back once they have run.
+        .onChange(of: zenRefill) { _, area in
+            guard let area else { return }
+            zenRefill = nil
+            DispatchQueue.main.async { applyZenFill(area) }
+        }
+        .onAppear {
+            guard !didExitZenOnLaunch else { return }
+            didExitZenOnLaunch = true
+            if inZen { exitZen(onLaunch: true) }
+        }
+    }
+    #endif
+
     var body: some View {
         #if os(macOS)
         // In three parts: as one expression the type checker gave up
         // (#356).
-        macPanelSync
+        macZenSync
         .focusedSceneValue(\.inspectorController, activePage != nil ? inspector : nil)
         .modifier(InspectorAvailability(
             inspector: inspector, shows: showsNotebook, fillsWindow: layout.filled == .inspector
@@ -831,12 +881,33 @@ struct ContentView: View {
                     width: size.width, height: size.height)
                 guard shouldHide != portrait else { return }
                 portrait = shouldHide
-                if shouldHide {
-                    columns = .hidden
-                } else if !workspaceLayout.hidesSidebar {
-                    columns = .automatic
-                }
+                columns = ZenMode.iPadColumns(
+                    inZen: inZen, portrait: shouldHide, hidesSidebar: workspaceLayout.hidesSidebar)
             }
+        }
+    }
+
+    /// `iPadRoot` with Zen mode: its View menu items, the fill it puts back,
+    /// and leaving it when a scene opens in it (#1173).
+    private var iPadZenRoot: some View {
+        iPadRoot
+        .focusedSceneValue(\.zenToggles, ZenToggles(
+            zen: inZen,
+            toolbarShown: toolbarShown,
+            toggleZen: toggleZen,
+            toggleToolbar: { toolbarShown.toggle() }
+        ))
+        // After this update's other handlers: showing the inspector clears a
+        // fill, so the fill goes back once they have run.
+        .onChange(of: zenRefill) { _, area in
+            guard let area else { return }
+            zenRefill = nil
+            DispatchQueue.main.async { applyZenFill(area) }
+        }
+        .onAppear {
+            guard !didExitZenOnLaunch else { return }
+            didExitZenOnLaunch = true
+            if inZen { exitZen(onLaunch: true) }
         }
     }
 
@@ -854,6 +925,12 @@ struct ContentView: View {
                     .keyboardShortcut("4", modifiers: .command)
                 Button("Find in Notebook") { triggerIPadSidebar(.find, focusFind: true) }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
+                // ⌃⌘Z and ⌥⌘T here too, so they reach the scene whatever has
+                // focus, as ⌘4 does (#1073, #1173).
+                Button(ZenMenu.zenTitle(inZen: inZen)) { toggleZen() }
+                    .keyboardShortcut("z", modifiers: [.control, .command])
+                Button(ZenMenu.toolbarTitle(shown: toolbarShown)) { toolbarShown.toggle() }
+                    .keyboardShortcut("t", modifiers: [.command, .option])
             }
             .buttonStyle(.plain)
             .opacity(0)
@@ -873,13 +950,7 @@ struct ContentView: View {
         )
         .focusedSceneValue(
             \.iPadFill,
-            IPadFillToggle(filled: workspaceLayout.filled) {
-                if workspaceLayout.filled != nil {
-                    workspaceLayout.restore()
-                } else {
-                    workspaceLayout.toggleMainFill()
-                }
-            }
+            IPadFillToggle(filled: workspaceLayout.filled, toggle: toggleIPadFill)
         )
         .focusedSceneValue(\.iPadTabCommands, iPadTabCommandsValue)
         .focusedSceneValue(\.iPadEditorDocument, iPadTabStore.activeEditorTab?.document)
@@ -898,10 +969,10 @@ struct ContentView: View {
             workspaceLayout: $workspaceLayout
         ))
         .onChange(of: workspaceLayout.hidesSidebar) { _, hides in
-            if hides {
-                columns = .hidden
-            } else if !portrait {
-                columns = .automatic
+            if let next = ZenMode.iPadColumnsOnFillChange(
+                inZen: inZen, portrait: portrait, hidesSidebar: hides
+            ) {
+                columns = next
             }
         }
         .onAppear {
@@ -912,6 +983,8 @@ struct ContentView: View {
         // inspector are the scene's, so the page is told what they say, and
         // told again when a freshly loaded page first posts its state.
         .onChange(of: iPadAppCommandState) { _, _ in sendAppCommands() }
+        // The iPad menu's commands in it too (#1167).
+        .onChange(of: iPadMenuState) { _, _ in sendAppCommands() }
         .onChange(of: panel.height) { _, new in panelHeight = new }
         // However the last terminal closed, the next one opens
         // under the notebook, not filling the screen.
@@ -986,8 +1059,12 @@ struct ContentView: View {
             if isPhone {
                 iPhoneRoot
             } else if drawsNativeChrome {
-                iPadRoot
+                iPadZenRoot
             } else {
+                // Neither pad nor phone (no other idiom in this target, whose
+                // family is iPhone and iPad): this stack has no reference
+                // screen to push onto, so Help and Settings › Help would open
+                // nothing (#1209).
                 NavigationStack { notebook }
             }
         }
@@ -1002,20 +1079,7 @@ struct ContentView: View {
         // page as a screen from the list.
         .focusedSceneValue(
             \.showAPIReference,
-            coverShown ? nil : APIReferenceAction(id: windowID, open: {
-                if isIPadTabbed {
-                    // Settings closes first, as Settings › Help does, so
-                    // the tab isn't selected under the sheet (#1160).
-                    sheetState.pendingSettings = false
-                    sheetState.dismissSettings()
-                    iPadTabStore.openReference(page: nil, anchor: nil)
-                    // A filling panel or inspector mustn't hide the tab
-                    // Help just asked for (#1160).
-                    workspaceLayout.noteContentOpened()
-                } else {
-                    openReferenceOnPhone()
-                }
-            })
+            coverShown ? nil : APIReferenceAction(id: windowID, open: openAPIReference)
         )
         .modifier(KeychainAlert(model: model))
         // A link's alert shows on the topmost thing presented: the window,
@@ -1342,7 +1406,9 @@ struct ContentView: View {
             sidebarAvailable: true,
             filled: layout.filled,
             inspectorShown: inspector.isVisible,
-            inspectorAvailable: showsNotebook
+            inspectorAvailable: showsNotebook,
+            zen: inZen,
+            toolbarShown: toolbarShown
         )
     }
 
@@ -1354,7 +1420,9 @@ struct ContentView: View {
             sidebarShown: appCommandState.sidebarShown,
             sidebarAvailable: appCommandState.sidebarAvailable,
             inspectorShown: appCommandState.inspectorShown,
-            inspectorAvailable: appCommandState.inspectorAvailable
+            inspectorAvailable: appCommandState.inspectorAvailable,
+            zen: appCommandState.zen,
+            toolbarShown: appCommandState.toolbarShown
         )
         // The menu bar's own items, with their current titles and state (#1167).
         if let menu = NSApp.mainMenu { items += MenuCommands.items(in: menu) }
@@ -1386,6 +1454,8 @@ struct ContentView: View {
         }
         switch view {
         case "toggle-sidebar": toggleSidebarFromCommand()
+        case ZenMenu.zenID: toggleZen()
+        case ZenMenu.toolbarID: toolbarShown.toggle()
         case "toggle-inspector":
             // As `InspectorCommands` disables View › Show/Hide Inspector for
             // a tab without a notebook (#729).
@@ -1408,6 +1478,70 @@ struct ContentView: View {
             layout.restore()
             sidebarShown = true
         }
+    }
+
+    /// Whether the window is in Zen mode (#1173).
+    private var inZen: Bool { !zenSnapshot.isEmpty }
+
+    /// The window's layout as it is now, as Zen mode saves and compares it.
+    private var currentZenSnapshot: ZenSnapshot {
+        ZenSnapshot(
+            sidebar: sidebarShown,
+            inspector: inspector.isShown,
+            panel: panel.isShown,
+            toolbar: toolbarShown,
+            filled: layout.filled
+        )
+    }
+
+    /// View › Enter / Exit Zen Mode (⌃⌘Z), and the palette's row (#1173).
+    private func toggleZen() {
+        if inZen { exitZen() } else { enterZen() }
+    }
+
+    /// Saves the layout, then hides the sidebar, inspector, panel and
+    /// toolbar, and restores a filled layout. The status bar goes by the
+    /// setting, as `inZen` says.
+    private func enterZen() {
+        let plan = ZenMode.enter(current: currentZenSnapshot)
+        zenSnapshot = plan.snapshot
+        applyZenLayout(plan.layout)
+    }
+
+    /// Puts back the layout from before Zen mode, keeping what was shown
+    /// during it. A window opening in Zen mode has not read its saved
+    /// panel and inspector yet, so it compares with what it stored.
+    private func exitZen(onLaunch: Bool = false) {
+        let now = onLaunch
+            ? ZenSnapshot(
+                sidebar: sidebarShown, inspector: inspectorShown, panel: panelShown,
+                toolbar: toolbarShown, filled: nil)
+            : currentZenSnapshot
+        let plan = ZenMode.exit(stored: zenSnapshot, now: now, onLaunch: onLaunch)
+        zenSnapshot = plan.snapshot
+        applyZenLayout(plan.layout)
+    }
+
+    /// Applies what a plan says the window shows.
+    private func applyZenLayout(_ shown: ZenSnapshot) {
+        sidebarShown = shown.sidebar
+        toolbarShown = shown.toolbar
+        // Also what the window stored, which its first appearance reads.
+        inspectorShown = shown.inspector
+        inspector.isShown = shown.inspector
+        panelShown = shown.panel
+        if shown.panel {
+            panel.show(startingOn: activeWindowTerminal)
+        } else {
+            panel.isShown = false
+        }
+        layout.restore()
+        zenRefill = shown.filled
+    }
+
+    private func applyZenFill(_ area: WindowArea) {
+        layout.restore()
+        layout.toggle(area)
     }
 
     private var isBlankWindow: Bool {
@@ -1897,9 +2031,11 @@ struct ContentView: View {
                         )
                     }
                 }
-                if statusBarShown {
+                let barDrawn = ZenMode.showsStatusBar(
+                    preference: statusBarShown, zen: inZen, hideInZen: zenHidesStatusBar)
+                if barDrawn {
                     let activeBar = StatusBarContent.showsContent(
-                        barShown: statusBarShown, showsNotebook: showsNotebook, filled: layout.filled)
+                        barShown: barDrawn, showsNotebook: showsNotebook, filled: layout.filled)
                     let barContent = activePage.map {
                         StatusBarContent.make(header: activeHeaderStatus, state: $0.page.state)
                     } ?? StatusBarContent()
@@ -2421,6 +2557,8 @@ struct ContentView: View {
         .navigationTitle(iPadDisplayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .modifier(IPadNotebookBarSurface(hasNotebook: activeEditor != nil || activePage.state.hasNotebook))
+        // Zen mode and View › Hide Toolbar (#1173): the iPad's own toolbar.
+        .toolbar(toolbarShown ? .automatic : .hidden, for: .navigationBar)
         .toolbar {
             IPadRedesignedToolbar(
                 width: detailWidth,
@@ -2788,7 +2926,9 @@ struct ContentView: View {
             sidebarAvailable: sizeClass != .compact,
             filled: workspaceLayout.filled,
             inspectorShown: inspectorOnScreen,
-            inspectorAvailable: iPadShowsNotebook
+            inspectorAvailable: iPadShowsNotebook,
+            zen: inZen,
+            toolbarShown: toolbarShown
         )
     }
 
@@ -2801,12 +2941,20 @@ struct ContentView: View {
 
     /// Sends the active page the app's commands (#1166), for its palette.
     private func sendAppCommands() {
-        currentPageModel.run("app-commands", arg: AppCommandList.json(AppCommandList.items(
-            sidebarShown: iPadAppCommandState.sidebarShown,
-            sidebarAvailable: iPadAppCommandState.sidebarAvailable,
-            inspectorShown: iPadAppCommandState.inspectorShown,
-            inspectorAvailable: iPadAppCommandState.inspectorAvailable
-        )))
+        currentPageModel.run("app-commands", arg: AppCommandList.json(
+            IPadMenuCommands.sentItems(app: iPadAppCommandState, menu: iPadMenuState)))
+    }
+
+    /// What the iPad menu's commands in the page's palette depend on (#1167).
+    private var iPadMenuState: IPadMenuState {
+        IPadMenuState(
+            panelShown: panelShown,
+            filled: workspaceLayout.filled != nil,
+            hasTabs: isIPadTabbed,
+            canClose: iPadTabCommandsValue.canClose,
+            canCycle: iPadTabCommandsValue.canCycle,
+            apiReferenceAvailable: !coverShown
+        )
     }
 
     /// Runs one of the app's commands from the page's palette (#1166), as the
@@ -2815,8 +2963,99 @@ struct ContentView: View {
         switch id {
         case "toggle-sidebar": toggleSidebarFromCommand()
         case "toggle-inspector": toggleInspector()
-        default: break
+        case ZenMenu.zenID: toggleZen()
+        case ZenMenu.toolbarID: toolbarShown.toggle()
+        case "app-commands":
+            // The page asks for a fresh list when its palette opens (#1167).
+            sendAppCommands()
+        default:
+            guard id.hasPrefix("menu:") else { break }
+            // After this WebKit callback returns, as on the Mac: Close Tab
+            // would otherwise close the web view whose callback is running.
+            DispatchQueue.main.async { runIPadMenuCommand(id) }
         }
+    }
+
+    /// Runs an iPad menu command from the palette (#1167), as its menu item
+    /// does; `IPadMenuCommands.action` is nil for an id that isn't listed or
+    /// is disabled, which does nothing.
+    private func runIPadMenuCommand(_ id: String) {
+        guard let action = IPadMenuCommands.action(for: id, state: iPadMenuState) else { return }
+        let tabs = iPadTabCommandsValue
+        switch action {
+        case .newTab: tabs.newTab()
+        case .closeTab: tabs.closeTab()
+        case .nextTab: tabs.nextTab()
+        case .previousTab: tabs.previousTab()
+        case .togglePanel: togglePanel()
+        case .toggleFill: toggleIPadFill()
+        case .codeFontBigger: CodeFont.adjustSize(by: 1)
+        case .codeFontSmaller: CodeFont.adjustSize(by: -1)
+        case .codeFontActualSize: CodeFont.resetSize()
+        case .apiReference: openAPIReference()
+        }
+    }
+
+    /// Whether the scene is in Zen mode (#1173).
+    private var inZen: Bool { !zenSnapshot.isEmpty }
+
+    /// The scene's layout as it is now, as Zen mode saves and compares it.
+    private var currentZenSnapshot: ZenSnapshot {
+        ZenSnapshot(
+            sidebar: sidebarColumnShown,
+            inspector: inspector.isShown,
+            panel: panel.isShown,
+            toolbar: toolbarShown,
+            filled: workspaceLayout.filled
+        )
+    }
+
+    /// View › Enter / Exit Zen Mode (⌃⌘Z), and the palette's row (#1173).
+    private func toggleZen() {
+        if inZen { exitZen() } else { enterZen() }
+    }
+
+    /// Saves the layout, then hides the sidebar column, inspector, panel and
+    /// toolbar, and restores a filled layout. The iPad has no status bar.
+    private func enterZen() {
+        let plan = ZenMode.enter(current: currentZenSnapshot)
+        zenSnapshot = plan.snapshot
+        columns = ZenMode.iPadColumns(
+            inZen: true, portrait: portrait, hidesSidebar: workspaceLayout.hidesSidebar)
+        applyZenLayout(plan.layout, onLaunch: false)
+        workspaceLayout.restore()
+    }
+
+    /// Puts back the layout from before Zen mode, keeping what was shown
+    /// during it. A scene opening in Zen mode has no panel (terminals don't
+    /// outlive the app) and a split view in its default state, so it
+    /// compares with what it stored, and leaves the panel closed.
+    private func exitZen(onLaunch: Bool = false) {
+        let now = onLaunch
+            ? ZenSnapshot(
+                sidebar: false, inspector: inspectorShown, panel: false,
+                toolbar: toolbarShown, filled: nil)
+            : currentZenSnapshot
+        let plan = ZenMode.exit(stored: zenSnapshot, now: now, onLaunch: onLaunch)
+        zenSnapshot = plan.snapshot
+        columns = ZenMode.iPadColumnsOnExit(sidebar: plan.layout.sidebar)
+        applyZenLayout(plan.layout, onLaunch: onLaunch)
+    }
+
+    /// Applies what a plan says the scene shows, besides its columns.
+    private func applyZenLayout(_ shown: ZenSnapshot, onLaunch: Bool) {
+        toolbarShown = shown.toolbar
+        // Also what the scene stored, which its first appearance reads.
+        inspectorShown = shown.inspector
+        inspector.isShown = shown.inspector
+        if !onLaunch { panel.isShown = shown.panel }
+        zenRefill = shown.filled
+    }
+
+    private func applyZenFill(_ area: WindowArea) {
+        // The inspector fills only as a column, and only when it shows.
+        if area == .inspector, !(inspector.isVisible && inspectorMode == .column) { return }
+        workspaceLayout.setFilled(area)
     }
 
     /// Shows or hides the iPad's sidebar column (#1166): showing it restores
@@ -2976,6 +3215,32 @@ struct ContentView: View {
             return URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
         }
         return currentPlace.isMachine ? (currentMachineName ?? "Machine") : MountedFolders.appFolderName
+    }
+
+    /// View › Fill Screen / Restore Layout, and the palette's row (#1167).
+    private func toggleIPadFill() {
+        if workspaceLayout.filled != nil {
+            workspaceLayout.restore()
+        } else {
+            workspaceLayout.toggleMainFill()
+        }
+    }
+
+    /// Help › API Reference, and the palette's row (#1167): on the iPad it
+    /// opens the scene's reference tab, on the iPhone the page as a screen.
+    private func openAPIReference() {
+        if isIPadTabbed {
+            // Settings closes first, as Settings › Help does, so
+            // the tab isn't selected under the sheet (#1160).
+            sheetState.pendingSettings = false
+            sheetState.dismissSettings()
+            iPadTabStore.openReference(page: nil, anchor: nil)
+            // A filling panel or inspector mustn't hide the tab
+            // Help just asked for (#1160).
+            workspaceLayout.noteContentOpened()
+        } else {
+            openReferenceOnPhone()
+        }
     }
 
     /// Shows or hides the iPad's bottom panel. Shown, it leaves a filled

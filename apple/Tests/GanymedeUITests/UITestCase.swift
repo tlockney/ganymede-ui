@@ -163,8 +163,50 @@ class GanymedeUITestCase: XCTestCase {
         return condition()
     }
 
+    /// Types a shortcut, and types it again (up to `retries` more times)
+    /// while `condition` doesn't hold (#1218). On iPadOS 26 UIKit registers
+    /// an app's key commands with the system only once it believes a
+    /// hardware keyboard is attached, and it doesn't count XCUITest's
+    /// synthetic keyboard as one. Until the app registers, a few keys
+    /// later, the system sends ⌘, ⌃ and ⌥ to its own ⌘ overlay and the app
+    /// gets the bare letter. Use it only for the first shortcut after a
+    /// launch, and only where the bare letter is harmless for whatever has
+    /// focus (in command mode `Z` undoes a cell operation; in a cell it
+    /// types). Then a retry can't undo a press that worked; `wait` is long
+    /// enough for a press that worked to show.
+    @discardableResult
+    func typeShortcut(
+        _ key: String,
+        modifierFlags: XCUIElement.KeyModifierFlags,
+        retries: Int = 5,
+        wait: TimeInterval = 3,
+        until condition: () -> Bool
+    ) -> Bool {
+        for _ in 0...retries {
+            app.typeKey(key, modifierFlags: modifierFlags)
+            if waitUntil(timeout: wait, condition: condition) { return true }
+        }
+        return false
+    }
+
     func waitForNotebookOpen(timeout: TimeInterval = 30) {
         waitForEnabled(element("run-button"), timeout: timeout)
+    }
+
+    /// The web view on screen. Hidden iPad tabs keep their web views in the
+    /// accessibility tree, so `app.webViews.firstMatch` can be another tab's
+    /// (#1190). Falls back to `firstMatch` when none is hittable in time.
+    /// The element is bound by index, so pick it again after tabs open,
+    /// close or hibernate.
+    func selectedWebView(timeout: TimeInterval = 10) -> XCUIElement {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if let web = app.webViews.allElementsBoundByIndex.first(where: \.isHittable) {
+                return web
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        } while Date() < deadline
+        return app.webViews.firstMatch
     }
 
     func waitForTextInWebView(_ text: String, timeout: TimeInterval = 30, file: StaticString = #filePath, line: UInt = #line) {
@@ -217,6 +259,16 @@ class GanymedeUITestCase: XCTestCase {
     #if os(iOS)
     var isPad: Bool {
         UIDevice.current.userInterfaceIdiom == .pad
+    }
+
+    /// Closes the text editor that is open. iPhone keeps its own Close
+    /// button (`editor-close-button`); since #1072 an iPad editor opens as a
+    /// tab, closed with the selected tab's `×` (`ipad-tab-close`). A dirty
+    /// editor asks Save / Don’t Save on both.
+    func closeEditor() {
+        let close = element(isPad ? "ipad-tab-close" : "editor-close-button")
+        waitFor(close, timeout: 15)
+        close.tap()
     }
     #endif
 

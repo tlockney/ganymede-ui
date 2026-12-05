@@ -29,6 +29,20 @@ for a private window, so there use the menu item or rebind the
 palette in the Shortcuts sheet. In the Mac app the menu's `⇧⌘P` stays as
 it is when you rebind it.
 
+The palette also lists commands the menus and buttons already run: Close
+Notebook and Clear Recent Notebooks (when you have recents), Restart Kernel
+and Run All Cells, Shut Down Kernel, Shut Down Other Kernels, Refresh Kernel
+List, Go to Cell… (it asks for the cell's number, counting from 1), Search Files… (in a browser, where it opens the sidebar on its file search; the apps' sidebars
+have their own), and, with
+the built-in agent on, Stop Agent (while it runs) and New Agent Conversation.
+Each is dimmed when it can't run: Close Notebook without a notebook, Shut Down
+Other Kernels without other kernels running, and so on, as the menus do where
+they have the item. Close Notebook saves first, and asks when it can't.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 Show Sidebar and Hide Sidebar, and Show Inspector and Hide Inspector, open
 and close the sidebar and the inspector, labelled by whatever they would do
 next. In a browser they are the page's own panels, on `Ctrl+Alt+S` and
@@ -42,9 +56,21 @@ inspector, so its palette keeps Show Inspector and Hide Inspector.
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release. The latest release's palette lists neither.
 
-In the Mac app the palette also lists the app's menu commands (New Tab,
-Open Folder…, Show Status Bar, Bigger Code Font and others) with their menu
-keys, dimmed when the menu item is, and runs the menu item.
+The Mac and iPad apps' View menus also have Enter Zen Mode and Exit Zen Mode
+(`⌃⌘Z`), which hide the sidebar, inspector, panel and toolbar and bring them
+back, and Show Toolbar and Hide Toolbar (`⌥⌘T`). The palette lists them
+with those keys. See [Zen mode](apps.md#zen-mode).
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+In the Mac and iPad apps the palette also lists the app's menu commands
+(New Tab, Bigger Code Font and others) with their menu keys, dimmed when the
+menu item is, and runs the menu item. The Mac lists most of its menus; the
+iPad lists a subset (the tab, terminal panel, fill, code font and API
+Reference commands), as the [iPad
+chapter](apps.md#ipad-and-iphone) describes.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
@@ -70,6 +96,28 @@ back; Reset All clears every change. Outside command mode, a single
 character (with or without Shift) types into the cell, so the sheet asks
 for ⌘, ⌃ or ⌥ (Ctrl or Alt elsewhere) with it, and it refuses a binding
 another shortcut already has where both could fire.
+
+Any command in the [command palette](#command-palette) can take a key too.
+The sheet lists them after the shortcuts above, in a section for each of the
+palette's groups (File, Cell, Kernel, View, Agent and App), with no key until you
+add one: New Notebook, Rename Notebook…, Run All Cells, Restart Kernel,
+Export as Markdown and Export as Script (one row each), Connect to a
+Server… and the rest (Settings… too, in a browser). The key runs the command, in command mode and in a cell, and shows
+beside the command in the palette. It does what picking the command does:
+it does nothing when the palette shows the command dimmed (Run All Cells
+with no notebook open), and Rename Notebook… opens the palette on the name
+field. A palette command's key needs ⌘, ⌃ or ⌥ (or a key such as `F5`)
+because it works while you type, and it can't be one another shortcut
+already has. The app's own menu commands in the palette keep their menu
+keys. In a cell, the editor's own keys (such as `Ctrl+/` for a comment or
+`Alt+↑` to move a line) win over a palette command bound to the same key.
+Outside the notebook's cells, in a text field such as the sidebar's search,
+a palette key needs ⌘ or ⌃ on a Mac (`Ctrl`, `Alt` or ⌘ elsewhere), since
+⌥ types characters there.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release, whose sheet lists only the shortcuts above.
 
 Changes are kept in the browser's local storage (`ganymede-ui:shortcuts`),
 so they belong to one browser and one origin: the same app served from
