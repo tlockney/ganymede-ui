@@ -46,7 +46,15 @@ export function ShortcutsOverlay({ onClose, onCustomize }: Props) {
     const before = document.activeElement;
     filter.current?.focus();
     return () => {
-      if (before instanceof HTMLElement && before.isConnected) before.focus();
+      // Back to where focus was. When that was nothing in particular (the
+      // body, as after a tap on rendered text on an iPad), the notebook
+      // takes it: in WKWebView a removed field with focus can leave the page
+      // without the keyboard, so the next key never reaches it.
+      const target =
+        before instanceof HTMLElement && before.isConnected && before !== document.body
+          ? before
+          : document.querySelector<HTMLElement>('.jp-Notebook');
+      target?.focus();
     };
   }, []);
 

@@ -143,6 +143,19 @@ describe('ShortcutsOverlay (#1170)', () => {
     before.remove();
   });
 
+  it('gives focus to the notebook when nothing in particular had it', () => {
+    const notebook = document.createElement('div');
+    notebook.className = 'jp-Notebook';
+    notebook.tabIndex = -1;
+    document.body.append(notebook);
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+    const view = render(<ShortcutsOverlay onClose={vi.fn()} onCustomize={vi.fn()} />);
+    view.unmount();
+    expect(notebook).toHaveFocus();
+    notebook.remove();
+  });
+
   it('keeps Tab inside the dialog', async () => {
     show();
     const done = screen.getByRole('button', { name: 'Done' });
