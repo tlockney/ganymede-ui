@@ -1111,11 +1111,14 @@ final class APIReferenceTests: XCTestCase {
         coordinator.onInsert = { inserted.append(($0, $1)) }
         let webView = try await loadStubPage(coordinator)
 
+        // The script ends in a value: WebKit's async `evaluateJavaScript`
+        // fails (InvalidTransition) on a script whose result is undefined.
         func post(_ action: String) async throws {
-            _ = try await webView.evaluateJavaScript(
+            let result = try await webView.evaluateJavaScript(
                 "window.webkit.messageHandlers.referenceExample.postMessage("
-                    + "{action:'\(action)',code:'x()',language:'typescript'})"
+                    + "{action:'\(action)',code:'x()',language:'typescript'}); 'posted'"
             )
+            XCTAssertEqual(result as? String, "posted")
         }
         func waitUntil(_ condition: () -> Bool) async throws {
             let deadline = Date().addingTimeInterval(5)
