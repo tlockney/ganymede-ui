@@ -190,7 +190,10 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         let run = element("run-button")
         let interrupt = element("interrupt-button")
         run.tap()
-        waitForEnabled(interrupt, timeout: 20)
+        // The app is busy running the cell, and on the CI simulators one
+        // accessibility snapshot can then take over 10 s, so 20 s left room
+        // for only two checks (#1190). The cell runs 60 s, so it's still busy.
+        waitForEnabled(interrupt, timeout: 45)
         interrupt.tap()
         waitForDisappearOrDisabledInterrupt(interrupt)
 
