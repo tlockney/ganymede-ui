@@ -5821,3 +5821,18 @@ button {
     justify-content: flex-end;
   }
 }
+
+/* ---------- Shortcuts overlay (#1170) ---------- */
+
+.shortcuts-overlay {
+  width: min(640px, calc(100vw - 32px));
+}
+
+.shortcuts-overlay .shortcuts-list {
+  margin-top: 10px;
+}
+
+.shortcuts-overlay .shortcuts-list:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}

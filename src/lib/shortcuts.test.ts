@@ -283,15 +283,19 @@ describe('keys for the palette’s commands (#1169)', () => {
     localStorage.clear();
   });
 
-  it('has a row per fixed command, none in SHORTCUTS, with no key by default', () => {
+  it('has a row per fixed command, none in SHORTCUTS, with no key by default but Keyboard Shortcuts', () => {
     const ids = PALETTE_SHORTCUTS.map(s => s.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toEqual(expect.arrayContaining(['palette:run-all', 'palette:export:script']));
     const shortcutIds = new Set(SHORTCUTS.map(s => s.id));
     for (const s of PALETTE_SHORTCUTS) {
-      expect(shortcutIds.has(s.command), s.id).toBe(false);
-      expect(keysFor(s.id)).toEqual([]);
+      // Keyboard Shortcuts (#1170) has the notebook's H and ? beside its own key.
+      if (s.command !== 'show-shortcuts') {
+        expect(shortcutIds.has(s.command), s.id).toBe(false);
+        expect(keysFor(s.id)).toEqual([]);
+      }
     }
+    expect(keysFor('palette:show-shortcuts')).toEqual([['Accel Alt /']]);
   });
 
   it('keeps a key set for one, and resets it alone or with the rest', () => {

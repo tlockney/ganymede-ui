@@ -42,6 +42,7 @@ import { dataKind } from './lib/data-files';
 import { ConnectSheet } from './components/ConnectSheet';
 import { UnsavedSheet } from './components/UnsavedSheet';
 import { EmptyState } from './components/EmptyState';
+import { ShortcutsOverlay } from './components/ShortcutsOverlay';
 import { ShortcutsSheet } from './components/ShortcutsSheet';
 import { HostAccessSheet } from './components/HostAccessSheet';
 import { PublishSheet } from './components/PublishSheet';
@@ -78,7 +79,6 @@ import {
   PALETTE_SHORTCUTS,
   registerAppCommands,
   SHOW_SHORTCUTS_EVENT,
-  customizations,
   firesInTextField,
   isAltGrText,
   matches,
@@ -516,6 +516,8 @@ export function App() {
     [paneKey],
   );
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  /** The read-only list of every key (#1170); the sheet above is the editing view. */
+  const [overlayOpen, setOverlayOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** Whether the palette shows, for the key handler (#1169). */
   const paletteOpenRef = useRef(false);
@@ -577,6 +579,8 @@ export function App() {
   const agentReadyRef = useRef<Promise<AgentSessionHandle | null> | null>(null);
   const otherSheetShown = useRef(false);
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
+  const closeOverlay = useCallback(() => setOverlayOpen(false), []);
+  const showOverlay = useCallback(() => setOverlayOpen(true), []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   /** Notebook Access, for the notebook open when it was asked for. */
@@ -614,7 +618,9 @@ export function App() {
   const [machineGrants, setMachineGrants] = useState<boolean | undefined>(undefined);
   // In the Apple apps these are tabs of the app's one Settings (#332); the
   // page's sheets are for the browser.
+  // The editing view: the overlay's Customize… (#1170).
   const openShortcuts = useCallback(() => {
+    setOverlayOpen(false);
     if (!showAppSettings('shortcuts')) setShortcutsOpen(true);
   }, []);
   const openSettings = useCallback(() => {
@@ -1141,7 +1147,8 @@ export function App() {
         return true;
       }
       case 'show-shortcuts':
-        openShortcuts();
+        // The read-only overlay, in the apps too: editing is Customize… (#1170).
+        showOverlay();
         return true;
       case 'show-settings':
         openSettings();
@@ -1915,8 +1922,7 @@ export function App() {
   // that command as picking it does. A disabled command does nothing, but
   // the key is still taken, so it doesn't type.
   const runKeyedPaletteCommand = (e: KeyboardEvent) => {
-    const assigned = customizations();
-    const row = PALETTE_SHORTCUTS.find(r => r.id in assigned && matches(e, r.id));
+    const row = PALETTE_SHORTCUTS.find(r => matches(e, r.id));
     if (!row || isAltGrText(e, row.id)) return;
     // A text field outside the notebook (the sidebar's search, a sheet's
     // field) keeps the keys that type: only a modifier's key is the
@@ -1993,6 +1999,7 @@ export function App() {
     sheetOpen ||
     !!blockedClose ||
     shortcutsOpen ||
+    overlayOpen ||
     settingsOpen ||
     notebookSheetOpen ||
     paletteOpen ||
@@ -2001,6 +2008,7 @@ export function App() {
     sheetOpen ||
     !!blockedClose ||
     shortcutsOpen ||
+    overlayOpen ||
     settingsOpen ||
     notebookSheetOpen ||
     !!expandedVariable;
@@ -2013,11 +2021,11 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [sidebarFloats, sheetShown]);
 
-  // From the notebook's H, and the Apple apps' Help menu.
+  // From the notebook's H and ? (#1170). The apps' Help menu runs `show-shortcuts`.
   useEffect(() => {
-    window.addEventListener(SHOW_SHORTCUTS_EVENT, openShortcuts);
-    return () => window.removeEventListener(SHOW_SHORTCUTS_EVENT, openShortcuts);
-  }, [openShortcuts]);
+    window.addEventListener(SHOW_SHORTCUTS_EVENT, showOverlay);
+    return () => window.removeEventListener(SHOW_SHORTCUTS_EVENT, showOverlay);
+  }, [showOverlay]);
 
   // From the sidebar, and later the Apple apps' Settings menu (#166).
   useEffect(() => {
@@ -2401,6 +2409,7 @@ export function App() {
         />
       )}
       {shortcutsOpen && <ShortcutsSheet onClose={closeShortcuts} />}
+      {overlayOpen && <ShortcutsOverlay onClose={closeOverlay} onCustomize={openShortcuts} />}
       {settingsOpen && <SettingsSheet onClose={closeSettings} />}
       {accessFor && backend && (
         <HostAccessSheet

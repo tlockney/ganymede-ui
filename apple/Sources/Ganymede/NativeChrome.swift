@@ -1505,6 +1505,25 @@ struct CommandPaletteCommand: View {
     }
 }
 
+/// Help › Keyboard Shortcuts: the page's read-only overlay of every key (#1170),
+/// whose Customize… opens Settings › Shortcuts. With no notebook window in
+/// front there is no page, so it opens the Settings tab as before. It has no
+/// menu key: the page owns ⌥⌘/ (a rebindable palette command), and a second
+/// owner would fire twice.
+struct KeyboardShortcutsCommand: View {
+    @FocusedValue(\.pageModel) private var page
+
+    var body: some View {
+        Button("Keyboard Shortcuts") {
+            if let page {
+                page.run("show-shortcuts")
+            } else {
+                SettingsOpener.show(.shortcuts)
+            }
+        }
+    }
+}
+
 /// The Cell menu. Keys the page already handles (⇧↩, A, B, M, DD, …) and
 /// keys owned by other Mac menus (⇧⌘↩ for View › Fill Window, #885) are not
 /// menu shortcuts: a menu key equivalent would fire while typing or shadow the

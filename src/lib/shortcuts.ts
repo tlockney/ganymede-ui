@@ -104,7 +104,13 @@ export const SHORTCUTS: readonly Shortcut[] = [
     group: 'Command mode',
     keys: [['Accel Alt Shift ]']],
   },
-  { id: 'show-shortcuts', label: 'Show keyboard shortcuts', group: 'Command mode', keys: [['H']] },
+  // `?` is Shift and the / key, as Lumino's keyboard layout names it (#1170).
+  {
+    id: 'show-shortcuts',
+    label: 'Show keyboard shortcuts',
+    group: 'Command mode',
+    keys: [['H'], ['Shift /']],
+  },
 
   {
     id: 'command-mode',
@@ -156,13 +162,13 @@ export const GROUP_NOTES: Readonly<Partial<Record<ShortcutGroup, string>>> = {
 };
 
 /**
- * Dispatched on `window` to open the shortcuts dialog: by the notebook's
- * command, and by the Apple apps' Help menu.
+ * Dispatched on `window` to open the read-only shortcuts overlay (#1170):
+ * by the notebook's H and ? commands.
  */
 export const SHOW_SHORTCUTS_EVENT = 'ganymede:show-shortcuts';
 
 /**
- * The palette's other commands (#1169), as rows with no key by default:
+ * The palette's other commands (#1169), as rows with no key by default (one has a default, #1170):
  * the id is `palette:<command>` (and `:<arg>` for an export format). They
  * fire while typing, so they count as `typed` in `problemWith`, and they
  * overlap every group.
@@ -187,7 +193,7 @@ export const PALETTE_SHORTCUTS: readonly PaletteShortcut[] = PALETTE_COMMANDS.ma
   command: c.id,
   ...(c.arg === undefined ? {} : { arg: c.arg }),
   ...(c.browserOnly ? { browserOnly: true as const } : {}),
-  keys: [],
+  keys: c.keys ?? [],
 }));
 
 type Row = { id: string; label: string; group: ShortcutGroup | 'Palette'; keys: Keys };
