@@ -6125,6 +6125,36 @@ describe('keys for the palette’s commands (#1169)', () => {
     });
   });
 
+  it('leaves a key the cell editor already took (defaultPrevented) alone', async () => {
+    const runAll = vi.fn(async () => {});
+    await open({ ...base(), runAll }, NOTEBOOK);
+    await screen.findByTestId('pane');
+    setKeys('palette:run-all', [['Alt F5']]);
+    await untilRuns(runAll, () => F5(alt));
+    // The editor's own binding handles the key in the capture phase.
+    const take = (e: Event) => e.preventDefault();
+    window.addEventListener('keydown', take, true);
+    try {
+      F5(alt);
+    } finally {
+      window.removeEventListener('keydown', take, true);
+    }
+    expect(runAll).not.toHaveBeenCalled();
+  });
+
+  it('leaves AltGr’s ] to the cell when a palette command is on Ctrl+Alt+9', async () => {
+    const runAll = vi.fn(async () => {});
+    await open({ ...base(), runAll }, NOTEBOOK);
+    await screen.findByTestId('pane');
+    setKeys('palette:run-all', [['Ctrl Alt 9']]);
+    const zero = (key: string) => press(key, 57, { ctrlKey: true, altKey: true }, window);
+    await untilRuns(runAll, () => zero('9'));
+    // AltGr+9 types ] on some layouts; Windows reports it as Ctrl+Alt.
+    const brace = zero(']');
+    expect(brace.defaultPrevented).toBe(false);
+    expect(runAll).not.toHaveBeenCalled();
+  });
+
   it('does nothing for a disabled command, but still takes the key', async () => {
     const interrupt = vi.fn(async () => {});
     const trust = vi.fn(async () => {});

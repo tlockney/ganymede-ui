@@ -99,7 +99,7 @@ another shortcut already has where both could fire.
 
 Any command in the [command palette](#command-palette) can take a key too.
 The sheet lists them after the shortcuts above, in a section for each of the
-palette's groups (File, Cell, Kernel, View and App), with no key until you
+palette's groups (File, Cell, Kernel, View, Agent and App), with no key until you
 add one: New Notebook, Rename Notebook…, Run All Cells, Restart Kernel,
 Export as Markdown and Export as Script (one row each), Connect to a
 Server… and the rest (Settings… too, in a browser). The key runs the command, in command mode and in a cell, and shows
