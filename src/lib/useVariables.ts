@@ -724,6 +724,8 @@ export function useVariables(
       };
       rerequestPages(nodes);
       for (const pin of mergedPinned) if (pin.node) rerequestPages([pin.node]);
+      // load() doesn't re-fetch the eval result, but the commit drops its pending page load.
+      if (evalStateRef.current?.kind === 'result') rerequestPages([evalStateRef.current.node]);
     } catch (e) {
       if (mine === generation.current) {
         committedSnapRef.current++;
