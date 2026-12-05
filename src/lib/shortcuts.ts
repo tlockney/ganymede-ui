@@ -347,7 +347,14 @@ function update(next: Overrides) {
 
 /** The key bindings of the shortcut `id`, the user's if set; none for an unknown id. */
 export function keysFor(id: string): Keys {
-  return overrides[id] ?? lookup(id)?.keys ?? [];
+  const own = overrides[id];
+  if (own) return own;
+  const keys = lookup(id)?.keys ?? [];
+  if (!id.startsWith('palette:') || !keys.length) return keys;
+  // A palette command's default key (#1170) came after the person's own
+  // bindings: one they gave another command keeps it, and this one has none.
+  const taken = Object.entries(overrides).flatMap(([other, ks]) => (other === id ? [] : ks));
+  return keys.filter(k => !taken.some(t => sameKeys([t], [k])));
 }
 
 export function isCustomized(id: string): boolean {

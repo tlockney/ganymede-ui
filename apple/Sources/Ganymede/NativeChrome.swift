@@ -1507,15 +1507,17 @@ struct CommandPaletteCommand: View {
 
 /// Help › Keyboard Shortcuts: the page's read-only overlay of every key (#1170),
 /// whose Customize… opens Settings › Shortcuts. With no notebook window in
-/// front there is no page, so it opens the Settings tab as before. It has no
-/// menu key: the page owns ⌥⌘/ (a rebindable palette command), and a second
-/// owner would fire twice.
+/// front, or one still loading, there is no page to ask, so it opens the
+/// Settings tab as before. It has no menu key: the page owns ⌥⌘/ (a rebindable
+/// palette command), and a second owner would fire twice.
 struct KeyboardShortcutsCommand: View {
     @FocusedValue(\.pageModel) private var page
 
     var body: some View {
         Button("Keyboard Shortcuts") {
-            if let page {
+            // A page that hasn't loaded would queue the command and open the
+            // overlay later, long after the person gave up: use Settings.
+            if let page, page.ready {
                 page.run("show-shortcuts")
             } else {
                 SettingsOpener.show(.shortcuts)

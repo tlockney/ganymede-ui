@@ -298,6 +298,23 @@ describe('keys for the palette’s commands (#1169)', () => {
     expect(keysFor('palette:show-shortcuts')).toEqual([['Accel Alt /']]);
   });
 
+  it('drops Keyboard Shortcuts’ default key when the person gave it to another command (#1170)', () => {
+    // A key from before the default existed: the person's own binding wins.
+    setKeys('palette:run-all', [['Accel Alt /']]);
+    expect(keysFor('palette:run-all')).toEqual([['Accel Alt /']]);
+    expect(keysFor('palette:show-shortcuts')).toEqual([]);
+    expect(isCustomized('palette:show-shortcuts')).toBe(false);
+    // Another key leaves the default alone, and giving the key back returns it.
+    setKeys('palette:run-all', [['Accel Shift R']]);
+    expect(keysFor('palette:show-shortcuts')).toEqual([['Accel Alt /']]);
+    setKeys('palette:run-all', [['Accel Alt /']]);
+    resetKeys('palette:run-all');
+    expect(keysFor('palette:show-shortcuts')).toEqual([['Accel Alt /']]);
+    // Its own override is the person's, whatever the others hold.
+    setKeys('palette:show-shortcuts', [['Alt F6']]);
+    expect(keysFor('palette:show-shortcuts')).toEqual([['Alt F6']]);
+  });
+
   it('keeps a key set for one, and resets it alone or with the rest', () => {
     setKeys('palette:run-all', [['Accel Shift R']]);
     setKeys('palette:export:script', [['Alt F5']]);

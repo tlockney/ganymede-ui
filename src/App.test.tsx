@@ -6497,6 +6497,59 @@ describe('keys for the palette’s commands (#1169)', () => {
       expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument();
     });
 
+    it('the toolbar’s ⋯ › Keyboard Shortcuts opens the overlay, not the editing sheet', async () => {
+      await loaded();
+      await userEvent.click(screen.getByRole('button', { name: 'More' }));
+      await userEvent.click(screen.getByRole('menuitem', { name: 'Keyboard Shortcuts' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' });
+      expect(within(dialog).getByRole('button', { name: 'Customize…' })).toBeInTheDocument();
+      expect(within(dialog).queryByRole('button', { name: /^Add a shortcut to/ })).toBeNull();
+    });
+
+    it('the app’s show-shortcuts opens nothing over the palette or the editing sheet', async () => {
+      await loaded();
+      await waitFor(() => expect(window.ganymede).toBeDefined());
+      // The page's state settles after the command: a closed overlay is not just a late one.
+      const run = async (command: string) => {
+        const done = await window.ganymede!.command(command);
+        await act(async () => {});
+        return done;
+      };
+      paletteKey();
+      await screen.findByRole('dialog', { name: 'Command palette' });
+      expect(await run('show-shortcuts')).toBe(true);
+      expect(overlay()).not.toBeInTheDocument();
+      await userEvent.keyboard('{Escape}');
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument(),
+      );
+      // The editing sheet is up: the overlay doesn't stack on it.
+      expect(await run('show-shortcuts')).toBe(true);
+      await userEvent.click(await screen.findByRole('button', { name: 'Customize…' }));
+      await screen.findAllByRole('button', { name: /^Add a shortcut to/ });
+      expect(await run('show-shortcuts')).toBe(true);
+      expect(screen.getAllByRole('dialog')).toHaveLength(1);
+      expect(screen.queryByRole('button', { name: 'Customize…' })).not.toBeInTheDocument();
+    });
+
+    it('Esc closes the overlay and leaves a floating sidebar open', async () => {
+      vi.stubGlobal(
+        'matchMedia',
+        vi.fn((q: string) => ({
+          matches: q === '(max-width: 719.98px)',
+          addEventListener() {},
+          removeEventListener() {},
+        })),
+      );
+      await loaded();
+      await userEvent.click(screen.getByRole('button', { name: 'Show Sidebar' }));
+      expect(screen.getByTestId('sidebar-scrim')).toBeInTheDocument();
+      await opens();
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(overlay()).not.toBeInTheDocument();
+      expect(screen.getByTestId('sidebar-scrim')).toBeInTheDocument();
+    });
+
     it('Customize… opens the editing sheet in a browser, and Esc returns focus', async () => {
       await loaded();
       const before = document.createElement('button');

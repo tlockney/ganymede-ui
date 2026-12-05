@@ -1148,7 +1148,8 @@ export function App() {
       }
       case 'show-shortcuts':
         // The read-only overlay, in the apps too: editing is Customize… (#1170).
-        showOverlay();
+        // Not over another sheet or the palette, as `command-palette` isn't.
+        if (!otherSheetShown.current && !paletteOpenRef.current) showOverlay();
         return true;
       case 'show-settings':
         openSettings();
@@ -2101,7 +2102,7 @@ export function App() {
               controller={controller}
               sidebarOpen={sidebarOpen}
               onToggleSidebar={() => setSidebarOpen(o => !o)}
-              onShowShortcuts={openShortcuts}
+              onShowShortcuts={showOverlay}
               onShowPalette={() => setPaletteOpen(true)}
               onToggleJournal={() => void runCommand.current('toggle-journal')}
               onToggleVariables={() => toggleInspectorTab('variables')}
@@ -2398,6 +2399,8 @@ export function App() {
           entries={paletteEntries(paletteContext())}
           startWith={paletteStart}
           onRun={(entry, arg) => {
+            // The command runs before the next render: the palette is no longer in its way.
+            paletteOpenRef.current = false;
             setPaletteOpen(false);
             setPaletteStart(undefined);
             runEntry.current(entry, arg);

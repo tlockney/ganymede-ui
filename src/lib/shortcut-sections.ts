@@ -47,7 +47,7 @@ const SYSTEM_KEYS = new Set([
 
 const APP_PREFIX = 'app:';
 
-/** The key's text as a person types a filter for it: "⌘S" and "cmd s" alike. */
+/** The key's searchable text: as shown ("⌘S", "Ctrl+S") and as Lumino names it ("Accel S"), so either matches. */
 export function keyText(keys: Keys): string {
   return keys.map(k => `${formatKeys(k)} ${k.join(' ')}`).join(' ');
 }

@@ -112,14 +112,21 @@ character (with or without Shift) types into the cell, so the sheet asks
 for ⌘, ⌃ or ⌥ (Ctrl or Alt elsewhere) with it, and it refuses a binding
 another shortcut already has where both could fire.
 
-Keyboard Shortcuts (`⌥⌘/`) is a palette command, so its key can be
-rebound like the others; the same key closes the list. In the Mac app the
-Help menu item has no key of its own, so the page's is the only one.
+Keyboard Shortcuts is a palette command too, so its key (`⌥⌘/` to start
+with) can be rebound like the others; the same key closes the list. In the
+Mac app the Help menu item has no key of its own, so the page's is the only
+one. A command you already gave that key keeps it, and Keyboard Shortcuts has
+none until you give it one.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release, where Keyboard Shortcuts has no palette command or
+> key (`H` and the menus open the editing sheet).
 
 Any command in the [command palette](#command-palette) can take a key too.
 The sheet lists them after the shortcuts above, in a section for each of the
-palette's groups (File, Cell, Kernel, View, Agent and App), with no key until you
-add one: New Notebook, Rename Notebook…, Run All Cells, Restart Kernel,
+palette's groups (File, Cell, Kernel, View, Agent, Help and App), with no
+key until you add one (Keyboard Shortcuts, in Help, comes with `⌥⌘/`): New Notebook, Rename Notebook…, Run All Cells, Restart Kernel,
 Export as Markdown and Export as Script (one row each), Connect to a
 Server… and the rest (Settings… too, in a browser). The key runs the command, in command mode and in a cell, and shows
 beside the command in the palette. It does what picking the command does:
@@ -232,6 +239,13 @@ origin across launches, so changes there last.
 | Toggle Inspector | `⌃⌥0` | `Ctrl+Alt+0`   |
 
 <!-- shortcuts:end -->
+
+Show keyboard shortcuts in command mode is `H` or `⇧/` (`?`).
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release, where `⇧/` does nothing and Show keyboard shortcuts
+> is `H` alone.
 
 The two Toggle rows are a browser's: the Mac and iPad apps draw their own
 sidebar and inspector, and the palette lists the apps' commands instead.

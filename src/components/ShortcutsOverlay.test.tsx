@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppCommand } from '../lib/native';
@@ -42,10 +42,11 @@ describe('ShortcutsOverlay (#1170)', () => {
   });
 
   const show = (onClose = vi.fn(), onCustomize = vi.fn()) => {
-    render(<ShortcutsOverlay onClose={onClose} onCustomize={onCustomize} />);
+    const view = render(<ShortcutsOverlay onClose={onClose} onCustomize={onCustomize} />);
     return {
       onClose,
       onCustomize,
+      unmount: () => view.unmount(),
       dialog: screen.getByRole('dialog', { name: 'Keyboard Shortcuts' }),
     };
   };
@@ -152,6 +153,31 @@ describe('ShortcutsOverlay (#1170)', () => {
     expect(done).toHaveFocus();
   });
 
+  it('takes Tab back into the dialog when focus is outside it', () => {
+    show();
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    outside.focus();
+    const tab = createEvent.keyDown(outside, { key: 'Tab', code: 'Tab', keyCode: 9 });
+    fireEvent(outside, tab);
+    expect(tab.defaultPrevented).toBe(true);
+    expect(screen.getByRole('searchbox')).toHaveFocus();
+    outside.remove();
+  });
+
+  it('keeps Esc and its key from reaching the page’s own handlers', () => {
+    show();
+    const heard = vi.fn();
+    window.addEventListener('keydown', heard);
+    try {
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      toggle();
+      expect(heard).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('keydown', heard);
+    }
+  });
+
   describe('the app’s menu keys', () => {
     it('lists the keys it sent, under the data’s groups, and none when it sent none', () => {
       show();
@@ -202,6 +228,19 @@ describe('ShortcutsOverlay (#1170)', () => {
     show();
     expect(screen.queryByText('Toggle Sidebar')).not.toBeInTheDocument();
     expect(screen.getByText('Command palette')).toBeInTheDocument();
+  });
+
+  it('leaves a palette command that is for a browser out in the apps', () => {
+    setKeys('palette:search-files', [['Accel Alt F']]);
+    setKeys('palette:rename', [['Accel Alt R']]);
+    const view = show();
+    expect(screen.getByText('Search Files…')).toBeInTheDocument();
+    view.unmount();
+    history.replaceState(null, '', '/?chrome=native');
+    show();
+    expect(screen.queryByText('Search Files…')).not.toBeInTheDocument();
+    // One for the app too stays.
+    expect(screen.getByText('Rename Notebook…')).toBeInTheDocument();
   });
 
   it('lists the browser’s sidebar row in a browser, where no app rows exist', () => {

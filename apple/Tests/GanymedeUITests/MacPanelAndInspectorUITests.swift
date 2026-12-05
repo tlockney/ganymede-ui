@@ -454,5 +454,46 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         _ = toolbarItem("Hide Toolbar")
         app.typeKey(.escape, modifierFlags: [])
     }
+
+    /// The Keyboard Shortcuts overlay (#1170): ⌥⌘/ opens and closes it from
+    /// command mode and from inside a cell editor, Esc closes it, and Help ›
+    /// Keyboard Shortcuts opens it. The page owns the key (the Help item has
+    /// none), so each press needs the web view to have the keyboard focus:
+    /// the cells are clicked first.
+    func testKeyboardShortcutsOverlayOpensFromTheKeyAndTheHelpMenu() throws {
+        try writeNotebook(
+            relativePath: "overlay.ipynb",
+            cells: [markdownCell("Overlay prose"), codeCell("const kilroy = 1;")]
+        )
+        launchApp(openPath: "overlay.ipynb", windowSize: "1000x700")
+        waitForNotebookOpen(timeout: 30)
+        waitForTextInWebView("Overlay prose", timeout: 25)
+        let overlay = shortcutsOverlay
+        XCTAssertFalse(overlay.exists)
+
+        // Command mode: a rendered Markdown cell is selected, not edited.
+        waitFor(webText("Overlay prose"), timeout: 10).click()
+        app.typeKey("/", modifierFlags: [.command, .option])
+        waitFor(overlay, timeout: 10)
+        // The same key closes it.
+        app.typeKey("/", modifierFlags: [.command, .option])
+        waitForDisappear(overlay, timeout: 10)
+
+        // Inside a cell editor, where a bare key would type.
+        waitFor(webText("kilroy"), timeout: 10).click()
+        app.typeKey("/", modifierFlags: [.command, .option])
+        waitFor(overlay, timeout: 10)
+        // Esc closes it, and the key was not typed into the cell.
+        app.typeKey(.escape, modifierFlags: [])
+        waitForDisappear(overlay, timeout: 10)
+        XCTAssertFalse(webText("kilroy/").exists, "⌥⌘/ didn't type into the cell")
+
+        // Help › Keyboard Shortcuts.
+        app.menuBars.menuBarItems["Help"].click()
+        app.menuBars.menuBarItems["Help"].menuItems["Keyboard Shortcuts"].click()
+        waitFor(overlay, timeout: 10)
+        app.typeKey(.escape, modifierFlags: [])
+        waitForDisappear(overlay, timeout: 10)
+    }
 }
 #endif
