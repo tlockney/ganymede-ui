@@ -13,6 +13,7 @@ import {
   keysFor,
   matches,
   problemWith,
+  registerAppCommands,
   resetKeys,
   setKeys,
   subscribe,
@@ -398,5 +399,123 @@ describe('keys for the palette’s commands (#1169)', () => {
     expect(firesInTextField({ ...none, altKey: true }, false)).toBe(true);
     expect(firesInTextField({ ...none, ctrlKey: true }, false)).toBe(true);
     expect(firesInTextField({ ...none, metaKey: true }, false)).toBe(true);
+  });
+});
+
+describe('the app’s own commands (#1169)', () => {
+  const app = (id: string, label: string, keystroke: string, rebindable = true) => ({
+    id,
+    label,
+    group: 'View',
+    keys: '',
+    enabled: true,
+    keystroke,
+    rebindable,
+  });
+  let post: ReturnType<typeof vi.fn>;
+  const inApp = () => {
+    post = vi.fn();
+    vi.stubGlobal('webkit', { messageHandlers: { appCommand: { postMessage: post } } });
+  };
+
+  afterEach(() => {
+    registerAppCommands([]);
+    resetKeys();
+    localStorage.clear();
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it('refuses a key the app’s fixed menu keys have, rebindable or not', () => {
+    registerAppCommands([
+      app('menu:open', 'Open…', 'Accel O'),
+      app('key:new-notebook', 'New Notebook', 'Accel N', false),
+      app('key:copy', 'Copy', 'Accel C', false),
+    ]);
+    // A fixed key the app lists only for this check.
+    expect(problemWith('app:menu:open', ['Accel N'])).toMatch(/is already New Notebook\.$/);
+    expect(problemWith('palette:run-all', ['Accel C'])).toMatch(/is already Copy\.$/);
+    expect(problemWith('palette:run-all', ['Accel N'])).toMatch(/is already New Notebook\.$/);
+    // Its own key is no clash with itself.
+    expect(problemWith('app:menu:open', ['Accel O'])).toBeUndefined();
+  });
+
+  it('refuses a second keystroke, a function key, and Shift with a symbol or digit', () => {
+    registerAppCommands([app('toggle-zen', 'Enter Zen Mode', 'Accel Ctrl Z')]);
+    expect(problemWith('app:toggle-zen', ['Ctrl K', 'Ctrl L'])).toBe(
+      'A menu key is a single keystroke.',
+    );
+    expect(problemWith('app:toggle-zen', ['Ctrl F5'])).toMatch(/can't be a menu key/);
+    // AppKit matches the character, so ⇧= would be "+": not what was recorded.
+    expect(problemWith('app:toggle-zen', ['Accel Shift ='])).toMatch(
+      /the menu matches the character Shift types/,
+    );
+    expect(problemWith('app:toggle-zen', ['Accel Shift 9'])).toMatch(/Shift types/);
+    // A letter and a named key keep Shift.
+    expect(problemWith('app:toggle-zen', ['Accel Shift K'])).toBeUndefined();
+    expect(problemWith('app:toggle-zen', ['Accel Shift Tab'])).toBeUndefined();
+    // The page's own rows keep theirs.
+    expect(problemWith('palette:run-all', ['Accel Shift ='])).toBeUndefined();
+  });
+
+  it('takes the code font’s ⌘+ as ⌘=, which AppKit fires it for', () => {
+    registerAppCommands([app('menu:code-font-bigger', 'Bigger Code Font', 'Accel =')]);
+    expect(problemWith('palette:run-all', ['Accel ='])).toMatch(/is already Bigger Code Font\./);
+  });
+
+  it('sends the keys another page of the origin changed (a storage event)', () => {
+    inApp();
+    registerAppCommands([app('toggle-zen', 'Enter Zen Mode', 'Accel Ctrl Z')]);
+    expect(post).toHaveBeenLastCalledWith({ id: 'app-command-keys', keys: { 'toggle-zen': null } });
+    localStorage.setItem(
+      'ganymede-ui:shortcuts',
+      JSON.stringify({ 'app:toggle-zen': [['Ctrl K']] }),
+    );
+    window.dispatchEvent(new StorageEvent('storage', { key: 'ganymede-ui:shortcuts' }));
+    expect(post).toHaveBeenLastCalledWith({
+      id: 'app-command-keys',
+      keys: { 'toggle-zen': 'Ctrl K' },
+    });
+  });
+
+  // Last: a re-imported module keeps its `storage` listener on the window.
+  it('keeps an app row’s override across a reload, and sends it once the app lists it', async () => {
+    inApp();
+    localStorage.setItem(
+      'ganymede-ui:shortcuts',
+      JSON.stringify({
+        'app:toggle-zen': [['Ctrl K']],
+        'app:toggle-toolbar': [],
+        'app:gone:no-longer': [['Ctrl J']],
+      }),
+    );
+    vi.resetModules();
+    const fresh = await import('./shortcuts');
+    // Before the app has listed anything, the page has its keys.
+    expect(fresh.keysFor('app:toggle-zen')).toEqual([['Ctrl K']]);
+    expect(fresh.customizations()).toHaveProperty('app:toggle-toolbar');
+    expect(post).not.toHaveBeenCalled();
+
+    fresh.registerAppCommands([
+      app('toggle-zen', 'Enter Zen Mode', 'Accel Ctrl Z'),
+      app('toggle-toolbar', 'Hide Toolbar', 'Accel Alt T'),
+      app('toggle-inspector', 'Show Inspector', 'Accel Alt 0'),
+      app('toggle-sidebar', 'Hide Sidebar', 'Accel Ctrl S', false),
+    ]);
+    // A keystroke, '' for a key taken away, null for the app's own; the
+    // system's item is not sent.
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith({
+      id: 'app-command-keys',
+      keys: { 'toggle-zen': 'Ctrl K', 'toggle-toolbar': '', 'toggle-inspector': null },
+    });
+    // The same list again sends nothing more.
+    fresh.registerAppCommands([
+      app('toggle-zen', 'Enter Zen Mode', 'Accel Ctrl Z'),
+      app('toggle-toolbar', 'Hide Toolbar', 'Accel Alt T'),
+      app('toggle-inspector', 'Show Inspector', 'Accel Alt 0'),
+      app('toggle-sidebar', 'Hide Sidebar', 'Accel Ctrl S', false),
+    ]);
+    expect(post).toHaveBeenCalledTimes(1);
   });
 });

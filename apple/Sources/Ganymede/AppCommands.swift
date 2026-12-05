@@ -202,6 +202,100 @@ enum AppMenuShortcut {
     /// The system's Settings… item.
     static let settings = MenuShortcut(key: ",")
     static let agentSettings = MenuShortcut(key: ",", modifiers: [.command, .option])
+    // Keys of ours that Settings can't change, but a key given to another
+    // command must not take (`FixedMenuKeys`).
+    static let newNotebook = MenuShortcut(key: "n")
+    static let save = MenuShortcut(key: "s")
+    static let interrupt = MenuShortcut(key: ".")
+    /// The iPad's Cell › Run All Cells; on the Mac Fill Window has the key.
+    static let runAllCells = MenuShortcut(key: .return, modifiers: [.command, .shift])
+    static let findInNotebook = MenuShortcut(key: "f", modifiers: [.command, .shift])
+    /// The Find tab's keys: ⌥⌘4 on the Mac, ⌘4 on the iPad.
+    static let findTabMac = MenuShortcut(key: "4", modifiers: [.command, .option])
+    static let findTabIPad = MenuShortcut(key: "4")
+    /// The iPad's Cell › Find….
+    static let find = MenuShortcut(key: "f")
+}
+
+/// The app's menu keys that Settings can't change (#1169), sent as
+/// `rebindable: false` rows with a key so the page's conflict check refuses
+/// them: the notebook's and the sidebar's own, the tab keys and the
+/// system's Edit menu. The ids start `key:` and are no palette rows. The
+/// ones that are ours share their constants with the menus.
+enum FixedMenuKeys {
+    /// The ids' prefix, which the page's palette leaves out.
+    static let idPrefix = "key:"
+
+    struct Key: Equatable {
+        let id: String
+        let label: String
+        let group: String
+        let shortcut: MenuShortcut
+    }
+
+    /// The navigator tabs' keys, `⌥⌘1`–`⌥⌘7` on the Mac and `⌘1`–`⌘7` on the
+    /// iPad, one row for a key.
+    private static func sidebarTabs(_ platform: NavigatorTab.SidebarPlatform) -> [Key] {
+        var seen: [MenuShortcut] = []
+        var keys: [Key] = []
+        for tab in NavigatorTab.allCases {
+            let shortcut = MenuShortcut(
+                key: tab.shortcut, modifiers: NavigatorTab.shortcutModifiers(for: platform))
+            guard !seen.contains(shortcut) else { continue }
+            seen.append(shortcut)
+            keys.append(Key(id: "\(idPrefix)sidebar-\(tab.rawValue)", label: "Show \(tab.title) in the Sidebar", group: "View", shortcut: shortcut))
+        }
+        return keys
+    }
+
+    /// The system's Edit menu, on the Mac.
+    private static let edit: [Key] = [
+        Key(id: "key:copy", label: "Copy", group: "Edit", shortcut: MenuShortcut(key: "c")),
+        Key(id: "key:paste", label: "Paste", group: "Edit", shortcut: MenuShortcut(key: "v")),
+        Key(id: "key:cut", label: "Cut", group: "Edit", shortcut: MenuShortcut(key: "x")),
+        Key(id: "key:undo", label: "Undo", group: "Edit", shortcut: MenuShortcut(key: "z")),
+        Key(
+            id: "key:redo", label: "Redo", group: "Edit",
+            shortcut: MenuShortcut(key: "z", modifiers: [.command, .shift])),
+        Key(id: "key:select-all", label: "Select All", group: "Edit", shortcut: MenuShortcut(key: "a")),
+    ]
+
+    static var mac: [Key] {
+        let tabs = (1...9).map { digit in
+            Key(
+                id: "\(idPrefix)select-tab-\(digit)", label: "Select Tab \(digit)", group: "Window",
+                shortcut: MenuShortcut(key: KeyEquivalent(Character("\(digit)"))))
+        }
+        return [
+            Key(id: "key:new-notebook", label: "New Notebook", group: "File", shortcut: AppMenuShortcut.newNotebook),
+            Key(id: "key:save", label: "Save", group: "File", shortcut: AppMenuShortcut.save),
+            Key(id: "key:interrupt", label: "Interrupt", group: "Kernel", shortcut: AppMenuShortcut.interrupt),
+            Key(id: "key:find", label: "Find", group: "View", shortcut: AppMenuShortcut.findTabMac),
+            Key(id: "key:find-in-notebook", label: "Find in Notebook", group: "View", shortcut: AppMenuShortcut.findInNotebook),
+        ] + tabs + sidebarTabs(.mac) + edit
+    }
+
+    static var iPad: [Key] {
+        [
+            Key(id: "key:settings", label: "Settings", group: "App", shortcut: AppMenuShortcut.settings),
+            Key(id: "key:find-tab", label: "Find", group: "View", shortcut: AppMenuShortcut.findTabIPad),
+            Key(id: "key:find-in-notebook", label: "Find in Notebook", group: "View", shortcut: AppMenuShortcut.findInNotebook),
+            Key(id: "key:new-notebook", label: "New Notebook", group: "File", shortcut: AppMenuShortcut.newNotebook),
+            Key(id: "key:save", label: "Save", group: "File", shortcut: AppMenuShortcut.save),
+            Key(id: "key:run-all-cells", label: "Run All Cells", group: "Cell", shortcut: AppMenuShortcut.runAllCells),
+            Key(id: "key:find-cell", label: "Find…", group: "Cell", shortcut: AppMenuShortcut.find),
+            Key(id: "key:interrupt", label: "Interrupt", group: "Kernel", shortcut: AppMenuShortcut.interrupt),
+        ] + sidebarTabs(.iPad)
+    }
+
+    /// `keys` as rows the page counts as taken, and lists nowhere.
+    static func items(_ keys: [Key]) -> [AppCommandItem] {
+        keys.map {
+            AppCommandItem(
+                id: $0.id, label: $0.label, group: $0.group, fixed: $0.shortcut, rebindable: false,
+                enabled: true, user: [:])
+        }
+    }
 }
 
 extension View {
@@ -345,7 +439,7 @@ extension IPadMenuCommands {
             zen: app.zen,
             toolbarShown: app.toolbarShown,
             userKeys: userKeys
-        ) + items(menu, userKeys: userKeys)
+        ) + items(menu, userKeys: userKeys) + FixedMenuKeys.items(FixedMenuKeys.iPad)
     }
 }
 
@@ -379,6 +473,6 @@ extension IPadMenuCommands {
                 "menu:code-font-actual-size", CodeFontMenuTitle.actualSize, "View",
                 IPadMenuShortcut.codeFontActualSize),
             row("menu:api-reference", APIReferenceResources.title, "Help", nil),
-        ]
+        ] + FixedMenuKeys.items(FixedMenuKeys.iPad)
     }
 }

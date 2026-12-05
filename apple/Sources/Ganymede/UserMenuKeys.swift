@@ -78,7 +78,9 @@ enum UserMenuKeys {
             guard text.count == 1, text.unicodeScalars.first.map({ $0.value < 0xF700 }) == true else {
                 return nil
             }
-            parts.append(text.uppercased())
+            // The key without Shift, as the page's layout names it: ⌘+ is ⌘= on
+            // a US keyboard, and AppKit fires "+" for either.
+            parts.append(text == "+" ? "=" : text.uppercased())
         }
         return parts.joined(separator: " ")
     }

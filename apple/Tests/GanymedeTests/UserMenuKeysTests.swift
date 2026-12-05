@@ -140,7 +140,16 @@ final class UserMenuKeysTests: XCTestCase {
         XCTAssertEqual(UserMenuKeys.decode(UserMenuKeys.encode(["a": "Accel K"])), ["a": "Accel K"])
     }
 
-    func testEveryFixedKeyHasAKeystrokeThePageCanCompare() {
+    func testTheCodeFontsBiggerKeyIsSentAsTheKeyLuminoSees() {
+        // ⌘+ is typed ⌘⇧= on a US keyboard, and AppKit fires "+" for ⌘= as
+        // well; the page's conflict check sees ⌘=.
+        XCTAssertEqual(UserMenuKeys.keystroke(for: IPadMenuShortcut.codeFontBigger), "Accel =")
+        XCTAssertEqual(UserMenuKeys.keystroke(for: IPadMenuShortcut.codeFontSmaller), "Accel -")
+        XCTAssertEqual(
+            UserMenuKeys.parse("Accel ="), MenuShortcut(key: "=", modifiers: .command))
+    }
+
+    func testTheFixedKeysOfOursEachHaveAKeystrokeThatParsesBack() {
         let keys: [MenuShortcut] = [
             AppMenuShortcut.sidebar, AppMenuShortcut.inspector, AppMenuShortcut.zen,
             AppMenuShortcut.toolbar, AppMenuShortcut.newWindow, AppMenuShortcut.showAllTabs,
@@ -148,13 +157,51 @@ final class UserMenuKeysTests: XCTestCase {
             AppMenuShortcut.statusBar, AppMenuShortcut.fillWindow, AppMenuShortcut.settings,
             AppMenuShortcut.agentSettings, IPadMenuShortcut.newTab, IPadMenuShortcut.closeTab,
             IPadMenuShortcut.nextTab, IPadMenuShortcut.previousTab, IPadMenuShortcut.terminalPanel,
-            IPadMenuShortcut.codeFontBigger, IPadMenuShortcut.codeFontSmaller,
-            IPadMenuShortcut.codeFontActualSize,
+            IPadMenuShortcut.codeFontSmaller, IPadMenuShortcut.codeFontActualSize,
         ]
         for key in keys {
             let text = UserMenuKeys.keystroke(for: key)
             XCTAssertNotNil(text, key.glyphs)
             XCTAssertEqual(text.flatMap(UserMenuKeys.parse), key, key.glyphs)
         }
+    }
+
+    func testTheFixedKeysNoRowListsAreSentAsKeysTheCheckKnows() {
+        for (name, list) in [("Mac", FixedMenuKeys.mac), ("iPad", FixedMenuKeys.iPad)] {
+            let ids = list.map(\.id)
+            XCTAssertEqual(Set(ids).count, ids.count, name)
+            for key in list {
+                XCTAssertTrue(key.id.hasPrefix(FixedMenuKeys.idPrefix), key.id)
+            }
+            let items = FixedMenuKeys.items(list)
+            XCTAssertTrue(items.allSatisfy { !$0.rebindable && !$0.keystroke.isEmpty }, name)
+        }
+        let mac = Dictionary(uniqueKeysWithValues: FixedMenuKeys.items(FixedMenuKeys.mac).map { ($0.id, $0.keystroke) })
+        XCTAssertEqual(mac["key:new-notebook"], "Accel N")
+        XCTAssertEqual(mac["key:select-tab-1"], "Accel 1")
+        XCTAssertEqual(mac["key:select-tab-9"], "Accel 9")
+        XCTAssertEqual(mac["key:interrupt"], "Accel .")
+        XCTAssertEqual(mac["key:find"], "Accel Alt 4")
+        XCTAssertEqual(mac["key:find-in-notebook"], "Accel Shift F")
+        XCTAssertEqual(mac["key:copy"], "Accel C")
+        XCTAssertEqual(mac["key:redo"], "Accel Shift Z")
+        XCTAssertEqual(mac["key:select-all"], "Accel A")
+        XCTAssertEqual(mac["key:sidebar-files"], "Accel Alt 1")
+        let iPad = Dictionary(uniqueKeysWithValues: FixedMenuKeys.items(FixedMenuKeys.iPad).map { ($0.id, $0.keystroke) })
+        XCTAssertEqual(iPad["key:settings"], "Accel ,")
+        XCTAssertEqual(iPad["key:find-tab"], "Accel 4")
+        XCTAssertEqual(iPad["key:run-all-cells"], "Accel Shift Enter")
+        XCTAssertEqual(iPad["key:find-cell"], "Accel F")
+        XCTAssertEqual(iPad["key:save"], "Accel S")
+        XCTAssertEqual(iPad["key:sidebar-files"], "Accel 1")
+    }
+
+    func testBothSettingsListsCarryThem() {
+        #if os(macOS)
+        let mac = MenuCommands.settingsItems(userKeys: [:]).map(\.id)
+        XCTAssertTrue(FixedMenuKeys.mac.allSatisfy { mac.contains($0.id) })
+        #endif
+        let iPad = IPadMenuCommands.settingsItems(userKeys: [:]).map(\.id)
+        XCTAssertTrue(FixedMenuKeys.iPad.allSatisfy { iPad.contains($0.id) })
     }
 }

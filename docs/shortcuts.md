@@ -119,17 +119,24 @@ a palette key needs ⌘ or ⌃ on a Mac (`Ctrl`, `Alt` or ⌘ elsewhere), since
 > the latest release, whose sheet lists only the shortcuts above.
 
 In the Mac and iPad apps, Settings › Shortcuts also lists the app's own
-menu commands, such as New Tab, Close, Open…, Show/Hide Inspector, Enter
-Zen Mode, Show/Hide Toolbar, Show/Hide Terminal Panel and the code font
-sizes, in sections named for the menu they are in ("View commands (app)",
-"Window commands (app)" and so on). A key you add there becomes the menu
-item's key, shown in the menu and beside the command in the palette, and
-works wherever the window is. A menu item has one key: remove its key to
-choose another, and Reset puts the menu's own back. The key can't be
-a bare letter or an `F` key, and the sheet refuses one that a notebook
-shortcut or another menu command has, the menu's own keys included. The
-system's own items (Show/Hide Sidebar, Settings…) have no row, since the
-app doesn't draw them, but their keys count as taken.
+menu commands, after the palette's, in a section for each of the palette's
+groups with "(app)" after its name ("View commands (app)", "Window commands
+(app)", "File commands (app)"). The rows are named for what they do: Show
+or Hide Inspector, Enter or Exit Zen Mode, Show or Hide Toolbar, Show or
+Hide Terminal Panel, Bigger Code Font, New Tab, Close, Select Next Tab,
+Open…, Open Folder…, and the rest of those menus' commands. A key you add
+there becomes the menu item's key, shown in the menu and beside the command
+in the palette, and works wherever the window is. A menu item has one key:
+remove its key to choose another, and Reset puts the menu's own back. The
+key can't be a bare letter, an `F` key, or Shift with a symbol or digit
+(the menu matches the character Shift types), and the sheet refuses one that
+a notebook shortcut or another menu command has. The system's items
+(Show/Hide Sidebar, Settings…) have no row, since the app doesn't draw
+them, and neither do the menu keys that stay fixed (⌘N New Notebook,
+⌘1–⌘9 Select Tab, ⌘. Interrupt, the sidebar's ⌥⌘1–⌥⌘7, Find on ⌥⌘4 and ⇧⌘F,
+and the Edit menu's ⌘C, ⌘V, ⌘X, ⌘Z, ⇧⌘Z and ⌘A), but their keys count as taken.
+A key you give a notebook command, such as Run All Cells, runs it but does
+not yet show in the Cell menu.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in

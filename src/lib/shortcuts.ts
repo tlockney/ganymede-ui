@@ -422,8 +422,14 @@ export function problemWith(id: string, keys: readonly string[]): string | undef
   if (id.startsWith(APP_PREFIX)) {
     // The menu takes one keystroke, and SwiftUI has no function keys (#1169).
     if (keys.length > 1) return 'A menu key is a single keystroke.';
-    if (FUNCTION_KEY.test(CommandRegistry.parseKeystroke(keys[0]!).key)) {
+    const parts = CommandRegistry.parseKeystroke(keys[0]!);
+    if (FUNCTION_KEY.test(parts.key)) {
       return `${formatKeys(keys)} can't be a menu key in the app.`;
+    }
+    // AppKit matches a menu key by the character it types, so ⇧ with a
+    // symbol or digit (⇧= is +, ⇧9 is "(") would never fire as written.
+    if (parts.shift && parts.key.length === 1 && !/^[A-Za-z]$/.test(parts.key)) {
+      return `${formatKeys(keys)} can't be a menu key: the menu matches the character Shift types. Use the key without ${IS_MAC ? '⇧' : 'Shift'}.`;
     }
   }
   const typed = shortcut.group !== 'Command mode';

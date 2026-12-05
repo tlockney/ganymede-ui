@@ -1336,7 +1336,7 @@ struct NewCommands: View {
                 }
             }
         }
-        .keyboardShortcut("n")
+        .keyboardShortcut(AppMenuShortcut.newNotebook)
         // A DuckDB prompt for this folder (#679), as a tab of its own with
         // a new engine (#729): the notebook in the front tab stays open.
         Button("New DuckDB Console") {
@@ -1407,7 +1407,7 @@ struct SaveCommand: View {
                 Task { await document?.save() }
             }
         }
-        .keyboardShortcut("s")
+        .keyboardShortcut(AppMenuShortcut.save)
         .disabled(editor == nil && (document?.file == nil || page?.state.readOnly == true))
     }
 }
@@ -1594,7 +1594,7 @@ struct KernelMenu: View {
             Divider()
         }
         Button("Interrupt") { page?.run("interrupt") }
-            .keyboardShortcut(".")
+            .keyboardShortcut(AppMenuShortcut.interrupt)
             .disabled(page?.state.isBusy != true)
         Button("Restart") { page?.run("restart") }
             .disabled(page?.state.hasKernel != true)

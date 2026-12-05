@@ -1968,7 +1968,9 @@ struct IPadCommands: Commands {
         CommandGroup(replacing: .saveItem) { IPadSaveButton() }
         CommandMenu("Cell") {
             IPadPageButton("Run Cell", "run") { $0.editsCells }
-            IPadPageButton("Run All Cells", "run-all", key: .return, modifiers: [.command, .shift]) { $0.editsCells }
+            IPadPageButton(
+                "Run All Cells", "run-all", key: AppMenuShortcut.runAllCells.key,
+                modifiers: AppMenuShortcut.runAllCells.modifiers) { $0.editsCells }
             IPadPageButton("Run with Parameters…", "run-with-params") {
                 $0.hasNotebook && $0.runParams == true && $0.readOnly != true
             }
@@ -1979,10 +1981,12 @@ struct IPadCommands: Commands {
             IPadPageButton("Expand All Code", "expand-all-code") { $0.editsCells }
             IPadPageButton("Go to Definition", "go-to-definition")
             IPadPageButton("Rename Symbol…", "rename-symbol") { $0.editsCells }
-            IPadPageButton("Find…", "find", key: "f")
+            IPadPageButton("Find…", "find", key: AppMenuShortcut.find.key, modifiers: AppMenuShortcut.find.modifiers)
         }
         CommandMenu("Kernel") {
-            IPadPageButton("Interrupt", "interrupt", key: ".")
+            IPadPageButton(
+                "Interrupt", "interrupt", key: AppMenuShortcut.interrupt.key,
+                modifiers: AppMenuShortcut.interrupt.modifiers)
             IPadPageButton("Restart", "restart")
             IPadPageButton("Restart & Run All", "restart-run-all") { $0.editsCells }
             IPadPageButton("Shut Down Other Kernels", "shutdown-others") { !$0.otherSessions.isEmpty }
@@ -2136,11 +2140,11 @@ private struct IPadSaveButton: View {
     var body: some View {
         if let editor {
             Button("Save") { Task { await editor.save() } }
-                .keyboardShortcut("s")
+                .keyboardShortcut(AppMenuShortcut.save)
                 .disabled(!editor.dirty)
         } else {
             Button("Save") { page?.run("save") }
-                .keyboardShortcut("s")
+                .keyboardShortcut(AppMenuShortcut.save)
                 .disabled(!(page.map { $0.state.hasNotebook && $0.state.readOnly != true } ?? false))
         }
     }
@@ -2165,7 +2169,7 @@ private struct IPadNewNotebook: View {
                 page?.run("new-notebook", arg: defaultFolder)
             }
         }
-        .keyboardShortcut("n")
+        .keyboardShortcut(AppMenuShortcut.newNotebook)
         .disabled(tabs == nil && page == nil)
 
         if let tabs {

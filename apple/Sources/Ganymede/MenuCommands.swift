@@ -176,7 +176,7 @@ enum MenuCommands {
                 id: entry.id, label: entry.settingsLabel ?? entry.titles[0], group: entry.group,
                 fixed: entry.shortcut, rebindable: entry.rebindable, enabled: true, user: userKeys)
         }
-        return view + menu
+        return view + menu + FixedMenuKeys.items(FixedMenuKeys.mac)
     }
 
     /// Runs the menu item for `id`, as picking it in the menu would: false

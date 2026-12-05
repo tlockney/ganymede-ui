@@ -7,8 +7,7 @@ import { startTheme } from './lib/app-theme';
 import { startCodeFont } from './lib/code-font';
 import { startCrashReports } from './lib/crash-reports';
 import { untrackRequestStatuses } from './lib/kernel-status';
-import { appCommands, exposeHooks, requestAppCommands } from './lib/native';
-import { registerAppCommands } from './lib/shortcuts';
+import { startShortcutsPage } from './lib/shortcuts-page';
 
 import './styles/app.css';
 import './styles/jupyter.css';
@@ -28,21 +27,8 @@ void startCrashReports();
 const shortcutsOnly = new URLSearchParams(window.location.search).get('view') === 'shortcuts';
 if (shortcutsOnly) {
   document.documentElement.classList.add('shortcuts-only');
-  // The app lists its own commands here too (#1169), so their keys can be
-  // set: it answers this request with an `app-commands` command, as it
-  // does a notebook page's palette. A browser has no app to ask.
-  exposeHooks({
-    save: async () => false,
-    command: async (id, arg) => {
-      if (id !== 'app-commands') return false;
-      const list = appCommands(arg);
-      if (!list) return false;
-      registerAppCommands(list);
-      return true;
-    },
-    call: async () => undefined,
-  });
-  requestAppCommands();
+  // The app lists its own commands here too, so their keys can be set (#1169).
+  startShortcutsPage();
 }
 
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(

@@ -920,11 +920,11 @@ struct ContentView: View {
         .background {
             Group {
                 Button("Settings") { openSettingsSheet(tab: nil) }
-                    .keyboardShortcut(",")
+                    .keyboardShortcut(AppMenuShortcut.settings)
                 Button("Find") { triggerIPadSidebar(.find, focusFind: false) }
-                    .keyboardShortcut("4", modifiers: .command)
+                    .keyboardShortcut(AppMenuShortcut.findTabIPad)
                 Button("Find in Notebook") { triggerIPadSidebar(.find, focusFind: true) }
-                    .keyboardShortcut("f", modifiers: [.command, .shift])
+                    .keyboardShortcut(AppMenuShortcut.findInNotebook)
                 // ⌃⌘Z and ⌥⌘T here too, so they reach the scene whatever has
                 // focus, as ⌘4 does (#1073, #1173).
                 Button(ZenMenu.zenTitle(inZen: inZen)) { toggleZen() }
@@ -1427,6 +1427,8 @@ struct ContentView: View {
         )
         // The menu bar's own items, with their current titles and state (#1167).
         if let menu = NSApp.mainMenu { items += MenuCommands.items(in: menu) }
+        // Their other fixed keys, for the conflict check (#1169).
+        items += FixedMenuKeys.items(FixedMenuKeys.mac)
         page.run("app-commands", arg: AppCommandList.json(items))
     }
 
