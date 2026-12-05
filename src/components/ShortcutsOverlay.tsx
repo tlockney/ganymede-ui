@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { filterSections, overlaySections } from '../lib/shortcut-sections';
-import { nativeChrome } from '../lib/native';
+import { nativeChrome, returnKeyboardToPage } from '../lib/native';
 import {
   appShortcuts,
   customizations,
@@ -55,6 +55,9 @@ export function ShortcutsOverlay({ onClose, onCustomize }: Props) {
           ? before
           : document.querySelector<HTMLElement>('.jp-Notebook');
       target?.focus();
+      // The removed field may have taken the web view's keyboard focus with
+      // it (iPad): the app gives it back once WebKit has handled the blur.
+      window.setTimeout(returnKeyboardToPage, 50);
     };
   }, []);
 

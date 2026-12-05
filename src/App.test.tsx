@@ -6408,6 +6408,18 @@ describe('keys for the palette’s commands (#1169)', () => {
       expect(overlay()).not.toBeInTheDocument();
     });
 
+    it('opens again on the key after the key closed it', async () => {
+      await loaded();
+      await opens();
+      slash(undefined, screen.getByRole('searchbox', { name: 'Filter shortcuts' }));
+      expect(overlay()).not.toBeInTheDocument();
+      // The page's guards are clear again: the same key opens it a second time.
+      slash();
+      expect(overlay()).toBeInTheDocument();
+      slash(undefined, screen.getByRole('searchbox', { name: 'Filter shortcuts' }));
+      expect(overlay()).not.toBeInTheDocument();
+    });
+
     it('opens from inside a cell editor, which a bare key would type in', async () => {
       await loaded();
       const editor = document.createElement('div');

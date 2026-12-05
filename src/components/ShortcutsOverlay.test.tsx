@@ -103,6 +103,14 @@ describe('ShortcutsOverlay (#1170)', () => {
     expect(screen.getByRole('status')).toHaveTextContent('No matching shortcuts');
   });
 
+  it('asks the app to give the keyboard back to the page once it has closed', async () => {
+    const postMessage = vi.fn();
+    vi.stubGlobal('webkit', { messageHandlers: { appCommand: { postMessage } } });
+    const { unmount } = show();
+    unmount();
+    await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith({ id: 'focus-page' }));
+  });
+
   it('closes with Escape, with the same key, and with Done', async () => {
     const { onClose } = show();
     fireEvent.keyDown(document.body, { key: 'Escape' });
