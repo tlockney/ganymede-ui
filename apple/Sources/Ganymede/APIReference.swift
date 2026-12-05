@@ -234,6 +234,23 @@ struct APIReferenceExampleMessage: Equatable, Sendable {
     }
 }
 
+/// Copy for every presentation of the API reference (#1186): the example's
+/// code as plain text on the pasteboard, the same on Mac, iPad and iPhone.
+/// Its own rather than `copyToPasteboard`, because the test targets compile
+/// this file without `KernelSpecsList.swift`.
+@MainActor
+enum APIReferencePasteboard {
+    static func write(_ code: String) {
+        #if os(macOS)
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(code, forType: .string)
+        #else
+        UIPasteboard.general.string = code
+        #endif
+    }
+}
+
 /// Serves bundled `web/` assets synchronously to the offline API reference
 /// `WKWebView` (#423).
 final class APIReferenceSchemeHandler: NSObject, WKURLSchemeHandler {
@@ -317,7 +334,7 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     }
     /// Copy: the code goes to the pasteboard as plain text, for every
     /// presentation of the reference (#1186). Tests replace it.
-    var onCopy: (String) -> Void = { copyToPasteboard($0) }
+    var onCopy: (String) -> Void = { APIReferencePasteboard.write($0) }
     /// Insert into the notebook `configure(insertEnabled:insertTarget:onInserted:)`
     /// names; nothing when the view has no notebook to insert into.
     var onInsert: (String, String) -> Void = { _, _ in }

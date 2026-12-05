@@ -58,7 +58,7 @@ empty code or one over 100 KB. Anything else is ignored: the page is a
 document, not a trusted caller.
 
 Copy writes the code to the pasteboard in every presentation of the
-reference, on both platforms, through the app's `copyToPasteboard`.
+reference, on both platforms, through `APIReferencePasteboard`.
 
 Insert is the tab's business. `WorkspaceTabHost` and `IPadTabHost` pass the
 window's (Mac) or scene's (iPad) `referenceExampleInsertion` — `insertTarget`,
@@ -161,8 +161,10 @@ insertion closures the hosts pass.
    `IPadTabStore` say TypeScript only, as `takesReferenceExample` does.
 4. `WorkspaceTabStoreTests` checks that `"TypeScript"` and `" ts "` are
    accepted, and that JavaScript and blank languages are not.
-5. Copy uses the existing `copyToPasteboard` helper; `APIReferencePasteboard`
-   is gone, and `onCopy` stays the test hook.
+5. Copy keeps its own `APIReferencePasteboard` rather than the app's
+   `copyToPasteboard`: the test targets compile `APIReference.swift` without
+   `KernelSpecsList.swift`, where that helper lives, so switching broke the
+   macOS test build.
 6. Docs: the iPad Help paragraph in `docs/apps.md` says Insert targets the
    most recently used awake TypeScript tab and is disabled in a second iPad
    window's reference sheet and on the iPhone (#1211), and this note's stale
