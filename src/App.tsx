@@ -42,6 +42,8 @@ import { dataKind } from './lib/data-files';
 import { ConnectSheet } from './components/ConnectSheet';
 import { UnsavedSheet } from './components/UnsavedSheet';
 import { EmptyState } from './components/EmptyState';
+import { ReferencePane } from './components/ReferencePane';
+import { isTypeScriptLanguage, type ReferenceTarget } from './lib/reference-frame';
 import { ShortcutsOverlay } from './components/ShortcutsOverlay';
 import { ShortcutsSheet } from './components/ShortcutsSheet';
 import { HostAccessSheet } from './components/HostAccessSheet';
@@ -402,6 +404,12 @@ export function App() {
   const afterPick = useCallback(() => {
     if (narrow) setSidebarOpen(false);
   }, [narrow]);
+  /**
+   * The API Reference shown over the main view (#1178), or undefined. Each
+   * pick is a new object, so the one frame goes there again.
+   */
+  const [reference, setReference] = useState<ReferenceTarget>();
+  const showReference = useCallback((target: ReferenceTarget) => setReference({ ...target }), []);
   /**
    * Bumped by each New DuckDB Console: a new console is a new engine with
    * nothing read, even on the same folder. A move of the folder keeps it.
@@ -1102,6 +1110,11 @@ export function App() {
         if (!c || !Number.isSafeInteger(n) || n < 1 || n > c.cellCount) return false;
         return c.goToCell(n - 1);
       }
+      case 'show-reference':
+        // The page's own view only; the apps open the reference in a tab (#1178).
+        if (native) return false;
+        showReference({});
+        return true;
       case 'search-files':
         // The page's own sidebar only; the apps draw theirs (#1168).
         if (native || !backend) return false;
@@ -1502,6 +1515,20 @@ export function App() {
   const runningKey = JSON.stringify(running);
   const shown = !!openPath && controller?.path === openPath ? controller : undefined;
   const shownPath = shown?.path;
+  // The API Reference's Insert takes a TypeScript notebook that can be edited (#1178).
+  const insertKernelLanguage =
+    (shown?.kernelName ? specs?.kernelspecs[shown.kernelName]?.language : undefined) ??
+    shown?.language;
+  const canInsertExample =
+    !!shown && !shown.readOnly && !shown.journal && isTypeScriptLanguage(insertKernelLanguage);
+  const canInsertRef = useRef(false);
+  canInsertRef.current = canInsertExample;
+  const insertExample = useCallback((code: string): boolean => {
+    const c = shownRef.current;
+    return !!c && canInsertRef.current && c.insert('code', code);
+  }, []);
+  // A notebook or console opened from elsewhere replaces the reference (#1178).
+  useEffect(() => setReference(undefined), [openPath, duckId]);
   const wantsKey = JSON.stringify(shown?.hostWants() ?? []);
   const accessPath = useRef<string | undefined>(undefined);
   // A connected machine's grants come through the app's mount, which
@@ -2085,6 +2112,10 @@ export function App() {
               if (sidebarFloats) setSidebarOpen(false);
             }}
             onClose={sidebarFloats ? () => setSidebarOpen(false) : undefined}
+            onOpenReference={target => {
+              showReference(target);
+              afterPick();
+            }}
             onConnect={openConnect}
             onSettings={openSettings}
             mountEvents={mountEvents}
@@ -2142,7 +2173,7 @@ export function App() {
             />
           )}
           <div
-            className={`content${drop.active ? ' drop-active' : ''}${showInspector ? ' with-inspector' : ''}`}
+            className={`content${drop.active ? ' drop-active' : ''}${showInspector ? ' with-inspector' : ''}${reference && !native ? ' reference-open' : ''}`}
             {...drop.handlers}
           >
             {backend && openPath && dataKind(openPath) ? (
@@ -2310,6 +2341,16 @@ export function App() {
                   </Suspense>
                 )}
               </aside>
+            )}
+            {reference && !native && (
+              // The API Reference (#1178): one frame, over the notebook, which stays mounted.
+              <ReferencePane
+                target={reference}
+                scheme={scheme}
+                insertEnabled={canInsertExample}
+                onInsert={insertExample}
+                onClose={() => setReference(undefined)}
+              />
             )}
             {
               // Where browser work is kept, before the first edit (#815): for

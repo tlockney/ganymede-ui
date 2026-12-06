@@ -13,12 +13,15 @@ import { useReachable } from '../lib/places';
 import { type Journal, journalStatus, journalsOf, useRooms } from '../lib/journals';
 import { type Mount, type MountEvent, sameMounts, useMounts } from '../lib/mounts';
 import { RecentList, SearchField, SearchResults } from './SidebarSearch';
+import { ReferenceIndexList } from './ReferenceIndexList';
+import type { ReferenceTarget } from '../lib/reference-frame';
 import type { OutlineItem } from '../lib/outline';
 import { formatMemory, useKernelMemory } from '../lib/kernel-usage';
 import type { ServerCapabilities } from '../lib/server-capabilities';
 import {
   BrowserIcon,
   ChevronLeftIcon,
+  ChevronRightIcon,
   ComposeIcon,
   FileIcon,
   FolderIcon,
@@ -67,15 +70,21 @@ type Props = {
   visible?: boolean;
   /** Bumped to show the file search and focus its field (`search-files`, #1168). */
   searchFocus?: number;
+  /**
+   * Shows the API Reference in the main view (#1178); without it the sidebar
+   * has no Reference (the apps draw their own).
+   */
+  onOpenReference?(target: ReferenceTarget): void;
 };
 
-type PlaceTab = 'files' | 'journals' | 'running' | 'search';
+type PlaceTab = 'files' | 'journals' | 'running' | 'search' | 'reference';
 const PLACE_TABS: { id: PlaceTab; label: string }[] = [
   { id: 'files', label: 'Files' },
   { id: 'journals', label: 'Journals' },
   { id: 'running', label: 'Running' },
   { id: 'search', label: 'Search' },
 ];
+const REFERENCE_TAB: { id: PlaceTab; label: string } = { id: 'reference', label: 'Reference' };
 
 /**
  * The place's name and reachability dot. A live region whose hidden state
@@ -156,6 +165,7 @@ export function Sidebar({
   onOutline,
   visible = true,
   searchFocus = 0,
+  onOpenReference,
 }: Props) {
   const services = backend?.services;
   // A connected machine (#701): a place label with the machine's name
@@ -167,6 +177,13 @@ export function Sidebar({
   const reachable = useReachable(machine ? backend?.services.serverSettings : undefined);
   const [tab, setTab] = useState<PlaceTab>('files');
   const inTab = (t: PlaceTab) => !machine || tab === t;
+  // The API Reference (#1178): a place tab on a machine's sidebar, else a
+  // section that starts collapsed, so it doesn't crowd Files.
+  const [referenceExpanded, setReferenceExpanded] = useState(false);
+  const referenceShown = !!onOpenReference && (machine ? tab === 'reference' : referenceExpanded);
+  // Kept (hidden) once shown, so the filter stays while another tab shows.
+  const referenceSeen = useRef(false);
+  if (referenceShown) referenceSeen.current = true;
   const [dir, setDir] = useState(root);
   const dirRef = useRef(dir);
   dirRef.current = dir;
@@ -516,7 +533,7 @@ export function Sidebar({
           <>
             <PlaceLabel name={machine} reachable={reachable} />
             <div className="place-tabs" role="tablist" aria-label="Place">
-              {PLACE_TABS.map(t => (
+              {(onOpenReference ? [...PLACE_TABS, REFERENCE_TAB] : PLACE_TABS).map(t => (
                 <button
                   key={t.id}
                   type="button"
@@ -763,6 +780,33 @@ export function Sidebar({
               ))}
             </ul>
           </>
+        )}
+        {onOpenReference && (
+          <section className="sidebar-reference" aria-label="API Reference contents">
+            {!machine && (
+              <div className="sidebar-section-header">
+                <button
+                  type="button"
+                  className="link-button reference-toggle"
+                  aria-expanded={referenceExpanded}
+                  aria-controls="sidebar-reference-body"
+                  onClick={() => setReferenceExpanded(open => !open)}
+                >
+                  <ChevronRightIcon
+                    width={12}
+                    height={12}
+                    className={referenceExpanded ? 'open' : ''}
+                  />
+                  API Reference
+                </button>
+              </div>
+            )}
+            <div id="sidebar-reference-body" hidden={!referenceShown}>
+              {(referenceShown || referenceSeen.current) && (
+                <ReferenceIndexList active={referenceShown} onPick={onOpenReference} />
+              )}
+            </div>
+          </section>
         )}
       </div>
 

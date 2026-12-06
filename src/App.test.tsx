@@ -6683,3 +6683,215 @@ describe('keys for the palette’s commands (#1169)', () => {
     expect(runAll).not.toHaveBeenCalled();
   });
 });
+
+describe('API Reference in the browser (#1178)', () => {
+  const INDEX = {
+    pages: [
+      {
+        id: 'jupyter',
+        label: 'jupyter',
+        title: 'jupyter reference',
+        packageName: 'p',
+        packageVersion: '1.0.0',
+        entries: [{ title: 'jupyter.display(obj)', anchor: 'jupyter-display', level: 2 }],
+      },
+      {
+        id: 'host',
+        label: 'Host API',
+        title: 'Host API reference',
+        packageName: 'p',
+        packageVersion: '1.0.0',
+        entries: [{ title: 'host.files.read(path)', anchor: 'host-files-read', level: 2 }],
+      },
+    ],
+  };
+  /** The frame's window, as far as the page can tell. */
+  let frameWindow: {
+    location: { replace: ReturnType<typeof vi.fn> };
+    dispatchEvent: ReturnType<typeof vi.fn>;
+    focus: ReturnType<typeof vi.fn>;
+    __ganymedeReference: { setInsertEnabled: ReturnType<typeof vi.fn> };
+  };
+  const insert = vi.fn(() => true);
+
+  beforeEach(async () => {
+    (await import('./lib/reference-index')).resetReferenceIndexForTests();
+    insert.mockClear();
+    frameWindow = {
+      location: { replace: vi.fn() },
+      dispatchEvent: vi.fn(),
+      focus: vi.fn(),
+      __ganymedeReference: { setInsertEnabled: vi.fn() },
+    };
+    vi.spyOn(HTMLIFrameElement.prototype, 'contentWindow', 'get').mockImplementation(
+      () => frameWindow as unknown as WindowProxy,
+    );
+    vi.stubGlobal('fetch', async (url: unknown) =>
+      String(url).endsWith('reference-index.json')
+        ? new Response(JSON.stringify(INDEX))
+        : new Response('{}', { status: 404 }),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const start = async (controller: Record<string, unknown> = {}) => {
+    mocks.controller = {
+      dirty: false,
+      save: vi.fn(async () => true),
+      kernelName: 'python3',
+      insert,
+      ...controller,
+    };
+    const fake = fakeServices({
+      '': [
+        { name: 'Io.ipynb', type: 'notebook' },
+        { name: 'Europa.ipynb', type: 'notebook' },
+      ],
+    });
+    (fake.services.kernelspecs.specs!.kernelspecs as Record<string, unknown>)['cdp'] = {
+      name: 'cdp',
+      display_name: 'TypeScript',
+      language: 'typescript',
+      argv: [],
+      resources: {},
+    };
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+  };
+  const frames = () => screen.queryAllByTitle('API Reference') as HTMLIFrameElement[];
+  const send = (data: unknown, source: unknown = frameWindow, origin = window.location.origin) =>
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', { data, origin, source: source as MessageEventSource }),
+      );
+    });
+  const example = (over: Record<string, unknown> = {}) => ({
+    type: 'ganymede-reference-example',
+    action: 'insert',
+    code: 'jupyter.display(1)',
+    language: 'typescript',
+    ...over,
+  });
+  const enabled = () => frameWindow.__ganymedeReference.setInsertEnabled.mock.calls.at(-1)?.[0];
+
+  it('shows from the palette over the notebook, which stays mounted, and Close brings it back', async () => {
+    await start();
+    expect(await window.ganymede!.command('command-palette')).toBe(true);
+    await userEvent.type(await screen.findByRole('combobox', { name: 'Command' }), 'API Reference');
+    await userEvent.click(await screen.findByRole('option', { name: /Show API Reference/ }));
+
+    expect(frames()).toHaveLength(1);
+    expect(frames()[0]!.getAttribute('src')).toBe('reference.html?theme=light');
+    const content = document.querySelector('.content')!;
+    expect(content).toHaveClass('reference-open');
+    const pane = screen.getByTestId('pane');
+    expect(pane).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(frames()).toHaveLength(0);
+    expect(content).not.toHaveClass('reference-open');
+    // The same notebook, not a new one.
+    expect(screen.getByTestId('pane')).toBe(pane);
+  });
+
+  it('is the browser’s: the apps open the reference in a tab of their own', async () => {
+    history.replaceState(null, '', '/?kernels=server&chrome=native&open=Io.ipynb');
+    mocks.connect.mockResolvedValue(
+      fakeBackend(fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] }).services),
+    );
+    render(<App />);
+    await screen.findByTestId('pane');
+    expect(await window.ganymede!.command('show-reference')).toBe(false);
+    expect(frames()).toHaveLength(0);
+  });
+
+  it('opens a page or heading from the sidebar in one frame, and a notebook from it replaces the reference', async () => {
+    await start();
+    expect(await window.ganymede!.command('search-files')).toBe(true);
+    await userEvent.click(await screen.findByRole('button', { name: 'API Reference' }));
+    await userEvent.click(await screen.findByRole('button', { name: /^Host API/ }));
+    expect(frames()).toHaveLength(1);
+    const frame = frames()[0]!;
+    expect(frame.getAttribute('src')).toBe('reference.html?page=host&theme=light');
+
+    await userEvent.click(screen.getByRole('button', { name: 'jupyter.display(obj)' }));
+    expect(frames()).toHaveLength(1);
+    expect(frames()[0]).toBe(frame);
+    expect(frameWindow.location.replace).toHaveBeenCalledWith(
+      new URL('reference.html?page=jupyter&theme=light#jupyter-display', document.baseURI).href,
+    );
+
+    // Another notebook is what is asked for now.
+    await userEvent.click(screen.getByRole('button', { name: 'Europa' }));
+    await waitFor(() => expect(frames()).toHaveLength(0));
+  });
+
+  it('inserts an example into a TypeScript notebook, then shows the notebook', async () => {
+    await start({ kernelName: 'cdp' });
+    await window.ganymede!.command('show-reference');
+    await waitFor(() => expect(enabled()).toBe(true));
+
+    send(example());
+    expect(insert).toHaveBeenCalledWith('code', 'jupyter.display(1)');
+    expect(frames()).toHaveLength(0);
+  });
+
+  it('takes a notebook’s own TypeScript when no kernel names a language', async () => {
+    await start({ kernelName: undefined, language: ' TypeScript ' });
+    await window.ganymede!.command('show-reference');
+    await waitFor(() => expect(enabled()).toBe(true));
+    send(example());
+    expect(insert).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not insert into a notebook that is not TypeScript, or one that is read-only', async () => {
+    await start({ kernelName: 'python3' });
+    await window.ganymede!.command('show-reference');
+    await waitFor(() => expect(enabled()).toBe(false));
+    send(example());
+    expect(insert).not.toHaveBeenCalled();
+    expect(frames()).toHaveLength(1);
+  });
+
+  it('does not insert into a read-only TypeScript notebook', async () => {
+    await start({ kernelName: 'cdp', readOnly: true });
+    await window.ganymede!.command('show-reference');
+    await waitFor(() => expect(enabled()).toBe(false));
+    send(example());
+    expect(insert).not.toHaveBeenCalled();
+  });
+
+  it('keeps the reference when the notebook refuses the cell', async () => {
+    insert.mockReturnValueOnce(false);
+    await start({ kernelName: 'cdp' });
+    await window.ganymede!.command('show-reference');
+    await waitFor(() => expect(enabled()).toBe(true));
+    send(example());
+    expect(insert).toHaveBeenCalledTimes(1);
+    expect(frames()).toHaveLength(1);
+  });
+
+  it('ignores a message from another origin, another window, or of the wrong shape', async () => {
+    await start({ kernelName: 'cdp' });
+    await window.ganymede!.command('show-reference');
+    await waitFor(() => expect(enabled()).toBe(true));
+    send(example(), frameWindow, 'https://evil.test');
+    send(example(), window);
+    send(example({ action: 'run' }));
+    send(example({ code: 'x'.repeat(100 * 1024 + 1) }));
+    send(example({ code: '' }));
+    expect(insert).not.toHaveBeenCalled();
+    expect(frames()).toHaveLength(1);
+  });
+
+  it('is on the palette only where the page is the browser’s', async () => {
+    const { paletteEntries } = await import('./lib/palette');
+    const ctx = { folder: '', kernels: [], recents: [], trusted: true, connected: true };
+    expect(paletteEntries(ctx).map(e => e.label)).toContain('Show API Reference');
+    expect(paletteEntries({ ...ctx, native: true }).map(e => e.label)).not.toContain(
+      'Show API Reference',
+    );
+  });
+});

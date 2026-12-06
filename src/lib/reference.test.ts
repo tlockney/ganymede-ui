@@ -11,6 +11,7 @@ import {
   COPY_RESET_MS,
   exampleActions,
   extractMarkdownHeadings,
+  frameExamplePost,
   installReferenceTheme,
   isSafeReferenceImageSrc,
   mountReferenceApp,
@@ -539,6 +540,181 @@ describe('theme resolution and live sync', () => {
     second.dispose();
     expect(window.ganymedeSetTheme).toBeUndefined();
     expect('ganymedeSetTheme' in window).toBe(false);
+  });
+});
+
+describe('Insert in the browser web app’s frame (#1178)', () => {
+  /** A page framed by `parent`, as far as `frameExamplePost` can tell. */
+  const framedBy = (parent: unknown): Window =>
+    ({ parent, location: { origin: 'https://app.test' } }) as unknown as Window;
+  const sameOriginParent = () => ({
+    location: { origin: 'https://app.test' },
+    postMessage: vi.fn(),
+  });
+
+  afterEach(() => {
+    delete (globalThis as { webkit?: unknown }).webkit;
+    vi.restoreAllMocks();
+  });
+
+  it('posts to a same-origin parent, to this page’s own origin', () => {
+    const parent = sameOriginParent();
+    const post = frameExamplePost(framedBy(parent));
+    expect(post).toBeTypeOf('function');
+    post!({ action: 'insert', code: 'go()', language: 'typescript' });
+    expect(parent.postMessage).toHaveBeenCalledWith(
+      {
+        type: 'ganymede-reference-example',
+        action: 'insert',
+        code: 'go()',
+        language: 'typescript',
+      },
+      'https://app.test',
+    );
+  });
+
+  it('does nothing when the page is not framed', () => {
+    const win = { location: { origin: 'https://app.test' } } as { parent?: unknown } as Window;
+    (win as unknown as { parent: unknown }).parent = win;
+    expect(frameExamplePost(win)).toBeUndefined();
+    // The test window itself is a top-level page.
+    expect(frameExamplePost()).toBeUndefined();
+  });
+
+  it('does nothing when the parent is on another origin, or cannot be read', () => {
+    const other = { location: { origin: 'https://elsewhere.test' }, postMessage: vi.fn() };
+    expect(frameExamplePost(framedBy(other))).toBeUndefined();
+    const opaque = {
+      get location(): never {
+        throw new DOMException('Blocked a frame', 'SecurityError');
+      },
+      postMessage: vi.fn(),
+    };
+    expect(frameExamplePost(framedBy(opaque))).toBeUndefined();
+    expect(opaque.postMessage).not.toHaveBeenCalled();
+  });
+
+  describe('exampleActions', () => {
+    const host = () => {
+      const el = document.createElement('div');
+      el.innerHTML = '<pre><code class="language-ts">go()\n</code></pre>';
+      document.body.append(el);
+      return el;
+    };
+    const buttons = (el: HTMLElement) =>
+      Array.from(el.querySelectorAll<HTMLButtonElement>('.ref-example-actions button'));
+
+    const frameThisWindow = (parent: unknown) =>
+      vi.spyOn(window, 'parent', 'get').mockReturnValue(parent as Window);
+
+    it('framed: Insert posts to the parent, disabled until the parent enables it, and Copy stays on the clipboard', async () => {
+      const parent = {
+        location: { origin: window.location.origin },
+        postMessage: vi.fn(),
+      };
+      frameThisWindow(parent);
+      const writeText = vi.fn(async () => {});
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+
+      const el = host();
+      exampleActions(el);
+      const [copy, insert] = buttons(el);
+      expect(insert!.textContent).toBe('Insert into notebook');
+      expect(insert!.disabled).toBe(true);
+
+      copy!.click();
+      expect(writeText).toHaveBeenCalledWith('go()');
+      expect(parent.postMessage).not.toHaveBeenCalled();
+
+      window.__ganymedeReference!.setInsertEnabled(true);
+      expect(insert!.disabled).toBe(false);
+      insert!.click();
+      expect(parent.postMessage).toHaveBeenCalledWith(
+        {
+          type: 'ganymede-reference-example',
+          action: 'insert',
+          code: 'go()',
+          language: 'typescript',
+        },
+        window.location.origin,
+      );
+      await expect.poll(() => copy!.textContent).toBe('Copied');
+    });
+
+    it('a top-level page in a browser offers Copy alone', () => {
+      const el = host();
+      exampleActions(el);
+      expect(buttons(el).map(b => b.textContent)).toEqual(['Copy']);
+    });
+
+    it('with the app’s webkit handler, the app takes both and the parent gets nothing', () => {
+      const parent = { location: { origin: window.location.origin }, postMessage: vi.fn() };
+      frameThisWindow(parent);
+      const handler = { postMessage: vi.fn() };
+      (globalThis as { webkit?: unknown }).webkit = {
+        messageHandlers: { referenceExample: handler },
+      };
+
+      const el = host();
+      exampleActions(el);
+      const [copy, insert] = buttons(el);
+      window.__ganymedeReference!.setInsertEnabled(true);
+      copy!.click();
+      insert!.click();
+      expect(handler.postMessage).toHaveBeenNthCalledWith(1, {
+        action: 'copy',
+        code: 'go()',
+        language: 'typescript',
+      });
+      expect(handler.postMessage).toHaveBeenNthCalledWith(2, {
+        action: 'insert',
+        code: 'go()',
+        language: 'typescript',
+      });
+      expect(parent.postMessage).not.toHaveBeenCalled();
+    });
+
+    it('tells a framed parent which page it shows once it has rendered', async () => {
+      const parent = { location: { origin: window.location.origin }, postMessage: vi.fn() };
+      frameThisWindow(parent);
+      const root = document.createElement('div');
+      document.body.append(root);
+      const pages: ReferencePage[] = [
+        {
+          id: 'a',
+          label: 'A',
+          title: 'A',
+          packageName: 'p',
+          packageVersion: '1.0.0',
+          markdown: '# A',
+        },
+        {
+          id: 'b',
+          label: 'B',
+          title: 'B',
+          packageName: 'p',
+          packageVersion: '1.0.0',
+          markdown: '# B',
+        },
+      ];
+      const renderMarkdown = async (doc: Document, markdown: string) => {
+        const fragment = doc.createDocumentFragment();
+        fragment.append(doc.createTextNode(markdown));
+        return { fragment, headings: [] };
+      };
+      const app = mountReferenceApp(root, pages, { renderMarkdown });
+      cleanups.push(() => app.dispose());
+      await app.ready;
+      expect(parent.postMessage).toHaveBeenLastCalledWith(
+        { type: 'ganymede-reference-page', page: 'a' },
+        window.location.origin,
+      );
+      await app.selectPage('b');
+      expect(parent.postMessage).toHaveBeenLastCalledWith(
+        { type: 'ganymede-reference-page', page: 'b' },
+        window.location.origin,
+      );
+    });
   });
 });
 
