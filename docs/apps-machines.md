@@ -75,7 +75,7 @@ password:
   **Token** page; cancelling while it is being made can leave one there to
   revoke. A Hub too old to limit a token to one server (before JupyterHub 2)
   is refused: the app deletes the token it made. A Hub that signs in through
-  Google may refuse the in-app page (#GOOGLE): paste an API token from the
+  Google may refuse the in-app page (#1283): paste an API token from the
   Hub's **Token** page instead. If the Hub doesn't answer within 30 seconds,
   **Try Again** or paste a token.
 

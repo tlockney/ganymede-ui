@@ -45,7 +45,7 @@ token reaches `/user/<name>/api/status` and `/api/kernels`, and a scope for
 another user's server is refused with 400. A POST for the wrong user answers
 403 with a `message`. Also expected fine on 4.1+. WebKit runs the script only
 in the by-hand check below. A Hub that signs in through Google may refuse the
-embedded page; follow-up in #GOOGLE.
+embedded page; follow-up in #1283.
 
 **Timeout.** A mint that hasn't finished 30 seconds after it starts fails with
 "The Hub didn't answer. Try Again, or paste a token."; a late answer of that
