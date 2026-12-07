@@ -105,9 +105,25 @@ struct HubServer: Equatable {
         "access:servers!server=\(user)/\(serverName)"
     }
 
-    /// `scheme://host:port` without a path, for showing where the person is
-    /// signing in.
+    /// `scheme://host[:port]` without a path: the Hub itself.
     var host: String { origin }
+
+    /// The line the sign-in sheet shows for the page now showing: its scheme
+    /// and host, such as `https · github.com` (the port too when the URL has
+    /// one), so the person sees whose page they type a password into. The
+    /// Hub's own `origin` while there is no page yet, or the URL is not an
+    /// http(s) one with a host (`about:blank`).
+    func addressLine(for url: URL?) -> String {
+        guard let url, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let rawHost = parts.host
+        else { return origin }
+        let host = Self.bareHost(rawHost)
+        guard !host.isEmpty else { return origin }
+        var shown = host.contains(":") ? "[\(host)]" : host
+        if let port = parts.port { shown += ":\(port)" }
+        return "\(scheme) · \(shown)"
+    }
 
     /// Whether an error answer for the main frame stops the sign-in: only
     /// the token page's own (a 404 there means the URL isn't a single-user
@@ -153,7 +169,8 @@ struct HubServer: Equatable {
     /// The body of the function `callAsyncJavaScript` runs in the Hub's
     /// token page, in an isolated world. It gets `prefix`, `note` and
     /// `scope` as variables (never interpolated) and returns `{token}` or
-    /// `{status, message}`. Plain `fetch`, nothing WebKit-only.
+    /// `{status, message, step}` (`step` is `"user"` or `"token"`: which of
+    /// the two requests the Hub answered with an error). Plain `fetch`, nothing WebKit-only.
     ///
     /// It asks the Hub who is signed in (an admin may open another user's
     /// server), then for a token for that user. No `expires_in`: the Hub
@@ -167,17 +184,17 @@ struct HubServer: Equatable {
     const cookie = document.cookie.match(/(?:^|;\s*)_xsrf=([^;]*)/);
     const headers = {};
     if (cookie) headers["X-XSRFToken"] = cookie[1];
-    const failure = async (response) => {
+    const failure = async (response, step) => {
       let message = "";
       try {
         const body = await response.json();
         if (body && typeof body.message === "string") message = body.message;
       } catch (e) {}
-      return { status: response.status, message: message };
+      return { status: response.status, message: message, step: step };
     };
     try {
       const who = await fetch(prefix + "hub/api/user", { headers: headers, credentials: "same-origin" });
-      if (!who.ok) return await failure(who);
+      if (!who.ok) return await failure(who, "user");
       const me = await who.json();
       if (!me || typeof me.name !== "string" || me.name === "") {
         return { message: "The Hub did not say who is signed in." };
@@ -188,7 +205,7 @@ struct HubServer: Equatable {
         credentials: "same-origin",
         body: JSON.stringify({ note: note, scopes: [scope] }),
       });
-      if (response.status !== 201) return await failure(response);
+      if (response.status !== 201) return await failure(response, "token");
       const made = await response.json();
       // A Hub before JupyterHub 3.0 ignores `scopes` and makes a token for
       // the whole account: take it back.
@@ -226,7 +243,17 @@ extension HubServer: Identifiable {
 /// What the minting script returned.
 enum HubTokenResult: Equatable {
     case token(String)
-    case failed(status: Int?, message: String)
+    /// Which request of the script the Hub answered with an error.
+    enum Step: String, Equatable {
+        /// `GET hub/api/user`: who is signed in.
+        case user
+        /// `POST hub/api/users/<name>/tokens`: the new token.
+        case token
+    }
+
+    /// `step` is nil for a failure that isn't a Hub's error answer (the
+    /// take-back ones, `fetch` throwing, an unreadable answer).
+    case failed(status: Int?, message: String, step: Step? = nil)
 
     static let genericMessage = "The Hub's answer wasn't what a JupyterHub sends."
 
@@ -244,16 +271,22 @@ enum HubTokenResult: Equatable {
         if status == nil, message == nil {
             return .failed(status: nil, message: genericMessage)
         }
-        return .failed(status: status, message: message ?? "")
+        let step = (dict["step"] as? String).flatMap(Step.init(rawValue:))
+        return .failed(status: status, message: message ?? "", step: step)
     }
 
     /// What to tell the person about a failure.
-    static func failureText(status: Int?, message: String) -> String {
+    static func failureText(status: Int?, message: String, step: Step? = nil) -> String {
         switch status {
         case 0?:
             return message.isEmpty ? genericMessage : message
-        case 403?:
-            return "The Hub refused a token for this server. Is it your server, and may you make tokens?"
+        case 401?, 403?:
+            // Refusing to say who is signed in is not refusing a token.
+            if step == .user { return "The Hub didn't accept this sign-in. Try Again." }
+            if status == 403 {
+                return "The Hub refused a token for this server. Is it your server, and may you make tokens?"
+            }
+            return message.isEmpty ? "The Hub answered 401." : "The Hub answered 401: \(message)"
         case 404?:
             return "This doesn't look like a JupyterHub (no /hub/api)."
         case let status?:
@@ -265,8 +298,8 @@ enum HubTokenResult: Equatable {
 
     /// `failureText` of a failure; nil for a token.
     var failureText: String? {
-        guard case .failed(let status, let message) = self else { return nil }
-        return Self.failureText(status: status, message: message)
+        guard case .failed(let status, let message, let step) = self else { return nil }
+        return Self.failureText(status: status, message: message, step: step)
     }
 }
 
@@ -281,6 +314,11 @@ struct HubSignInState: Equatable {
         case minting
         case failed(String)
     }
+
+    /// The apps' App Transport Security allows plain http only to local
+    /// addresses, so a web view can't load an http Hub elsewhere.
+    static let insecureHubMessage =
+        "The app opens only https Hubs, or local addresses, to sign in. Paste an API token from the Hub's Token page instead."
 
     static let timeoutMessage = "The Hub didn't answer. Try Again, or paste a token."
     /// Seconds a mint may take before `timedOut` fails it.
@@ -315,10 +353,16 @@ struct HubSignInState: Equatable {
 
     /// A navigation failed. A cancelled one (a redirect or a new load
     /// replaces it) is not an error; neither is a failure while minting or
-    /// after close.
-    mutating func loadFailed(cancelled: Bool, description: String) {
+    /// after close. `code` is the `NSURLErrorDomain` code, nil for another
+    /// domain: App Transport Security refusing a plain http load gets its own
+    /// text, since the system's says nothing a person can act on.
+    mutating func loadFailed(cancelled: Bool, code: Int?, description: String) {
         guard !cancelled, !closed, !minting else { return }
-        phase = .failed(description)
+        if code == NSURLErrorAppTransportSecurityRequiresSecureConnection {
+            phase = .failed(Self.insecureHubMessage)
+        } else {
+            phase = .failed(description)
+        }
     }
 
     /// The Hub answered the main frame with an error `status` for `path`
@@ -342,8 +386,8 @@ struct HubSignInState: Equatable {
         case .token(let token):
             closed = true
             return token
-        case .failed(let status, let message):
-            phase = .failed(HubTokenResult.failureText(status: status, message: message))
+        case .failed(let status, let message, let step):
+            phase = .failed(HubTokenResult.failureText(status: status, message: message, step: step))
             return nil
         }
     }

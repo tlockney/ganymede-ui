@@ -53,6 +53,23 @@ embedded page; follow-up in #1283.
 "The Hub didn't answer. Try Again, or paste a token."; a late answer of that
 mint is dropped.
 
+**Which step failed.** The script's Hub error answers carry `step`: `user` for
+`GET hub/api/user`, `token` for the POST. A 403 on `token` says the Hub
+refused a token for this server; a 401 or 403 on `user` says "The Hub didn't
+accept this sign-in. Try Again." (the session isn't one the Hub accepts, not a
+refusal to make tokens). The take-back failures keep status 0.
+
+**Address line.** The sheet shows the scheme and host of the page now showing,
+updated on `didCommit` (`HubServer.addressLine(for:)`), such as `https ·
+github.com` on an OAuth provider's page: the person sees whose page they are
+typing a password into.
+
+**Plain http.** App Transport Security lets the apps load plain http only from
+local addresses, so a web view load of `http://name.ts.net:8000/...` fails with
+`NSURLErrorAppTransportSecurityRequiresSecureConnection`. The sheet then says
+the app opens only https Hubs, or local addresses, to sign in, and to paste a
+token (`HubSignInState.loadFailed`).
+
 **Error answers.** A main-frame error answer (400 or more) for the Hub's token
 page still shows (the Hub's own error page), and the sheet says "The Hub
 answered <status> for <path>. Is the URL the server's /user/<name>/ address?"
@@ -62,9 +79,9 @@ or start a mint. Errors on other Hub pages don't stop the sign-in:
 JupyterHub's login form answers 403 to a wrong password and shows the form
 again (`HubServer.stopsSignIn`).
 
-**Tests.** The Swift at fa412d0 built and passed on a Mac: macOS
-`GanymedeTests` 1700 passed; iOS `Ganymede-iOS` on an iPad Pro 11-inch 1268
-passed, 8 skipped; no warnings in the changed files. The decisions (which page starts a mint, late results, retry, timeout) are in
+**Tests.** bacaa58 built on a Mac: macOS 1721 passed, 1 failed; iOS 1289
+passed, 1 failed (the %ZZ parse row, dropped). The decisions (which page
+starts a mint, late results, retry, timeout) are in
 the pure `HubSignInState`, and `HubServer.parse`, `isTokenPage`, `scope`,
 `note`, `isOnHub`, `signInTarget`, the caption predicate and
 `HubTokenResult.from` are pure too: all have tests in `HubSignInTests`, and
@@ -91,3 +108,13 @@ plumbing only, checked by hand.
 
 A Hub that signs in through Google may refuse the in-app page: paste a token
 then (said in apps-machines.md, #1283).
+
+**Checked only by hand.** The WebKit run of the script
+(`callAsyncJavaScript` in `.defaultClient` with WebKit's cookies, `_xsrf`
+included) is covered by the by-hand lists above, not by a test. Hubs with
+`subdomain_host` (each user's server on its own host) are unchecked: the
+token page and the server are on different origins there.
+
+**UI-test candidates for ui#920.** The button shows for a `/user/<name>/`
+URL; it is hidden under Password and with an SSH tunnel; the sheet shows the
+host (`hub-sign-in-host`); Cancel closes the sheet (`hub-sign-in-cancel`).

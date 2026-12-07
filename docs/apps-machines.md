@@ -81,8 +81,11 @@ password:
   Hub answers its token page with an error (a wrong URL, usually), the sheet says what
   it answered and for which path. A Hub that signs in through Google may
   refuse the in-app page (#1283): paste an API token from the Hub's **Token**
-  page instead. If the Hub doesn't answer within 30 seconds, **Try Again** or
-  paste a token.
+  page instead. The app opens only https Hubs, or local addresses, to sign
+  in: for a plain http Hub elsewhere, such as `http://name.ts.net:8000/`,
+  paste the token too. If
+  getting the token takes more than 30 seconds, **Try Again** or paste a
+  token.
 
   > [!NOTE]
   > **Unreleased.** Available only from a build of `main` (HEAD), not in

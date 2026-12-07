@@ -15,6 +15,9 @@ import WebKit
 final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
     let server: HubServer
     private(set) var state = HubSignInState()
+    /// The page now showing, as of the last commit: where the person is
+    /// typing a password. Nil before the first page commits.
+    private(set) var currentURL: URL?
     /// Called once with the new token.
     @ObservationIgnored var onToken: (String) -> Void = { _ in }
     @ObservationIgnored private var timeout: Task<Void, Never>?
@@ -50,6 +53,10 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.stopLoading()
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        currentURL = webView.url
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         let isTokenPage = webView.url.map { server.isTokenPage($0) } ?? false
         if state.pageFinished(isTokenPage: isTokenPage) { mint() }
@@ -67,7 +74,8 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
         let nsError = error as NSError
         // A redirect or a new navigation cancels the one before it.
         let cancelled = nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
-        state.loadFailed(cancelled: cancelled, description: nsError.localizedDescription)
+        let code = nsError.domain == NSURLErrorDomain ? nsError.code : nil
+        state.loadFailed(cancelled: cancelled, code: code, description: nsError.localizedDescription)
     }
 
     /// A main-frame answer from the Hub with an error status still shows (the
@@ -86,7 +94,8 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
         decisionHandler(.allow)
     }
 
-    /// OAuth providers open their sign-in in a popup: show it in this view.
+    /// A page that opens a new window (target=_blank, window.open) loads here
+    /// instead.
     func webView(
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
@@ -161,8 +170,9 @@ private struct HubWebView: UIViewRepresentable {
 #endif
 
 /// The sheet that signs in to a JupyterHub and hands back a token for one
-/// server (#1271). It shows the Hub's address so the person sees where they
-/// are signing in.
+/// server (#1271). It shows the scheme and host of the page now showing (the
+/// Hub's, then its sign-in provider's), so the person sees where they are
+/// signing in.
 struct HubSignInView: View {
     let onToken: (String) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -178,7 +188,7 @@ struct HubSignInView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Sign in with JupyterHub").font(.headline)
-                    Text(controller.server.host)
+                    Text(controller.server.addressLine(for: controller.currentURL))
                         .font(.caption).foregroundStyle(.secondary)
                         .textSelection(.enabled)
                         .accessibilityIdentifier("hub-sign-in-host")

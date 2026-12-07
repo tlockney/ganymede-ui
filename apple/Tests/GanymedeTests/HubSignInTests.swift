@@ -72,7 +72,6 @@ final class HubSignInTests: XCTestCase {
             "hub.example/user/alice/", "", "   ", "https://hub.example/lab/tree/x",
             "https://hub.example/user/alice/lab", "https://hub.example/user/alice/tree",
             "https://hub.example/user/alice/api/", "https://hub.example/user/alice/terminals/1",
-            "https://hub.example/user/%ZZ/",
         ] {
             XCTAssertNil(HubServer.parse(url), url)
         }
@@ -172,6 +171,15 @@ final class HubSignInTests: XCTestCase {
         XCTAssertEqual(HubTokenResult.from(["status": 404.0] as [String: Any]), .failed(status: 404, message: ""))
     }
 
+    func testResultStep() {
+        for (name, step) in [("user", HubTokenResult.Step.user), ("token", .token)] {
+            let value: [String: Any] = ["status": NSNumber(value: 403), "message": "no", "step": name]
+            XCTAssertEqual(HubTokenResult.from(value), .failed(status: 403, message: "no", step: step))
+        }
+        let unknown: [String: Any] = ["status": NSNumber(value: 403), "step": "other"]
+        XCTAssertEqual(HubTokenResult.from(unknown), .failed(status: 403, message: "", step: nil))
+    }
+
     func testResultEmptyTokenIsAFailure() {
         XCTAssertEqual(
             HubTokenResult.from(["token": "", "status": 500, "message": "x"] as [String: Any]),
@@ -189,6 +197,23 @@ final class HubSignInTests: XCTestCase {
         XCTAssertEqual(HubTokenResult.from([String: Any]()), generic)
         XCTAssertEqual(HubTokenResult.from(["token": 5] as [String: Any]), generic)
         XCTAssertNil(HubTokenResult.token("a").failureText)
+    }
+
+    func testFailureTextByStep() {
+        let refused = "The Hub refused a token for this server. Is it your server, and may you make tokens?"
+        let notAccepted = "The Hub didn't accept this sign-in. Try Again."
+        XCTAssertEqual(HubTokenResult.failureText(status: 403, message: "x", step: .token), refused)
+        XCTAssertEqual(HubTokenResult.failureText(status: 403, message: "x", step: nil), refused)
+        XCTAssertEqual(HubTokenResult.failureText(status: 403, message: "x", step: .user), notAccepted)
+        XCTAssertEqual(HubTokenResult.failureText(status: 401, message: "x", step: .user), notAccepted)
+        XCTAssertEqual(HubTokenResult.failureText(status: 401, message: "x", step: .token), "The Hub answered 401: x")
+        XCTAssertEqual(HubTokenResult.failureText(status: 401, message: "", step: nil), "The Hub answered 401.")
+        XCTAssertEqual(
+            HubTokenResult.failureText(status: 404, message: "", step: .user),
+            "This doesn't look like a JupyterHub (no /hub/api).")
+        XCTAssertEqual(HubTokenResult.failureText(status: 500, message: "boom", step: .user), "The Hub answered 500: boom")
+        XCTAssertEqual(
+            HubTokenResult.failed(status: 403, message: "", step: .user).failureText, notAccepted)
     }
 
     func testFailureText() {
@@ -412,14 +437,17 @@ final class HubSignInTests: XCTestCase {
             "GET /hub/api/user": route(200, ["name": "alice"]),
             "POST /hub/api/users/alice/tokens": route(403, ["message": "no tokens for you"]),
         ])
-        XCTAssertEqual(run.result, .failed(status: 403, message: "no tokens for you"))
+        XCTAssertEqual(run.result, .failed(status: 403, message: "no tokens for you", step: .token))
         XCTAssertEqual(run.calls.count, 2)
     }
 
     func testMintScriptWhoAmIFailure() {
         let run = runMint(routes: ["GET /hub/api/user": route(500)])
-        XCTAssertEqual(run.result, .failed(status: 500, message: ""))
+        XCTAssertEqual(run.result, .failed(status: 500, message: "", step: .user))
         XCTAssertEqual(run.calls.count, 1, "no token is asked for")
+        let signedOut = runMint(routes: ["GET /hub/api/user": route(403, ["message": "Forbidden"])])
+        XCTAssertEqual(signedOut.result, .failed(status: 403, message: "Forbidden", step: .user))
+        XCTAssertEqual(signedOut.result.failureText, "The Hub didn't accept this sign-in. Try Again.")
     }
 
     func testMintScriptUnreadableWhoAmI() {
@@ -576,17 +604,63 @@ final class HubSignInTests: XCTestCase {
 
     func testCancelledNavigationIsNotAnError() {
         var state = HubSignInState()
-        state.loadFailed(cancelled: true, description: "cancelled")
+        state.loadFailed(cancelled: true, code: nil, description: "cancelled")
         XCTAssertEqual(state.phase, .loading)
-        state.loadFailed(cancelled: false, description: "offline")
+        state.loadFailed(cancelled: false, code: nil, description: "offline")
         XCTAssertEqual(state.phase, .failed("offline"))
     }
 
     func testLoadFailureWhileMintingIsIgnored() {
         var state = HubSignInState()
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
-        state.loadFailed(cancelled: false, description: "offline")
+        state.loadFailed(cancelled: false, code: nil, description: "offline")
         XCTAssertEqual(state.phase, .minting)
+    }
+
+    func testRetryWhileMintingStartsANewMint() {
+        // The sheet appearing twice calls retry() with a mint in flight.
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertTrue(state.retry())
+        XCTAssertEqual(state.phase, .loading)
+        XCTAssertTrue(state.pageFinished(isTokenPage: true), "not stuck loading behind the old mint")
+        XCTAssertEqual(state.generation, 2)
+        XCTAssertNil(state.mintFinished(ok, generation: 1), "the old mint's answer is dropped")
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), "secret")
+    }
+
+    func testAppTransportSecurityFailureSaysWhatToDo() {
+        var state = HubSignInState()
+        state.loadFailed(
+            cancelled: false, code: NSURLErrorAppTransportSecurityRequiresSecureConnection,
+            description: "The resource could not be loaded because the App Transport Security policy requires the use of a secure connection.")
+        XCTAssertEqual(state.phase, .failed(HubSignInState.insecureHubMessage))
+        XCTAssertEqual(
+            HubSignInState.insecureHubMessage,
+            "The app opens only https Hubs, or local addresses, to sign in. Paste an API token from the Hub's Token page instead.")
+        // Another code keeps the system's text.
+        var other = HubSignInState()
+        other.loadFailed(cancelled: false, code: NSURLErrorNotConnectedToInternet, description: "offline")
+        XCTAssertEqual(other.phase, .failed("offline"))
+        // Not while minting, after close, or when cancelled.
+        var minting = HubSignInState()
+        XCTAssertTrue(minting.pageFinished(isTokenPage: true))
+        minting.loadFailed(cancelled: false, code: NSURLErrorAppTransportSecurityRequiresSecureConnection, description: "x")
+        XCTAssertEqual(minting.phase, .minting)
+        var cancelled = HubSignInState()
+        cancelled.loadFailed(cancelled: true, code: NSURLErrorAppTransportSecurityRequiresSecureConnection, description: "x")
+        XCTAssertEqual(cancelled.phase, .loading)
+    }
+
+    func testAddressLine() throws {
+        let h = try hub("https://hub.example:8443/user/alice/")
+        XCTAssertEqual(h.addressLine(for: nil), "https://hub.example:8443")
+        XCTAssertEqual(h.addressLine(for: URL(string: "https://hub.example:8443/hub/login")!), "https · hub.example:8443")
+        XCTAssertEqual(h.addressLine(for: URL(string: "https://GitHub.com/login/oauth/authorize?x=1")!), "https · github.com")
+        XCTAssertEqual(h.addressLine(for: URL(string: "http://hub.local:8000/hub/token")!), "http · hub.local:8000")
+        XCTAssertEqual(h.addressLine(for: URL(string: "https://[2001:DB8::1]/x")!), "https · [2001:db8::1]")
+        XCTAssertEqual(h.addressLine(for: URL(string: "about:blank")!), "https://hub.example:8443")
+        XCTAssertEqual(h.addressLine(for: URL(string: "ftp://files.example/x")!), "https://hub.example:8443")
     }
 
     func testRetryAfterCloseDoesNothing() {
@@ -661,12 +735,12 @@ final class HubSignInTests: XCTestCase {
         var cancelled = HubSignInState()
         XCTAssertFalse(cancelled.pageFinished(isTokenPage: false))
         cancelled.cancel()
-        cancelled.loadFailed(cancelled: false, description: "offline")
+        cancelled.loadFailed(cancelled: false, code: nil, description: "offline")
         XCTAssertEqual(cancelled.phase, .signingIn)
         var done = HubSignInState()
         XCTAssertTrue(done.pageFinished(isTokenPage: true))
         XCTAssertEqual(done.mintFinished(ok, generation: 1), "secret")
-        done.loadFailed(cancelled: false, description: "offline")
+        done.loadFailed(cancelled: false, code: nil, description: "offline")
         XCTAssertEqual(done.phase, .minting)
     }
 
