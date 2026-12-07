@@ -148,8 +148,16 @@ test('drills in past the first page and comes back to it', async ({ page }) => {
   const scrolled = await wrap.evaluate(el => el.scrollTop);
   expect(scrolled).toBeGreaterThan(0);
 
-  // Drill in on a row in view; the first breadcrumb names the page.
-  const target = tableRows(dialog).nth(30);
+  // Drill in on the row in the middle of the scrolled view (clear of the sticky
+  // header and footer, so the click isn't intercepted and doesn't scroll).
+  const middle = await wrap.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    const tr = hit?.closest('tbody tr');
+    return tr ? [...tr.parentElement!.children].indexOf(tr) : -1;
+  });
+  expect(middle).toBeGreaterThan(0);
+  const target = tableRows(dialog).nth(middle);
   await target.getByRole('button', { name: /^Drill into / }).click();
   const crumbs = dialog.getByRole('navigation', { name: 'Variable path' });
   const back = crumbs.getByRole('button').first();
