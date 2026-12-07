@@ -1102,8 +1102,11 @@ final class WorkspaceTabStoreTests: XCTestCase {
             "reference tab with a machine sidebarRoot resolves that machine"
         )
         XCTAssertEqual(controller.activeReference?.sidebarRoot, referenceSidebar)
-        // Through `resolveNewNotebookDestination`, so dropping its
-        // `activeReference?.sidebarRoot` fallback fails here (#1180).
+        // Through `resolveNewNotebookDestination`. The target is the machine's
+        // root with or without the reference tab's `sidebarRoot`, but the
+        // folder is not: without the `activeReference?.sidebarRoot` fallback
+        // the base folder is the local default root, which is no location on
+        // the machine, and the folder is not "Notebooks" (#1180).
         let newTab = controller.resolveNewNotebookDestination(
             requestedFolder: nil,
             defaultRoot: root,
@@ -1116,6 +1119,25 @@ final class WorkspaceTabStoreTests: XCTestCase {
             WindowTarget.machine(machineID, path: "/", isFolder: true),
             "New Tab with the reference tab selected opens at its machine's root"
         )
+        XCTAssertEqual(
+            newTab.serverFolder,
+            "Notebooks",
+            "and in the folder the reference tab's sidebar shows"
+        )
+
+        // A local sidebar folder: here the fallback decides the target too.
+        let subfolder = root.appendingPathComponent("sub", isDirectory: true)
+        let local = WorkspaceTabController(target: .folder(root), root: root)
+        _ = local.openReference(page: nil, anchor: nil, sidebarRoot: subfolder)
+        let localTab = local.resolveNewNotebookDestination(
+            requestedFolder: nil,
+            defaultRoot: root,
+            placeResolver: resolve,
+            startFolder: { _ in nil },
+            routeLocal: { $0 }
+        )
+        XCTAssertEqual(localTab.target, WindowTarget.folder(subfolder))
+        XCTAssertEqual(localTab.serverFolder, FolderEntry.serverPath(subfolder))
     }
 
     /// The sidebar's New Notebook / New Notebook Here from a local editor or

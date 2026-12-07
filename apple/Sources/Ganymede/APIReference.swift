@@ -368,8 +368,10 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     var onInsert: (String, String) -> Void = { _, _ in }
     /// The page and heading the main frame committed (#1180), whether from a
     /// load or from the page navigating itself. Not called for a URL that
-    /// isn't the bundled reference page.
-    var onLocationChange: (String?, String?) -> Void = { _, _ in }
+    /// isn't the bundled reference page. Nil when the owner doesn't record
+    /// locations: `loadedURL` then stays the requested URL, so a re-render
+    /// does not reload the start page after the user has browsed away.
+    var onLocationChange: ((String?, String?) -> Void)?
 
     init(
         root: URL,
@@ -523,12 +525,17 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     }
 
     /// Reports the location the main frame committed to `onLocationChange`.
-    /// `loadedURL` follows first, set to the URL `pageURL` builds for the
+    /// With no `onLocationChange` nothing is reported and `loadedURL` stays the
+    /// requested URL (a window that doesn't record where the user browsed
+    /// must not reload its start page on a re-render). Otherwise `loadedURL`
+    /// follows first, set to the URL `pageURL` builds for the
     /// reported page and anchor: the owner re-renders with exactly that URL
     /// and the same token, and `load(_:token:in:)` must see nothing to do,
     /// or it would reload the page the user is reading (#1180).
     func reportLocation(of url: URL?) {
-        guard let url, let location = APIReferenceResources.location(of: url) else { return }
+        guard let onLocationChange, let url,
+              let location = APIReferenceResources.location(of: url)
+        else { return }
         loadedURL = APIReferenceResources.pageURL(page: location.page, anchor: location.anchor)
         onLocationChange(location.page, location.anchor)
     }
@@ -762,7 +769,7 @@ private struct APIReferenceWebView: NSViewRepresentable {
     let insertEnabled: Bool
     let insertTarget: (() -> PageModel?)?
     let onInserted: (() -> Void)?
-    let onLocationChange: (String?, String?) -> Void
+    let onLocationChange: ((String?, String?) -> Void)?
 
     func makeCoordinator() -> APIReferenceWebCoordinator {
         APIReferenceWebCoordinator(root: root)
@@ -802,7 +809,7 @@ private struct APIReferenceWebView: UIViewRepresentable {
     let insertEnabled: Bool
     let insertTarget: (() -> PageModel?)?
     let onInserted: (() -> Void)?
-    let onLocationChange: (String?, String?) -> Void
+    let onLocationChange: ((String?, String?) -> Void)?
 
     func makeCoordinator() -> APIReferenceWebCoordinator {
         APIReferenceWebCoordinator(root: root)
@@ -854,7 +861,7 @@ struct APIReferenceView: View {
     /// navigation inside it (#1180), so the owner can keep them. The URL it
     /// would build for them is already the one on screen: re-rendering with
     /// it does not reload.
-    var onLocationChange: (String?, String?) -> Void = { _, _ in }
+    var onLocationChange: ((String?, String?) -> Void)? = nil
 
     var body: some View {
         // Resolving the target here is what makes Insert follow the window's

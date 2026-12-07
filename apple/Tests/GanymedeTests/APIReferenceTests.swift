@@ -52,6 +52,17 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertTrue(reference.contains(
             "static func dismantleUIView(_ view: WKWebView, coordinator: APIReferenceWebCoordinator) {\n        coordinator.teardown()"
         ))
+
+        // The browsed location (#1180): the hosts record it on the tab, the
+        // view passes it down, and every representable hands it to the
+        // coordinator (make and update, on macOS and iOS).
+        XCTAssertTrue(macHost.contains("onLocationChange: { tab.recordLocation(page: $0, anchor: $1) }"))
+        XCTAssertTrue(iPadHost.contains("onLocationChange: { tab.recordLocation(page: $0, anchor: $1) }"))
+        XCTAssertTrue(reference.contains("onLocationChange: onLocationChange\n"))
+        XCTAssertEqual(
+            reference.components(separatedBy: "context.coordinator.onLocationChange = onLocationChange").count - 1,
+            4
+        )
     }
 
     override func setUpWithError() throws {
@@ -647,6 +658,24 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertEqual(reported.count, 2)
     }
 
+    /// A view that doesn't record locations (the dedicated window, iPhone, a
+    /// second iPad scene) keeps asking for its fixed URL: browsing must not
+    /// move `loadedURL`, or the next re-render would reload the start page
+    /// (#1180).
+    @MainActor
+    func testCoordinatorWithoutAHookDoesNotReloadAfterBrowsing() {
+        let coordinator = APIReferenceWebCoordinator(root: root)
+        let webView = SpyWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let start = APIReferenceResources.pageURL()
+
+        coordinator.load(start, token: 0, in: webView)
+        coordinator.reportLocation(of: APIReferenceResources.pageURL(page: "device", anchor: "device-info"))
+        XCTAssertEqual(coordinator.loadedURL, start)
+
+        coordinator.load(start, token: 0, in: webView)
+        XCTAssertEqual(webView.loadedRequests.map(\.url), [start], "no second request after browsing")
+    }
+
     @MainActor
     func testCoordinatorRecoveryURLAndTerminationHandling() {
         let deviceURL = APIReferenceResources.pageURL(page: "device")
@@ -1223,7 +1252,9 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertEqual(inserted.first?.1, "typescript")
     }
 
-    /// The real proof (#1180): the page navigates itself with `pushState`
+    #endif
+
+    /// The real proof (#1180; macOS and iOS): the page navigates itself with `pushState`
     /// and a hash change, the web view's `url` follows, the hook gets the
     /// page and anchor, and loading the URL built from them with the same
     /// token leaves the document alone. After `teardown()` it reports nothing.
@@ -1279,7 +1310,7 @@ final class APIReferenceTests: XCTestCase {
     @MainActor
     private func loadStubPage(_ coordinator: APIReferenceWebCoordinator) async throws -> WKWebView {
         let webView = coordinator.makeWebView()
-        webView.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        webView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
         coordinator.load(APIReferenceResources.pageURL, in: webView)
         let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
@@ -1295,6 +1326,7 @@ final class APIReferenceTests: XCTestCase {
         throw StubPageError.didNotLoad
     }
 
+    #if os(macOS)
     @MainActor
     private func handlerType(in webView: WKWebView) async throws -> String {
         let script = "typeof (window.webkit && window.webkit.messageHandlers"
