@@ -297,8 +297,10 @@ struct RemoteEditor: View {
     @State private var forgotHostKey = false
     @State private var remote: Remote
     @State private var token = ""
-    /// The Sign in with JupyterHub sheet is up (#1271).
-    @State private var showingHubSignIn = false
+    /// The Hub the Sign in with JupyterHub sheet is up for (#1271); nil when
+    /// no sheet is. The sheet hangs off the form, not the button's row, so a
+    /// row SwiftUI recycles can't dismiss it.
+    @State private var hubSignInServer: HubServer?
     /// The token that sheet made and the server URL it was made for, for the
     /// caption under the field while both still stand.
     @State private var hubMintedToken: String?
@@ -410,20 +412,12 @@ struct RemoteEditor: View {
                     if let hub = HubServer.signInTarget(
                         serverURL: remote.serverURL, usesDirectServer: usesDirectServer,
                         passwordSelected: passwordSelected) {
-                        Button("Sign in with JupyterHub…") { showingHubSignIn = true }
+                        Button("Sign in with JupyterHub…") { hubSignInServer = hub }
                             .accessibilityIdentifier("remote-hub-sign-in")
-                            .sheet(isPresented: $showingHubSignIn) {
-                                HubSignInView(server: hub) { minted in
-                                    token = minted
-                                    hubMintedToken = minted
-                                    hubSignedInURL = remote.serverURL
-                                    if let target = currentProbeTarget { runProbe(for: target) }
-                                }
-                            }
                         if HubServer.showsSignedInCaption(
                             token: token, mintedToken: hubMintedToken, signedInURL: hubSignedInURL,
                             currentURL: remote.serverURL) {
-                            Text("Signed in to \(hub.host) as a new token. Save to keep it.")
+                            Text("Signed in to \(hub.host): a new token is filled in. Save to keep it.")
                                 .font(.caption).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("remote-hub-signed-in")
                         }
@@ -524,6 +518,14 @@ struct RemoteEditor: View {
                 }
             }
             .formStyle(.grouped)
+            .sheet(item: $hubSignInServer) { hub in
+                HubSignInView(server: hub) { minted in
+                    token = minted
+                    hubMintedToken = minted
+                    hubSignedInURL = remote.serverURL
+                    if let target = currentProbeTarget { runProbe(for: target) }
+                }
+            }
             .navigationTitle(isNew ? "Add Remote" : "Edit Remote")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

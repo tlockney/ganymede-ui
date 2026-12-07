@@ -70,6 +70,22 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
         state.loadFailed(cancelled: cancelled, description: nsError.localizedDescription)
     }
 
+    /// A main-frame answer from the Hub with an error status still shows (the
+    /// Hub's own error page), and the sheet says what it answered and for
+    /// where: a wrong URL is the usual cause. Always allowed.
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        if navigationResponse.isForMainFrame,
+           let response = navigationResponse.response as? HTTPURLResponse,
+           let url = response.url, server.isOnHub(url), response.statusCode >= 400 {
+            state.responseFailed(status: response.statusCode, path: url.path.isEmpty ? "/" : url.path)
+        }
+        decisionHandler(.allow)
+    }
+
     /// OAuth providers open their sign-in in a popup: show it in this view.
     func webView(
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,

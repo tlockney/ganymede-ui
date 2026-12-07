@@ -58,7 +58,6 @@ struct HubServer: Equatable {
         } else {
             return nil
         }
-        guard !decoded[index + 1].isEmpty else { return nil }
         let serverName = index + 2 < count ? decoded[index + 2] : ""
         guard !reservedServerNames.contains(serverName) else { return nil }
         let before = raw[..<index].joined(separator: "/")
@@ -110,17 +109,23 @@ struct HubServer: Equatable {
     /// signing in.
     var host: String { origin }
 
-    /// Whether `url` is the Hub's token page: the Hub's scheme, host and
-    /// effective port, and exactly `prefix + "hub/token"` (a trailing slash
-    /// is fine, a query is ignored). The only page the minting script runs
-    /// on.
-    func isTokenPage(_ url: URL) -> Bool {
+    /// Whether `url` is on the Hub's origin: the Hub's scheme, host and
+    /// effective port (80 for http and 443 for https when none is written),
+    /// whatever the path.
+    func isOnHub(_ url: URL) -> Bool {
         guard let hub = URLComponents(url: tokenPageURL, resolvingAgainstBaseURL: false),
               let a = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let aScheme = a.scheme?.lowercased(), aScheme == hub.scheme?.lowercased(),
-              let aHost = a.host.map(Self.bareHost), aHost == hub.host.map(Self.bareHost),
-              Self.effectivePort(scheme: aScheme, port: a.port) == Self.effectivePort(scheme: aScheme, port: hub.port)
+              let aHost = a.host.map(Self.bareHost), aHost == hub.host.map(Self.bareHost)
         else { return false }
+        return Self.effectivePort(scheme: aScheme, port: a.port) == Self.effectivePort(scheme: aScheme, port: hub.port)
+    }
+
+    /// Whether `url` is the Hub's token page: on the Hub (`isOnHub`) and
+    /// exactly `prefix + "hub/token"` (a trailing slash is fine, a query is
+    /// ignored). The only page the minting script runs on.
+    func isTokenPage(_ url: URL) -> Bool {
+        guard isOnHub(url), let a = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
         let path = a.percentEncodedPath
         let token = prefix + "hub/token"
         return path == token || path == token + "/"
@@ -145,9 +150,10 @@ struct HubServer: Equatable {
     /// server), then for a token for that user. No `expires_in`: the Hub
     /// applies its own maximum if it has one. The `_xsrf` cookie goes in
     /// `X-XSRFToken`; an older Hub without it gets no header. If the Hub's
-    /// answer doesn't list the scope (a Hub before JupyterHub 2 ignores
+    /// answer doesn't list the scope (a Hub before JupyterHub 3.0 ignores
     /// `scopes` and makes a full-account token), the script deletes the
-    /// token and returns `{status: 0, message}`.
+    /// token and returns `{status: 0, message}`; if the delete fails too,
+    /// the message names the token to revoke by hand.
     static let mintScript = #"""
     const cookie = document.cookie.match(/(?:^|;\s*)_xsrf=([^;]*)/);
     const headers = {};
@@ -175,15 +181,23 @@ struct HubServer: Equatable {
       });
       if (response.status !== 201) return await failure(response);
       const made = await response.json();
-      // A Hub before JupyterHub 2 ignores `scopes` and makes a token for the
-      // whole account: take it back.
+      // A Hub before JupyterHub 3.0 ignores `scopes` and makes a token for
+      // the whole account: take it back.
       if (!made || !Array.isArray(made.scopes) || !made.scopes.includes(scope)) {
+        let takenBack = false;
         if (made && typeof made.id === "string" && made.id !== "") {
           try {
-            await fetch(
+            const removed = await fetch(
               prefix + "hub/api/users/" + encodeURIComponent(me.name) + "/tokens/" + encodeURIComponent(made.id),
               { method: "DELETE", headers: headers, credentials: "same-origin" });
+            takenBack = removed.ok === true;
           } catch (e) {}
+        }
+        if (!takenBack) {
+          return {
+            status: 0,
+            message: "This Hub can't limit a token to one server, and the token it made couldn't be taken back: revoke the one named \u201c" + note + "\u201d on its Token page, then paste a token instead.",
+          };
         }
         return { status: 0, message: "This Hub can't limit a token to one server. Paste an API token from its Token page instead." };
       }
@@ -193,6 +207,11 @@ struct HubServer: Equatable {
       return { message: String((e && e.message) || e) };
     }
     """#
+}
+
+/// For `.sheet(item:)`: one sheet per Hub server.
+extension HubServer: Identifiable {
+    var id: String { origin + prefix + scope }
 }
 
 /// What the minting script returned.
@@ -265,12 +284,15 @@ struct HubSignInState: Equatable {
     private(set) var closed = false
     /// Counts mints, so a late timer or result of an old one is ignored.
     private(set) var generation = 0
+    /// The Hub answered a page with an error status (`responseFailed`): the
+    /// failure stays on show until Try Again, whatever the page does next.
+    private var responseFailure = false
 
     /// A page finished loading. True: start a mint now (for the generation
     /// in `generation`). False for any other page, while a mint is in
     /// flight, and after close; another page shows the sign-in.
     mutating func pageFinished(isTokenPage: Bool) -> Bool {
-        guard !closed else { return false }
+        guard !closed, !responseFailure else { return false }
         guard isTokenPage else {
             if !minting { phase = .signingIn }
             return false
@@ -290,11 +312,22 @@ struct HubSignInState: Equatable {
         phase = .failed(description)
     }
 
+    /// The Hub answered the main frame with an error `status` for `path`
+    /// (the page still shows). Fails with where it happened, so a wrong URL
+    /// is easy to see. Ignored after close and while minting.
+    mutating func responseFailed(status: Int, path: String) {
+        guard !closed, !minting else { return }
+        responseFailure = true
+        phase = .failed(
+            "The Hub answered \(status) for \(path). Is the URL the server's /user/<name>/ address?")
+    }
+
     /// The mint of `generation` ended. Returns the token to hand over, once;
-    /// nil after close, for a late result (timed out, or an older mint) and
-    /// for a failure, which shows its text and allows Try Again.
+    /// nil after close or cancel (`minting` is false then), for a late result
+    /// (timed out, or an older mint) and for a failure, which shows its text
+    /// and allows Try Again.
     mutating func mintFinished(_ result: HubTokenResult, generation: Int) -> String? {
-        guard !closed, minting, generation == self.generation else { return nil }
+        guard minting, generation == self.generation else { return nil }
         minting = false
         switch result {
         case .token(let token):
@@ -317,6 +350,7 @@ struct HubSignInState: Equatable {
     mutating func retry() -> Bool {
         guard !closed else { return false }
         minting = false
+        responseFailure = false
         phase = .loading
         return true
     }
@@ -324,7 +358,7 @@ struct HubSignInState: Equatable {
     /// The timer of the mint of `generation` fired. True when that mint was
     /// still the one in flight and now failed.
     mutating func timedOut(generation: Int) -> Bool {
-        guard !closed, minting, generation == self.generation else { return false }
+        guard minting, generation == self.generation else { return false }
         minting = false
         phase = .failed(Self.timeoutMessage)
         return true
