@@ -278,8 +278,17 @@ test('opens a large array as a dialog over a dimmed notebook, in Light and Dark'
   const backgrounds: string[] = [];
   for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme });
+    // The ⤢ button; the Mac's right-click › Open in Modal is an XCUITest line.
     const dialog = await openViewer(page, view, tree, 'ships');
     await expect(range(dialog)).toContainText('of 2,000');
+
+    // Inset from the 1280×800 window by at least 24px on every side, centered.
+    const box = (await dialog.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(24);
+    expect(box.y).toBeGreaterThanOrEqual(24);
+    expect(1280 - box.x - box.width).toBeGreaterThanOrEqual(24);
+    expect(800 - box.y - box.height).toBeGreaterThanOrEqual(24);
+    expect(Math.abs(box.x - (1280 - box.x - box.width))).toBeLessThanOrEqual(1);
 
     // Around the dialog, the notebook is dimmed by the backdrop; the dialog
     // itself is opaque, in the theme's own colors.
@@ -309,10 +318,10 @@ test('opens a large array as a dialog over a dimmed notebook, in Light and Dark'
     await dialog.getByRole('button', { name: 'Raw' }).click();
     const text = dialog.locator('.variable-modal-raw-pre');
     await expect(text).toContainText('s0000');
-    const box = (await text.boundingBox())!;
-    await page.mouse.move(box.x + 4, box.y + 8);
+    const from = (await text.boundingBox())!;
+    await page.mouse.move(from.x + 4, from.y + 8);
     await page.mouse.down();
-    await page.mouse.move(box.x + 120, box.y + 40, { steps: 4 });
+    await page.mouse.move(from.x + 120, from.y + 40, { steps: 4 });
     expect(await page.evaluate(() => String(window.getSelection()))).toContain('id');
     await page.mouse.move(5, 5, { steps: 8 });
     await page.mouse.up();
