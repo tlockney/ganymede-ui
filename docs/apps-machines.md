@@ -78,7 +78,7 @@ password:
   page as `Ganymede on …`: revoke it there. A Hub too old to limit a token to
   one server (before JupyterHub 3.0) is refused: the app deletes the token it
   made, or, if the Hub won't delete it, tells you which one to revoke. If the
-  Hub answers a page with an error (a wrong URL, usually), the sheet says what
+  Hub answers its token page with an error (a wrong URL, usually), the sheet says what
   it answered and for which path. A Hub that signs in through Google may
   refuse the in-app page (#1283): paste an API token from the Hub's **Token**
   page instead. If the Hub doesn't answer within 30 seconds, **Try Again** or

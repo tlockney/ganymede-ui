@@ -80,7 +80,7 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
     ) {
         if navigationResponse.isForMainFrame,
            let response = navigationResponse.response as? HTTPURLResponse,
-           let url = response.url, server.isOnHub(url), response.statusCode >= 400 {
+           let url = response.url, server.stopsSignIn(responseURL: url, status: response.statusCode) {
             state.responseFailed(status: response.statusCode, path: url.path.isEmpty ? "/" : url.path)
         }
         decisionHandler(.allow)

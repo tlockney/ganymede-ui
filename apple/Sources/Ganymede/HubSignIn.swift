@@ -109,6 +109,15 @@ struct HubServer: Equatable {
     /// signing in.
     var host: String { origin }
 
+    /// Whether an error answer for the main frame stops the sign-in: only
+    /// the token page's own (a 404 there means the URL isn't a single-user
+    /// server's). Other Hub pages may answer an error as part of signing in,
+    /// such as JupyterHub's login form, which answers 403 to a wrong
+    /// password and shows the form again.
+    func stopsSignIn(responseURL url: URL, status: Int) -> Bool {
+        status >= 400 && isTokenPage(url)
+    }
+
     /// Whether `url` is on the Hub's origin: the Hub's scheme, host and
     /// effective port (80 for http and 443 for https when none is written),
     /// whatever the path.

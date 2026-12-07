@@ -117,6 +117,20 @@ final class HubSignInTests: XCTestCase {
         XCTAssertFalse(h.isTokenPage(url("https://hub.example/jupyter/hub/token")))
     }
 
+    func testOnlyTheTokenPagesErrorStopsSignIn() throws {
+        let h = try hub("https://example.org/jupyter/user/alice/")
+        func url(_ s: String) -> URL { URL(string: s)! }
+        XCTAssertTrue(h.stopsSignIn(responseURL: url("https://example.org/jupyter/hub/token"), status: 404))
+        XCTAssertTrue(h.stopsSignIn(responseURL: url("https://example.org/jupyter/hub/token/"), status: 500))
+        XCTAssertFalse(h.stopsSignIn(responseURL: url("https://example.org/jupyter/hub/token"), status: 200))
+        XCTAssertFalse(h.stopsSignIn(responseURL: url("https://example.org/jupyter/hub/token"), status: 302))
+        // A wrong password: JupyterHub's login form answers 403 and shows again.
+        XCTAssertFalse(h.stopsSignIn(
+            responseURL: url("https://example.org/jupyter/hub/login?next=%2Fjupyter%2Fhub%2Ftoken"), status: 403))
+        XCTAssertFalse(h.stopsSignIn(responseURL: url("https://example.org/jupyter/hub/oauth_callback"), status: 400))
+        XCTAssertFalse(h.stopsSignIn(responseURL: url("https://accounts.example/hub/token"), status: 404))
+    }
+
     func testIsOnHub() throws {
         let h = try hub("https://hub.example/user/alice/")
         func url(_ s: String) -> URL { URL(string: s)! }

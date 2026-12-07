@@ -53,12 +53,14 @@ embedded page; follow-up in #1283.
 "The Hub didn't answer. Try Again, or paste a token."; a late answer of that
 mint is dropped.
 
-**Error answers.** A main-frame response from the Hub's origin with a status of
-400 or more still shows (the Hub's own error page), and the sheet says "The Hub
+**Error answers.** A main-frame error answer (400 or more) for the Hub's token
+page still shows (the Hub's own error page), and the sheet says "The Hub
 answered <status> for <path>. Is the URL the server's /user/<name>/ address?"
 (`HubSignInState.responseFailed`; ignored when closed or minting). The message
 stays until Try Again, so the error page finishing loading doesn't replace it
-or start a mint.
+or start a mint. Errors on other Hub pages don't stop the sign-in:
+JupyterHub's login form answers 403 to a wrong password and shows the form
+again (`HubServer.stopsSignIn`).
 
 **Tests.** The Swift at fa412d0 built and passed on a Mac: macOS
 `GanymedeTests` 1700 passed; iOS `Ganymede-iOS` on an iPad Pro 11-inch 1268
