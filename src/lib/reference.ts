@@ -666,6 +666,7 @@ export function installReferenceTheme(
   doc.head.prepend(style);
 
   let eventOverride: ThemeChoice | null = null;
+  let eventThemeId: string | null = null;
   const previousSetTheme = win.ganymedeSetTheme;
 
   const apply = () => {
@@ -704,7 +705,7 @@ export function installReferenceTheme(
       }
     }
 
-    const themeId = appTheme?.theme ?? storedAppTheme?.theme ?? DEFAULT_THEME_ID;
+    const themeId = eventThemeId ?? appTheme?.theme ?? storedAppTheme?.theme ?? DEFAULT_THEME_ID;
     const root = doc.documentElement;
     style.textContent = resolved === 'dark' ? stylesheets.dark : stylesheets.light;
     root.dataset.theme = resolved;
@@ -743,25 +744,33 @@ export function installReferenceTheme(
 
   const onSchemeChange = () => apply();
   const onThemeEvent = (event: Event) => {
+    // A scheme, or, from the browser web app's pane (#1178), the scheme and
+    // the theme id of the app around the frame.
     const detail = (event as CustomEvent<unknown>).detail;
-    const parsed = typeof detail === 'string' ? parseThemeValue(detail) : null;
-    if (parsed) {
-      eventOverride = parsed;
-      apply();
-    }
+    const scheme =
+      typeof detail === 'string'
+        ? detail
+        : detail && typeof detail === 'object'
+          ? (detail as { scheme?: unknown }).scheme
+          : undefined;
+    const parsed = typeof scheme === 'string' ? parseThemeValue(scheme) : null;
+    if (!parsed) return;
+    eventOverride = parsed;
+    const id = detail && typeof detail === 'object' ? (detail as { theme?: unknown }).theme : null;
+    if (typeof id === 'string' && catalogTheme(id)) eventThemeId = id;
+    apply();
   };
   const onStorage = (event: StorageEvent) => {
+    // Framed by the browser web app (#1178), the app is the source of truth:
+    // it sends the scheme and the theme id, and another tab's change to the
+    // stored theme is not the app's (the app does not follow it either).
+    if (win.parent !== win) return;
     if (
       event.key === null ||
       event.key === THEME_STORAGE_KEY ||
       event.key === APP_THEME_STORAGE_KEY
     ) {
-      // Framed by the browser web app (#1178), the scheme it sent is the one
-      // to keep: it follows the app's own setting, and the address's
-      // `?theme=` is only the scheme from when the frame was made. A new
-      // theme id still reaches the page, which reads it from storage.
-      const framed = win.parent !== win;
-      if (!framed) eventOverride = null;
+      eventOverride = null;
       apply();
     }
   };
@@ -769,6 +778,7 @@ export function installReferenceTheme(
   win.ganymedeSetTheme = value => {
     win.ganymedeTheme = value;
     eventOverride = null;
+    eventThemeId = null;
     apply();
   };
 

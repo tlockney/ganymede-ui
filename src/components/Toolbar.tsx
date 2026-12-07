@@ -131,6 +131,8 @@ export function Toolbar({
     ref: anchors[name],
     'aria-haspopup': 'menu' as const,
     'aria-expanded': open === name,
+    // Opening a menu acts on nothing: its picks close the reference (#1178).
+    'data-keeps-reference': '',
     onClick: () => toggle(name),
   });
 
@@ -318,7 +320,9 @@ export function Toolbar({
           disabled: disabled || readOnly || (!c?.dirty && !c?.saveUnconfirmed),
           onSelect: () => void c?.save(),
         },
-        ...(onShowPalette ? [{ label: 'Command Palette…', onSelect: onShowPalette }] : []),
+        ...(onShowPalette
+          ? [{ label: 'Command Palette…', keepsReference: true, onSelect: onShowPalette }]
+          : []),
         ...(onShowShortcuts ? [{ label: 'Keyboard Shortcuts', onSelect: onShowShortcuts }] : []),
       ],
     },

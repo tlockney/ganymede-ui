@@ -469,7 +469,7 @@ describe('theme resolution and live sync', () => {
     );
   });
 
-  it('keeps the scheme its parent sent when the stored theme changes, framed by the app (#1178)', () => {
+  it('takes the scheme and theme id its parent sent, and ignores storage, framed by the app (#1178)', () => {
     window.localStorage.setItem(
       APP_THEME_STORAGE_KEY,
       JSON.stringify({ theme: 'solarized', appearance: 'light' }),
@@ -490,15 +490,35 @@ describe('theme resolution and live sync', () => {
     const framed = installReferenceTheme(doc, win, stylesheets);
     cleanups.push(() => framed.dispose());
     expect(doc.documentElement.dataset.theme).toBe('light');
+    expect(doc.documentElement.dataset.appTheme).toBe('solarized');
 
-    // The app went dark, and then the theme id changed (Nord).
-    win.dispatchEvent(new CustomEvent('ganymede-theme', { detail: 'dark' }));
+    // The app went dark with Nord: the scheme and the id arrive together.
+    win.dispatchEvent(
+      new CustomEvent('ganymede-theme', { detail: { scheme: 'dark', theme: 'nord' } }),
+    );
     expect(doc.documentElement.dataset.theme).toBe('dark');
+    expect(doc.documentElement.dataset.appTheme).toBe('nord');
+    expect(doc.documentElement.style.getPropertyValue('--window-bg')).toBe(
+      catalogTheme('nord')!.dark.page.windowBg,
+    );
+
+    // Another tab stores another theme: not the app's, so not the frame's.
     window.localStorage.setItem(
       APP_THEME_STORAGE_KEY,
-      JSON.stringify({ theme: 'nord', appearance: 'light' }),
+      JSON.stringify({ theme: 'solarized', appearance: 'light' }),
     );
     win.dispatchEvent(new StorageEvent('storage', { key: APP_THEME_STORAGE_KEY }));
+    win.dispatchEvent(new StorageEvent('storage', { key: null }));
+    expect(doc.documentElement.dataset.theme).toBe('dark');
+    expect(doc.documentElement.dataset.appTheme).toBe('nord');
+
+    // An id the catalog lacks, or a bare scheme, leaves the id as it was.
+    win.dispatchEvent(
+      new CustomEvent('ganymede-theme', { detail: { scheme: 'light', theme: 'nope' } }),
+    );
+    expect(doc.documentElement.dataset.theme).toBe('light');
+    expect(doc.documentElement.dataset.appTheme).toBe('nord');
+    win.dispatchEvent(new CustomEvent('ganymede-theme', { detail: 'dark' }));
     expect(doc.documentElement.dataset.theme).toBe('dark');
     expect(doc.documentElement.dataset.appTheme).toBe('nord');
 
@@ -509,6 +529,7 @@ describe('theme resolution and live sync', () => {
     expect(document.documentElement.dataset.theme).toBe('dark');
     window.dispatchEvent(new StorageEvent('storage', { key: APP_THEME_STORAGE_KEY }));
     expect(document.documentElement.dataset.theme).toBe('light');
+    expect(document.documentElement.dataset.appTheme).toBe('solarized');
   });
 
   it('syncs meta[name=theme-color] for system and forced appearances and cleans up on dispose()', () => {

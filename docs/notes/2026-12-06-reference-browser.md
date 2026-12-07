@@ -95,8 +95,8 @@ WebKit was not run here.
   section sits under the machine sidebar's Files tab, hidden on the others
   with its filter kept. The ellipsis CSS is gone. The sidebar filter is named
   "Filter API reference index", distinct from the frame's.
-- **Theme.** A `storage` event on `ganymede-ui:theme` made the frame drop its
-  event override, so its `?theme=` (the scheme when it was made) won. The
+- **Theme (replaced in review round 1 fixes).** A `storage` event on
+  `ganymede-ui:theme` made the frame drop its event override, so its `?theme=` (the scheme when it was made) won. The
   pane now says its scheme again after each such event (one tick later, after
   the frame's own handler) and on every frame load.
 - **History.** A framed `reference.html` replaces its history entry on a page
@@ -107,7 +107,7 @@ WebKit was not run here.
 - **Tests added** (each fails with its fix reverted): journal refused,
   console-for-console closes, outline/Go to Cell/Find close, `afterPick` on a
   narrow window, Escape in the filter stopping propagation, cached-path page
-  post, replaceState when framed, storage/load scheme resend, and in the e2e
+  post, replaceState when framed, storage/load scheme resend (replaced in review round 1 fixes), and in the e2e
   the notebook's `.jp-Cell` hidden and Tab from Close staying out of it.
 
 ### Review round 1 fixes
@@ -151,3 +151,27 @@ Tests added (each fails with its fix reverted): the framed storage handler
 (`ReferencePane.test.tsx`), re-pick, toolbar, commands and kept commands
 (`App.test.tsx`), the CSS rule (`styles/reference-open.test.ts`), and the
 index error and `online` retry (`reference-index.test.ts`, `Sidebar.test.tsx`).
+
+### Review round 2 fixes
+
+- **Inspector key.** ⌃⌥0 set the inspector open directly, so with the
+  reference up it opened under `visibility: hidden`. One `toggleInspector`
+  now closes the reference and toggles; the key and the `toggle-inspector`
+  command both use it. The `setReference` in `toggleInspectorTab` was
+  redundant (its callers all close the reference first) and is gone. No
+  other global key changes the notebook or inspector: save, the palette and
+  the sidebar are on `KEEPS_REFERENCE`, and the keyed palette commands run
+  through `runCommand`. Tested on the app's window and forwarded from the
+  frame.
+- **Forwarded keys had no key code.** The cloned `keydown` carried `key` and
+  `code` but not `keyCode`, which the shortcut matcher (Lumino) reads, so no
+  forwarded key ever matched a shortcut. The copy now carries it.
+- **Re-picking a text file** in the sidebar closes the reference: tested.
+- **Toolbar.** The More menu's own button (and the other menu openers) and
+  More > Command Palette… keep the reference (`data-keeps-reference`, and
+  `keepsReference` on the menu item); picks of other items close it.
+- **Theme id from other tabs.** The pane sends the scheme and the app's
+  theme id in the `ganymede-theme` event (`{scheme, theme}`; a bare scheme
+  string still works), and a framed page ignores `storage` events entirely,
+  so the frame is the app's and nothing else's. A page that is not framed
+  reads storage as before.

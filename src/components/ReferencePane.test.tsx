@@ -150,7 +150,7 @@ describe('ReferencePane (#1178)', () => {
     expect(frameWindow.dispatchEvent).toHaveBeenCalledTimes(1);
     const event = frameWindow.dispatchEvent.mock.calls[0]![0] as CustomEvent;
     expect(event.type).toBe('ganymede-theme');
-    expect(event.detail).toBe('dark');
+    expect(event.detail).toMatchObject({ scheme: 'dark' });
     expect(frameWindow.location.replace).not.toHaveBeenCalled();
     // A later navigation uses the scheme then.
     rerender({ scheme: 'dark', target: { page: 'host' } });
@@ -173,14 +173,26 @@ describe('ReferencePane (#1178)', () => {
     expect(frameWindow.dispatchEvent).toHaveBeenCalledTimes(1);
     const event = frameWindow.dispatchEvent.mock.calls[0]![0] as CustomEvent;
     expect(event.type).toBe('ganymede-theme');
-    expect(event.detail).toBe('dark');
+    // The theme id goes with the scheme: the page takes nothing from storage.
+    expect(event.detail).toEqual({ scheme: 'dark', theme: 'nord' });
+
+    // A scheme change after that carries the id still.
+    frameWindow.dispatchEvent.mockClear();
+    rerender({ scheme: 'light' });
+    expect((frameWindow.dispatchEvent.mock.calls[0]![0] as CustomEvent).detail).toEqual({
+      scheme: 'light',
+      theme: 'nord',
+    });
 
     // A navigation of the frame loads its address's scheme again.
     frameWindow.dispatchEvent.mockClear();
     act(() => {
       frame().dispatchEvent(new Event('load'));
     });
-    expect((frameWindow.dispatchEvent.mock.calls.at(-1)![0] as CustomEvent).detail).toBe('dark');
+    expect((frameWindow.dispatchEvent.mock.calls.at(-1)![0] as CustomEvent).detail).toEqual({
+      scheme: 'light',
+      theme: 'nord',
+    });
   });
 
   it('stops following the theme once it is gone', () => {
@@ -210,9 +222,16 @@ describe('ReferencePane (#1178)', () => {
       window.addEventListener('keydown', app);
       try {
         // ⌘S: saved, so the browser's Save Page is not.
-        const save = frameWindow.press({ key: 's', code: 'KeyS', metaKey: true });
+        const save = frameWindow.press({ key: 's', code: 'KeyS', keyCode: 83, metaKey: true });
         expect(seen).toHaveLength(1);
-        expect(seen[0]).toMatchObject({ key: 's', code: 'KeyS', metaKey: true, shiftKey: false });
+        expect(seen[0]).toMatchObject({
+          key: 's',
+          code: 'KeyS',
+          // The app's shortcut matcher reads the key code.
+          keyCode: 83,
+          metaKey: true,
+          shiftKey: false,
+        });
         expect(save.defaultPrevented).toBe(true);
 
         // ⇧⌘P, ⌃⌥S: the same, and left alone when the app leaves it.

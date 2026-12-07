@@ -581,13 +581,16 @@ export function App() {
     // In the Mac and iPad apps, route to the native inspector instead of
     // opening a duplicate web Variables / Agent panel (#123, #249, #276).
     if (showNativeInspector(tab)) return;
-    // The inspector sits beside the notebook, which shows first (#1178).
-    setReference(undefined);
     setInspectorOpen(open => {
       if (open && inspectorTabRef.current === tab) return false;
       setInspectorTab(tab);
       return true;
     });
+  }, []);
+  /** The inspector shows or hides on the tab it last had; it sits beside the notebook, which shows first (#1178). */
+  const toggleInspector = useCallback(() => {
+    setReference(undefined);
+    setInspectorOpen(open => !open);
   }, []);
   /** The app's Running list shows (#241): the page asks for each kernel's memory for it. */
   const [watchMemory, setWatchMemory] = useState(false);
@@ -1235,7 +1238,7 @@ export function App() {
       case 'toggle-inspector':
         // The page's inspector reopens on the tab it last showed, as its
         // key does.
-        setInspectorOpen(open => !open);
+        toggleInspector();
         return true;
       case 'toggle-journal':
         if (!c) return false;
@@ -2051,14 +2054,14 @@ export function App() {
         // The inspector is for a notebook, as its palette row is.
         if (!shown) return;
         e.preventDefault();
-        setInspectorOpen(open => !open);
+        toggleInspector();
       } else if (!e.defaultPrevented) {
         runKeyedPaletteCommand(e);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [controller, native, appCommandsAvailable, shown]);
+  }, [controller, native, appCommandsAvailable, shown, toggleInspector]);
 
   // Esc on a sheet opened from the sidebar closes the sheet, not the sidebar.
   // Notebook Access or Publish.

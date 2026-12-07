@@ -8,7 +8,7 @@
  * origin, and its shape is checked again here.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { onThemeChange, type Scheme } from '../lib/app-theme';
+import { activeThemeSetting, onThemeChange, type Scheme } from '../lib/app-theme';
 import {
   type ReferenceTarget,
   pageLabel,
@@ -43,6 +43,7 @@ export function ReferencePane({
   const [src] = useState(() => referenceUrl(target, scheme));
   const shownTarget = useRef(target);
   const schemeRef = useRef(scheme);
+  const themeIdRef = useRef(activeThemeSetting().theme);
   const enabledRef = useRef(insertEnabled);
   enabledRef.current = insertEnabled;
   const insertRef = useRef(onInsert);
@@ -81,11 +82,13 @@ export function ReferencePane({
     }
   }, [target]);
 
-  /** Tells the page the app's scheme now, as its own `ganymede-theme` event. */
+  /** Tells the page the app's scheme and theme id now, as its own `ganymede-theme` event. */
   const sendScheme = useCallback(() => {
     try {
       frame.current?.contentWindow?.dispatchEvent(
-        new CustomEvent('ganymede-theme', { detail: schemeRef.current }),
+        new CustomEvent('ganymede-theme', {
+          detail: { scheme: schemeRef.current, theme: themeIdRef.current },
+        }),
       );
     } catch {
       // As above.
@@ -100,12 +103,12 @@ export function ReferencePane({
   }, [scheme, sendScheme]);
 
   // A change of the app's theme setting, a new theme id included, reaches the
-  // page too: the page's own storage handler picks up the id, and this tells
-  // it the scheme (the parent gets no `storage` event for its own writes).
+  // page too. The page ignores `storage` events: the app is its only source.
   useEffect(
     () =>
       onThemeChange(applied => {
         schemeRef.current = applied.scheme;
+        themeIdRef.current = applied.setting.theme;
         sendScheme();
       }),
     [sendScheme],
@@ -143,7 +146,13 @@ export function ReferencePane({
         repeat: key.repeat,
         bubbles: true,
         cancelable: true,
+        // The shortcut matcher reads the key code, which a browser leaves 0
+        // unless it is given (init dictionaries don't type it).
+        ...({ keyCode: key.keyCode } as KeyboardEventInit),
       });
+      if (copy.keyCode !== key.keyCode) {
+        Object.defineProperty(copy, 'keyCode', { get: () => key.keyCode });
+      }
       // An app that handled it stopped the browser's own (⌘S's Save Page).
       if (!window.dispatchEvent(copy)) key.preventDefault();
     };

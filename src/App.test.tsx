@@ -6710,6 +6710,10 @@ describe('API Reference in the browser (#1178)', () => {
     location: { replace: ReturnType<typeof vi.fn> };
     dispatchEvent: ReturnType<typeof vi.fn>;
     focus: ReturnType<typeof vi.fn>;
+    addEventListener: EventTarget['addEventListener'];
+    removeEventListener: EventTarget['removeEventListener'];
+    /** A key pressed in the frame, which the pane forwards to this window. */
+    press(init: KeyboardEventInit): void;
     __ganymedeReference: { setInsertEnabled: ReturnType<typeof vi.fn> };
   };
   const insert = vi.fn(() => true);
@@ -6717,10 +6721,17 @@ describe('API Reference in the browser (#1178)', () => {
   beforeEach(async () => {
     (await import('./lib/reference-index')).resetReferenceIndexForTests();
     insert.mockClear();
+    const frameEvents = new EventTarget();
     frameWindow = {
       location: { replace: vi.fn() },
       dispatchEvent: vi.fn(),
       focus: vi.fn(),
+      addEventListener: frameEvents.addEventListener.bind(frameEvents),
+      removeEventListener: frameEvents.removeEventListener.bind(frameEvents),
+      press: init =>
+        void frameEvents.dispatchEvent(
+          new KeyboardEvent('keydown', { cancelable: true, bubbles: true, ...init }),
+        ),
       __ganymedeReference: { setInsertEnabled: vi.fn() },
     };
     vi.spyOn(HTMLIFrameElement.prototype, 'contentWindow', 'get').mockImplementation(
@@ -6734,7 +6745,11 @@ describe('API Reference in the browser (#1178)', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  const start = async (controller: Record<string, unknown> = {}) => {
+  const start = async (
+    controller: Record<string, unknown> = {},
+    extraFiles: Record<string, { name: string; type: 'file' | 'notebook' }[]> = {},
+    config?: Parameters<typeof fakeBackend>[1],
+  ) => {
     mocks.controller = {
       dirty: false,
       save: vi.fn(async () => true),
@@ -6746,6 +6761,7 @@ describe('API Reference in the browser (#1178)', () => {
       '': [
         { name: 'Io.ipynb', type: 'notebook' },
         { name: 'Europa.ipynb', type: 'notebook' },
+        ...(extraFiles[''] ?? []),
       ],
     });
     (fake.services.kernelspecs.specs!.kernelspecs as Record<string, unknown>)['cdp'] = {
@@ -6755,7 +6771,7 @@ describe('API Reference in the browser (#1178)', () => {
       argv: [],
       resources: {},
     };
-    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services, config));
     history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
     render(<App />);
     await screen.findByTestId('pane');
@@ -6958,6 +6974,66 @@ describe('API Reference in the browser (#1178)', () => {
       await userEvent.click(screen.getByRole('button', { name: 'More' }));
       await userEvent.click(await screen.findByRole('menuitem', { name: 'Show Variables' }));
       await waitFor(() => expect(frames()).toHaveLength(0));
+    });
+
+    describe('the inspector’s key (⌃⌥0)', () => {
+      const ctrlAlt = { key: '0', code: 'Digit0', keyCode: 48, ctrlKey: true, altKey: true };
+      const variables = () => screen.queryByRole('complementary', { name: 'Variables' });
+
+      it('shows the notebook first, on the app’s window', async () => {
+        await start();
+        await opened();
+        fireEvent.keyDown(window, ctrlAlt);
+        await waitFor(() => expect(frames()).toHaveLength(0));
+        expect(document.querySelector('.content')).not.toHaveClass('reference-open');
+        expect(variables()).toBeInTheDocument();
+        // Pressed again with the reference up, it only closes the reference.
+        await opened();
+        fireEvent.keyDown(window, ctrlAlt);
+        await waitFor(() => expect(frames()).toHaveLength(0));
+        expect(variables()).not.toBeInTheDocument();
+      });
+
+      it('and so does the same key pressed in the frame', async () => {
+        await start();
+        await opened();
+        act(() => void frames()[0]!.dispatchEvent(new Event('load')));
+        act(() => frameWindow.press(ctrlAlt));
+        await waitFor(() => expect(frames()).toHaveLength(0));
+        expect(document.querySelector('.content')).not.toHaveClass('reference-open');
+        expect(variables()).toBeInTheDocument();
+      });
+    });
+
+    it('for a text file picked in the sidebar, the one already open too', async () => {
+      const posts: unknown[] = [];
+      vi.stubGlobal('webkit', {
+        messageHandlers: { openFile: { postMessage: (m: unknown) => posts.push(m) } },
+      });
+      await start(
+        {},
+        { '': [{ name: 'notes.md', type: 'file' as const }] },
+        { kind: 'ganymede', url: '', token: '' },
+      );
+      await window.ganymede!.command('search-files');
+      for (const n of [1, 2]) {
+        await opened();
+        await userEvent.click(await screen.findByText('notes.md'));
+        expect(posts).toHaveLength(n);
+        await waitFor(() => expect(frames()).toHaveLength(0));
+      }
+    });
+
+    it('but not to open the toolbar’s More menu, or its Command Palette…', async () => {
+      await start();
+      await opened();
+      await userEvent.click(screen.getByRole('button', { name: 'More' }));
+      const palette = await screen.findByRole('menuitem', { name: 'Command Palette…' });
+      expect(frames()).toHaveLength(1);
+      await userEvent.click(palette);
+      expect(await screen.findByRole('dialog', { name: 'Command palette' })).toBeInTheDocument();
+      expect(frames()).toHaveLength(1);
+      expect(document.querySelector('.content')).toHaveClass('reference-open');
     });
 
     it('but not for the sidebar’s toggle, the palette, or saving', async () => {
