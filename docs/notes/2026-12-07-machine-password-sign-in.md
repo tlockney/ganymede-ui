@@ -74,5 +74,5 @@ probe, badges, Journals, kernel usage) had shipped.
 - By-hand checks on ui#1205, on a Mac against a stock `jupyter_server` with
   a password: add, wrong password (502 shown as a connection error), kind
   switch remounts, a terminal through the mount.
-- Follow-ups: JupyterHub OAuth sign-in and kernels on a password machine
-  (issues to be filed).
+- Follow-ups: JupyterHub OAuth sign-in (#1271) and kernels on a password
+  machine (#1272).
