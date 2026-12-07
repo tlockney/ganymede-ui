@@ -6775,6 +6775,9 @@ describe('API Reference in the browser (#1178)', () => {
     history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
     render(<App />);
     await screen.findByTestId('pane');
+    // The pane's controller reaches the app in an effect after the pane shows;
+    // its keys and commands need it, so wait for the toolbar's status line.
+    await waitFor(() => expect(document.querySelector('.status-short')).not.toBeNull());
   };
   const frames = () => screen.queryAllByTitle('API Reference') as HTMLIFrameElement[];
   const send = (data: unknown, source: unknown = frameWindow, origin = window.location.origin) =>
