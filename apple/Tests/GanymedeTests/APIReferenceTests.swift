@@ -1252,9 +1252,9 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertEqual(inserted.first?.1, "typescript")
     }
 
-    #endif
-
-    /// The real proof (#1180; macOS and iOS): the page navigates itself with `pushState`
+    /// The real proof (#1180; macOS only: on the iOS simulator a web view
+    /// with no window never loads the stub page, so the iPad's path is a
+    /// by-hand line in #1206): the page navigates itself with `pushState`
     /// and a hash change, the web view's `url` follows, the hook gets the
     /// page and anchor, and loading the URL built from them with the same
     /// token leaves the document alone. After `teardown()` it reports nothing.
@@ -1326,7 +1326,6 @@ final class APIReferenceTests: XCTestCase {
         throw StubPageError.didNotLoad
     }
 
-    #if os(macOS)
     @MainActor
     private func handlerType(in webView: WKWebView) async throws -> String {
         let script = "typeof (window.webkit && window.webkit.messageHandlers"

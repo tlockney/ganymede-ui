@@ -27,7 +27,7 @@ Recording a location changes the tab's state, so SwiftUI re-renders with `url = 
 
 - `APIReferenceTests.testLocationOfAReferenceURLReadsPageAndAnchor`: start page, page only, page and anchor, anchor only, percent-encoded values, empty parts, builder round trip, and non-reference URLs ignored.
 - `testCoordinatorReportsALocationWithoutReloadingForTheRerender`: the hook gets the location, the re-render with the same token does not load, a new token does, and a non-reference URL is not reported.
-- `testCoordinatorReportsThePagesOwnNavigationAndDoesNotReloadIt` (macOS and iOS, real `WKWebView`): `history.pushState` and a hash change reach the hook, the document survives the re-render, and `teardown()` stops reports.
+- `testCoordinatorReportsThePagesOwnNavigationAndDoesNotReloadIt` (macOS, real `WKWebView`): `history.pushState` and a hash change reach the hook, the document survives the re-render, and `teardown()` stops reports.
 - `WorkspaceTabStoreTests` and `IPadTabStoreTests`: `recordLocation` changes `page`/`anchor` and not `requestToken`, and a later pick still bumps it; save and restore carry the recorded location, not the last pick.
 - `TabParityTests.testTransferringABrowsedReferenceTabCarriesItsCurrentLocation`: the receiving tab takes the browsed page and anchor.
 
@@ -36,7 +36,7 @@ Recording a location changes the tab's state, so SwiftUI re-renders with `url = 
 - Re-render reloads (high): `onLocationChange` is optional on the coordinator, the representables and `APIReferenceView`. Views that pass none (the Mac dedicated window, iPhone screens, the iOS secondary-scene screen) report nothing and leave `loadedURL` as the requested URL, so a re-render after browsing no longer reloads the start page. Only an owner that records locations lets `reportLocation` move `loadedURL`. Test: `testCoordinatorWithoutAHookDoesNotReloadAfterBrowsing`; the with-hook test stays.
 - New Tab test: asserts `serverFolder` and adds a local-subfolder reference case, and its comment is now true.
 - Wiring: `testReferenceExampleWiringReachesTheCoordinator` also checks both hosts' `onLocationChange: { tab.recordLocation(` closures, the pass-through in `APIReferenceView`, and four `coordinator.onLocationChange = onLocationChange` assignments.
-- iOS proof: `loadStubPage` uses `CGRect` and, with the real-WebKit navigation test, sits outside the macOS-only block, so the iOS test job runs it. The other `loadStubPage` callers stay macOS-only.
+- iOS proof: tried making `loadStubPage` and the real-WebKit navigation test cross-platform, but on the iOS simulator a web view with no window never loaded the stub page (CI timed out), so both are macOS-only again and the iPad path is a by-hand line in #1206.
 - `recordLocation` (both stores) comments why its `!=` guards exist (`reportLocation` can run inside `updateNSView`/`updateUIView`); the iPad doc says relaunch only.
 
 ### Not checked here
