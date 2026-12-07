@@ -324,6 +324,14 @@ final class IPadReferenceTabState: Identifiable {
         self.anchor = anchor
         requestToken &+= 1
     }
+
+    /// Records where the page the user browsed to is (#1180), so detaching,
+    /// merging and relaunch carry it. Unlike `retarget` it leaves
+    /// `requestToken` alone: the web view already shows this location.
+    func recordLocation(page: String?, anchor: String?) {
+        if self.page != page { self.page = page }
+        if self.anchor != anchor { self.anchor = anchor }
+    }
 }
 
 /// Uniform session entry held by `IPadTabStore`.

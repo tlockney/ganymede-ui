@@ -104,6 +104,42 @@ final class APIReferenceTests: XCTestCase {
         )
     }
 
+    /// The inverse of the builder (#1180): the page and heading a URL shows.
+    func testLocationOfAReferenceURLReadsPageAndAnchor() throws {
+        typealias Location = APIReferenceResources.Location
+        func location(_ string: String) -> Location? {
+            URL(string: string).flatMap(APIReferenceResources.location(of:))
+        }
+        XCTAssertEqual(location("ganymede-reference://app/reference.html"), Location(page: nil, anchor: nil), "the start page")
+        XCTAssertEqual(location("ganymede-reference://app/reference.html?page=device"), Location(page: "device", anchor: nil))
+        XCTAssertEqual(
+            location("ganymede-reference://app/reference.html?page=widgets#widget-model"),
+            Location(page: "widgets", anchor: "widget-model")
+        )
+        XCTAssertEqual(
+            location("ganymede-reference://app/reference.html#widget-model"),
+            Location(page: nil, anchor: "widget-model")
+        )
+        XCTAssertEqual(
+            location("ganymede-reference://app/reference.html?page=api%2Fthreads#a%20b%C3%A9"),
+            Location(page: "api/threads", anchor: "a bé"),
+            "percent-encoding is decoded, as the builder encodes it"
+        )
+        XCTAssertEqual(location("ganymede-reference://app/reference.html?page=&other=1#"), Location(page: nil, anchor: nil))
+
+        // Round trip through the builder.
+        for (page, anchor) in [(nil, nil), ("device", nil), ("widgets", "widget-model"), ("api/threads", "a bé"), (nil, "top")] as [(String?, String?)] {
+            let url = APIReferenceResources.pageURL(page: page, anchor: anchor)
+            XCTAssertEqual(APIReferenceResources.location(of: url), Location(page: page, anchor: anchor), url.absoluteString)
+        }
+
+        // Anything that is not the bundled reference page is ignored.
+        XCTAssertNil(location("https://example.com/reference.html?page=device"))
+        XCTAssertNil(location("about:blank"))
+        XCTAssertNil(location("ganymede-reference://other/reference.html?page=device"))
+        XCTAssertNil(location("ganymede-reference://app/other.html?page=device"))
+    }
+
     // MARK: - Offline availability & bundled file containment
 
     func testServesBundledReferenceAndAssetsOffline() throws {
@@ -570,6 +606,45 @@ final class APIReferenceTests: XCTestCase {
 
         coordinator.load(url, token: 1, in: webView)
         XCTAssertEqual(webView.loadedRequests.map(\.url), [url, url], "a new token loads the same URL again")
+    }
+
+    /// A location the page reports reaches the hook, and the re-render that
+    /// follows (the URL built from it, the same token) is not a reload
+    /// (#1180); a later pick, with a new token, still navigates.
+    @MainActor
+    func testCoordinatorReportsALocationWithoutReloadingForTheRerender() {
+        let coordinator = APIReferenceWebCoordinator(root: root)
+        let webView = SpyWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        var reported: [APIReferenceResources.Location] = []
+        coordinator.onLocationChange = { reported.append(.init(page: $0, anchor: $1)) }
+
+        let picked = APIReferenceResources.pageURL(page: "jupyter", anchor: "jupyter-table")
+        coordinator.load(picked, token: 3, in: webView)
+        XCTAssertEqual(webView.loadedRequests.count, 1)
+
+        // The user browses: the page pushes a new location.
+        coordinator.reportLocation(of: APIReferenceResources.pageURL(page: "device", anchor: "device-info"))
+        XCTAssertEqual(reported, [.init(page: "device", anchor: "device-info")])
+
+        // SwiftUI re-renders with the tab's page and anchor, same token.
+        let rerender = APIReferenceResources.pageURL(page: "device", anchor: "device-info")
+        coordinator.load(rerender, token: 3, in: webView)
+        XCTAssertEqual(webView.loadedRequests.count, 1, "the re-render is a no-op")
+
+        // A pick of the page the tab now shows carries a new token.
+        coordinator.load(rerender, token: 4, in: webView)
+        XCTAssertEqual(webView.loadedRequests.map(\.url), [picked, rerender])
+
+        // Browsing back to the start page reports nils, and is not a reload.
+        coordinator.reportLocation(of: APIReferenceResources.pageURL)
+        XCTAssertEqual(reported.last, .init(page: nil, anchor: nil))
+        coordinator.load(APIReferenceResources.pageURL(), token: 4, in: webView)
+        XCTAssertEqual(webView.loadedRequests.count, 2)
+
+        // A URL that isn't the reference page is not a location.
+        coordinator.reportLocation(of: URL(string: "https://example.com/"))
+        coordinator.reportLocation(of: nil)
+        XCTAssertEqual(reported.count, 2)
     }
 
     @MainActor
@@ -1146,6 +1221,55 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertEqual(inserted.count, 1)
         XCTAssertEqual(inserted.first?.0, "x()")
         XCTAssertEqual(inserted.first?.1, "typescript")
+    }
+
+    /// The real proof (#1180): the page navigates itself with `pushState`
+    /// and a hash change, the web view's `url` follows, the hook gets the
+    /// page and anchor, and loading the URL built from them with the same
+    /// token leaves the document alone. After `teardown()` it reports nothing.
+    @MainActor
+    func testCoordinatorReportsThePagesOwnNavigationAndDoesNotReloadIt() async throws {
+        let coordinator = APIReferenceWebCoordinator(root: root)
+        var reported: [APIReferenceResources.Location] = []
+        coordinator.onLocationChange = { reported.append(.init(page: $0, anchor: $1)) }
+        let webView = try await loadStubPage(coordinator)
+        func waitUntil(_ condition: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(5)
+            while Date() < deadline, !condition() {
+                try await Task.sleep(nanoseconds: 30_000_000)
+            }
+        }
+
+        _ = try await webView.evaluateJavaScript("window.__survives = 'yes'; true")
+        _ = try await webView.evaluateJavaScript("history.pushState(null, '', '?page=device#device-info'); true")
+        try await waitUntil { reported.contains(.init(page: "device", anchor: "device-info")) }
+        XCTAssertTrue(reported.contains(.init(page: "device", anchor: "device-info")))
+        XCTAssertEqual(
+            coordinator.loadedURL,
+            APIReferenceResources.pageURL(page: "device", anchor: "device-info")
+        )
+
+        // The owner re-renders with the recorded location and the token it
+        // loaded with (0): no navigation.
+        coordinator.load(
+            APIReferenceResources.pageURL(page: "device", anchor: "device-info"),
+            token: 0,
+            in: webView
+        )
+        try await Task.sleep(nanoseconds: 400_000_000)
+        let survived = try await webView.evaluateJavaScript("window.__survives || 'reloaded'") as? String
+        XCTAssertEqual(survived, "yes", "the re-render must not reload the page")
+
+        // A hash change is a location too.
+        _ = try await webView.evaluateJavaScript("location.hash = 'other'; true")
+        try await waitUntil { reported.contains(.init(page: "device", anchor: "other")) }
+        XCTAssertTrue(reported.contains(.init(page: "device", anchor: "other")))
+
+        coordinator.teardown()
+        let count = reported.count
+        _ = try await webView.evaluateJavaScript("history.pushState(null, '', '?page=widgets'); true")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(reported.count, count, "teardown stops the observation")
     }
 
     private enum StubPageError: Error {
