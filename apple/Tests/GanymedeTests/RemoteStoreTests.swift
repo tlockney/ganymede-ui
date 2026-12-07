@@ -383,6 +383,14 @@ final class RemoteStoreTests: XCTestCase {
         )
     }
 
+    func testAPasswordRemoteIsNotOfferedToRunKernels() {
+        let lab = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        let mini = Remote(name: "mini", serverURL: "http://mini:8888")
+        let locations = KernelLocations(remotes: [lab, mini], selected: lab.id)
+        XCTAssertEqual(locations.choices.map(\.id), [nil, mini.id])
+        XCTAssertNil(locations.selected)
+    }
+
     func testATunnelRemoteIsNeverAPasswordMount() {
         var remote = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
         remote.ssh = .init(host: "lab")

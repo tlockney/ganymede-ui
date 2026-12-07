@@ -276,7 +276,9 @@ struct KernelLocations: Equatable {
 
     init(remotes: [Remote], selected: UUID?) {
         choices = [Choice(id: nil, title: Self.thisDevice)]
-            + remotes.filter(\.hasServer).map { Choice(id: $0.id, title: $0.title) }
+            // A password remote can't run kernels: the gateway signs in by token only.
+            + remotes.filter { $0.hasServer && !$0.usesPassword }
+                .map { Choice(id: $0.id, title: $0.title) }
         self.selected = choices.contains { $0.id == selected } ? selected : nil
     }
 
