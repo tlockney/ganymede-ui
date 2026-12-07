@@ -34,7 +34,8 @@ final class ThisMacServersTests: XCTestCase {
         XCTAssertTrue(
             ThisMacServers(
                 [server(token: "pw")], remotes: [password],
-                token: { _ in Remote.bearerToken(for: password, secret: "pw") }
+                // The function the app's check reads its tokens with.
+                token: { ThisMacServers.bearerToken(for: $0, in: [password], secret: { _ in "pw" }) }
             ).isEmpty)
         // Nothing verified: nothing kept.
         XCTAssertTrue(ThisMacServers([], remotes: [here], token: { _ in "a-token" }).isEmpty)

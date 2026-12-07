@@ -38,6 +38,31 @@ struct Remote: Codable, Identifiable, Hashable {
     enum SignIn: String, Codable, Hashable, CaseIterable, Sendable {
         case token
         case password
+
+        /// A kind this build doesn't know (saved by a newer one) reads as a
+        /// token, rather than failing the whole saved list.
+        init(from decoder: Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = SignIn(rawValue: raw) ?? .token
+        }
+    }
+
+    /// What the editor does with kernels when a remote is saved: nothing, or
+    /// moves them to this device or to the remote.
+    enum KernelMove: Equatable {
+        case none, toDevice, toRemote
+    }
+
+    /// The kernel move saving `saved` makes. `runsKernels` is the editor's
+    /// toggle and `current` whether kernels run on this remote now. A remote
+    /// that can't run kernels (no server, or a password) is never wanted, so
+    /// saving the one kernels ran on as a password remote moves them to this
+    /// device (#706).
+    static func kernelMove(saved: Remote, runsKernels: Bool, current: Bool) -> KernelMove {
+        let wanted = runsKernels && saved.canRunKernels
+        if current && !wanted { return .toDevice }
+        if wanted && !current { return .toRemote }
+        return .none
     }
 
     /// How the secret signs in: a token unless the setting says password.
@@ -280,6 +305,32 @@ struct Remote: Codable, Identifiable, Hashable {
     }
 }
 
+/// What the editor's secret field shows after the sign-in kind changes (#706).
+enum SecretRefill {
+    /// A secret typed in the editor and the server address it was typed for.
+    struct Typed: Equatable {
+        var url: String
+        var secret: String
+    }
+
+    /// The secret to show for `kind` at `currentURL`: what was typed under
+    /// that kind for the same server, else the saved remote's secret when it
+    /// is for the same server and the same kind, else empty. Another
+    /// server's token or password, typed or saved, is never refilled.
+    static func secret(
+        saved: Remote?, savedSecret: String, currentURL: String,
+        kind: Remote.SignIn, typed: [Remote.SignIn: Typed]
+    ) -> String {
+        if let typed = typed[kind], RecentHosts.sameServer(typed.url, currentURL) {
+            return typed.secret
+        }
+        if let saved, saved.signInKind == kind, RecentHosts.sameServer(saved.serverURL, currentURL) {
+            return savedSecret
+        }
+        return ""
+    }
+}
+
 /// Where kernels can run, for the controls that switch it (#473): this
 /// device, then each remote with a server.
 struct KernelLocations: Equatable {
@@ -500,6 +551,36 @@ enum MachineMounts {
             result[backgroundServer.id] = (backgroundServer.url, backgroundServer.token)
         }
         return result
+    }
+
+    /// How a machine is mounted (#706).
+    enum Mount: Equatable {
+        /// Signs in with the password, which the server keeps native.
+        case password(String)
+        /// Sends the token as a bearer token, or nothing.
+        case token(String?)
+
+        var isPassword: Bool {
+            if case .password = self { return true }
+            return false
+        }
+    }
+
+    /// How each wanted mount is made: a password mount with a non-empty
+    /// secret signs in; an empty password mounts as a token remote does
+    /// (nothing sent); everything else, a tunnel's included, sends its token.
+    /// `passwords` is `passwordMounts`.
+    static func modes(
+        wanted: [String: (url: String, token: String)], passwords: Set<String>
+    ) -> [String: Mount] {
+        wanted.reduce(into: [:]) { result, entry in
+            let secret = entry.value.token
+            if passwords.contains(entry.key) && !secret.isEmpty {
+                result[entry.key] = .password(secret)
+            } else {
+                result[entry.key] = .token(secret.isEmpty ? nil : secret)
+            }
+        }
     }
 
     /// The ids of the remotes whose secret is a password (#706), which a

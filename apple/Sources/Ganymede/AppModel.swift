@@ -287,7 +287,10 @@ final class AppModel {
         // are when it applies: a remote added or edited meanwhile is read
         // as it is now (#883).
         thisMacChecks.remotes = { [weak self] in self?.remotes ?? [] }
-        thisMacChecks.token = { [weak self] id in self?.bearerToken(for: id) }
+        thisMacChecks.token = { [weak self] id in
+            guard let self else { return nil }
+            return ThisMacServers.bearerToken(for: id, in: self.remotes, secret: { self.token(for: $0) })
+        }
         thisMacChecks.onVerifiedServersChanged = { [weak self] servers in
             self?.kernelProviders.sync(servers: servers)
         }
@@ -880,6 +883,7 @@ final class AppModel {
         )
         // A password remote's secret is signed in with, not sent as a token (#706).
         let passwords = MachineMounts.passwordMounts(remotes: remotes)
+        let modes = MachineMounts.modes(wanted: wanted, passwords: passwords)
         let changes = MachineMounts.changes(mounted: mounted, wanted: wanted, passwords: passwords)
         for id in changes.removed {
             server.removeMachine(id: id)
@@ -893,7 +897,7 @@ final class AppModel {
         machineFailures = machineFailures.filter { wanted[$0.key] != nil }
         var fresh: [String] = []
         for id in changes.remounted {
-            guard let entry = wanted[id] else { continue }
+            guard let entry = wanted[id], let mode = modes[id] else { continue }
             // Another address or token is another server, and the app's
             // token would go to it: the trust the old one earned goes now,
             // before the mount is made again, so nothing is answered for a
@@ -901,14 +905,14 @@ final class AppModel {
             if id != ThisMacServers.backgroundMountID {
                 forgetThisMacTrust(id)
             }
-            let password = passwords.contains(id) && !entry.token.isEmpty
             do {
-                if password {
-                    try server.addMachine(id: id, url: entry.url, password: entry.token)
-                } else {
-                    try server.addMachine(id: id, url: entry.url, token: entry.token.isEmpty ? nil : entry.token)
+                switch mode {
+                case .password(let secret):
+                    try server.addMachine(id: id, url: entry.url, password: secret)
+                case .token(let token):
+                    try server.addMachine(id: id, url: entry.url, token: token)
                 }
-                mounted[id] = MachineMounts.key(url: entry.url, secret: entry.token, password: password)
+                mounted[id] = MachineMounts.key(url: entry.url, secret: entry.token, password: mode.isPassword)
             } catch {
                 mounted[id] = nil
                 // Said once for each failure, not on every persist.
@@ -1015,7 +1019,7 @@ final class AppModel {
 
     /// What a remote's server takes as its token (`Remote.bearerToken`).
     func bearerToken(for id: UUID) -> String {
-        Remote.bearerToken(for: remote(id), secret: token(for: id))
+        ThisMacServers.bearerToken(for: id, in: remotes, secret: { token(for: $0) })
     }
 
     /// Active capability-probe target for `id` (direct URL or connected SSH

@@ -1555,8 +1555,9 @@ password:
   machine; change it in **Edit** to try again. A password remote doesn't
   run kernels (**Run kernels on this remote** is for tokens). Its terminal
   windows go through the app's own connection to the machine, so they work
-  once it is connected. **Check Server** works as saved: the check goes
-  through the app's own connection, so save the remote first.
+  once it is connected, and end if the app's server restarts. **Check
+  Server** works as saved: the check goes through the app's own
+  connection, so save the remote first.
   Changing only **Sign in with** reconnects the machine.
 - **JupyterHub.** A JupyterHub server works as a token remote: use the
   single-user server's URL, `https://hub.example/user/<name>/`, and an API
@@ -1569,7 +1570,9 @@ password:
   never following HTTP redirects) and labels it **Ganymede** or **Jupyter
   Server**. Opening **Edit** shows the detected server kind and whether
   live editing, journals, and kernel memory usage are available, with a
-  **Check Server** / **Check Again** button.
+  **Check Server** / **Check Again** button. For a password machine the
+  kernel memory usage isn't detected: its check goes through the app's own
+  connection, which doesn't forward metrics.
 - **Graceful degradation.** Without `jupyter-collaboration`, notebooks
   open and save directly through the contents API with a quiet notice in
   the notebook pane and a note in Settings › Remotes. Without Ganymede's

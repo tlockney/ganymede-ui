@@ -300,9 +300,10 @@ struct RemoteEditor: View {
     /// What the secret below is: a token, or a standard Jupyter server's
     /// password (#706).
     @State private var signIn: Remote.SignIn
-    /// What was typed under each kind in this edit, kept while the picker
-    /// switches kinds.
-    @State private var typedSecrets: [Remote.SignIn: String] = [:]
+    /// What was typed under each kind in this edit, with the server it was
+    /// typed for, kept while the picker switches kinds. Another server's is
+    /// never shown (`SecretRefill`).
+    @State private var typedSecrets: [Remote.SignIn: SecretRefill.Typed] = [:]
     @State private var useSSH: Bool
     @State private var ssh: Remote.SSH
     @State private var port = ""
@@ -437,6 +438,8 @@ struct RemoteEditor: View {
                         canCheck: currentProbeTarget != nil,
                         waitingForTunnel: waitingForTunnel,
                         passwordUnsaved: passwordUnsaved,
+                        passwordNotConnected: passwordNotConnected,
+                        secretName: secretLabel.lowercased(),
                         onCheck: {
                             if let target = currentProbeTarget {
                                 runProbe(for: target)
@@ -522,14 +525,11 @@ struct RemoteEditor: View {
             // again keeps the first. Otherwise the secret is the saved one's
             // only while the kind is: a token isn't the password, and the
             // other way round.
-            typedSecrets[old] = token
-            if let typed = typedSecrets[kind] {
-                token = typed
-            } else if !isNew, let saved = model.remote(remote.id), saved.signInKind == kind {
-                token = model.token(for: remote.id)
-            } else {
-                token = ""
-            }
+            typedSecrets[old] = SecretRefill.Typed(url: remote.serverURL, secret: token)
+            let saved = isNew ? nil : model.remote(remote.id)
+            token = SecretRefill.secret(
+                saved: saved, savedSecret: saved.map { model.token(for: $0.id) } ?? "",
+                currentURL: remote.serverURL, kind: kind, typed: typedSecrets)
         }
         .onAppear {
             token = isNew ? "" : model.token(for: remote.id)
@@ -570,12 +570,6 @@ struct RemoteEditor: View {
             return model.probeTarget(for: remote.id)
         }
         guard hasDirectURL else { return nil }
-        let trimmedURL = remote.serverURL.trimmingCharacters(in: .whitespaces)
-        let matchesSaved = !isNew
-            && model.remote(remote.id).map {
-                !$0.usesSSHTunnel && $0.serverURL == trimmedURL && $0.signInKind == signIn
-            } == true
-            && token == model.token(for: remote.id)
         if signIn == .password {
             return matchesSaved ? model.probeTarget(for: remote.id) : nil
         }
@@ -584,10 +578,27 @@ struct RemoteEditor: View {
         return RemoteProbeTarget(endpoint: endpoint, fallbackMounted: fallback)
     }
 
-    /// A password remote that isn't saved as it is in the form: it can't be
-    /// checked until it is (#706).
+    /// Whether the form is a direct remote as it is saved: the same URL,
+    /// sign-in kind and secret (#706).
+    private var matchesSaved: Bool {
+        let trimmedURL = remote.serverURL.trimmingCharacters(in: .whitespaces)
+        return !isNew
+            && model.remote(remote.id).map {
+                !$0.usesSSHTunnel && $0.serverURL == trimmedURL && $0.signInKind == signIn
+            } == true
+            && token == model.token(for: remote.id)
+    }
+
+    /// A password remote that differs from the saved one: it can't be
+    /// checked until it is saved (#706).
     private var passwordUnsaved: Bool {
-        passwordSelected && currentProbeTarget == nil
+        passwordSelected && currentProbeTarget == nil && !matchesSaved
+    }
+
+    /// A password remote as saved, with no connection to check through yet
+    /// (the server is down, or the machine isn't mounted).
+    private var passwordNotConnected: Bool {
+        passwordSelected && currentProbeTarget == nil && matchesSaved
     }
 
     private var waitingForTunnel: Bool {
@@ -627,10 +638,10 @@ struct RemoteEditor: View {
     /// saves any open dirty notebooks first if applying requires a restart.
     private func save() async -> Bool {
         let saved = edited
-        let wanted = runsKernels && saved.canRunKernels
         let current = model.kernelRemoteID == saved.id
+        let move = Remote.kernelMove(saved: saved, runsKernels: runsKernels, current: current)
         let apply: @MainActor () -> Void = {
-            if current && !wanted { model.useForKernels(nil) }
+            if move == .toDevice { model.useForKernels(nil) }
             model.save(saved, token: token)
             if let caps = probeState?.capabilities,
                let probed = probedKey,
@@ -639,10 +650,9 @@ struct RemoteEditor: View {
                 model.remoteCapabilities.record(caps, for: saved.id, target: savedTarget)
             }
             if saved.hasServer { RecentHosts.record(saved.serverURL) }
-            if wanted && !current { model.useForKernels(saved.id) }
+            if move == .toRemote { model.useForKernels(saved.id) }
         }
-        let willRestart = (current && !wanted)
-            || (wanted && !current)
+        let willRestart = move != .none
             || model.wouldRestartSaving(saved, token: token)
         if willRestart {
             return await model.guardServerRestart(commit: apply)
@@ -790,9 +800,10 @@ struct RemoteEditor: View {
             result.ssh = nil
             result.sshTunnel = nil
         }
-        // A token stays nil, as a remote saved by an older build is; a
-        // password is for a URL remote only (#706).
-        result.signIn = usesDirectServer ? Remote.signInSetting(signIn) : nil
+        // A token stays nil, as a remote saved by an older build is. The
+        // choice is kept while an SSH tunnel is on, so turning it off again
+        // finds it; `usesPassword` ignores it for a tunnel (#706).
+        result.signIn = Remote.signInSetting(signIn)
         // On stays nil, as a remote saved by an older build is (#842).
         result.sharesName = Remote.sharesNameSetting(sharesName)
         // Off stays nil, as a remote saved by an older build is, which means
@@ -816,6 +827,10 @@ private struct RemoteCapabilitiesSection: View {
     let waitingForTunnel: Bool
     /// A password remote can only be checked as saved (#706).
     let passwordUnsaved: Bool
+    /// A saved password remote with nothing to check through yet (#706).
+    let passwordNotConnected: Bool
+    /// What the secret is called in the notes: "token" or "password".
+    let secretName: String
     let onCheck: () -> Void
 
     var body: some View {
@@ -877,8 +892,11 @@ private struct RemoteCapabilitiesSection: View {
             return "Save the remote to detect what this server supports: the app's own server signs in "
                 + "with the password, and checks through that."
         }
+        if passwordNotConnected {
+            return "Not connected to this machine yet."
+        }
         if state?.capabilities?.serverKind == .unknown {
-            return "Couldn’t detect server capabilities. Check the server address, token, and network connection."
+            return "Couldn’t detect server capabilities. Check the server address, \(secretName), and network connection."
         }
         return state?.capabilities?.detailNote
     }

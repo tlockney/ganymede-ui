@@ -50,9 +50,17 @@ probe, badges, Journals, kernel usage) had shipped.
   secure field for a URL remote not over an SSH tunnel; the label, the
   footer and the kernels toggle follow it, so a remote switched to an SSH
   tunnel says "Token" again. Switching kind shows what was typed under that
-  kind in this edit, else the saved secret when the kind is the saved one,
-  else an empty field (a token isn't the password). The saved form of the
-  kind is nil for a token. Removing a password remote says its password is
+  kind in this edit for the same server, else the saved secret when the kind
+  and the server are the saved ones, else an empty field (a token isn't the
+  password, and another server's secret isn't this one's).
+  `SecretRefill.secret` decides; each typed secret is kept with the address
+  it was typed for, and `RecentHosts.sameServer` compares. The saved form of
+  the kind is nil for a token, and the choice is saved whether or not an SSH
+  tunnel is on, so turning the tunnel off finds it again (`usesPassword`
+  ignores it meanwhile). `Remote.SignIn` decodes a kind it doesn't know as a
+  token, so one saved by a newer build doesn't fail the whole list.
+  `Remote.kernelMove(saved:runsKernels:current:)` decides the kernel move on
+  save. Removing a password remote says its password is
   removed.
 - **Probe.** A direct probe can't sign in, so a password remote is probed
   through the app's own mount (`/machines/{id}/`) and, with no mount yet,
@@ -63,9 +71,25 @@ probe, badges, Journals, kernel usage) had shipped.
   the password: the first 16 hex digits of its SHA-256, never the password)
   is what the cache compares, not the endpoint alone, so changing the
   password drops a cached result. The editor can check a password remote only as
-  saved (URL, kind and password equal the saved ones), and says so.
+  saved (URL, kind and password equal the saved ones), and says so: "Save the
+  remote to detect…" when the form differs from the saved remote, "Not
+  connected to this machine yet." when it is the saved one but nothing is
+  mounted.
   `RemoteProbeTarget.target(for:direct:mount:)` holds the choice so a test
   can reach it.
+- **Wiring tests.** The call sites are thin over statics the tests call:
+  `MachineMounts.modes(wanted:passwords:)` (password with the secret, or
+  token with nil for an empty password or a tunnel) is what `syncMachines`
+  switches on; `ThisMacServers.bearerToken(for:in:secret:)` is what the
+  this-Mac check and `AppModel.bearerToken` read; `Remote.kernelMove` is
+  what the editor's save does. Not tested: `mountChanges` and the terminal
+  window's `onChange` (view glue), and `ServerHost.addMachine(password:)`
+  against the real library: `ServerHostTests` has no machine test to follow
+  (and the FFI's refusal of an empty password isn't reachable, since the app
+  never calls it with one), so the by-hand check below covers it.
+- **Limits.** A password machine's terminals go through the app's own server
+  and end if it restarts. Kernel memory usage isn't detected for one: the
+  check goes through the app's connection, which doesn't forward metrics.
 
 ### Left
 
