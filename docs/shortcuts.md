@@ -51,8 +51,8 @@ List, Go to Cell… (it asks for the cell's number, counting from 1), Search Fil
 have their own), Stop Agent and New Agent
 Conversation. Each is dimmed when it can't run: Close Notebook without a
 notebook, Shut Down Other Kernels without other kernels running, Stop Agent
-unless the built-in agent is on and running, New Agent Conversation unless it
-is on, and so on, as the menus do where they have the item. Close Notebook saves first, and asks when it can't.
+unless the built-in agent is on, set up with a key and running, New Agent
+Conversation unless it is on and set up with a key, and so on, as the menus do where they have the item. Close Notebook saves first, and asks when it can't.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
