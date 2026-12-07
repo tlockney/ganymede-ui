@@ -51,6 +51,32 @@ struct Remote: Codable, Identifiable, Hashable {
     /// a URL remote has one: an SSH tunnel's token is read over SSH.
     var usesPassword: Bool { signIn == .password && hasServer && !usesSSHTunnel }
 
+    /// Whether kernels can run on this remote: it has a server, and doesn't
+    /// sign in by password, which only the app's own server does while the
+    /// kernel gateway signs in by token (#706).
+    var canRunKernels: Bool { hasServer && !usesPassword }
+
+    /// What a remote's server takes as its token: the keychain's `secret`,
+    /// but not a password, which only the app's own server signs in with.
+    /// Every place that sends a remote's secret as a token reads it here.
+    static func bearerToken(for remote: Remote?, secret: String) -> String {
+        remote?.usesPassword == true ? "" : secret
+    }
+
+    /// The server a terminal or a probe reaches for `remote`: an SSH tunnel's
+    /// `tunnel` endpoint once it is connected, the app's own `mount` of the
+    /// machine for a password remote (the mount signs in, and a password
+    /// isn't a token; nil while the machine isn't mounted), and otherwise
+    /// the remote's URL with its token (#706).
+    static func serverEndpoint(
+        for remote: Remote, secret: String, tunnel: ServerEndpoint?, mount: ServerEndpoint?
+    ) -> ServerEndpoint? {
+        if remote.usesSSHTunnel { return tunnel }
+        guard remote.hasServer else { return nil }
+        if remote.usesPassword { return mount }
+        return ServerEndpoint(string: remote.serverURL, token: bearerToken(for: remote, secret: secret))
+    }
+
     /// Whether the name goes to this machine's rooms: on unless the
     /// setting says off.
     var shares: Bool { sharesName ?? true }
@@ -277,8 +303,7 @@ struct KernelLocations: Equatable {
     init(remotes: [Remote], selected: UUID?) {
         choices = [Choice(id: nil, title: Self.thisDevice)]
             // A password remote can't run kernels: the gateway signs in by token only.
-            + remotes.filter { $0.hasServer && !$0.usesPassword }
-                .map { Choice(id: $0.id, title: $0.title) }
+            + remotes.filter(\.canRunKernels).map { Choice(id: $0.id, title: $0.title) }
         self.selected = choices.contains { $0.id == selected } ? selected : nil
     }
 
@@ -344,7 +369,7 @@ struct RemoteStore {
                     + "They are kept under \"\(Keys.unreadable)\" in the app's defaults."
             }
             let kernels = defaults.string(forKey: Keys.kernels).flatMap(UUID.init(uuidString:))
-            loaded.kernels = loaded.remotes.contains { $0.id == kernels && $0.hasServer } ? kernels : nil
+            loaded.kernels = loaded.remotes.contains { $0.id == kernels && $0.canRunKernels } ? kernels : nil
             moveLegacyToken()
             return loaded
         }

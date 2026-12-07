@@ -1,4 +1,5 @@
 import CoreFoundation
+import CryptoKit
 import Foundation
 import Observation
 
@@ -584,29 +585,44 @@ struct RemoteProbeTarget: Equatable, Sendable {
     /// remote's URL are part of what a cached result is for.
     var signIn: Remote.SignIn = .token
     var serverURL = ""
+    /// A digest of a password remote's password (`digest(of:)`), empty for
+    /// any other: the mount's endpoint doesn't change when the password
+    /// does, but what the server answers to may.
+    var secretDigest = ""
 
-    /// What a cached result is for: the same endpoint, sign-in kind and
-    /// URL. A change to any of them drops it.
+    /// What a cached result is for: the same endpoint, sign-in kind, URL
+    /// and password. A change to any of them drops it.
     struct Key: Equatable, Sendable {
         var endpoint: ServerEndpoint
         var signIn: Remote.SignIn
         var serverURL: String
+        var secretDigest: String
     }
 
-    var key: Key { Key(endpoint: endpoint, signIn: signIn, serverURL: serverURL) }
+    var key: Key { Key(endpoint: endpoint, signIn: signIn, serverURL: serverURL, secretDigest: secretDigest) }
+
+    /// The first 16 hex digits of the secret's SHA-256: enough to tell one
+    /// password from another, and not the password. Empty for no secret.
+    static func digest(of secret: String) -> String {
+        guard !secret.isEmpty else { return "" }
+        return SHA256.hash(data: Data(secret.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
 
     /// The target for `remote`: `direct` with `mount` as the fallback for
     /// plain HTTP that ATS blocks. A password remote can't be probed
     /// directly, since only the app's own server signs in with the
     /// password, so it is probed through `mount`, and not at all (nil)
     /// while there is none (#706).
-    static func target(for remote: Remote?, direct: ServerEndpoint, mount: ServerEndpoint?) -> RemoteProbeTarget? {
+    static func target(
+        for remote: Remote?, direct: ServerEndpoint, mount: ServerEndpoint?, secret: String = ""
+    ) -> RemoteProbeTarget? {
         guard let remote, remote.usesPassword else {
             return RemoteProbeTarget(endpoint: direct, fallbackMounted: mount)
         }
         guard let mount else { return nil }
         return RemoteProbeTarget(
-            endpoint: mount, fallbackMounted: nil, signIn: .password, serverURL: remote.serverURL)
+            endpoint: mount, fallbackMounted: nil, signIn: .password, serverURL: remote.serverURL,
+            secretDigest: digest(of: secret))
     }
 }
 

@@ -72,6 +72,9 @@ final class AppModel {
     /// The machines mounted on the running server (#701): each id with the
     /// URL and token it was mounted with.
     @ObservationIgnored private var mounted: [String: String] = [:]
+    /// Counts the times a machine's mount was made or taken away, which a
+    /// password machine's terminal waits on (`server(of:)`, #706).
+    private(set) var mountChanges = 0
     /// The remotes whose server the app verified is this Mac's own Ganymede
     /// (#883), by remote id: their windows are this Mac's place. Empty on
     /// iOS, where nothing verifies. The checks that find them, and the
@@ -920,6 +923,9 @@ final class AppModel {
         if !fresh.isEmpty {
             machineError = ([machineError].compactMap { $0 } + fresh).joined(separator: "\n\n")
         }
+        // A password remote is reached through its mount, which exists now.
+        if !changes.removed.isEmpty || !changes.remounted.isEmpty { mountChanges += 1 }
+        syncRemoteCapabilities(startProbing: false)
         // The mounts (re)connected: check again whether any of their
         // servers is this Mac's own (#883), and whenever one answers again.
         PlaceReachability.shared.onReachable = { [weak self] id in
@@ -977,7 +983,7 @@ final class AppModel {
 
     /// The remote kernels run on, if one is chosen.
     var kernelRemote: Remote? {
-        remotes.first { $0.id == kernelRemoteID && $0.hasServer }
+        remotes.first { $0.id == kernelRemoteID && $0.canRunKernels }
     }
 
     /// Where kernels can run, and where they run now.
@@ -989,32 +995,37 @@ final class AppModel {
         remotes.first { $0.id == id }
     }
 
-    /// A remote's server, for terminals, if it has one (or an active SSH tunnel).
+    /// A remote's server, for terminals, if it has one (or an active SSH
+    /// tunnel). A password remote's is the app's own mount of it, which
+    /// signs in (#706): nil until the machine is mounted.
     func server(of id: UUID) -> ServerEndpoint? {
         guard let remote = remote(id) else { return nil }
-        if remote.usesSSHTunnel {
-            return sshTunnels.endpoint(for: id).flatMap {
-                ServerEndpoint(string: $0.localURL, token: $0.token)
-            }
+        let tunnel = sshTunnels.endpoint(for: id).flatMap {
+            ServerEndpoint(string: $0.localURL, token: $0.token)
         }
-        // A password remote's server takes no token from here: its terminals
-        // aren't offered, rather than failing to sign in (#706).
-        guard remote.hasServer, !remote.usesPassword else { return nil }
-        return ServerEndpoint(string: remote.serverURL, token: token(for: id))
+        return Remote.serverEndpoint(
+            for: remote, secret: token(for: id), tunnel: tunnel, mount: mountedEndpoint(of: id))
     }
 
-    /// What a remote's server takes as its token: the keychain's secret, but
-    /// not a password, which only the app's own server signs in with (#706).
+    /// The app's own server's mount of machine `id`, once it is mounted.
+    private func mountedEndpoint(of id: UUID) -> ServerEndpoint? {
+        guard mounted[id.uuidString] != nil else { return nil }
+        return localServer?.mounted(machine: id.uuidString)
+    }
+
+    /// What a remote's server takes as its token (`Remote.bearerToken`).
     func bearerToken(for id: UUID) -> String {
-        remote(id)?.usesPassword == true ? "" : token(for: id)
+        Remote.bearerToken(for: remote(id), secret: token(for: id))
     }
 
     /// Active capability-probe target for `id` (direct URL or connected SSH
     /// tunnel, with optional local mount fallback when ATS blocks plain HTTP).
     func probeTarget(for id: UUID) -> RemoteProbeTarget? {
         guard let endpoint = server(of: id) else { return nil }
+        // For a password remote `endpoint` is the mount itself.
         return RemoteProbeTarget.target(
-            for: remote(id), direct: endpoint, mount: localServer?.mounted(machine: id.uuidString))
+            for: remote(id), direct: endpoint, mount: localServer?.mounted(machine: id.uuidString),
+            secret: token(for: id))
     }
 
     /// Probe targets for every configured machine remote that currently has a
@@ -1413,9 +1424,10 @@ final class AppModel {
         }
         var restart = false
         if kernelRemoteID == remote.id {
-            // Kernels move to this device when the remote loses its server.
-            if !remote.hasServer { kernelRemoteID = nil }
-            restart = oldURL != remote.serverURL || newToken != oldToken
+            // Kernels move to this device when the remote loses its server,
+            // or signs in by password, which kernels can't (#706).
+            if !remote.canRunKernels { kernelRemoteID = nil }
+            restart = !remote.canRunKernels || oldURL != remote.serverURL || newToken != oldToken
         }
         // A start for the old URL or token may still be queued (#854).
         if restart { servedKernels.edited() }
@@ -1671,7 +1683,7 @@ final class AppModel {
     /// the person what to do if a save fails or times out.
     @discardableResult
     func requestUseForKernels(_ id: UUID?) async -> Bool {
-        let id = id.flatMap { self.remote($0)?.hasServer == true ? $0 : nil }
+        let id = id.flatMap { self.remote($0)?.canRunKernels == true ? $0 : nil }
         guard id != kernelRemoteID else { return true }
         return await guardServerRestart {
             self.useForKernels(id)
@@ -1684,7 +1696,7 @@ final class AppModel {
         guard kernelRemoteID == remote.id, let old = self.remote(remote.id) else { return false }
         let oldToken = self.token(for: remote.id)
         let newToken = remote.hasServer ? (token ?? oldToken) : ""
-        return !remote.hasServer || old.serverURL != remote.serverURL || newToken != oldToken
+        return !remote.canRunKernels || old.serverURL != remote.serverURL || newToken != oldToken
     }
 
     /// Saves open dirty notebooks before running `commit` to apply a kernel or
@@ -1753,7 +1765,7 @@ final class AppModel {
     /// Runs kernels on the remote's server, or on this device when nil.
     /// Restarts the server.
     func useForKernels(_ id: UUID?) {
-        let id = id.flatMap { self.remote($0)?.hasServer == true ? $0 : nil }
+        let id = id.flatMap { self.remote($0)?.canRunKernels == true ? $0 : nil }
         guard id != kernelRemoteID else { return }
         kernelRemoteID = id
         persist()

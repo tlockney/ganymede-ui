@@ -59,6 +59,8 @@ struct RemotesView<Extra: View>: View {
         } message: { remote in
             Text(remote.id == model.kernelRemoteID
                 ? "Kernels run on this remote. They will move to this device, and running kernels are shut down."
+                : remote.usesPassword
+                ? "Its password is removed from the keychain."
                 : "Its token is removed from the keychain.")
         }
         #if os(iOS)
@@ -212,7 +214,7 @@ struct KernelLocationSection: View {
         Section {
             Picker("Run kernels on", selection: kernels) {
                 Text(Self.thisDevice).tag(UUID?.none)
-                ForEach(model.remotes.filter(\.hasServer)) { remote in
+                ForEach(model.remotes.filter(\.canRunKernels)) { remote in
                     Text(remote.title).tag(UUID?.some(remote.id))
                 }
             }
@@ -298,6 +300,9 @@ struct RemoteEditor: View {
     /// What the secret below is: a token, or a standard Jupyter server's
     /// password (#706).
     @State private var signIn: Remote.SignIn
+    /// What was typed under each kind in this edit, kept while the picker
+    /// switches kinds.
+    @State private var typedSecrets: [Remote.SignIn: String] = [:]
     @State private var useSSH: Bool
     @State private var ssh: Remote.SSH
     @State private var port = ""
@@ -412,7 +417,7 @@ struct RemoteEditor: View {
                         }
                         // A password isn't a gateway token: kernels run on a
                         // remote that takes a token (#706).
-                        if hasDirectURL && signIn == .token {
+                        if hasDirectURL && !passwordSelected {
                             Toggle("Run kernels on this remote", isOn: $runsKernels)
                         }
                         Toggle("Show my name in this machine's notebooks", isOn: $sharesName)
@@ -512,10 +517,15 @@ struct RemoteEditor: View {
         #else
         .modifier(SwitchSaveAlert(coordinator: model.kernelSwitchGuard))
         #endif
-        .onChange(of: signIn) { _, kind in
-            // The secret is the saved one's only while the kind is: a token
-            // isn't the password, and the other way round.
-            if !isNew, let saved = model.remote(remote.id), saved.signInKind == kind {
+        .onChange(of: signIn) { old, kind in
+            // What was typed stays for its kind, so Token, Password and Token
+            // again keeps the first. Otherwise the secret is the saved one's
+            // only while the kind is: a token isn't the password, and the
+            // other way round.
+            typedSecrets[old] = token
+            if let typed = typedSecrets[kind] {
+                token = typed
+            } else if !isNew, let saved = model.remote(remote.id), saved.signInKind == kind {
                 token = model.token(for: remote.id)
             } else {
                 token = ""
@@ -577,7 +587,7 @@ struct RemoteEditor: View {
     /// A password remote that isn't saved as it is in the form: it can't be
     /// checked until it is (#706).
     private var passwordUnsaved: Bool {
-        usesDirectServer && signIn == .password && currentProbeTarget == nil
+        passwordSelected && currentProbeTarget == nil
     }
 
     private var waitingForTunnel: Bool {
@@ -617,7 +627,7 @@ struct RemoteEditor: View {
     /// saves any open dirty notebooks first if applying requires a restart.
     private func save() async -> Bool {
         let saved = edited
-        let wanted = runsKernels && saved.hasServer && !saved.usesPassword
+        let wanted = runsKernels && saved.canRunKernels
         let current = model.kernelRemoteID == saved.id
         let apply: @MainActor () -> Void = {
             if current && !wanted { model.useForKernels(nil) }
@@ -693,12 +703,17 @@ struct RemoteEditor: View {
         hasDirectURL && !(useSSH && viaSSHTunnel)
     }
 
-    private var secretLabel: String { signIn == .password ? "Password" : "Token" }
+    /// Whether the form signs in with a password: only a remote the app
+    /// signs in to itself has the choice, so one switched to an SSH tunnel
+    /// takes a token again.
+    private var passwordSelected: Bool { usesDirectServer && signIn == .password }
+
+    private var secretLabel: String { passwordSelected ? "Password" : "Token" }
 
     /// What the secret is, under it (#706). Compact: iPad and iPhone share it.
     private var signInFooter: String {
         guard usesDirectServer else { return "" }
-        if signIn == .password {
+        if passwordSelected {
             return "For a standard Jupyter server that uses a password. The password stays in the keychain "
                 + "and the app's own server signs in, so pages never see it."
         }

@@ -391,6 +391,63 @@ final class RemoteStoreTests: XCTestCase {
         XCTAssertNil(locations.selected)
     }
 
+    func testOnlyARemoteThatSignsInByTokenCanRunKernels() {
+        let token = Remote(name: "mini", serverURL: "http://mini:8888")
+        let password = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        var tunneled = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        tunneled.ssh = .init(host: "lab")
+        tunneled.sshTunnel = Remote.SSHTunnel()
+        XCTAssertTrue(token.canRunKernels)
+        XCTAssertFalse(password.canRunKernels)
+        // A tunnel's token is read over SSH, so its stale password setting is no password.
+        XCTAssertTrue(tunneled.canRunKernels)
+        XCTAssertFalse(Remote(name: "ssh", ssh: .init(host: "x")).canRunKernels)
+    }
+
+    func testAPasswordRemoteIsNotKeptAsTheKernelRemoteWhenLoaded() throws {
+        let password = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        try store.save([password], kernels: password.id)
+        XCTAssertNil(store.load().kernels)
+    }
+
+    func testAPasswordIsNeverSentAsATokenAndATokenIs() {
+        let token = Remote(name: "mini", serverURL: "http://mini:8888")
+        let password = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        XCTAssertEqual(Remote.bearerToken(for: token, secret: "s3cret"), "s3cret")
+        XCTAssertEqual(Remote.bearerToken(for: password, secret: "s3cret"), "")
+        XCTAssertEqual(Remote.bearerToken(for: nil, secret: "s3cret"), "s3cret")
+        // The gateway's config, as the app builds it from the bearer token.
+        let config = Remote.gatewayServerConfig(
+            for: token, token: Remote.bearerToken(for: token, secret: "s3cret"))
+        XCTAssertEqual(config["gateway_token"] as? String, "s3cret")
+    }
+
+    // MARK: - A remote's server for terminals (#706)
+
+    func testARemotesServerForTerminals() throws {
+        let tunnel = ServerEndpoint(base: URL(string: "http://127.0.0.1:5555/")!, token: "tunnel-token")
+        let mount = ServerEndpoint(base: URL(string: "http://127.0.0.1:8123/machines/lab/")!, token: "app")
+        let token = Remote(name: "mini", serverURL: "https://mini:8888")
+        let password = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        var tunneled = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        tunneled.ssh = .init(host: "lab")
+        tunneled.sshTunnel = Remote.SSHTunnel()
+
+        // A token remote: its URL with its token, whatever the mount is.
+        XCTAssertEqual(
+            Remote.serverEndpoint(for: token, secret: "t", tunnel: nil, mount: mount),
+            ServerEndpoint(string: "https://mini:8888", token: "t"))
+        // A password remote: the app's mount, which signs in; never its URL or password.
+        XCTAssertEqual(Remote.serverEndpoint(for: password, secret: "pw", tunnel: nil, mount: mount), mount)
+        // Not mounted yet: nothing, rather than a server that would refuse.
+        XCTAssertNil(Remote.serverEndpoint(for: password, secret: "pw", tunnel: nil, mount: nil))
+        // An SSH tunnel: the tunnel's endpoint once connected.
+        XCTAssertEqual(Remote.serverEndpoint(for: tunneled, secret: "", tunnel: tunnel, mount: mount), tunnel)
+        XCTAssertNil(Remote.serverEndpoint(for: tunneled, secret: "", tunnel: nil, mount: mount))
+        // No server, no tunnel.
+        XCTAssertNil(Remote.serverEndpoint(for: Remote(name: "ssh", ssh: .init(host: "x")), secret: "", tunnel: tunnel, mount: mount))
+    }
+
     func testATunnelRemoteIsNeverAPasswordMount() {
         var remote = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
         remote.ssh = .init(host: "lab")
