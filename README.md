@@ -38,20 +38,12 @@ _No server required: notebooks in the browser's storage, and the TypeScript kern
 
 Python in the browser runs on Pyodide (`@jupyterlite/pyodide-kernel`), served
 from the app's own build with `numpy`, `pandas`, `matplotlib`, and `ipywidgets`
-bundled and cached on first use, so starting a Python notebook or importing
-those packages makes no requests to jsDelivr or PyPI. Cell code can install
-additional packages with `%pip install` or `micropip.install` from the matching
-Pyodide package index and PyPI (`pyemscripten_2026_0` and pure-Python wheels)
-when **Settings > Install Python packages from the internet** is on (the
-default); turning it off keeps Python strictly offline (`ganymede-ui:pyodide`
-in local storage). Interrupting running Python cells in place
-(`KeyboardInterrupt`) uses `SharedArrayBuffer`, which requires cross-origin
-isolation (`Cross-Origin-Opener-Policy: same-origin` and
-`Cross-Origin-Embedder-Policy: require-corp`, set by `npm run dev` and
-`npm run preview` and configurable on `ganymede serve` via `[static_headers]`
-in `ganymede.toml`); without cross-origin isolation, interrupting Python
-restarts the kernel and shows a notice explaining why. Compared with
-JupyterLab, the web app is the notebook alone (a file list, the running
+bundled, so starting it makes no requests to jsDelivr or PyPI.
+[docs/python.md](docs/python.md) covers installing other packages, the
+setting that turns installs off, magic commands, files, interrupt (which
+needs cross-origin isolation) and limits.
+
+Compared with JupyterLab, the web app is the notebook alone (a file list, the running
 kernels, no terminals, consoles or extensions; the Mac, iPad and iPhone apps
 add terminals and a text editor); compared with JupyterLite, it also runs
 against a real server.
@@ -68,7 +60,7 @@ against a real server.
 Both are signed and notarized apps that run the Ganymede server in their
 own process and can be the default app for `.ipynb` files. The app
 checks for new releases and installs them over itself, asking first
-([Updates](docs/apps.md#updates)); a main build has the same bundle ID,
+([Updates](docs/apps-mac.md#updates)); a main build has the same bundle ID,
 so it replaces an installed release ([apple/README.md](apple/README.md#download)).
 The iPad and iPhone app is on TestFlight for internal testers.
 [docs/apps.md](docs/apps.md) is the apps' user guide;

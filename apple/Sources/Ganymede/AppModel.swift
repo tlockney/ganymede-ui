@@ -913,6 +913,7 @@ final class AppModel {
                     try server.addMachine(id: id, url: entry.url, token: token)
                 }
                 mounted[id] = MachineMounts.key(url: entry.url, secret: entry.token, password: mode.isPassword)
+                machineFailures[id] = nil
             } catch {
                 mounted[id] = nil
                 // Said once for each failure, not on every persist.
@@ -1015,6 +1016,12 @@ final class AppModel {
     private func mountedEndpoint(of id: UUID) -> ServerEndpoint? {
         guard mounted[id.uuidString] != nil else { return nil }
         return localServer?.mounted(machine: id.uuidString)
+    }
+
+    /// Why mounting machine `id` failed the last time, as said to the
+    /// person, or nil when it didn't (#706).
+    func machineFailure(for id: UUID) -> String? {
+        machineFailures[id.uuidString]
     }
 
     /// What a remote's server takes as its token (`Remote.bearerToken`).
