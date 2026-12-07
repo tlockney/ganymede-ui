@@ -1554,7 +1554,8 @@ password:
   password. A refused password shows as a connection error for that
   machine; change it in **Edit** to try again. A password remote doesn't
   run kernels (**Run kernels on this remote** is for tokens), and
-  its server URL doesn't open terminals; an SSH terminal does. **Check Server** works as saved: the
+  its server isn't offered for terminal windows; an SSH terminal still is.
+  **Check Server** works as saved: the
   check goes through the app's own connection, so save the remote first.
   Changing only **Sign in with** reconnects the machine.
 - **JupyterHub.** A JupyterHub server works as a token remote: use the

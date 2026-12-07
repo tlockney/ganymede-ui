@@ -997,8 +997,10 @@ final class AppModel {
                 ServerEndpoint(string: $0.localURL, token: $0.token)
             }
         }
-        guard remote.hasServer else { return nil }
-        return ServerEndpoint(string: remote.serverURL, token: bearerToken(for: id))
+        // A password remote's server takes no token from here: its terminals
+        // aren't offered, rather than failing to sign in (#706).
+        guard remote.hasServer, !remote.usesPassword else { return nil }
+        return ServerEndpoint(string: remote.serverURL, token: token(for: id))
     }
 
     /// What a remote's server takes as its token: the keychain's secret, but
