@@ -347,8 +347,10 @@ test.describe('at iPad width', () => {
     await cell.getByRole('button', { name: 'Cell Actions' }).tap();
     await page.getByRole('menuitem', { name: 'Collapse Code' }).tap();
     await expect(cell.locator('.jp-InputPlaceholder')).toContainText('const io = 1;');
+    await expect(cell.locator('.cm-editor')).toHaveCount(0);
     await cell.getByRole('button', { name: 'Cell Actions' }).tap();
     await page.getByRole('menuitem', { name: 'Expand Code' }).tap();
     await expect(cell.locator('.cm-content')).toContainText('io + 1');
+    await expect(cell.locator('.jp-InputPlaceholder')).toHaveCount(0);
   });
 });
