@@ -714,6 +714,45 @@ describe('Insert in the browser web app’s frame (#1178)', () => {
         { type: 'ganymede-reference-page', page: 'b' },
         window.location.origin,
       );
+
+      // A page already drawn (a heading link on it) says so too: the cached path.
+      parent.postMessage.mockClear();
+      await app.selectPage('b', 'top');
+      expect(parent.postMessage).toHaveBeenCalledTimes(1);
+      expect(parent.postMessage).toHaveBeenCalledWith(
+        { type: 'ganymede-reference-page', page: 'b' },
+        window.location.origin,
+      );
+    });
+
+    it('framed: a page switch replaces the frame’s history entry, so Back after Close leaves none behind', async () => {
+      const parent = { location: { origin: window.location.origin }, postMessage: vi.fn() };
+      const framed = frameThisWindow(parent);
+      const pages: ReferencePage[] = ['a', 'b'].map(id => ({
+        id,
+        label: id,
+        title: id,
+        packageName: 'p',
+        packageVersion: '1.0.0',
+        markdown: `# ${id}`,
+      }));
+      const root = document.createElement('div');
+      document.body.append(root);
+      const push = vi.spyOn(window.history, 'pushState');
+      const replace = vi.spyOn(window.history, 'replaceState');
+      const app = mountReferenceApp(root, pages);
+      cleanups.push(() => app.dispose());
+      await app.ready;
+      replace.mockClear();
+      await app.selectPage('b', '', { pushHistory: true });
+      expect(push).not.toHaveBeenCalled();
+      expect(replace).toHaveBeenCalledTimes(1);
+      expect(window.location.search).toContain('page=b');
+
+      // Top level, the same switch still adds an entry (the apps' tabs, a plain browser).
+      framed.mockRestore();
+      await app.selectPage('a', '', { pushHistory: true });
+      expect(push).toHaveBeenCalledTimes(1);
     });
   });
 });

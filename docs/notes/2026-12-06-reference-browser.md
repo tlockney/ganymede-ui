@@ -15,9 +15,9 @@ examples. Web only; `apple/` and the apps' path (`webkit` handler,
   a page whose label matches keeps all its entries, otherwise only the
   matching entries. A missing or malformed index (the dev server has none)
   shows "API reference isn’t bundled in this build."
-- **Sidebar.** `ReferenceIndexList` is the list and filter. On a machine's
-  sidebar it is a fifth place tab, Reference; on the plain sidebar a
-  collapsible "API Reference" section, collapsed by default (a button with
+- **Sidebar.** `ReferenceIndexList` is the list and filter. On both
+  sidebars it is a collapsible "API Reference" section (on a machine's, under
+  the Files tab, with no fifth place tab), collapsed by default (a button with
   `aria-expanded`/`aria-controls`). It stays mounted once shown, so the
   filter survives a collapse. `Sidebar` shows none without
   `onOpenReference`, which only the page's own sidebar (not `chrome=native`)
@@ -84,3 +84,28 @@ Insert into a TypeScript notebook and see the new cell. The sandbox has no
 doesn't use. It caught that the sidebar section and the pane both had the
 landmark name "API Reference"; the section is now "API Reference contents".
 WebKit was not run here.
+
+### Pre-push review fixes
+
+- **Offline index.** `reference-index.json` is in the workbox `globPatterns`
+  (`vite.config.ts`); before, offline the sidebar said it wasn't bundled.
+  e2e `offline` test: precache holds it and a reload with the network off
+  lists the pages. It fails without the glob.
+- **Layout.** No fifth place tab (four labels truncated): the same collapsed
+  section sits under the machine sidebar's Files tab, hidden on the others
+  with its filter kept. The ellipsis CSS is gone. The sidebar filter is named
+  "Filter API reference index", distinct from the frame's.
+- **Theme.** A `storage` event on `ganymede-ui:theme` made the frame drop its
+  event override, so its `?theme=` (the scheme when it was made) won. The
+  pane now says its scheme again after each such event (one tick later, after
+  the frame's own handler) and on every frame load.
+- **History.** A framed `reference.html` replaces its history entry on a page
+  switch instead of pushing, so Back after Close leaves nothing hidden.
+- **Close first.** An outline pick, Go to Cell and Find (and next/previous)
+  show the notebook before acting.
+- **Nit.** `exampleActions` passes its own `win` to `frameExamplePost`.
+- **Tests added** (each fails with its fix reverted): journal refused,
+  console-for-console closes, outline/Go to Cell/Find close, `afterPick` on a
+  narrow window, Escape in the filter stopping propagation, cached-path page
+  post, replaceState when framed, storage/load scheme resend, and in the e2e
+  the notebook's `.jp-Cell` hidden and Tab from Close staying out of it.

@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetReferenceIndexForTests } from '../lib/reference-index';
@@ -146,6 +146,37 @@ describe('ReferencePane (#1178)', () => {
     expect(frameWindow.location.replace).toHaveBeenLastCalledWith(
       new URL('reference.html?page=host&theme=dark', document.baseURI).href,
     );
+  });
+
+  it('keeps the page on the app’s scheme when the stored theme changes or the frame loads', async () => {
+    const { frame, rerender } = renderPane();
+    // The app went dark after the frame was made with ?theme=light.
+    rerender({ scheme: 'dark' });
+    frameWindow.dispatchEvent.mockClear();
+
+    // The page's own storage handler drops what it was told; the pane says it again after.
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'ganymede-ui:theme' }));
+    });
+    await waitFor(() => expect(frameWindow.dispatchEvent).toHaveBeenCalledTimes(1));
+    const event = frameWindow.dispatchEvent.mock.calls[0]![0] as CustomEvent;
+    expect(event.type).toBe('ganymede-theme');
+    expect(event.detail).toBe('dark');
+
+    // A cleared storage (key null) too; another key, not.
+    frameWindow.dispatchEvent.mockClear();
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'something-else' }));
+      window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    });
+    await waitFor(() => expect(frameWindow.dispatchEvent).toHaveBeenCalledTimes(1));
+
+    // A navigation of the frame loads its address's scheme again.
+    frameWindow.dispatchEvent.mockClear();
+    act(() => {
+      frame().dispatchEvent(new Event('load'));
+    });
+    expect((frameWindow.dispatchEvent.mock.calls.at(-1)![0] as CustomEvent).detail).toBe('dark');
   });
 
   it('tells the page whether Insert works: when it loads, when it renders, and when that changes', () => {

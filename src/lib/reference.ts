@@ -322,7 +322,7 @@ export function exampleActions(container: ParentNode & Node, post?: ReferenceExa
   const appPost = post ?? referenceExampleHandler();
   // In the browser web app's frame, Insert goes to the page around it and
   // Copy stays on the clipboard (#1178).
-  const insertPost = appPost ?? frameExamplePost();
+  const insertPost = appPost ?? frameExamplePost(win);
   win.__ganymedeReference = { setInsertEnabled };
 
   for (const codeEl of Array.from(container.querySelectorAll<HTMLElement>('pre > code'))) {
@@ -1002,8 +1002,11 @@ export function mountReferenceApp(
 
   const updateUrl = (pageId: string, hash: string, push: boolean) => {
     const url = buildLocationUrl(win, pages, pageId, hash);
+    // Framed by the browser web app (#1178): a page switch inside the frame
+    // replaces its entry, so Back after Close leaves no hidden entries behind.
+    const framed = win.parent !== win;
     try {
-      if (push) win.history.pushState({ pageId, hash }, '', url);
+      if (push && !framed) win.history.pushState({ pageId, hash }, '', url);
       else win.history.replaceState({ pageId, hash }, '', url);
     } catch {
       // Restricted origins may disallow history updates.

@@ -35,7 +35,7 @@ export function ReferenceIndexList({
           type="search"
           className="sidebar-search-field"
           placeholder="Filter"
-          aria-label="Filter API reference"
+          aria-label="Filter API reference index"
           value={query}
           spellCheck={false}
           autoCapitalize="off"

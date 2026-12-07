@@ -5885,12 +5885,6 @@ button {
   padding-left: 22px;
 }
 
-.place-tabs button {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 /* The reference covers the notebook, which stays mounted under it with its
  * layout and scroll: hidden from sight, focus and the accessibility tree. */
 .content.reference-open > :not(.reference-pane) {

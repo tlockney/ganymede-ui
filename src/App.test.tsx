@@ -6835,7 +6835,7 @@ describe('API Reference in the browser (#1178)', () => {
 
     send(example());
     expect(insert).toHaveBeenCalledWith('code', 'jupyter.display(1)');
-    expect(frames()).toHaveLength(0);
+    await waitFor(() => expect(frames()).toHaveLength(0));
   });
 
   it('takes a notebook’s own TypeScript when no kernel names a language', async () => {
@@ -6884,6 +6884,117 @@ describe('API Reference in the browser (#1178)', () => {
     send(example({ code: '' }));
     expect(insert).not.toHaveBeenCalled();
     expect(frames()).toHaveLength(1);
+  });
+
+  it('does not insert into a journal, which hides its cells', async () => {
+    await start({ kernelName: 'cdp', journal: true });
+    await window.ganymede!.command('show-reference');
+    await waitFor(() => expect(enabled()).toBe(false));
+    send(example());
+    expect(insert).not.toHaveBeenCalled();
+    expect(frames()).toHaveLength(1);
+  });
+
+  it('closes when a console replaces another console', async () => {
+    await start();
+    expect(await window.ganymede!.command('new-duckdb-console', '')).toBe(true);
+    const first = (await screen.findByTestId('duck-console')).dataset.mount;
+    expect(await window.ganymede!.command('show-reference')).toBe(true);
+    await waitFor(() => expect(frames()).toHaveLength(1));
+    // Only the console changes: the path is none before and after.
+    expect(await window.ganymede!.command('new-duckdb-console', '')).toBe(true);
+    await waitFor(() => expect(screen.getByTestId('duck-console').dataset.mount).not.toBe(first));
+    await waitFor(() => expect(frames()).toHaveLength(0));
+  });
+
+  describe('shows the notebook first', () => {
+    const outline = [{ level: 1, text: 'Moons', cell: 2, ran: true }];
+    const goToCell = vi.fn(() => true);
+    const command = vi.fn(() => true);
+    beforeEach(() => {
+      goToCell.mockClear();
+      command.mockClear();
+    });
+
+    it('for a pick in the sidebar’s outline', async () => {
+      await start({ outline, goToCell, cellCount: 5 });
+      await window.ganymede!.command('search-files');
+      await window.ganymede!.command('show-reference');
+      await waitFor(() => expect(frames()).toHaveLength(1));
+      const nav = await screen.findByRole('navigation', { name: 'Outline' });
+      await userEvent.click(within(nav).getByRole('button', { name: 'Moons' }));
+      expect(goToCell).toHaveBeenCalledWith(2);
+      await waitFor(() => expect(frames()).toHaveLength(0));
+    });
+
+    it('for the palette’s Go to Cell…', async () => {
+      await start({ goToCell, cellCount: 5 });
+      await window.ganymede!.command('show-reference');
+      await waitFor(() => expect(frames()).toHaveLength(1));
+      expect(await window.ganymede!.command('go-to-cell-number', '3')).toBe(true);
+      expect(goToCell).toHaveBeenCalledWith(2);
+      await waitFor(() => expect(frames()).toHaveLength(0));
+    });
+
+    it('for Find in the notebook', async () => {
+      await start({ command });
+      for (const id of ['find', 'find-next']) {
+        await window.ganymede!.command('show-reference');
+        await waitFor(() => expect(frames()).toHaveLength(1));
+        expect(await window.ganymede!.command(id)).toBe(true);
+        expect(command).toHaveBeenLastCalledWith(id);
+        await waitFor(() => expect(frames()).toHaveLength(0));
+      }
+    });
+
+    it('but not for the commands that leave the notebook alone', async () => {
+      await start({ command });
+      await window.ganymede!.command('show-reference');
+      await waitFor(() => expect(frames()).toHaveLength(1));
+      await window.ganymede!.command('move-up');
+      expect(frames()).toHaveLength(1);
+    });
+  });
+
+  describe('on a narrow window', () => {
+    beforeEach(() => {
+      vi.stubGlobal(
+        'matchMedia',
+        vi.fn((q: string) => ({
+          matches: q === '(max-width: 719.98px)',
+          addEventListener() {},
+          removeEventListener() {},
+        })),
+      );
+    });
+
+    const openReferenceSection = async () => {
+      await start();
+      const win = document.querySelector('.window')!;
+      await userEvent.click(screen.getByRole('button', { name: 'Show Sidebar' }));
+      expect(win).not.toHaveClass('sidebar-collapsed');
+      await userEvent.click(await screen.findByRole('button', { name: 'API Reference' }));
+      return win;
+    };
+
+    it('closes the floating sidebar after a pick, as for a file', async () => {
+      const win = await openReferenceSection();
+      await userEvent.click(await screen.findByRole('button', { name: /^Host API/ }));
+      expect(frames()).toHaveLength(1);
+      expect(win).toHaveClass('sidebar-collapsed');
+    });
+
+    it('keeps the floating sidebar when Escape clears the filter', async () => {
+      const win = await openReferenceSection();
+      const filter = await screen.findByRole('searchbox', { name: 'Filter API reference index' });
+      await userEvent.type(filter, 'host');
+      await userEvent.keyboard('{Escape}');
+      expect(filter).toHaveValue('');
+      expect(win).not.toHaveClass('sidebar-collapsed');
+      // With the field empty, Escape closes the sidebar as usual.
+      await userEvent.keyboard('{Escape}');
+      expect(win).toHaveClass('sidebar-collapsed');
+    });
   });
 
   it('is on the palette only where the page is the browser’s', async () => {

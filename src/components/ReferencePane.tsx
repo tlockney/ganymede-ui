@@ -8,7 +8,7 @@
  * origin, and its shape is checked again here.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Scheme } from '../lib/app-theme';
+import { THEME_STORAGE_KEY, type Scheme } from '../lib/app-theme';
 import {
   type ReferenceTarget,
   pageLabel,
@@ -78,18 +78,41 @@ export function ReferencePane({
     }
   }, [target]);
 
-  // A change of the app's scheme reaches the page without reloading it.
-  useEffect(() => {
-    if (schemeRef.current === scheme) return;
-    schemeRef.current = scheme;
+  /** Tells the page the app's scheme now, as its own `ganymede-theme` event. */
+  const sendScheme = useCallback(() => {
     try {
       frame.current?.contentWindow?.dispatchEvent(
-        new CustomEvent('ganymede-theme', { detail: scheme }),
+        new CustomEvent('ganymede-theme', { detail: schemeRef.current }),
       );
     } catch {
       // As above.
     }
-  }, [scheme]);
+  }, []);
+
+  // A change of the app's scheme reaches the page without reloading it.
+  useEffect(() => {
+    if (schemeRef.current === scheme) return;
+    schemeRef.current = scheme;
+    sendScheme();
+  }, [scheme, sendScheme]);
+
+  // A change of the stored theme makes the page forget the scheme it was told
+  // and fall back to the one in its address, which is the app's from when the
+  // frame was made. Told again once its own handler has run, it follows the
+  // app, not the address.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== THEME_STORAGE_KEY) return;
+      clearTimeout(timer);
+      timer = setTimeout(sendScheme, 0);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [sendScheme]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -129,6 +152,8 @@ export function ReferencePane({
         allow="clipboard-write"
         onLoad={() => {
           syncInsert();
+          // The address says the scheme of when the frame was made.
+          sendScheme();
           if (first.current) {
             first.current = false;
             frame.current?.contentWindow?.focus();

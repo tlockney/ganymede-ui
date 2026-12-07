@@ -234,6 +234,19 @@ async function saveWithTimeout(open: NotebookController): Promise<boolean | 'lat
   return Promise.race([open.save().catch(() => false), late]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * Commands that find or go to something in the open notebook: with the API
+ * Reference over it (#1178), the notebook shows first.
+ */
+const SHOWS_NOTEBOOK = new Set([
+  'go-to-cell',
+  'go-to-cell-number',
+  'find',
+  'find-next',
+  'find-previous',
+  'find-in-notebook',
+]);
+
 export function App() {
   const scheme = useColorScheme();
   useJupyterLabTheme(scheme);
@@ -976,6 +989,8 @@ export function App() {
   const runCommand = useRef<(id: string, arg?: string) => Promise<boolean>>(async () => false);
   runCommand.current = async (id, arg) => {
     const c = controller;
+    // These act on the notebook, so it shows first (#1178).
+    if (SHOWS_NOTEBOOK.has(id)) setReference(undefined);
     switch (id) {
       case 'open': {
         // As `?open=`: the app may pass an absolute path.
@@ -2108,6 +2123,7 @@ export function App() {
             mounts={mounts}
             outline={shown?.outline}
             onOutline={item => {
+              setReference(undefined);
               shown?.goToCell(item.cell);
               if (sidebarFloats) setSidebarOpen(false);
             }}

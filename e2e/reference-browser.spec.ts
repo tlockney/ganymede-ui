@@ -28,7 +28,7 @@ test('open the reference from the sidebar, filter, open an entry, and Insert int
   await expect(pages.getByRole('button', { name: /^jupyter/ }).first()).toBeVisible();
 
   // The filter ignores case, spaces and dots.
-  await page.getByRole('searchbox', { name: 'Filter API reference' }).fill('Jupyter Display');
+  await page.getByRole('searchbox', { name: 'Filter API reference index' }).fill('Jupyter Display');
   const entry = pages.getByRole('button', { name: 'jupyter.display(obj, options?)' });
   await expect(entry).toBeVisible();
   await expect(pages.getByRole('button', { name: /^device\.info/ })).toHaveCount(0);
@@ -44,6 +44,17 @@ test('open the reference from the sidebar, filter, open an entry, and Insert int
   await expect(page.getByRole('region', { name: 'API Reference', exact: true })).toBeVisible();
   await expect(page.locator('main > .content')).toHaveClass(/reference-open/);
   await expect(cells).toHaveCount(before);
+
+  // The notebook stays mounted but hidden: not seen, and Tab from Close
+  // doesn't land in it (the frame, then out of the page).
+  await expect(cells.first()).toBeHidden();
+  const inNotebook = () =>
+    page.evaluate(() => !!document.activeElement?.closest('.jp-Notebook, .jp-Cell'));
+  await page.getByRole('button', { name: 'Close' }).focus();
+  for (let i = 0; i < 4; i++) {
+    await page.keyboard.press('Tab');
+    expect(await inNotebook()).toBe(false);
+  }
 
   const frame = page.frameLocator('iframe[title="API Reference"]');
   const heading = frame.locator('#jupyter-display-obj-options');
@@ -63,5 +74,38 @@ test('open the reference from the sidebar, filter, open an entry, and Insert int
   await expect(frameElement).toHaveCount(0);
   await expect(page.locator('main > .content')).not.toHaveClass(/reference-open/);
   await expect(cells).toHaveCount(before + 1);
+  await expect(cells.first()).toBeVisible();
   await expect(page.locator('.jp-Cell .cm-content', { hasText: firstLine }).first()).toBeVisible();
+});
+
+test.describe('offline', () => {
+  test.use({ serviceWorkers: 'allow' });
+
+  test('the contents are precached, so the sidebar lists them with no network (#1178)', async ({
+    page,
+    context,
+  }) => {
+    await page.goto('/');
+    const precached = await page.evaluate(async () => {
+      await navigator.serviceWorker.ready;
+      const urls: string[] = [];
+      for (const name of await caches.keys()) {
+        for (const req of await (await caches.open(name)).keys()) urls.push(req.url);
+      }
+      return urls;
+    });
+    // Precache keys carry a revision in the query.
+    const paths = precached.map(u => new URL(u).pathname);
+    expect(paths).toContain('/reference-index.json');
+    expect(paths).toContain('/reference.html');
+
+    // Reloaded offline, the app and its index come from the cache.
+    await context.setOffline(true);
+    await page.reload();
+    await page.getByRole('button', { name: 'API Reference' }).click();
+    await expect(page.getByText('API reference isn’t bundled in this build.')).toHaveCount(0);
+    await expect(
+      page.getByRole('list', { name: 'API reference pages' }).getByRole('button').first(),
+    ).toBeVisible({ timeout: 60_000 });
+  });
 });

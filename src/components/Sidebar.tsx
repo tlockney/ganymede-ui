@@ -77,14 +77,13 @@ type Props = {
   onOpenReference?(target: ReferenceTarget): void;
 };
 
-type PlaceTab = 'files' | 'journals' | 'running' | 'search' | 'reference';
+type PlaceTab = 'files' | 'journals' | 'running' | 'search';
 const PLACE_TABS: { id: PlaceTab; label: string }[] = [
   { id: 'files', label: 'Files' },
   { id: 'journals', label: 'Journals' },
   { id: 'running', label: 'Running' },
   { id: 'search', label: 'Search' },
 ];
-const REFERENCE_TAB: { id: PlaceTab; label: string } = { id: 'reference', label: 'Reference' };
 
 /**
  * The place's name and reachability dot. A live region whose hidden state
@@ -177,10 +176,10 @@ export function Sidebar({
   const reachable = useReachable(machine ? backend?.services.serverSettings : undefined);
   const [tab, setTab] = useState<PlaceTab>('files');
   const inTab = (t: PlaceTab) => !machine || tab === t;
-  // The API Reference (#1178): a place tab on a machine's sidebar, else a
-  // section that starts collapsed, so it doesn't crowd Files.
+  // The API Reference (#1178): a section that starts collapsed, so it doesn't
+  // crowd Files, on the plain sidebar and under a machine's Files tab alike.
   const [referenceExpanded, setReferenceExpanded] = useState(false);
-  const referenceShown = !!onOpenReference && (machine ? tab === 'reference' : referenceExpanded);
+  const referenceShown = !!onOpenReference && referenceExpanded && inTab('files');
   // Kept (hidden) once shown, so the filter stays while another tab shows.
   const referenceSeen = useRef(false);
   if (referenceShown) referenceSeen.current = true;
@@ -533,7 +532,7 @@ export function Sidebar({
           <>
             <PlaceLabel name={machine} reachable={reachable} />
             <div className="place-tabs" role="tablist" aria-label="Place">
-              {(onOpenReference ? [...PLACE_TABS, REFERENCE_TAB] : PLACE_TABS).map(t => (
+              {PLACE_TABS.map(t => (
                 <button
                   key={t.id}
                   type="button"
@@ -782,25 +781,27 @@ export function Sidebar({
           </>
         )}
         {onOpenReference && (
-          <section className="sidebar-reference" aria-label="API Reference contents">
-            {!machine && (
-              <div className="sidebar-section-header">
-                <button
-                  type="button"
-                  className="link-button reference-toggle"
-                  aria-expanded={referenceExpanded}
-                  aria-controls="sidebar-reference-body"
-                  onClick={() => setReferenceExpanded(open => !open)}
-                >
-                  <ChevronRightIcon
-                    width={12}
-                    height={12}
-                    className={referenceExpanded ? 'open' : ''}
-                  />
-                  API Reference
-                </button>
-              </div>
-            )}
+          <section
+            className="sidebar-reference"
+            aria-label="API Reference contents"
+            hidden={searching || !inTab('files')}
+          >
+            <div className="sidebar-section-header">
+              <button
+                type="button"
+                className="link-button reference-toggle"
+                aria-expanded={referenceExpanded}
+                aria-controls="sidebar-reference-body"
+                onClick={() => setReferenceExpanded(open => !open)}
+              >
+                <ChevronRightIcon
+                  width={12}
+                  height={12}
+                  className={referenceExpanded ? 'open' : ''}
+                />
+                API Reference
+              </button>
+            </div>
             <div id="sidebar-reference-body" hidden={!referenceShown}>
               {(referenceShown || referenceSeen.current) && (
                 <ReferenceIndexList active={referenceShown} onPick={onOpenReference} />

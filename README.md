@@ -272,8 +272,8 @@ otherwise searches the open notebook and the folder.
 > the latest release.
 
 In a browser, the sidebar also has the offline API reference's contents:
-an **API Reference** section under Running (collapsed until you open it),
-or a **Reference** tab on a connected machine's sidebar. It lists each
+an **API Reference** section under the file list (collapsed until you open
+it; on a connected machine's sidebar it sits under the Files tab). It lists each
 page with its headings and a filter that ignores case, accents, spaces and
 dots, so `host notebooks` finds `host.notebooks.run`. Picking a page or a
 heading shows the reference over the notebook, in one frame that the next

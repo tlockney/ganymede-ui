@@ -1283,7 +1283,7 @@ describe('Sidebar API Reference (#1178)', () => {
     await screen.findByText('Saturn');
     const toggle = screen.getByRole('button', { name: 'API Reference' });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByRole('searchbox', { name: 'Filter API reference' })).toBeNull();
+    expect(screen.queryByRole('searchbox', { name: 'Filter API reference index' })).toBeNull();
     expect(indexFetches()).toHaveLength(0);
 
     await userEvent.click(toggle);
@@ -1295,13 +1295,18 @@ describe('Sidebar API Reference (#1178)', () => {
     expect(screen.getByRole('list', { name: 'jupyter sections' })).toBeInTheDocument();
 
     // Collapsing and opening again doesn't ask again, and keeps the filter.
-    await userEvent.type(screen.getByRole('searchbox', { name: 'Filter API reference' }), 'host');
+    await userEvent.type(
+      screen.getByRole('searchbox', { name: 'Filter API reference index' }),
+      'host',
+    );
     await userEvent.click(toggle);
     expect(
-      screen.getByRole('searchbox', { name: 'Filter API reference', hidden: true }),
+      screen.getByRole('searchbox', { name: 'Filter API reference index', hidden: true }),
     ).not.toBeVisible();
     await userEvent.click(toggle);
-    expect(screen.getByRole('searchbox', { name: 'Filter API reference' })).toHaveValue('host');
+    expect(screen.getByRole('searchbox', { name: 'Filter API reference index' })).toHaveValue(
+      'host',
+    );
     expect(indexFetches()).toHaveLength(1);
   });
 
@@ -1329,7 +1334,7 @@ describe('Sidebar API Reference (#1178)', () => {
   it('filters as the apps do: ignoring case, accents, spaces and dots; a page match keeps its headings', async () => {
     renderSidebar({ onOpenReference: vi.fn() });
     await userEvent.click(await screen.findByRole('button', { name: 'API Reference' }));
-    const filter = await screen.findByRole('searchbox', { name: 'Filter API reference' });
+    const filter = await screen.findByRole('searchbox', { name: 'Filter API reference index' });
 
     await userEvent.type(filter, 'Host Notebooks');
     expect(screen.getByRole('button', { name: 'host.notebooks.run(path)' })).toBeInTheDocument();
@@ -1360,7 +1365,7 @@ describe('Sidebar API Reference (#1178)', () => {
     ).toBeInTheDocument();
   });
 
-  it('is a Reference place tab on a machine’s sidebar, with no section header', async () => {
+  it('is the same collapsed section under a machine’s Files tab, with no fifth place tab', async () => {
     const onOpenReference = vi.fn();
     const fake = fakeServices(structuredClone(TREE));
     render(
@@ -1380,21 +1385,42 @@ describe('Sidebar API Reference (#1178)', () => {
       />,
     );
     const tabs = within(screen.getByRole('tablist', { name: 'Place' })).getAllByRole('tab');
-    expect(tabs.map(t => t.textContent)).toEqual([
-      'Files',
-      'Journals',
-      'Running',
-      'Search',
-      'Reference',
-    ]);
-    expect(screen.queryByRole('button', { name: 'API Reference' })).toBeNull();
+    expect(tabs.map(t => t.textContent)).toEqual(['Files', 'Journals', 'Running', 'Search']);
+    const toggle = screen.getByRole('button', { name: 'API Reference' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(indexFetches()).toHaveLength(0);
 
-    await userEvent.click(screen.getByRole('tab', { name: 'Reference' }));
-    expect(screen.getByRole('tab', { name: 'Reference' })).toHaveAttribute('aria-selected', 'true');
+    await userEvent.click(toggle);
     await userEvent.click(await screen.findByRole('button', { name: 'host.files.read(path)' }));
     expect(onOpenReference).toHaveBeenCalledWith({ page: 'host', anchor: 'host-files-read' });
-    // The files are on their own tab.
-    expect(document.querySelector('.folder-list')).toHaveAttribute('hidden');
+
+    // Only under Files: another tab hides it, with its filter kept.
+    await userEvent.click(screen.getByRole('tab', { name: 'Running' }));
+    expect(screen.queryByRole('button', { name: 'API Reference' })).toBeNull();
+    expect(screen.queryByRole('searchbox', { name: 'Filter API reference index' })).toBeNull();
+    await userEvent.click(screen.getByRole('tab', { name: 'Files' }));
+    expect(screen.getByRole('button', { name: 'API Reference' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(screen.getByRole('searchbox', { name: 'Filter API reference index' })).toBeVisible();
+    expect(indexFetches()).toHaveLength(1);
+  });
+
+  it('Escape in the filter clears it without reaching the sidebar’s own Escape', async () => {
+    const outer = vi.fn();
+    const { container } = renderSidebar({ onOpenReference: vi.fn() });
+    container.ownerDocument.addEventListener('keydown', outer);
+    await userEvent.click(await screen.findByRole('button', { name: 'API Reference' }));
+    const filter = await screen.findByRole('searchbox', { name: 'Filter API reference index' });
+    await userEvent.type(filter, 'host');
+    outer.mockClear();
+    await userEvent.type(filter, '{Escape}');
+    expect(filter).toHaveValue('');
+    expect(outer).not.toHaveBeenCalled();
+    // With nothing to clear, it goes on to whoever closes the sidebar.
+    await userEvent.type(filter, '{Escape}');
+    expect(outer).toHaveBeenCalledTimes(1);
+    container.ownerDocument.removeEventListener('keydown', outer);
   });
 });
