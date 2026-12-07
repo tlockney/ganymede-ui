@@ -109,3 +109,45 @@ WebKit was not run here.
   narrow window, Escape in the filter stopping propagation, cached-path page
   post, replaceState when framed, storage/load scheme resend, and in the e2e
   the notebook's `.jp-Cell` hidden and Tab from Close staying out of it.
+
+### Review round 1 fixes
+
+- **Theme drift.** Settings writes `ganymede-ui:theme`; the parent gets no
+  `storage` event for its own write but the frame does, and its handler
+  dropped the scheme the app had sent and fell back to `?theme=`. Fixed at
+  the source: a framed page (`win.parent !== win`) keeps the scheme it was
+  sent on a storage event and only re-reads the theme id. The pane also
+  resends the scheme on every applied theme change (`onThemeChange`), not on
+  a parent `storage` event, which never fires for its own writes; that
+  listener and its test are gone.
+- **Notices.** `.content.reference-open` no longer hides `.pane-notice`,
+  `.storage-notice` and `.update-notice`, which sit above the pane (z-index
+  9 and 10 over 8). jsdom has no stylesheet, so a test reads the rule and
+  the z-indexes from `app.css`.
+- **Re-picking the open notebook.** The sidebar's `onOpen` and `onOpenFile`
+  (Files, Recents, Running, Journals) close the reference first; the path
+  not changing no longer leaves it up.
+- **Actions on the hidden notebook.** One rule: every command closes the
+  reference unless it is on `KEEPS_REFERENCE` (palette, sheets, sidebar,
+  save, lists); every toolbar button or menu item closes it except the
+  sidebar toggle; the inspector toggles close it too.
+- **Keys in the frame.** The pane listens on the frame's window after each
+  load and re-dispatches modified keys (not copy, paste, cut, undo, redo or
+  select all) as a cloned `keydown` on the app's window, calling
+  `preventDefault` on the original when the app handled it, so `⌘S` does not
+  open Save Page. Escape closes the reference unless the page used it (its
+  filter had text, or it closed its own sidebar); in the page, an empty
+  focused filter is blurred by the first Escape, so a second closes. Escape
+  in the pane's header closes it too.
+- **Index load.** A network error or 5xx rejects and says "Couldn't load the
+  API reference index. Check your connection."; a 404 or non-index says it
+  isn't bundled. Neither is cached; the next expand or an `online` event asks
+  again.
+- **Nits.** The `isTypeScriptLanguage` doc says it checks the kernel's
+  language; the Unreleased note in `docs/shortcuts.md` now comes first.
+
+Tests added (each fails with its fix reverted): the framed storage handler
+(`reference.test.ts`), theme resend and key forwarding and Escape
+(`ReferencePane.test.tsx`), re-pick, toolbar, commands and kept commands
+(`App.test.tsx`), the CSS rule (`styles/reference-open.test.ts`), and the
+index error and `online` retry (`reference-index.test.ts`, `Sidebar.test.tsx`).

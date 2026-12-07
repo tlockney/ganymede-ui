@@ -92,26 +92,44 @@ export function filterReferenceIndex(
 
 let cached: Promise<ReferenceIndex | null> | undefined;
 
+/** The index couldn't be reached: offline, or the server failed. Worth trying again. */
+export class ReferenceIndexUnreachable extends Error {}
+
 /**
- * Fetches the index beside the page, once; null when this build has none or
- * it can't be read. A failure is not remembered, so a later show tries again.
+ * Fetches the index beside the page, once. Null when this build has none
+ * (a 404, or something that isn't an index); rejects with
+ * `ReferenceIndexUnreachable` when it couldn't be reached. Neither is
+ * remembered, so a later show tries again.
  */
 export function loadReferenceIndex(): Promise<ReferenceIndex | null> {
-  cached ??= (async () => {
+  if (cached) return cached;
+  const attempt = (async () => {
+    let res: Response;
     try {
-      const res = await fetch(new URL(REFERENCE_INDEX_FILE, document.baseURI), {
+      res = await fetch(new URL(REFERENCE_INDEX_FILE, document.baseURI), {
         headers: { Accept: 'application/json' },
       });
-      if (!res.ok) return null;
+    } catch {
+      throw new ReferenceIndexUnreachable('network');
+    }
+    if (res.status >= 500) throw new ReferenceIndexUnreachable(String(res.status));
+    if (!res.ok) return null;
+    try {
       return parseReferenceIndex(await res.json());
     } catch {
       return null;
     }
-  })().then(index => {
-    if (!index) cached = undefined;
-    return index;
-  });
-  return cached;
+  })();
+  cached = attempt;
+  attempt.then(
+    index => {
+      if (!index && cached === attempt) cached = undefined;
+    },
+    () => {
+      if (cached === attempt) cached = undefined;
+    },
+  );
+  return attempt;
 }
 
 /** Forgets the fetched index (tests). */
@@ -122,22 +140,42 @@ export function resetReferenceIndexForTests(): void {
 export type ReferenceIndexState =
   | { status: 'idle' | 'loading' }
   | { status: 'ready'; index: ReferenceIndex }
-  | { status: 'missing' };
+  /** This build has no index. */
+  | { status: 'missing' }
+  /** The index couldn't be reached; it is tried again when the browser comes back online. */
+  | { status: 'error' };
 
-/** The index, fetched when `enabled` first becomes true. */
+/**
+ * The index, fetched when `enabled` first becomes true, and again each time
+ * it becomes true after a miss or a failure, or the browser comes back online
+ * after one.
+ */
 export function useReferenceIndex(enabled: boolean): ReferenceIndexState {
   const [state, setState] = useState<ReferenceIndexState>({ status: 'idle' });
+  const [attempt, setAttempt] = useState(0);
   const ready = state.status === 'ready';
+  const failed = state.status === 'error';
   useEffect(() => {
     if (!enabled || ready) return;
     let live = true;
     setState({ status: 'loading' });
-    void loadReferenceIndex().then(index => {
-      if (live) setState(index ? { status: 'ready', index } : { status: 'missing' });
-    });
+    loadReferenceIndex().then(
+      index => {
+        if (live) setState(index ? { status: 'ready', index } : { status: 'missing' });
+      },
+      () => {
+        if (live) setState({ status: 'error' });
+      },
+    );
     return () => {
       live = false;
     };
-  }, [enabled, ready]);
+  }, [enabled, ready, attempt]);
+  useEffect(() => {
+    if (!enabled || !failed) return;
+    const retry = () => setAttempt(n => n + 1);
+    window.addEventListener('online', retry);
+    return () => window.removeEventListener('online', retry);
+  }, [enabled, failed]);
   return state;
 }

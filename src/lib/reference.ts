@@ -756,7 +756,12 @@ export function installReferenceTheme(
       event.key === THEME_STORAGE_KEY ||
       event.key === APP_THEME_STORAGE_KEY
     ) {
-      eventOverride = null;
+      // Framed by the browser web app (#1178), the scheme it sent is the one
+      // to keep: it follows the app's own setting, and the address's
+      // `?theme=` is only the scheme from when the frame was made. A new
+      // theme id still reaches the page, which reads it from storage.
+      const framed = win.parent !== win;
+      if (!framed) eventOverride = null;
       apply();
     }
   };

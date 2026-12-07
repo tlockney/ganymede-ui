@@ -6907,6 +6907,70 @@ describe('API Reference in the browser (#1178)', () => {
     await waitFor(() => expect(frames()).toHaveLength(0));
   });
 
+  it('shows the notebook again when the one already open is picked, in Files or Recents', async () => {
+    await start();
+    await window.ganymede!.command('search-files');
+    await window.ganymede!.command('show-reference');
+    await waitFor(() => expect(frames()).toHaveLength(1));
+    // Io is the open notebook: the path doesn't change, the view does. It is in
+    // Files and in Recents, and either shows it.
+    const rows = await screen.findAllByRole('button', { name: 'Io' });
+    expect(rows.length).toBeGreaterThan(1);
+    for (const row of rows) {
+      await userEvent.click(row);
+      await waitFor(() => expect(frames()).toHaveLength(0));
+      expect(document.querySelector('.content')).not.toHaveClass('reference-open');
+      await window.ganymede!.command('show-reference');
+      await waitFor(() => expect(frames()).toHaveLength(1));
+    }
+  });
+
+  describe('a command or button for the notebook shows it first', () => {
+    const run = vi.fn(async () => undefined);
+    const runAll = vi.fn(async () => undefined);
+    beforeEach(() => {
+      run.mockClear();
+      runAll.mockClear();
+    });
+    const opened = async () => {
+      await window.ganymede!.command('show-reference');
+      await waitFor(() => expect(frames()).toHaveLength(1));
+    };
+
+    it('for Run All and the inspector toggles, in the palette', async () => {
+      await start({ run, runAll });
+      for (const id of ['run-all', 'toggle-variables', 'toggle-agent', 'toggle-inspector']) {
+        await opened();
+        await window.ganymede!.command(id);
+        await waitFor(() => expect(frames()).toHaveLength(0));
+      }
+      expect(runAll).toHaveBeenCalledTimes(1);
+    });
+
+    it('for the toolbar’s Run Cell, and for the inspector from its menu', async () => {
+      await start({ run, runAll });
+      await opened();
+      await userEvent.click(screen.getByRole('button', { name: 'Run Cell' }));
+      expect(run).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(frames()).toHaveLength(0));
+
+      await opened();
+      await userEvent.click(screen.getByRole('button', { name: 'More' }));
+      await userEvent.click(await screen.findByRole('menuitem', { name: 'Show Variables' }));
+      await waitFor(() => expect(frames()).toHaveLength(0));
+    });
+
+    it('but not for the sidebar’s toggle, the palette, or saving', async () => {
+      const save = vi.fn(async () => true);
+      await start({ save });
+      await opened();
+      await userEvent.click(screen.getByRole('button', { name: /(Show|Hide) Sidebar/ }));
+      expect(await window.ganymede!.command('command-palette')).toBe(true);
+      await window.ganymede!.command('save');
+      expect(frames()).toHaveLength(1);
+    });
+  });
+
   describe('shows the notebook first', () => {
     const outline = [{ level: 1, text: 'Moons', cell: 2, ran: true }];
     const goToCell = vi.fn(() => true);

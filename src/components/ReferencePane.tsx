@@ -8,7 +8,7 @@
  * origin, and its shape is checked again here.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { THEME_STORAGE_KEY, type Scheme } from '../lib/app-theme';
+import { onThemeChange, type Scheme } from '../lib/app-theme';
 import {
   type ReferenceTarget,
   pageLabel,
@@ -16,6 +16,9 @@ import {
   referenceUrl,
 } from '../lib/reference-frame';
 import { useReferenceIndex } from '../lib/reference-index';
+
+/** Copy, paste, cut, undo, redo and select all. */
+const EDITING_KEYS = /^[acvxyz]$/i;
 
 type Bridge = { setInsertEnabled?(enabled: boolean): void };
 
@@ -96,23 +99,68 @@ export function ReferencePane({
     sendScheme();
   }, [scheme, sendScheme]);
 
-  // A change of the stored theme makes the page forget the scheme it was told
-  // and fall back to the one in its address, which is the app's from when the
-  // frame was made. Told again once its own handler has run, it follows the
-  // app, not the address.
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const onStorage = (event: StorageEvent) => {
-      if (event.key !== null && event.key !== THEME_STORAGE_KEY) return;
-      clearTimeout(timer);
-      timer = setTimeout(sendScheme, 0);
+  // A change of the app's theme setting, a new theme id included, reaches the
+  // page too: the page's own storage handler picks up the id, and this tells
+  // it the scheme (the parent gets no `storage` event for its own writes).
+  useEffect(
+    () =>
+      onThemeChange(applied => {
+        schemeRef.current = applied.scheme;
+        sendScheme();
+      }),
+    [sendScheme],
+  );
+
+  // Keys pressed in the frame go to the app's own handlers (⌘S, ⇧⌘P,
+  // ⌃⌥S…), which listen on this window, and Escape closes the reference.
+  // Attached on each load: a navigation of the frame is a new document.
+  const detachKeys = useRef<(() => void) | undefined>(undefined);
+  const forwardKeys = useCallback(() => {
+    detachKeys.current?.();
+    detachKeys.current = undefined;
+    const win = frame.current?.contentWindow;
+    if (!win) return;
+    const onKey = (event: Event) => {
+      const key = event as KeyboardEvent;
+      // The page already used it: its filter cleared or its own sidebar closed.
+      if (key.defaultPrevented) return;
+      if (key.key === 'Escape') {
+        key.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (!(key.metaKey || key.ctrlKey || key.altKey)) return;
+      // Copy, paste, undo and select all stay with the frame.
+      if (!key.altKey && EDITING_KEYS.test(key.key)) return;
+      const copy = new KeyboardEvent('keydown', {
+        key: key.key,
+        code: key.code,
+        location: key.location,
+        ctrlKey: key.ctrlKey,
+        metaKey: key.metaKey,
+        altKey: key.altKey,
+        shiftKey: key.shiftKey,
+        repeat: key.repeat,
+        bubbles: true,
+        cancelable: true,
+      });
+      // An app that handled it stopped the browser's own (⌘S's Save Page).
+      if (!window.dispatchEvent(copy)) key.preventDefault();
     };
-    window.addEventListener('storage', onStorage);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener('storage', onStorage);
-    };
-  }, [sendScheme]);
+    try {
+      win.addEventListener('keydown', onKey);
+      detachKeys.current = () => {
+        try {
+          win.removeEventListener('keydown', onKey);
+        } catch {
+          // A frame that is gone has nothing to detach.
+        }
+      };
+    } catch {
+      // Not a frame of ours.
+    }
+  }, []);
+  useEffect(() => () => detachKeys.current?.(), []);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -136,7 +184,14 @@ export function ReferencePane({
   const label = pageLabel(index.status === 'ready' ? index.index : undefined, page);
   const first = useRef(true);
   return (
-    <section className="reference-pane" aria-label="API Reference">
+    <section
+      className="reference-pane"
+      aria-label="API Reference"
+      onKeyDown={e => {
+        // From the header; the frame's keys come through `forwardKeys`.
+        if (e.key === 'Escape' && !e.defaultPrevented) onClose();
+      }}
+    >
       <header className="reference-header">
         <h2>API Reference</h2>
         {label && <span className="reference-page-label">{label}</span>}
@@ -152,6 +207,7 @@ export function ReferencePane({
         allow="clipboard-write"
         onLoad={() => {
           syncInsert();
+          forwardKeys();
           // The address says the scheme of when the frame was made.
           sendScheme();
           if (first.current) {

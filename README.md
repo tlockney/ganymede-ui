@@ -278,7 +278,9 @@ page with its headings and a filter that ignores case, accents, spaces and
 dots, so `host notebooks` finds `host.notebooks.run`. Picking a page or a
 heading shows the reference over the notebook, in one frame that the next
 pick reuses; the notebook, its scroll and its kernel stay as they were,
-and Close (or opening another file) goes back. Show API Reference in the
+and Close, Escape, a notebook button or command, or opening a file (even the
+open one) goes back. Keys pressed in the frame, such as `⌘S`, reach the
+page. Show API Reference in the
 command palette opens it at the first page. Each example's Copy button
 writes to the clipboard, and Insert into notebook adds the example as a
 code cell below the active cell of the open TypeScript notebook, then shows

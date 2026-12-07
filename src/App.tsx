@@ -235,16 +235,35 @@ async function saveWithTimeout(open: NotebookController): Promise<boolean | 'lat
 }
 
 /**
- * Commands that find or go to something in the open notebook: with the API
- * Reference over it (#1178), the notebook shows first.
+ * With the API Reference over the notebook (#1178), a command shows the
+ * notebook first, whatever it does to it or its panels. These alone leave the
+ * reference up: ones for the page's own chrome, the palette and sheets, and
+ * what saves or lists without showing anything.
  */
-const SHOWS_NOTEBOOK = new Set([
-  'go-to-cell',
-  'go-to-cell-number',
-  'find',
-  'find-next',
-  'find-previous',
-  'find-in-notebook',
+const KEEPS_REFERENCE = new Set([
+  'show-reference',
+  'command-palette',
+  'app-commands',
+  'show-shortcuts',
+  'show-settings',
+  'toggle-sidebar',
+  'search-files',
+  'search',
+  'save',
+  'download',
+  'refresh-kernels',
+  'clear-recents',
+  'clear-recent-consoles',
+  'file-moved',
+  'toggle-type-errors',
+  'toggle-live-markdown',
+  'toggle-wrap-code',
+  'watch-memory',
+  'inspect-variables',
+  'shutdown-kernel',
+  'shutdown-others',
+  'connect',
+  'set-dir',
 ]);
 
 export function App() {
@@ -562,6 +581,8 @@ export function App() {
     // In the Mac and iPad apps, route to the native inspector instead of
     // opening a duplicate web Variables / Agent panel (#123, #249, #276).
     if (showNativeInspector(tab)) return;
+    // The inspector sits beside the notebook, which shows first (#1178).
+    setReference(undefined);
     setInspectorOpen(open => {
       if (open && inspectorTabRef.current === tab) return false;
       setInspectorTab(tab);
@@ -989,8 +1010,8 @@ export function App() {
   const runCommand = useRef<(id: string, arg?: string) => Promise<boolean>>(async () => false);
   runCommand.current = async (id, arg) => {
     const c = controller;
-    // These act on the notebook, so it shows first (#1178).
-    if (SHOWS_NOTEBOOK.has(id)) setReference(undefined);
+    // A command shows the notebook first, unless it is one of the few that don't (#1178).
+    if (!KEEPS_REFERENCE.has(id)) setReference(undefined);
     switch (id) {
       case 'open': {
         // As `?open=`: the app may pass an absolute path.
@@ -2105,12 +2126,15 @@ export function App() {
             openPath={openPath}
             root={sidebarRoot}
             onOpen={path => {
+              // Even the notebook already open: it shows over the reference (#1178).
+              setReference(undefined);
               void openNotebook(path);
               afterPick();
             }}
             onOpenFile={
               editsFiles
                 ? path => {
+                    setReference(undefined);
                     openFile(path);
                     afterPick();
                   }
@@ -2159,6 +2183,7 @@ export function App() {
         <main className="main">
           {!native && (
             <Toolbar
+              onAct={() => setReference(undefined)}
               controller={controller}
               sidebarOpen={sidebarOpen}
               onToggleSidebar={() => setSidebarOpen(o => !o)}

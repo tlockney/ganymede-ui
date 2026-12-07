@@ -27,6 +27,13 @@ export function ReferenceIndexList({
   if (state.status === 'missing') {
     return <div className="source-empty">API reference isn’t bundled in this build.</div>;
   }
+  if (state.status === 'error') {
+    return (
+      <div className="source-empty" role="status">
+        Couldn’t load the API reference index. Check your connection.
+      </div>
+    );
+  }
   if (!index) return <div className="source-empty">Loading API reference…</div>;
   return (
     <div className="reference-index">

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   filterReferenceIndex,
   loadReferenceIndex,
+  ReferenceIndexUnreachable,
   normalizeReferenceText,
   parseReferenceIndex,
   resetReferenceIndexForTests,
@@ -118,12 +119,21 @@ describe('loadReferenceIndex (#1178)', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('is null for a page that is not JSON, and when the request fails', async () => {
+  it('is null for a page that is not JSON', async () => {
     vi.stubGlobal('fetch', async () => new Response('<!doctype html>'));
     expect(await loadReferenceIndex()).toBeNull();
-    vi.stubGlobal('fetch', async () => {
-      throw new TypeError('offline');
-    });
-    expect(await loadReferenceIndex()).toBeNull();
+  });
+
+  it('rejects when it can’t be reached, and asks again next time', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(new Response('down', { status: 503 }))
+      .mockResolvedValue(new Response(JSON.stringify({ pages: PAGES })));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(loadReferenceIndex()).rejects.toBeInstanceOf(ReferenceIndexUnreachable);
+    await expect(loadReferenceIndex()).rejects.toBeInstanceOf(ReferenceIndexUnreachable);
+    expect((await loadReferenceIndex())?.pages).toHaveLength(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });

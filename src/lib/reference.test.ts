@@ -469,6 +469,48 @@ describe('theme resolution and live sync', () => {
     );
   });
 
+  it('keeps the scheme its parent sent when the stored theme changes, framed by the app (#1178)', () => {
+    window.localStorage.setItem(
+      APP_THEME_STORAGE_KEY,
+      JSON.stringify({ theme: 'solarized', appearance: 'light' }),
+    );
+    cleanups.push(() => window.localStorage.removeItem(APP_THEME_STORAGE_KEY));
+    const stylesheets = {
+      light: ':root { --jp-test: light; }',
+      dark: ':root { --jp-test: dark; }',
+    };
+
+    // A frame of the app: its `parent` is the app's window. Its stored theme is light.
+    const iframe = document.createElement('iframe');
+    document.body.append(iframe);
+    cleanups.push(() => iframe.remove());
+    const win = iframe.contentWindow!;
+    const doc = iframe.contentDocument!;
+    expect(win.parent).not.toBe(win);
+    const framed = installReferenceTheme(doc, win, stylesheets);
+    cleanups.push(() => framed.dispose());
+    expect(doc.documentElement.dataset.theme).toBe('light');
+
+    // The app went dark, and then the theme id changed (Nord).
+    win.dispatchEvent(new CustomEvent('ganymede-theme', { detail: 'dark' }));
+    expect(doc.documentElement.dataset.theme).toBe('dark');
+    window.localStorage.setItem(
+      APP_THEME_STORAGE_KEY,
+      JSON.stringify({ theme: 'nord', appearance: 'light' }),
+    );
+    win.dispatchEvent(new StorageEvent('storage', { key: APP_THEME_STORAGE_KEY }));
+    expect(doc.documentElement.dataset.theme).toBe('dark');
+    expect(doc.documentElement.dataset.appTheme).toBe('nord');
+
+    // A page that is not framed falls back to what it reads, as it always did.
+    const top = installReferenceTheme(document, window, stylesheets);
+    cleanups.push(() => top.dispose());
+    window.dispatchEvent(new CustomEvent('ganymede-theme', { detail: 'dark' }));
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    window.dispatchEvent(new StorageEvent('storage', { key: APP_THEME_STORAGE_KEY }));
+    expect(document.documentElement.dataset.theme).toBe('light');
+  });
+
   it('syncs meta[name=theme-color] for system and forced appearances and cleans up on dispose()', () => {
     const lightMeta = document.createElement('meta');
     lightMeta.name = 'theme-color';

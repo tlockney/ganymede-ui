@@ -1365,6 +1365,41 @@ describe('Sidebar API Reference (#1178)', () => {
     ).toBeInTheDocument();
   });
 
+  it('says to check the connection when the index can’t be fetched, and retries on the next expand', async () => {
+    fetchMock.mockImplementationOnce(async () => {
+      throw new TypeError('offline');
+    });
+    renderSidebar({ onOpenReference: vi.fn() });
+    const toggle = await screen.findByRole('button', { name: 'API Reference' });
+    await userEvent.click(toggle);
+    expect(
+      await screen.findByText('Couldn’t load the API reference index. Check your connection.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('API reference isn’t bundled in this build.')).toBeNull();
+
+    // Collapse and expand again: it asks again, and the failure wasn't kept.
+    await userEvent.click(toggle);
+    await userEvent.click(toggle);
+    expect(
+      await screen.findByRole('searchbox', { name: 'Filter API reference index' }),
+    ).toBeInTheDocument();
+  });
+
+  it('tries again when the browser comes back online', async () => {
+    fetchMock.mockImplementationOnce(async () => {
+      throw new TypeError('offline');
+    });
+    renderSidebar({ onOpenReference: vi.fn() });
+    await userEvent.click(await screen.findByRole('button', { name: 'API Reference' }));
+    await screen.findByText('Couldn’t load the API reference index. Check your connection.');
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(
+      await screen.findByRole('searchbox', { name: 'Filter API reference index' }),
+    ).toBeInTheDocument();
+  });
+
   it('is the same collapsed section under a machine’s Files tab, with no fifth place tab', async () => {
     const onOpenReference = vi.fn();
     const fake = fakeServices(structuredClone(TREE));

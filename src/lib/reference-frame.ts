@@ -64,7 +64,10 @@ export function parseFrameMessage(data: unknown): FrameMessage | null {
   return { type: 'example', action: m.action, code: m.code, language: m.language };
 }
 
-/** Whether an example's language is TypeScript, as the apps accept it. */
+/**
+ * Whether a language is TypeScript, as the apps accept it for Insert: the
+ * language of the notebook's kernel (or the notebook's own), not of the example.
+ */
 export function isTypeScriptLanguage(language: string | null | undefined): boolean {
   const l = language?.trim().toLowerCase();
   return l === 'typescript' || l === 'ts';

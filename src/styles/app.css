@@ -5886,8 +5886,9 @@ button {
 }
 
 /* The reference covers the notebook, which stays mounted under it with its
- * layout and scroll: hidden from sight, focus and the accessibility tree. */
-.content.reference-open > :not(.reference-pane) {
+ * layout and scroll: hidden from sight, focus and the accessibility tree.
+ * Notices stay: an error or a storage warning is not about the notebook alone. */
+.content.reference-open > :not(.reference-pane, .pane-notice, .storage-notice, .update-notice) {
   visibility: hidden;
 }
 

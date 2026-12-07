@@ -1,6 +1,7 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { saveThemeSetting } from '../lib/app-theme';
 import { resetReferenceIndexForTests } from '../lib/reference-index';
 import { MAX_EXAMPLE_BYTES } from '../lib/reference-frame';
 import { ReferencePane } from './ReferencePane';
@@ -28,9 +29,19 @@ const INDEX = {
 
 /** What the frame's window is, as far as the pane can tell. */
 function fakeFrameWindow() {
+  const events = new EventTarget();
   return {
     location: { replace: vi.fn() },
+    // The theme event is recorded; keys are real events the pane listens for.
     dispatchEvent: vi.fn(),
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+    /** A key pressed in the frame. */
+    press: (init: KeyboardEventInit) => {
+      const event = new KeyboardEvent('keydown', { cancelable: true, bubbles: true, ...init });
+      events.dispatchEvent(event);
+      return event;
+    },
     focus: vi.fn(),
     __ganymedeReference: { setInsertEnabled: vi.fn() },
   };
@@ -148,28 +159,21 @@ describe('ReferencePane (#1178)', () => {
     );
   });
 
-  it('keeps the page on the app’s scheme when the stored theme changes or the frame loads', async () => {
+  it('tells the page the scheme again when the app’s theme setting changes, and when the frame loads', () => {
     const { frame, rerender } = renderPane();
     // The app went dark after the frame was made with ?theme=light.
     rerender({ scheme: 'dark' });
     frameWindow.dispatchEvent.mockClear();
 
-    // The page's own storage handler drops what it was told; the pane says it again after.
+    // Another theme id in Settings: the scheme is the same, the page is told anyway,
+    // as the app's own storage write sends it no event.
     act(() => {
-      window.dispatchEvent(new StorageEvent('storage', { key: 'ganymede-ui:theme' }));
+      saveThemeSetting({ theme: 'nord', appearance: 'dark' });
     });
-    await waitFor(() => expect(frameWindow.dispatchEvent).toHaveBeenCalledTimes(1));
+    expect(frameWindow.dispatchEvent).toHaveBeenCalledTimes(1);
     const event = frameWindow.dispatchEvent.mock.calls[0]![0] as CustomEvent;
     expect(event.type).toBe('ganymede-theme');
     expect(event.detail).toBe('dark');
-
-    // A cleared storage (key null) too; another key, not.
-    frameWindow.dispatchEvent.mockClear();
-    act(() => {
-      window.dispatchEvent(new StorageEvent('storage', { key: 'something-else' }));
-      window.dispatchEvent(new StorageEvent('storage', { key: null }));
-    });
-    await waitFor(() => expect(frameWindow.dispatchEvent).toHaveBeenCalledTimes(1));
 
     // A navigation of the frame loads its address's scheme again.
     frameWindow.dispatchEvent.mockClear();
@@ -177,6 +181,100 @@ describe('ReferencePane (#1178)', () => {
       frame().dispatchEvent(new Event('load'));
     });
     expect((frameWindow.dispatchEvent.mock.calls.at(-1)![0] as CustomEvent).detail).toBe('dark');
+  });
+
+  it('stops following the theme once it is gone', () => {
+    const { unmount } = renderPane();
+    unmount();
+    frameWindow.dispatchEvent.mockClear();
+    act(() => {
+      saveThemeSetting({ theme: 'nord', appearance: 'dark' });
+    });
+    expect(frameWindow.dispatchEvent).not.toHaveBeenCalled();
+  });
+
+  describe('keys pressed in the frame', () => {
+    const load = (frame: () => HTMLIFrameElement) =>
+      act(() => {
+        frame().dispatchEvent(new Event('load'));
+      });
+
+    it('go to the app’s own handlers, and stop the browser’s when they handled it', () => {
+      const { frame } = renderPane();
+      load(frame);
+      const seen: KeyboardEvent[] = [];
+      const app = (e: KeyboardEvent) => {
+        seen.push(e);
+        if (e.key === 's') e.preventDefault();
+      };
+      window.addEventListener('keydown', app);
+      try {
+        // ⌘S: saved, so the browser's Save Page is not.
+        const save = frameWindow.press({ key: 's', code: 'KeyS', metaKey: true });
+        expect(seen).toHaveLength(1);
+        expect(seen[0]).toMatchObject({ key: 's', code: 'KeyS', metaKey: true, shiftKey: false });
+        expect(save.defaultPrevented).toBe(true);
+
+        // ⇧⌘P, ⌃⌥S: the same, and left alone when the app leaves it.
+        const palette = frameWindow.press({
+          key: 'P',
+          code: 'KeyP',
+          metaKey: true,
+          shiftKey: true,
+        });
+        expect(seen[1]).toMatchObject({ key: 'P', metaKey: true, shiftKey: true });
+        expect(palette.defaultPrevented).toBe(false);
+        frameWindow.press({ key: 's', code: 'KeyS', ctrlKey: true, altKey: true });
+        expect(seen).toHaveLength(3);
+
+        // Plain typing, and copy, paste and select all, stay in the frame.
+        frameWindow.press({ key: 'x' });
+        frameWindow.press({ key: 'c', metaKey: true });
+        frameWindow.press({ key: 'a', ctrlKey: true });
+        frameWindow.press({ key: 'v', metaKey: true });
+        expect(seen).toHaveLength(3);
+
+        // One the page already used (its own filter) is not sent on.
+        frameWindow.press({ key: 's', metaKey: true });
+        const used = new KeyboardEvent('keydown', { key: 'p', metaKey: true, cancelable: true });
+        used.preventDefault();
+        (frameWindow as unknown as EventTarget).dispatchEvent(used);
+        expect(seen).toHaveLength(4);
+      } finally {
+        window.removeEventListener('keydown', app);
+      }
+    });
+
+    it('close the reference on Escape, unless the page used it', () => {
+      const { frame, onClose } = renderPane();
+      load(frame);
+      const used = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+      used.preventDefault();
+      (frameWindow as unknown as EventTarget).dispatchEvent(used);
+      expect(onClose).not.toHaveBeenCalled();
+
+      const esc = frameWindow.press({ key: 'Escape' });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(esc.defaultPrevented).toBe(true);
+    });
+
+    it('are followed again after each load, and not once the pane is gone', () => {
+      const { frame, unmount, onClose } = renderPane();
+      load(frame);
+      load(frame);
+      frameWindow.press({ key: 'Escape' });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      unmount();
+      frameWindow.press({ key: 'Escape' });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('Escape in the header closes it too', async () => {
+      const { onClose } = renderPane();
+      screen.getByRole('button', { name: 'Close' }).focus();
+      await userEvent.keyboard('{Escape}');
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('tells the page whether Insert works: when it loads, when it renders, and when that changes', () => {
