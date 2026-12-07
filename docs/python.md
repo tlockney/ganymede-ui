@@ -82,10 +82,10 @@ await micropip.install("snowballstemmer")
 
 `%pip install` takes several names, `-r requirements.txt` (a path from
 the notebook's folder; put any names before `-r`, since names after it
-are read as more files), `--no-deps`, `--pre` and `--force-reinstall`. Other `pip` commands (`list`, `uninstall`,
-`show`, `freeze`) do nothing. `%pip install --help` lists what's
-supported. To see what's installed, run
-`import micropip; micropip.list()`.
+are read as more files), `--no-deps`, `--pre` and `--force-reinstall`.
+Other `pip` commands (`list`, `uninstall`, `show`, `freeze`) do
+nothing. `%pip install --help` lists what's supported. To see what's
+installed, run `import micropip; micropip.list()`.
 
 Packages come from two places, tried in this order:
 
@@ -111,7 +111,7 @@ After the first download, the browser's cache usually serves it.
 
 The setting **Install Python packages from the internet** decides
 whether `%pip` and `micropip` may download anything. It's on by
-default, and it's where you'd expect:
+default:
 
 - **Mac:** Settings › Kernels › Python (Pyodide)
 - **iPad and iPhone:** Settings › Python (Pyodide)
@@ -189,11 +189,10 @@ the kernel restarts.
 ## Notebooks as programs
 
 In the Mac, iPad and iPhone apps, when a run passes parameters, the
-kernel sets `GANYMEDE_PARAMS` in `os.environ`, as any kernel does. The
-browser web app doesn't offer runs with parameters. Read it and publish named results the
-same way as in other Python kernels;
+kernel sets `GANYMEDE_PARAMS` in `os.environ`, as any kernel does. Read
+it and publish named results the same way as in other Python kernels;
 [Getting started](https://ganymede-server.com/docs/getting-started#parameters-and-named-results)
-shows how.
+shows how. The browser web app doesn't offer runs with parameters.
 
 The [device API](device.md) (`device`) is for TypeScript cells only.
 
@@ -208,8 +207,9 @@ your variables. That needs cross-origin isolation:
   `Cross-Origin-Embedder-Policy: require-corp` (`npm run dev`,
   `npm run preview`, or `ganymede serve` with those headers set for the
   page's paths under `[static_headers."/path"]` in `ganymede.toml`; see
-  [Static headers](https://ganymede-server.com/docs/reference#static-headers)). Without them, Interrupt restarts the kernel
-  instead, and a notice says the variables are gone.
+  [Static headers](https://ganymede-server.com/docs/reference#static-headers)).
+  Without them, Interrupt restarts the kernel instead, and a notice
+  says the variables are gone.
 
 **Restart** clears variables and installed packages, as in any kernel.
 
