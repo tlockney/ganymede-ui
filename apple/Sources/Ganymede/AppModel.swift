@@ -284,7 +284,7 @@ final class AppModel {
         // are when it applies: a remote added or edited meanwhile is read
         // as it is now (#883).
         thisMacChecks.remotes = { [weak self] in self?.remotes ?? [] }
-        thisMacChecks.token = { [weak self] id in self?.token(for: id) }
+        thisMacChecks.token = { [weak self] id in self?.bearerToken(for: id) }
         thisMacChecks.onVerifiedServersChanged = { [weak self] servers in
             self?.kernelProviders.sync(servers: servers)
         }
@@ -350,7 +350,7 @@ final class AppModel {
             rootDir: Self.serverRoot(root),
             staticDir: web.path,
             gatewayURL: kernelRemote?.serverURL,
-            gatewayToken: kernelRemote.map { token(for: $0.id) },
+            gatewayToken: kernelRemote.map { bearerToken(for: $0.id) },
             gatewayName: kernelRemote?.title,
             mcpMode: mcpMode,
             mcpImages: mcpImages,
@@ -370,7 +370,7 @@ final class AppModel {
         ]
         AppKernels.mergeStaticHeaders(into: &config)
         if let remote = kernelRemote {
-            config.merge(Remote.gatewayServerConfig(for: remote, token: token(for: remote.id))) { $1 }
+            config.merge(Remote.gatewayServerConfig(for: remote, token: bearerToken(for: remote.id))) { $1 }
         }
         if let support = try? FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
@@ -875,7 +875,9 @@ final class AppModel {
             tunnelEndpoint: { self.sshTunnels.endpoint(for: $0) },
             backgroundServer: backgroundEntry
         )
-        let changes = MachineMounts.changes(mounted: mounted, wanted: wanted)
+        // A password remote's secret is signed in with, not sent as a token (#706).
+        let passwords = MachineMounts.passwordMounts(remotes: remotes)
+        let changes = MachineMounts.changes(mounted: mounted, wanted: wanted, passwords: passwords)
         for id in changes.removed {
             server.removeMachine(id: id)
             mounted[id] = nil
@@ -896,9 +898,14 @@ final class AppModel {
             if id != ThisMacServers.backgroundMountID {
                 forgetThisMacTrust(id)
             }
+            let password = passwords.contains(id) && !entry.token.isEmpty
             do {
-                try server.addMachine(id: id, url: entry.url, token: entry.token.isEmpty ? nil : entry.token)
-                mounted[id] = "\(entry.url)|\(entry.token)"
+                if password {
+                    try server.addMachine(id: id, url: entry.url, password: entry.token)
+                } else {
+                    try server.addMachine(id: id, url: entry.url, token: entry.token.isEmpty ? nil : entry.token)
+                }
+                mounted[id] = MachineMounts.key(url: entry.url, secret: entry.token, password: password)
             } catch {
                 mounted[id] = nil
                 // Said once for each failure, not on every persist.
@@ -991,15 +998,21 @@ final class AppModel {
             }
         }
         guard remote.hasServer else { return nil }
-        return ServerEndpoint(string: remote.serverURL, token: token(for: id))
+        return ServerEndpoint(string: remote.serverURL, token: bearerToken(for: id))
+    }
+
+    /// What a remote's server takes as its token: the keychain's secret, but
+    /// not a password, which only the app's own server signs in with (#706).
+    func bearerToken(for id: UUID) -> String {
+        remote(id)?.usesPassword == true ? "" : token(for: id)
     }
 
     /// Active capability-probe target for `id` (direct URL or connected SSH
     /// tunnel, with optional local mount fallback when ATS blocks plain HTTP).
     func probeTarget(for id: UUID) -> RemoteProbeTarget? {
         guard let endpoint = server(of: id) else { return nil }
-        let fallback = localServer?.mounted(machine: id.uuidString)
-        return RemoteProbeTarget(endpoint: endpoint, fallbackMounted: fallback)
+        return RemoteProbeTarget.target(
+            for: remote(id), direct: endpoint, mount: localServer?.mounted(machine: id.uuidString))
     }
 
     /// Probe targets for every configured machine remote that currently has a

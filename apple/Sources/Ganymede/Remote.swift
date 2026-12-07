@@ -28,6 +28,28 @@ struct Remote: Codable, Identifiable, Hashable {
     /// and mounts it under `/machines/{id}/`. Nil when off, so remotes saved
     /// by older builds decode unchanged.
     var sshTunnel: SSHTunnel?
+    /// What the keychain item of a URL remote holds (#706): nil is a token,
+    /// as a remote saved by an older build has no key; `.password` is a
+    /// standard Jupyter server's password, which the app's own server signs
+    /// in with (ganymede#1099).
+    var signIn: SignIn?
+
+    /// What a remote's secret is.
+    enum SignIn: String, Codable, Hashable, CaseIterable, Sendable {
+        case token
+        case password
+    }
+
+    /// How the secret signs in: a token unless the setting says password.
+    var signInKind: SignIn { signIn ?? .token }
+
+    /// The saved form of the editor's picker: a token stays nil, as a
+    /// remote saved by an older build is.
+    static func signInSetting(_ kind: SignIn) -> SignIn? { kind == .token ? nil : kind }
+
+    /// Whether the secret is a password the app's server signs in with. Only
+    /// a URL remote has one: an SSH tunnel's token is read over SSH.
+    var usesPassword: Bool { signIn == .password && hasServer && !usesSSHTunnel }
 
     /// Whether the name goes to this machine's rooms: on unless the
     /// setting says off.
@@ -453,18 +475,35 @@ enum MachineMounts {
         return result
     }
 
+    /// The ids of the remotes whose secret is a password (#706), which a
+    /// mount signs in with instead of sending it as a token.
+    static func passwordMounts(remotes: [Remote]) -> Set<String> {
+        Set(remotes.filter(\.usesPassword).compactMap { Place(remote: $0)?.machineID })
+    }
+
+    /// The change-detection key of a mount: `url|token`, or for a password
+    /// `password|url|secret`, so a token and a password with the same text
+    /// are not the same mount. A password mount needs a secret: an empty one
+    /// mounts as a token remote does (nothing sent).
+    static func key(url: String, secret: String, password: Bool) -> String {
+        password && !secret.isEmpty ? "password|\(url)|\(secret)" : "\(url)|\(secret)"
+    }
+
     /// The ids whose remote is gone or has no server any more, whose mount
-    /// goes, and the ids that are new or saved with another address or
-    /// token, which are mounted again. `mounted` is each mount's
-    /// `url|token`. Each loses any this-Mac trust it had first (#883):
+    /// goes, and the ids that are new or saved with another address, token
+    /// or sign-in kind, which are mounted again (`passwords` is
+    /// `passwordMounts`). `mounted` is each mount's `key`. Each loses any this-Mac trust it had first (#883):
     /// another address or token is another server, which the trust wasn't
     /// earned by.
     static func changes(
-        mounted: [String: String], wanted: [String: (url: String, token: String)]
+        mounted: [String: String], wanted: [String: (url: String, token: String)],
+        passwords: Set<String> = []
     ) -> (removed: [String], remounted: [String]) {
         let removed = mounted.keys.filter { wanted[$0] == nil }.sorted()
-        let remounted = wanted.filter { mounted[$0.key] != "\($0.value.url)|\($0.value.token)" }
-            .map(\.key).sorted()
+        let remounted = wanted.filter {
+            mounted[$0.key] != key(url: $0.value.url, secret: $0.value.token, password: passwords.contains($0.key))
+        }
+        .map(\.key).sorted()
         return (removed, remounted)
     }
 }

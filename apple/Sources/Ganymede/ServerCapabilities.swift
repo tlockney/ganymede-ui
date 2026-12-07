@@ -578,6 +578,36 @@ private final class ProbeTaskDelegate: NSObject, URLSessionDataDelegate, @unchec
 struct RemoteProbeTarget: Equatable, Sendable {
     var endpoint: ServerEndpoint
     var fallbackMounted: ServerEndpoint?
+    /// How the remote signs in. A password remote is probed through the
+    /// app's own mount (`endpoint` is then `/machines/{id}/`, which doesn't
+    /// name the remote's server or its password), so the kind and the
+    /// remote's URL are part of what a cached result is for.
+    var signIn: Remote.SignIn = .token
+    var serverURL = ""
+
+    /// What a cached result is for: the same endpoint, sign-in kind and
+    /// URL. A change to any of them drops it.
+    struct Key: Equatable, Sendable {
+        var endpoint: ServerEndpoint
+        var signIn: Remote.SignIn
+        var serverURL: String
+    }
+
+    var key: Key { Key(endpoint: endpoint, signIn: signIn, serverURL: serverURL) }
+
+    /// The target for `remote`: `direct` with `mount` as the fallback for
+    /// plain HTTP that ATS blocks. A password remote can't be probed
+    /// directly, since only the app's own server signs in with the
+    /// password, so it is probed through `mount`, and not at all (nil)
+    /// while there is none (#706).
+    static func target(for remote: Remote?, direct: ServerEndpoint, mount: ServerEndpoint?) -> RemoteProbeTarget? {
+        guard let remote, remote.usesPassword else {
+            return RemoteProbeTarget(endpoint: direct, fallbackMounted: mount)
+        }
+        guard let mount else { return nil }
+        return RemoteProbeTarget(
+            endpoint: mount, fallbackMounted: nil, signIn: .password, serverURL: remote.serverURL)
+    }
 }
 
 /// Live capability-probe state for one remote in Settings › Remotes (#706).
@@ -626,6 +656,18 @@ final class RemoteCapabilitiesStore {
         return entry.state
     }
 
+    /// Current state for `id`, only if it was probed for `target`'s endpoint,
+    /// sign-in kind and URL.
+    func state(for id: UUID, matching target: RemoteProbeTarget) -> RemoteCapabilityState? {
+        guard let entry = entries[id], entry.target.key == target.key else { return nil }
+        return entry.state
+    }
+
+    /// Detected capabilities for `id` probed for `target`, or nil.
+    func capabilities(for id: UUID, matching target: RemoteProbeTarget) -> ServerCapabilities? {
+        state(for: id, matching: target)?.capabilities
+    }
+
     /// Detected capabilities for `id`, or nil while probing or not yet probed.
     func capabilities(for id: UUID, matching endpoint: ServerEndpoint? = nil) -> ServerCapabilities? {
         state(for: id, matching: endpoint)?.capabilities
@@ -646,7 +688,7 @@ final class RemoteCapabilitiesStore {
 
         for (id, target) in targets {
             if var existing = entries[id] {
-                if existing.target.endpoint != target.endpoint {
+                if existing.target.key != target.key {
                     cancel(id)
                     entries[id] = nil
                 } else {

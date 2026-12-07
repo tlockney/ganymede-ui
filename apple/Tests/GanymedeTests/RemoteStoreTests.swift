@@ -315,4 +315,78 @@ final class RemoteStoreTests: XCTestCase {
         let sshOnly = Remote(name: "box", ssh: .init(host: "box"))
         XCTAssertTrue(Remote.gatewayServerConfig(for: sshOnly, token: "secret").isEmpty)
     }
+
+    // MARK: - Sign-in kind (#706)
+
+    func testARemoteSavedByAnOlderBuildSignsInWithAToken() throws {
+        let id = UUID()
+        let json = """
+        [{"id":"\(id.uuidString)","name":"mini","serverURL":"https://mini:8888"}]
+        """
+        defaults.set(Data(json.utf8), forKey: "remotes")
+        let remote = try XCTUnwrap(store.load().remotes.first)
+        XCTAssertNil(remote.signIn)
+        XCTAssertEqual(remote.signInKind, .token)
+        XCTAssertFalse(remote.usesPassword)
+    }
+
+    func testTheSignInKindRoundTripsAndATokenStaysUnsaved() throws {
+        var password = Remote(name: "lab", serverURL: "https://lab:8888")
+        password.signIn = Remote.signInSetting(.password)
+        let token = Remote(name: "mini", serverURL: "https://mini:8888", signIn: Remote.signInSetting(.token))
+        try store.save([password, token], kernels: nil)
+        try store.setToken("hunter2", for: password.id)
+        let loaded = store.load().remotes
+        XCTAssertEqual(loaded, [password, token])
+        XCTAssertEqual(loaded[0].signInKind, .password)
+        XCTAssertTrue(loaded[0].usesPassword)
+        XCTAssertEqual(loaded[1].signInKind, .token)
+        // The secret stays in the remote's own keychain item, not the list.
+        XCTAssertEqual(store.token(for: password.id), "hunter2")
+        let saved = try XCTUnwrap(defaults.data(forKey: "remotes"))
+        XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains("hunter2"))
+    }
+
+    func testAPasswordIsForAURLRemoteWithoutATunnelOnly() {
+        var remote = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        XCTAssertTrue(remote.usesPassword)
+        remote.ssh = .init(host: "lab")
+        remote.sshTunnel = Remote.SSHTunnel()
+        XCTAssertFalse(remote.usesPassword)
+        XCTAssertFalse(Remote(name: "ssh", ssh: .init(host: "x"), signIn: .password).usesPassword)
+    }
+
+    // MARK: - Machine mounts and the sign-in kind (#706)
+
+    func testChangingOnlyTheSignInKindRemountsTheMachine() {
+        let remote = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        let id = Place(remote: remote)!.machineID!
+        let wanted: [String: (url: String, token: String)] = [id: ("https://lab:8888", "secret")]
+        let passwords = MachineMounts.passwordMounts(remotes: [remote])
+        XCTAssertEqual(passwords, [id])
+        let asPassword = MachineMounts.key(url: "https://lab:8888", secret: "secret", password: true)
+        let asToken = MachineMounts.key(url: "https://lab:8888", secret: "secret", password: false)
+        XCTAssertNotEqual(asPassword, asToken)
+        // Mounted as a token, now a password with the same text: mounted again.
+        XCTAssertEqual(MachineMounts.changes(mounted: [id: asToken], wanted: wanted, passwords: passwords).remounted, [id])
+        // Mounted as a password and still one: left alone.
+        XCTAssertEqual(MachineMounts.changes(mounted: [id: asPassword], wanted: wanted, passwords: passwords).remounted, [])
+        // And back to a token.
+        XCTAssertEqual(MachineMounts.changes(mounted: [id: asPassword], wanted: wanted).remounted, [id])
+        XCTAssertEqual(MachineMounts.changes(mounted: [id: asToken], wanted: wanted).remounted, [])
+    }
+
+    func testAPasswordRemoteWithoutASecretMountsAsATokenRemoteDoes() {
+        XCTAssertEqual(
+            MachineMounts.key(url: "https://lab:8888", secret: "", password: true),
+            MachineMounts.key(url: "https://lab:8888", secret: "", password: false)
+        )
+    }
+
+    func testATunnelRemoteIsNeverAPasswordMount() {
+        var remote = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        remote.ssh = .init(host: "lab")
+        remote.sshTunnel = Remote.SSHTunnel()
+        XCTAssertEqual(MachineMounts.passwordMounts(remotes: [remote]), [])
+    }
 }
