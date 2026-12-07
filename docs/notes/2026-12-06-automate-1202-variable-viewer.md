@@ -19,6 +19,10 @@ specs use.
 | DataResource tables in Table; HTML and base64 images in Raw                                                                | `shows cdp-kernel's rich values in Table and Raw`                                                  | untrusted (sanitized) HTML, pandas: #1253                                                 |
 | The inspector filling the window restores the split                                                                        | none                                                                                               | native Mac layout: XCUITest line                                                          |
 
+On GitHub's Linux runner, a row's Drill in button is cut off by the Table
+view's fixed-width actions column and a click lands on the cell (#1258), so
+the drill-in test double-clicks the row instead.
+
 Found while writing it: a `jupyter.table` value opens in Raw, with Table
 enabled but not chosen (#1252). The test clicks Table for now.
 
