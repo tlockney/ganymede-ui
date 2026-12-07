@@ -1,31 +1,25 @@
 import Observation
 import SwiftUI
-#if os(iOS)
+#if os(macOS)
+import SystemConfiguration
+#else
 import UIKit
 #endif
 import WebKit
 
 /// Owns the sign-in web view and mints one token once the Hub's token page
-/// has loaded (#1271).
+/// has loaded (#1271). Only WebKit plumbing: what to do on each event is
+/// `HubSignInState`'s decision.
 @MainActor
 @Observable
 final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
-    enum Phase: Equatable {
-        case loading
-        /// A Hub page other than the token page is showing: its sign-in.
-        case signingIn
-        case minting
-        case failed(String)
-    }
-
     let server: HubServer
-    private(set) var phase: Phase = .loading
+    private(set) var state = HubSignInState()
     /// Called once with the new token.
     @ObservationIgnored var onToken: (String) -> Void = { _ in }
-    /// A mint is in flight: a second `didFinish` meanwhile starts none.
-    @ObservationIgnored private var minting = false
-    /// The sheet was cancelled or has its token: a late result is ignored.
-    @ObservationIgnored private var closed = false
+    @ObservationIgnored private var timeout: Task<Void, Never>?
+
+    var phase: HubSignInState.Phase { state.phase }
 
     @ObservationIgnored lazy var webView: WKWebView = {
         let configuration = WKWebViewConfiguration()
@@ -42,27 +36,23 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
         super.init()
     }
 
+    /// The first load, and Try Again.
     func load() {
-        guard !closed else { return }
-        minting = false
-        phase = .loading
+        guard state.retry() else { return }
         webView.load(URLRequest(url: server.tokenPageURL))
     }
 
     /// Cancel, or the sheet going away: a token made meanwhile stays on the
     /// Hub for the person to revoke, and is dropped here.
     func cancel() {
-        closed = true
+        state.cancel()
+        timeout?.cancel()
         webView.stopLoading()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard !closed else { return }
-        guard let url = webView.url, server.isTokenPage(url) else {
-            if !minting { phase = .signingIn }
-            return
-        }
-        mint()
+        let isTokenPage = webView.url.map { server.isTokenPage($0) } ?? false
+        if state.pageFinished(isTokenPage: isTokenPage) { mint() }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -76,9 +66,8 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
     private func loadFailed(_ error: Error) {
         let nsError = error as NSError
         // A redirect or a new navigation cancels the one before it.
-        if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
-        guard !closed, !minting else { return }
-        phase = .failed(nsError.localizedDescription)
+        let cancelled = nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
+        state.loadFailed(cancelled: cancelled, description: nsError.localizedDescription)
     }
 
     /// OAuth providers open their sign-in in a popup: show it in this view.
@@ -92,16 +81,21 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
         return nil
     }
 
+    /// Runs the minting script for the mint `state` just started.
     private func mint() {
-        guard !minting, !closed else { return }
-        minting = true
-        phase = .minting
+        let generation = state.generation
         let arguments: [String: Any] = [
             "prefix": server.prefix,
             "note": HubServer.note(deviceName: Self.deviceName),
             "scope": server.scope,
         ]
         let view = webView
+        timeout?.cancel()
+        timeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(HubSignInState.mintTimeout) * 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            _ = self?.state.timedOut(generation: generation)
+        }
         Task { @MainActor [weak self] in
             let result: HubTokenResult
             do {
@@ -113,21 +107,23 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
             } catch {
                 result = .failed(status: nil, message: error.localizedDescription)
             }
-            guard let self, !self.closed else { return }
-            switch result {
-            case .token(let token):
-                self.closed = true
+            guard let self else { return }
+            if let token = self.state.mintFinished(result, generation: generation) {
+                self.timeout?.cancel()
                 self.onToken(token)
-            case .failed(let status, let message):
-                self.phase = .failed(HubTokenResult.failureText(status: status, message: message))
-                self.minting = false
             }
         }
     }
 
+    /// What the token's note calls this device, to find it on the Hub's
+    /// Token page: the Mac's computer name, or "iPad" / "iPhone" (iOS gives
+    /// no user-assigned name without an entitlement).
     private static var deviceName: String {
         #if os(macOS)
-        Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+        // Not `Host.current()`: it can block on name resolution.
+        let name = SCDynamicStoreCopyComputerName(nil, nil) as String?
+        if let name, !name.isEmpty { return name }
+        return "Mac"
         #else
         UIDevice.current.name
         #endif

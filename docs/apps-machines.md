@@ -69,12 +69,15 @@ password:
   prefix, or a named server, works too). In **Edit**, **Sign in with
   JupyterHub…** opens the Hub's own sign-in in the app. Once you are signed
   in, the app asks the Hub for a new API token for that one server
-  (`access:servers!server=<name>/<server>`), noted "Ganymede on <device>",
-  and fills in the token field; **Save** keeps it in the keychain. The Hub's
+  (`access:servers!server=<name>/<server>`), noted `Ganymede on <device>`
+  (the Mac's computer name, or just "iPad" or "iPhone"), and fills in the token field; **Save** keeps it in the keychain. The Hub's
   token age limit, if it has one, applies. Revoke the token on the Hub's
   **Token** page; cancelling while it is being made can leave one there to
-  revoke. A Hub that signs in through Google may refuse the in-app page: paste
-  an API token from the Hub's **Token** page instead.
+  revoke. A Hub too old to limit a token to one server (before JupyterHub 2)
+  is refused: the app deletes the token it made. A Hub that signs in through
+  Google may refuse the in-app page (#GOOGLE): paste an API token from the
+  Hub's **Token** page instead. If the Hub doesn't answer within 30 seconds,
+  **Try Again** or paste a token.
 
   > [!NOTE]
   > **Unreleased.** Available only from a build of `main` (HEAD), not in

@@ -1,7 +1,5 @@
 import XCTest
 
-@testable import Ganymede
-
 /// The JupyterHub sign-in's pure logic (#1271). The web view flow is checked
 /// by hand (ganymede-ui#1205).
 final class HubSignInTests: XCTestCase {
@@ -70,6 +68,8 @@ final class HubSignInTests: XCTestCase {
             "https://hub.example/", "https://host:8888/", "https://hub.example/user/",
             "https://hub.example/user/alice/lab/tree/x", "ftp://hub.example/user/alice/",
             "hub.example/user/alice/", "", "   ", "https://hub.example/lab/tree/x",
+            "https://hub.example/user/alice/lab", "https://hub.example/user/alice/tree",
+            "https://hub.example/user/alice/api/", "https://hub.example/user/alice/terminals/1",
         ] {
             XCTAssertNil(HubServer.parse(url), url)
         }
@@ -172,6 +172,44 @@ final class HubSignInTests: XCTestCase {
             HubTokenResult.failureText(status: 403, message: ""))
     }
 
+    func testUserNamedUserWithServer() throws {
+        let h = try hub("https://hub.example/user/user/gpu/")
+        XCTAssertEqual(h.user, "user")
+        XCTAssertEqual(h.serverName, "gpu")
+        XCTAssertEqual(h.prefix, "/")
+    }
+
+    func testPageNamesAreNotServers() {
+        for name in ["lab", "tree", "notebooks", "doc", "edit", "api", "terminals", "files", "view", "consoles"] {
+            XCTAssertNil(HubServer.parse("https://hub.example/user/alice/\(name)"), name)
+            XCTAssertNil(HubServer.parse("https://hub.example/user/alice/\(name)/"), name)
+        }
+    }
+
+    func testIPv6() throws {
+        let h = try hub("http://[::1]:8000/user/alice/")
+        XCTAssertEqual(h.origin, "http://[::1]:8000")
+        XCTAssertEqual(h.prefix, "/")
+        XCTAssertEqual(h.user, "alice")
+        XCTAssertEqual(h.tokenPageURL.absoluteString, "http://[::1]:8000/hub/token")
+        XCTAssertTrue(h.isTokenPage(URL(string: "http://[::1]:8000/hub/token")!))
+        XCTAssertTrue(h.isTokenPage(URL(string: "http://[::1]:8000/hub/token/")!))
+        XCTAssertFalse(h.isTokenPage(URL(string: "http://[::1]:8001/hub/token")!))
+        XCTAssertFalse(h.isTokenPage(URL(string: "http://[::2]:8000/hub/token")!))
+        XCTAssertEqual(try hub("https://[2001:DB8::1]/jupyter/user/alice/").origin, "https://[2001:db8::1]")
+    }
+
+    func testResultScopeNotHonoured() {
+        let value: [String: Any] = ["status": NSNumber(value: 0), "message": "This Hub can't limit a token to one server."]
+        XCTAssertEqual(
+            HubTokenResult.from(value),
+            .failed(status: 0, message: "This Hub can't limit a token to one server."))
+        XCTAssertEqual(
+            HubTokenResult.failureText(status: 0, message: "This Hub can't limit a token to one server."),
+            "This Hub can't limit a token to one server.")
+        XCTAssertEqual(HubTokenResult.failureText(status: 0, message: ""), HubTokenResult.genericMessage)
+    }
+
     func testMintScriptUsesItsArgumentsNotInterpolation() {
         let script = HubServer.mintScript
         XCTAssertTrue(script.contains("prefix + \"hub/api/user\""))
@@ -179,5 +217,148 @@ final class HubSignInTests: XCTestCase {
         XCTAssertTrue(script.contains("note: note"))
         XCTAssertFalse(script.contains("expires_in"))
         XCTAssertFalse(script.contains("\\("))
+    }
+
+    func testMintScriptTakesBackAFullAccountToken() {
+        let script = HubServer.mintScript
+        XCTAssertTrue(script.contains("made.scopes.includes(scope)"))
+        XCTAssertTrue(script.contains("method: \"DELETE\""))
+        XCTAssertTrue(script.contains("status: 0"))
+    }
+
+    // MARK: The editor's button and caption
+
+    func testSignInTarget() {
+        let url = "https://hub.example/user/alice/"
+        XCTAssertEqual(
+            HubServer.signInTarget(serverURL: url, usesDirectServer: true, passwordSelected: false),
+            HubServer.parse(url))
+        XCTAssertNotNil(HubServer.signInTarget(serverURL: url, usesDirectServer: true, passwordSelected: false))
+        XCTAssertNil(HubServer.signInTarget(serverURL: url, usesDirectServer: true, passwordSelected: true))
+        XCTAssertNil(HubServer.signInTarget(serverURL: url, usesDirectServer: false, passwordSelected: false))
+        XCTAssertNil(
+            HubServer.signInTarget(serverURL: "https://hub.example/", usesDirectServer: true, passwordSelected: false))
+    }
+
+    func testSignedInCaption() {
+        let url = "https://hub.example/user/alice/"
+        func shows(token: String = "t", minted: String? = "t", signedIn: String? = url, current: String = url) -> Bool {
+            HubServer.showsSignedInCaption(token: token, mintedToken: minted, signedInURL: signedIn, currentURL: current)
+        }
+        XCTAssertTrue(shows())
+        XCTAssertTrue(shows(current: "https://HUB.example/user/alice"))
+        XCTAssertFalse(shows(token: "typed"))
+        XCTAssertFalse(shows(token: ""))
+        XCTAssertFalse(shows(minted: nil))
+        XCTAssertFalse(shows(token: "", minted: ""))
+        XCTAssertFalse(shows(signedIn: nil))
+        XCTAssertFalse(shows(current: "https://hub.example/user/bob/"))
+    }
+
+    // MARK: HubSignInState
+
+    private let ok = HubTokenResult.token("secret")
+
+    func testSecondPageFinishedWhileMintingStartsNone() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.phase, .minting)
+        XCTAssertFalse(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.generation, 1)
+    }
+
+    func testOtherPageShowsSignInButNotWhileMinting() {
+        var state = HubSignInState()
+        XCTAssertFalse(state.pageFinished(isTokenPage: false))
+        XCTAssertEqual(state.phase, .signingIn)
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertFalse(state.pageFinished(isTokenPage: false))
+        XCTAssertEqual(state.phase, .minting)
+    }
+
+    func testResultAfterCancelIsDropped() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        state.cancel()
+        XCTAssertNil(state.mintFinished(ok, generation: 1))
+        XCTAssertFalse(state.pageFinished(isTokenPage: true))
+    }
+
+    func testTokenIsHandedOverOnce() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.mintFinished(ok, generation: 1), "secret")
+        XCTAssertNil(state.mintFinished(ok, generation: 1))
+        XCTAssertFalse(state.pageFinished(isTokenPage: true))
+    }
+
+    func testFailedMintShowsItsTextAndAllowsRetry() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertNil(state.mintFinished(.failed(status: 403, message: ""), generation: 1))
+        XCTAssertEqual(state.phase, .failed(HubTokenResult.failureText(status: 403, message: "")))
+        XCTAssertFalse(state.minting)
+        XCTAssertTrue(state.retry())
+        XCTAssertEqual(state.phase, .loading)
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.generation, 2)
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), "secret")
+    }
+
+    func testCancelledNavigationIsNotAnError() {
+        var state = HubSignInState()
+        state.loadFailed(cancelled: true, description: "cancelled")
+        XCTAssertEqual(state.phase, .loading)
+        state.loadFailed(cancelled: false, description: "offline")
+        XCTAssertEqual(state.phase, .failed("offline"))
+    }
+
+    func testLoadFailureWhileMintingIsIgnored() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        state.loadFailed(cancelled: false, description: "offline")
+        XCTAssertEqual(state.phase, .minting)
+    }
+
+    func testRetryAfterCloseDoesNothing() {
+        var state = HubSignInState()
+        state.cancel()
+        XCTAssertFalse(state.retry())
+    }
+
+    func testTimeoutWhileMintingFailsAndAllowsRetry() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertTrue(state.timedOut(generation: 1))
+        XCTAssertEqual(state.phase, .failed("The Hub didn't answer. Try Again, or paste a token."))
+        XCTAssertFalse(state.minting)
+        // The late answer of the timed out mint is dropped.
+        XCTAssertNil(state.mintFinished(ok, generation: 1))
+        XCTAssertTrue(state.retry())
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), "secret")
+    }
+
+    func testTimeoutAfterTheResultIsIgnored() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertNil(state.mintFinished(.failed(status: 500, message: "x"), generation: 1))
+        XCTAssertFalse(state.timedOut(generation: 1))
+        XCTAssertEqual(state.phase, .failed("The Hub answered 500: x"))
+        var done = HubSignInState()
+        XCTAssertTrue(done.pageFinished(isTokenPage: true))
+        XCTAssertEqual(done.mintFinished(ok, generation: 1), "secret")
+        XCTAssertFalse(done.timedOut(generation: 1))
+    }
+
+    func testOldTimerDoesNotFailANewerMint() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertNil(state.mintFinished(.failed(status: 500, message: ""), generation: 1))
+        XCTAssertTrue(state.retry())
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertFalse(state.timedOut(generation: 1))
+        XCTAssertEqual(state.phase, .minting)
+        XCTAssertTrue(state.timedOut(generation: 2))
     }
 }

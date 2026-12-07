@@ -299,8 +299,9 @@ struct RemoteEditor: View {
     @State private var token = ""
     /// The Sign in with JupyterHub sheet is up (#1271).
     @State private var showingHubSignIn = false
-    /// The server URL a token was made for by that sheet, for the caption
-    /// under the field while the URL is still that server's.
+    /// The token that sheet made and the server URL it was made for, for the
+    /// caption under the field while both still stand.
+    @State private var hubMintedToken: String?
     @State private var hubSignedInURL: String?
     /// What the secret below is: a token, or a standard Jupyter server's
     /// password (#706).
@@ -406,18 +407,22 @@ struct RemoteEditor: View {
                         .accessibilityIdentifier("remote-sign-in-picker")
                     }
                     SecureField(secretLabel, text: $token)
-                    if usesDirectServer, !passwordSelected, let hub = HubServer.parse(remote.serverURL) {
+                    if let hub = HubServer.signInTarget(
+                        serverURL: remote.serverURL, usesDirectServer: usesDirectServer,
+                        passwordSelected: passwordSelected) {
                         Button("Sign in with JupyterHub…") { showingHubSignIn = true }
                             .accessibilityIdentifier("remote-hub-sign-in")
                             .sheet(isPresented: $showingHubSignIn) {
                                 HubSignInView(server: hub) { minted in
                                     token = minted
+                                    hubMintedToken = minted
                                     hubSignedInURL = remote.serverURL
                                     if let target = currentProbeTarget { runProbe(for: target) }
                                 }
                             }
-                        if let signedIn = hubSignedInURL, RecentHosts.sameServer(signedIn, remote.serverURL),
-                           !token.isEmpty {
+                        if HubServer.showsSignedInCaption(
+                            token: token, mintedToken: hubMintedToken, signedInURL: hubSignedInURL,
+                            currentURL: remote.serverURL) {
                             Text("Signed in to \(hub.host) as a new token. Save to keep it.")
                                 .font(.caption).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("remote-hub-signed-in")

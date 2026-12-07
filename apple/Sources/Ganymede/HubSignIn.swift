@@ -18,47 +18,85 @@ struct HubServer: Equatable {
     let user: String
     /// The named server, decoded; empty for the user's default server.
     let serverName: String
+    /// The Hub's page that makes API tokens: signed out, the Hub sends the
+    /// person to its sign-in and back here.
+    let tokenPageURL: URL
+
+    /// Page names the single-user server serves under its own URL. A path
+    /// like `/user/alice/lab` is the default server's JupyterLab, not a
+    /// server named "lab".
+    private static let reservedServerNames: Set<String> = [
+        "lab", "tree", "notebooks", "doc", "edit", "api", "terminals", "files", "view", "consoles",
+    ]
 
     /// The Hub a server URL belongs to, when the URL is
     /// `<origin><prefix>user/<name>/` or `<origin><prefix>user/<name>/<server>/`
-    /// (query, fragment and a missing trailing slash are ignored). Nil for
-    /// anything else: other schemes, no host, or a path that isn't that of a
-    /// single-user server, such as a notebook or lab URL below it.
+    /// (query, fragment and a missing trailing slash are ignored). `user`
+    /// is the third to last path component when there is one (a named
+    /// server), else the second to last: `/user/alice/user/` is alice's
+    /// server named "user", `/user/user/` is the user "user". Nil for
+    /// anything else: other schemes, no host, a path that isn't that of a
+    /// single-user server, such as a notebook or lab URL below it, or a
+    /// "server" name that is a page of the default server (`/user/alice/lab`).
     static func parse(_ serverURL: String) -> HubServer? {
         let trimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let parts = URLComponents(string: trimmed),
               let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = parts.host, !host.isEmpty
+              let rawHost = parts.host
         else { return nil }
+        let host = bareHost(rawHost)
+        guard !host.isEmpty else { return nil }
         let raw = parts.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         let decoded = raw.compactMap { $0.removingPercentEncoding }
         guard decoded.count == raw.count else { return nil }
         let count = decoded.count
-        // `user` is the second to last component (no server name) or else
-        // the third to last (a named server): `/user/alice/user/` is alice's
-        // server named "user", `/user/user/` is the user "user".
         let index: Int
-        if count >= 2, decoded[count - 2] == "user" {
-            index = count - 2
-        } else if count >= 3, decoded[count - 3] == "user" {
+        if count >= 3, decoded[count - 3] == "user" {
             index = count - 3
+        } else if count >= 2, decoded[count - 2] == "user" {
+            index = count - 2
         } else {
             return nil
         }
         guard !decoded[index + 1].isEmpty else { return nil }
+        let serverName = index + 2 < count ? decoded[index + 2] : ""
+        guard !reservedServerNames.contains(serverName) else { return nil }
         let before = raw[..<index].joined(separator: "/")
         let prefix = before.isEmpty ? "/" : "/" + before + "/"
-        var origin = scheme + "://" + (host.contains(":") ? "[\(host.lowercased())]" : host.lowercased())
+        var origin = scheme + "://" + (host.contains(":") ? "[\(host)]" : host)
         if let port = parts.port { origin += ":\(port)" }
+        guard let tokenPageURL = URL(string: origin + prefix + "hub/token") else { return nil }
         return HubServer(
-            origin: origin, prefix: prefix, user: decoded[index + 1],
-            serverName: index + 2 < count ? decoded[index + 2] : "")
+            origin: origin, prefix: prefix, user: decoded[index + 1], serverName: serverName,
+            tokenPageURL: tokenPageURL)
     }
 
-    /// The Hub's page that makes API tokens: signed out, the Hub sends the
-    /// person to its sign-in and back here.
-    var tokenPageURL: URL {
-        URL(string: origin + prefix + "hub/token")!
+    /// `host` in lower case without the brackets of an IPv6 address:
+    /// `URLComponents.host` gives it without them on Apple platforms, but
+    /// don't depend on that.
+    private static func bareHost(_ host: String) -> String {
+        var bare = host.lowercased()
+        if bare.hasPrefix("[") { bare.removeFirst() }
+        if bare.hasSuffix("]") { bare.removeLast() }
+        return bare
+    }
+
+    /// The Hub for the Edit Remote button: the remote connects directly (not
+    /// through an SSH tunnel), signs in with a token (not a password), and
+    /// its URL is a Hub single-user server.
+    static func signInTarget(serverURL: String, usesDirectServer: Bool, passwordSelected: Bool) -> HubServer? {
+        guard usesDirectServer, !passwordSelected else { return nil }
+        return parse(serverURL)
+    }
+
+    /// Whether the caption "Signed in to … Save to keep it." shows: the
+    /// token field still holds the token the sheet made, and the URL is
+    /// still the server it was made for.
+    static func showsSignedInCaption(token: String, mintedToken: String?, signedInURL: String?, currentURL: String) -> Bool {
+        guard let mintedToken, !mintedToken.isEmpty, token == mintedToken,
+              let signedInURL, RecentHosts.sameServer(signedInURL, currentURL)
+        else { return false }
+        return true
     }
 
     /// The one server a token made here may reach (JupyterHub scopes):
@@ -77,10 +115,10 @@ struct HubServer: Equatable {
     /// is fine, a query is ignored). The only page the minting script runs
     /// on.
     func isTokenPage(_ url: URL) -> Bool {
-        guard let hub = URL(string: origin),
+        guard let hub = URLComponents(url: tokenPageURL, resolvingAgainstBaseURL: false),
               let a = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let aScheme = a.scheme?.lowercased(), aScheme == hub.scheme?.lowercased(),
-              let aHost = a.host?.lowercased(), aHost == hub.host?.lowercased(),
+              let aHost = a.host.map(Self.bareHost), aHost == hub.host.map(Self.bareHost),
               Self.effectivePort(scheme: aScheme, port: a.port) == Self.effectivePort(scheme: aScheme, port: hub.port)
         else { return false }
         let path = a.percentEncodedPath
@@ -106,7 +144,10 @@ struct HubServer: Equatable {
     /// It asks the Hub who is signed in (an admin may open another user's
     /// server), then for a token for that user. No `expires_in`: the Hub
     /// applies its own maximum if it has one. The `_xsrf` cookie goes in
-    /// `X-XSRFToken`; an older Hub without it gets no header.
+    /// `X-XSRFToken`; an older Hub without it gets no header. If the Hub's
+    /// answer doesn't list the scope (a Hub before JupyterHub 2 ignores
+    /// `scopes` and makes a full-account token), the script deletes the
+    /// token and returns `{status: 0, message}`.
     static let mintScript = #"""
     const cookie = document.cookie.match(/(?:^|;\s*)_xsrf=([^;]*)/);
     const headers = {};
@@ -134,6 +175,18 @@ struct HubServer: Equatable {
       });
       if (response.status !== 201) return await failure(response);
       const made = await response.json();
+      // A Hub before JupyterHub 2 ignores `scopes` and makes a token for the
+      // whole account: take it back.
+      if (!made || !Array.isArray(made.scopes) || !made.scopes.includes(scope)) {
+        if (made && typeof made.id === "string" && made.id !== "") {
+          try {
+            await fetch(
+              prefix + "hub/api/users/" + encodeURIComponent(me.name) + "/tokens/" + encodeURIComponent(made.id),
+              { method: "DELETE", headers: headers, credentials: "same-origin" });
+          } catch (e) {}
+        }
+        return { status: 0, message: "This Hub can't limit a token to one server. Paste an API token from its Token page instead." };
+      }
       if (made && typeof made.token === "string" && made.token !== "") return { token: made.token };
       return { status: response.status, message: "The Hub's answer had no token." };
     } catch (e) {
@@ -169,6 +222,8 @@ enum HubTokenResult: Equatable {
     /// What to tell the person about a failure.
     static func failureText(status: Int?, message: String) -> String {
         switch status {
+        case 0?:
+            return message.isEmpty ? genericMessage : message
         case 403?:
             return "The Hub refused a token for this server. Is it your server, and may you make tokens?"
         case 404?:
@@ -184,5 +239,94 @@ enum HubTokenResult: Equatable {
     var failureText: String? {
         guard case .failed(let status, let message) = self else { return nil }
         return Self.failureText(status: status, message: message)
+    }
+}
+
+/// What the sign-in sheet is doing and what to do next, apart from WebKit
+/// (`HubSignInController` is only the plumbing): every guard is here so the
+/// Mac tests cover it.
+struct HubSignInState: Equatable {
+    enum Phase: Equatable {
+        case loading
+        /// A Hub page other than the token page is showing: its sign-in.
+        case signingIn
+        case minting
+        case failed(String)
+    }
+
+    static let timeoutMessage = "The Hub didn't answer. Try Again, or paste a token."
+    /// Seconds a mint may take before `timedOut` fails it.
+    static let mintTimeout = 30
+
+    private(set) var phase: Phase = .loading
+    /// A mint is in flight: a second `pageFinished` meanwhile starts none.
+    private(set) var minting = false
+    /// The sheet was cancelled or has its token: nothing more happens.
+    private(set) var closed = false
+    /// Counts mints, so a late timer or result of an old one is ignored.
+    private(set) var generation = 0
+
+    /// A page finished loading. True: start a mint now (for the generation
+    /// in `generation`). False for any other page, while a mint is in
+    /// flight, and after close; another page shows the sign-in.
+    mutating func pageFinished(isTokenPage: Bool) -> Bool {
+        guard !closed else { return false }
+        guard isTokenPage else {
+            if !minting { phase = .signingIn }
+            return false
+        }
+        guard !minting else { return false }
+        minting = true
+        generation += 1
+        phase = .minting
+        return true
+    }
+
+    /// A navigation failed. A cancelled one (a redirect or a new load
+    /// replaces it) is not an error; neither is a failure while minting or
+    /// after close.
+    mutating func loadFailed(cancelled: Bool, description: String) {
+        guard !cancelled, !closed, !minting else { return }
+        phase = .failed(description)
+    }
+
+    /// The mint of `generation` ended. Returns the token to hand over, once;
+    /// nil after close, for a late result (timed out, or an older mint) and
+    /// for a failure, which shows its text and allows Try Again.
+    mutating func mintFinished(_ result: HubTokenResult, generation: Int) -> String? {
+        guard !closed, minting, generation == self.generation else { return nil }
+        minting = false
+        switch result {
+        case .token(let token):
+            closed = true
+            return token
+        case .failed(let status, let message):
+            phase = .failed(HubTokenResult.failureText(status: status, message: message))
+            return nil
+        }
+    }
+
+    /// Cancel, or the sheet going away.
+    mutating func cancel() {
+        closed = true
+        minting = false
+    }
+
+    /// Try Again, or the first load: true when the token page should load
+    /// again. Refused after close.
+    mutating func retry() -> Bool {
+        guard !closed else { return false }
+        minting = false
+        phase = .loading
+        return true
+    }
+
+    /// The timer of the mint of `generation` fired. True when that mint was
+    /// still the one in flight and now failed.
+    mutating func timedOut(generation: Int) -> Bool {
+        guard !closed, minting, generation == self.generation else { return false }
+        minting = false
+        phase = .failed(Self.timeoutMessage)
+        return true
     }
 }
