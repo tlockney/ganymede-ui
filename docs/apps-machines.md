@@ -65,9 +65,20 @@ password:
   connection, so save the remote first.
   Changing only **Sign in with** reconnects the machine.
 - **JupyterHub.** A JupyterHub server works as a token remote: use the
-  single-user server's URL, `https://hub.example/user/<name>/`, and an API
-  token from the Hub's **Token** page. Signing in through the Hub's own
-  OAuth page isn't supported.
+  single-user server's URL, `https://hub.example/user/<name>/` (a Hub under a
+  prefix, or a named server, works too). In **Edit**, **Sign in with
+  JupyterHub…** opens the Hub's own sign-in in the app. Once you are signed
+  in, the app asks the Hub for a new API token for that one server
+  (`access:servers!server=<name>/<server>`), noted "Ganymede on <device>",
+  and fills in the token field; **Save** keeps it in the keychain. The Hub's
+  token age limit, if it has one, applies. Revoke the token on the Hub's
+  **Token** page; cancelling while it is being made can leave one there to
+  revoke. A Hub that signs in through Google may refuse the in-app page: paste
+  an API token from the Hub's **Token** page instead.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release. The latest release takes a pasted API token only.
 
 - **Capability detection in Settings › Remotes.** On Mac, iPad and iPhone,
   Settings › Remotes probes each machine with lightweight, read-only GET

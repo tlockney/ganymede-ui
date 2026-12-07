@@ -297,6 +297,11 @@ struct RemoteEditor: View {
     @State private var forgotHostKey = false
     @State private var remote: Remote
     @State private var token = ""
+    /// The Sign in with JupyterHub sheet is up (#1271).
+    @State private var showingHubSignIn = false
+    /// The server URL a token was made for by that sheet, for the caption
+    /// under the field while the URL is still that server's.
+    @State private var hubSignedInURL: String?
     /// What the secret below is: a token, or a standard Jupyter server's
     /// password (#706).
     @State private var signIn: Remote.SignIn
@@ -401,6 +406,23 @@ struct RemoteEditor: View {
                         .accessibilityIdentifier("remote-sign-in-picker")
                     }
                     SecureField(secretLabel, text: $token)
+                    if usesDirectServer, !passwordSelected, let hub = HubServer.parse(remote.serverURL) {
+                        Button("Sign in with JupyterHub…") { showingHubSignIn = true }
+                            .accessibilityIdentifier("remote-hub-sign-in")
+                            .sheet(isPresented: $showingHubSignIn) {
+                                HubSignInView(server: hub) { minted in
+                                    token = minted
+                                    hubSignedInURL = remote.serverURL
+                                    if let target = currentProbeTarget { runProbe(for: target) }
+                                }
+                            }
+                        if let signedIn = hubSignedInURL, RecentHosts.sameServer(signedIn, remote.serverURL),
+                           !token.isEmpty {
+                            Text("Signed in to \(hub.host) as a new token. Save to keep it.")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("remote-hub-signed-in")
+                        }
+                    }
                     if hasDirectURL || (useSSH && viaSSHTunnel) {
                         LabeledContent("Start folder") {
                             TextField("Start folder", text: $startFolder, prompt: Text("Server root"))
@@ -727,8 +749,8 @@ struct RemoteEditor: View {
             return "For a standard Jupyter server that uses a password. The password stays in the keychain "
                 + "and the app's own server signs in, so pages never see it."
         }
-        return "A JupyterHub server works with its https://hub.example/user/<name>/ URL and an API token "
-            + "from the Hub's Token page."
+        return "A JupyterHub server works with its https://hub.example/user/<name>/ URL: sign in with "
+            + "JupyterHub, or paste an API token from the Hub's Token page."
     }
 
     private var hasDirectURL: Bool {
