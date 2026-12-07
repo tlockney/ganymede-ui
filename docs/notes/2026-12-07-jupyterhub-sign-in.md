@@ -79,8 +79,9 @@ or start a mint. Errors on other Hub pages don't stop the sign-in:
 JupyterHub's login form answers 403 to a wrong password and shows the form
 again (`HubServer.stopsSignIn`).
 
-**Tests.** bacaa58 built on a Mac: macOS 1721 passed, 1 failed; iOS 1289
-passed, 1 failed (the %ZZ parse row, dropped). The decisions (which page
+**Tests.** 67c7ea6 built and passed on a Mac: macOS `GanymedeTests` 1727
+passed; iOS `Ganymede-iOS` on iPad Pro 11-inch 1295 passed, 8 skipped; no
+warnings in the changed files. The decisions (which page
 starts a mint, late results, retry, timeout) are in
 the pure `HubSignInState`, and `HubServer.parse`, `isTokenPage`, `scope`,
 `note`, `isOnHub`, `signInTarget`, the caption predicate and
