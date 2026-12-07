@@ -400,7 +400,11 @@ for (const [device, viewport] of [
       for (const label of ['First', 'Previous', 'Next', 'Last']) {
         await atLeast44(pager.getByRole('button', { name: `${label} page of ships` }));
       }
-      await atLeast44(pager.getByRole('combobox', { name: 'Modal page size' }));
+      const size = pager.getByRole('combobox', { name: 'Modal page size' });
+      await atLeast44(size);
+      // WebKit sizes a native select itself, so on touch it is drawn plain (#1275):
+      // its own chevron still shows that it opens a menu.
+      expect(await size.evaluate(el => getComputedStyle(el).backgroundImage)).toContain('gradient');
       await pager.getByRole('button', { name: 'Next page of ships' }).tap();
       await expect(range(dialog)).toContainText('101–200 of 2,000');
       await pagerSettled(pager);
