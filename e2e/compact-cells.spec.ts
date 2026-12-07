@@ -281,3 +281,38 @@ test('tapping View full log leaves the active cell and the editor alone', async 
   );
   expect(editorFocused).toBe(false);
 });
+
+test('the cell menu collapses and expands code by touch', async ({ page }) => {
+  await newBrowserNotebook(page);
+  const cell = page.locator('.jp-Cell').first();
+  await cell.locator('.cm-content').tap();
+  await page.keyboard.insertText('const io = 1;\nio + 1');
+
+  await cell.getByRole('button', { name: 'Cell Actions' }).tap();
+  await page.getByRole('menuitem', { name: 'Collapse Code' }).tap();
+  await expect(cell.locator('.jp-InputPlaceholder')).toContainText('const io = 1;');
+  await expect(cell.locator('.cm-editor')).toHaveCount(0);
+
+  await cell.getByRole('button', { name: 'Cell Actions' }).tap();
+  await page.getByRole('menuitem', { name: 'Expand Code' }).tap();
+  await expect(cell.locator('.cm-editor')).toBeVisible();
+  await expect(cell.locator('.cm-content')).toContainText('io + 1');
+  await expect(cell.locator('.jp-InputPlaceholder')).toHaveCount(0);
+});
+
+test('running a cell from its menu leaves it the active cell', async ({ page }) => {
+  await newBrowserNotebook(page);
+  const cells = page.locator('.jp-Cell');
+  // A second cell under the first, then back to the first.
+  await page.getByRole('button', { name: 'Add Cell Below', exact: true }).tap();
+  await expect(cells).toHaveCount(2);
+  await cells.first().locator('.cm-content').tap();
+  await expect(cells.first()).toHaveClass(/jp-mod-active/);
+
+  await runCell(page, '6 * 7');
+  await expect(outputs(page).filter({ hasText: '42' })).toBeVisible({ timeout: 60_000 });
+  // It stays the active cell, with no cell added and none scrolled to.
+  await expect(cells.first()).toHaveClass(/jp-mod-active/);
+  await expect(cells.nth(1)).not.toHaveClass(/jp-mod-active/);
+  await expect(cells).toHaveCount(2);
+});
