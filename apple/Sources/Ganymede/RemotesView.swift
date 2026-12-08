@@ -927,7 +927,7 @@ private struct RemoteCapabilitiesSection: View {
         }
         if passwordNotConnected {
             // A failed connection says why, not "yet" for good (#1277).
-            return machineFailure.map(Remote.failureSentence) ?? "Not connected to this machine yet."
+            return Remote.passwordConnectionNote(failure: machineFailure)
         }
         if state?.capabilities?.serverKind == .unknown {
             return "Couldn’t detect server capabilities. Check the server address, \(secretName), and network connection."

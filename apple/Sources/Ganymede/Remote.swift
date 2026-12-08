@@ -87,8 +87,25 @@ struct Remote: Codable, Identifiable, Hashable {
     /// error's own description, which may or may not end in a period.
     static func failureSentence(_ failure: String) -> String {
         let text = failure.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let last = text.last else { return text }
-        return ".!?…".contains(last) ? text : text + "."
+        // A sentence end inside one closing quote or bracket counts too.
+        guard var end = text.last else { return text }
+        if "\"”’)]".contains(end), let inner = text.dropLast().last { end = inner }
+        return ".!?…".contains(end) ? text : text + "."
+    }
+
+    /// What Edit says about a saved password remote that has no connection
+    /// to check through (#1277): why its mount failed, or "yet" until a
+    /// mount has been tried.
+    static func passwordConnectionNote(failure: String?) -> String {
+        failure.map(failureSentence) ?? "Not connected to this machine yet."
+    }
+
+    /// What a terminal window on a password machine says before the machine
+    /// is mounted (#706, #1277): why its mount failed, followed by `hint`,
+    /// or that it isn't connected yet.
+    static func notMountedProblem(title: String, failure: String?, hint: String) -> String {
+        if let failure { return "\(failureSentence(failure)) \(hint)" }
+        return "Not connected to \(title) yet."
     }
 
     /// What a remote's server takes as its token: the keychain's `secret`,

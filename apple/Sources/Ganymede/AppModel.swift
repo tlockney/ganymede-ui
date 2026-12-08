@@ -851,6 +851,8 @@ final class AppModel {
     func syncMachines(fromStart: Bool = false, refreshTrust: Bool = true, syncTunnels: Bool = true) {
         guard ServerHost.machinesSupported, let server else {
             mounted = [:]
+            // No server, no mount attempt: a past failure isn't why now (#1277).
+            if !machineFailures.isEmpty { machineFailures = [:] }
             syncRemoteCapabilities(startProbing: false)
             #if os(macOS)
             // No server, no mounts: a server it verified isn't a place of

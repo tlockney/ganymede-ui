@@ -75,7 +75,7 @@ probe, badges, Journals, kernel usage) had shipped.
   saved (URL, kind and password equal the saved ones), and says so: "Save the
   remote to detect…" when the form differs from the saved remote, "Not
   connected to this machine yet." when it is the saved one but nothing is
-  mounted.
+  mounted, or the mount's failure when it failed (#1277).
   `RemoteProbeTarget.target(for:direct:mount:)` holds the choice so a test
   can reach it.
 - **Wiring tests.** The call sites are thin over statics the tests call:
@@ -84,9 +84,8 @@ probe, badges, Journals, kernel usage) had shipped.
   switches on; `ThisMacServers.bearerToken(for:in:secret:)` is what the
   this-Mac check and `AppModel.bearerToken` read; `Remote.kernelMove` is
   what the editor's save does. Not tested: `mountChanges` and the terminal
-  window's `onChange` (view glue), the failed mount's message in the
-  terminal window and in Edit (view glue; `Remote.failureSentence` is
-  tested, #1277), and `ServerHost.addMachine(password:)`
+  window's `onChange` (view glue), the views' calls into the failed
+  mount's message (#1277; the text they show is tested), and `ServerHost.addMachine(password:)`
   against the real library: `ServerHostTests` has no machine test to follow
   (and the FFI's refusal of an empty password isn't reachable, since the app
   never calls it with one), so the by-hand check below covers it.
