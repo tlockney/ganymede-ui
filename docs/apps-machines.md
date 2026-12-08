@@ -74,8 +74,8 @@ password:
   token field; **Save** keeps it in the keychain. The Hub's token age limit,
   if it has one, applies. Any token Ganymede made but you didn't save
   (**Cancel** in Add or Edit Remote, a second sign-in, replacing a saved
-  token, cancelling while one is being made, or a sign-in that timed out,
-  since the Hub can still make the token after the app stops waiting and
+  token, cancelling while one is being made, or getting a token that timed
+  out, since the Hub can still make the token after the app stops waiting and
   **Try Again** asks for another) stays on the Hub's **Token**
   page as `Ganymede on …`: revoke it there. A Hub too old to limit a token to
   one server (before JupyterHub 3.0) is refused: the app deletes the token it
@@ -83,11 +83,13 @@ password:
   Hub answers its token page with an error (a wrong URL, usually), the sheet says what
   it answered and for which path. A Hub that signs in through Google may
   refuse the in-app page (#1283): paste an API token from the Hub's **Token**
-  page instead. Paste a token too on a Hub with `subdomain_host` set, which
-  serves each user's server on a host of its own: its sign-in and Token page
-  can be on another host than the server URL, and then the sheet never
-  reaches the Token page and stays on "Sign in", with no message. The app opens only https Hubs, or local addresses, to sign
-  in: for a plain http Hub elsewhere, such as `http://name.ts.net:8000/`,
+  page instead. On a Hub with `subdomain_host` set, which serves each
+  user's server on a host of its own, paste a token too: the Hub's sign-in
+  and Token page can be on another host than the server URL, and the sheet
+  then doesn't make a token. It may stay on "Sign in; Ganymede then asks
+  the Hub for a token for this server." or show the Hub's Token page, where
+  you can make a token to paste. The app opens only https Hubs, or local
+  addresses, to sign in: for a plain http Hub elsewhere, such as `http://name.ts.net:8000/`,
   paste the token too. If
   getting the token takes more than 30 seconds, **Try Again** or paste a
   token.
