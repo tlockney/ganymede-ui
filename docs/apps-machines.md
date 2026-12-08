@@ -69,7 +69,7 @@ password:
   prefix, or a named server, works too). In **Add Remote** or **Edit Remote**,
   **Sign in with JupyterHub…** opens the Hub's own sign-in in the app. Once
   you are signed in, the app asks the Hub for a new API token for that one
-  server (`access:servers!server=<name>/<server>`), noted `Ganymede on <device>`
+  server (`access:servers!server=<name>/<server>`), noted `Ganymede on <device> (<tag>)`
   (the Mac's computer name, or just "iPad" or "iPhone"), and fills in the
   token field; **Save** keeps it in the keychain. The Hub's token age limit,
   if it has one, applies. Any token Ganymede made but you didn't save
@@ -78,8 +78,10 @@ password:
   made after the sheet is gone) stays on the Hub's **Token**
   page as `Ganymede on …`: revoke it there. A token the Hub makes after the
   30 seconds the app waits is used if the sheet is still open and you
-  haven't pressed **Try Again**; if you have, the app deletes it on the Hub
-  (and if the Hub won't delete it, it stays there too). A Hub too old to limit a token to
+  haven't pressed **Try Again**. Once a later try gets a token, the app
+  deletes the tokens of the earlier tries of that sheet on the Hub; tokens
+  made after you cancel or close the sheet stay (each sheet's tokens share a
+  note such as `Ganymede on Mac (3f2a9c)`). A Hub too old to limit a token to
   one server (before JupyterHub 3.0) is refused: the app deletes the token it
   made, or, if the Hub won't delete it, tells you which one to revoke. If the
   Hub answers its token page with an error (a wrong URL, usually), the sheet says what

@@ -21,6 +21,15 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// Called once with the new token.
     @ObservationIgnored var onToken: (String) -> Void = { _ in }
     @ObservationIgnored private var timeout: Task<Void, Never>?
+    /// Tells this sheet's tokens from every other's on the Hub: all its mints
+    /// have the note `HubServer.note(deviceName:tag:)` with this tag, so a
+    /// mint can delete the sheet's earlier tokens (`HubServer.mintScript`).
+    @ObservationIgnored private let tag = HubSignInController.makeTag()
+
+    /// A short tag for one sheet: 6 lowercase hex characters.
+    nonisolated static func makeTag() -> String {
+        String(UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(6))
+    }
 
     var phase: HubSignInState.Phase { state.phase }
 
@@ -113,7 +122,7 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
         let generation = state.generation
         let arguments: [String: Any] = [
             "prefix": server.prefix,
-            "note": HubServer.note(deviceName: Self.deviceName),
+            "note": HubServer.note(deviceName: Self.deviceName, tag: tag),
             "scope": server.scope,
         ]
         let view = webView
@@ -131,6 +140,11 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
                 let value = try await view.callAsyncJavaScript(
                     HubServer.mintScript, arguments: arguments, in: nil, contentWorld: .defaultClient)
                 result = HubTokenResult.from(value)
+                // The script's sweep of this sheet's earlier tokens is best
+                // effort; a failure leaves a token on the Hub: log it.
+                if let failed = (value as? [String: Any])?["sweepFailed"] as? NSNumber, failed.intValue > 0 {
+                    NSLog("Ganymede: couldn't delete %d earlier Hub token(s) of this sign-in", failed.intValue)
+                }
             } catch {
                 result = .failed(status: nil, message: error.localizedDescription)
             }

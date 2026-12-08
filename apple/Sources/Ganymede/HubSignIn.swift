@@ -161,9 +161,11 @@ struct HubServer: Equatable {
     }
 
     /// What the token is called on the Hub's Token page, so the person can
-    /// find and revoke it.
-    static func note(deviceName: String) -> String {
-        "Ganymede on \(deviceName)"
+    /// find and revoke it. `tag` is short and unique to one sign-in sheet
+    /// (`HubSignInController.makeTag()`): every mint of that sheet has this
+    /// note, and `mintScript` deletes the sheet's earlier tokens by it.
+    static func note(deviceName: String, tag: String) -> String {
+        "Ganymede on \(deviceName) (\(tag))"
     }
 
     /// The body of the function `callAsyncJavaScript` runs in the Hub's
@@ -182,6 +184,19 @@ struct HubServer: Equatable {
     /// `scopes` and makes a full-account token), the script deletes the
     /// token and returns `{status: 0, message}`; if the delete fails too,
     /// the message names the token to revoke by hand.
+    ///
+    /// After a token that lists the scope is made, the script sweeps: it lists
+    /// the user's tokens (`api_tokens` of `GET hub/api/users/<user>/tokens`)
+    /// and deletes each one whose `note` equals this mint's `note` exactly and
+    /// whose `id` isn't the new token's. An earlier try of the same sheet
+    /// (same note) may have made a token whose answer never reached the app;
+    /// this takes it back (#1290). Another sheet, another device or a token
+    /// the person made by hand has another note and is never touched. The
+    /// sweep is best effort: whatever fails in it (the list, an answer of
+    /// another shape, a delete) leaves the result as it is, the new token. It
+    /// adds `swept` (tokens deleted) and `sweepFailed` (requests that failed)
+    /// to the result, for tests and the log. The old-Hub take-back above
+    /// doesn't sweep.
     static let mintScript = #"""
     const cookie = document.cookie.match(/(?:^|;\s*)_xsrf=([^;]*)/);
     const headers = {};
@@ -230,8 +245,32 @@ struct HubServer: Equatable {
         return { status: 0, message: "This Hub can't limit a token to one server. Paste an API token from its Token page instead." };
       }
       if (made && typeof made.token === "string" && made.token !== "") {
-        const result = { token: made.token, user: me.name };
-        if (typeof made.id === "string" && made.id !== "") result.id = made.id;
+        const result = { token: made.token, user: me.name, swept: 0, sweepFailed: 0 };
+        if (typeof made.id === "string" && made.id !== "") {
+          result.id = made.id;
+          // Without the new token's id the sweep could delete it: skip.
+          try {
+            const tokensURL = prefix + "hub/api/users/" + encodeURIComponent(me.name) + "/tokens";
+            const listed = await fetch(tokensURL, { headers: headers, credentials: "same-origin" });
+            const body = listed.ok === true ? await listed.json() : null;
+            if (body && Array.isArray(body.api_tokens)) {
+              for (const old of body.api_tokens) {
+                if (!old || old.note !== note || typeof old.id !== "string" || old.id === "" || old.id === made.id) continue;
+                try {
+                  const removed = await fetch(tokensURL + "/" + encodeURIComponent(old.id),
+                    { method: "DELETE", headers: headers, credentials: "same-origin" });
+                  if (removed.ok === true) result.swept += 1; else result.sweepFailed += 1;
+                } catch (e) {
+                  result.sweepFailed += 1;
+                }
+              }
+            } else if (listed.ok !== true) {
+              result.sweepFailed += 1;
+            }
+          } catch (e) {
+            result.sweepFailed += 1;
+          }
+        }
         return result;
       }
       return { status: response.status, message: "The Hub's answer had no token." };
@@ -273,7 +312,9 @@ extension HubServer: Identifiable {
 /// What the minting script returned.
 enum HubTokenResult: Equatable {
     /// The new token, and what to delete it with: the Hub's id for it and
-    /// the user it was made for. Nil when the script's answer had none.
+    /// the user it was made for. Nil when the script's answer had none. (The
+    /// script's `swept` and `sweepFailed` counts are not read here: the
+    /// controller logs them from the raw answer.)
     case token(String, id: String? = nil, user: String? = nil)
     /// Which request of the script the Hub answered with an error.
     enum Step: String, Equatable {

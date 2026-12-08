@@ -29,15 +29,32 @@ the sheet is open. `mintFinished` now returns a `MintOutcome`:
 and the `user` it was made for, and `HubTokenResult.token` carries both
 (`id:` and `user:`, nil by default) so the sheet can delete the token.
 
-**Left as is.** A Try Again loads the token page again, so the old page's
-script may be torn down and its request then fails in the web view instead
-of finishing; its token, if the Hub made one, stays and isn't deleted here
-(no id is known). Nothing was changed for that.
+**Sweep.** A Try Again loads the token page again, and WebKit ends a pending
+`callAsyncJavaScript` when its page goes away, so the replaced mint's result
+usually arrives as an error, not a token, even if the Hub made one. The
+`.discard` path above then rarely runs. So each sheet has a tag
+(`HubSignInController.makeTag()`, 6 hex characters) and every mint of it uses
+the note `Ganymede on <device> (<tag>)` (`HubServer.note(deviceName:tag:)`).
+After `mintScript` makes a token that lists the scope, it lists the user's
+`api_tokens` and deletes each with exactly that note and another id. Another
+sheet, another device or a token made by hand has another note and is never
+touched. The sweep is best effort: a failed list, an answer of another shape
+or a failed delete leaves the new token as the result (`sweepFailed` is
+logged by the controller). The old-Hub take-back doesn't sweep, and neither
+does a mint whose answer has no id (it couldn't tell the new token from the
+old ones).
+
+**Still left.** A token made after the sheet closed (Cancel, the sheet gone,
+a token already handed over), and the tokens of a sheet whose later tries all
+fail and that is then cancelled: no later mint sweeps them. The docs list
+them among the tokens to revoke by hand, with the note's tag to tell the
+sheet's tokens apart.
 
 **Tests.** `HubSignInTests`: one test per case of the state table (in
 flight, timed out then token or failure, Try Again before or after the new
 mint starts, no id or user, cancelled, closed after a token), `from` reading
-`id` and `user`, and the scripts run in JavaScriptCore against the stub
+`id` and `user`, the note and tag formats, the sweep (exact note and another id
+only, list or delete failures, wrong shapes, no list on the take-back path), and the scripts run in JavaScriptCore against the stub
 `fetch` (`mintScript` returns `id` and `user`; `deleteScript` url, header,
 encoding, error answer and throw). Swift can't build in the container this
 was written in, so the Mac CI run is the first build.

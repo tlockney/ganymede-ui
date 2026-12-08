@@ -158,7 +158,16 @@ final class HubSignInTests: XCTestCase {
     }
 
     func testNote() {
-        XCTAssertEqual(HubServer.note(deviceName: "Ada's iPad"), "Ganymede on Ada's iPad")
+        XCTAssertEqual(HubServer.note(deviceName: "Ada's iPad", tag: "3f2a9c"), "Ganymede on Ada's iPad (3f2a9c)")
+        XCTAssertTrue(HubServer.note(deviceName: "Mac", tag: "000000").hasPrefix("Ganymede on "))
+    }
+
+    func testMakeTagIsSixLowercaseHexCharacters() {
+        for _ in 0..<20 {
+            let tag = HubSignInController.makeTag()
+            XCTAssertEqual(tag.count, 6, tag)
+            XCTAssertTrue(tag.allSatisfy { "0123456789abcdef".contains($0) }, tag)
+        }
     }
 
     func testResultToken() {
@@ -412,7 +421,10 @@ final class HubSignInTests: XCTestCase {
             "POST /hub/api/users/alice/tokens": route(201, ["id": "t1", "token": "secret", "scopes": [Self.scope]]),
         ])
         XCTAssertEqual(run.result, .token("secret", id: "t1", user: "alice"))
-        XCTAssertEqual(run.calls.count, 2, "a token that honours the scope is not taken back")
+        XCTAssertEqual(run.calls.count, 3, "a token that honours the scope is not taken back; it lists the tokens")
+        XCTAssertEqual(run.method(2), "GET")
+        XCTAssertEqual(run.url(2), "/hub/api/users/alice/tokens")
+        XCTAssertEqual(run.header(2, "X-XSRFToken"), "tok")
         XCTAssertEqual(run.method(0), "GET")
         XCTAssertEqual(run.url(0), "/hub/api/user")
         XCTAssertEqual(run.header(0, "X-XSRFToken"), "tok")
@@ -527,7 +539,7 @@ final class HubSignInTests: XCTestCase {
                 "DELETE /hub/api/users/alice/tokens/t1": route(204),
             ])
             XCTAssertEqual(run.result, .failed(status: 0, message: Self.generic), "\(String(describing: scopes))")
-            XCTAssertEqual(run.calls.count, 3)
+            XCTAssertEqual(run.calls.count, 3, "the take-back path makes no list request")
             XCTAssertEqual(run.method(2), "DELETE")
             XCTAssertEqual(run.url(2), "/hub/api/users/alice/tokens/t1")
             XCTAssertEqual(run.header(2, "X-XSRFToken"), "tok")
@@ -560,6 +572,8 @@ final class HubSignInTests: XCTestCase {
         ])
         XCTAssertEqual(noID.result, .failed(status: 0, message: Self.revokeByHand))
         XCTAssertEqual(noID.calls.count, 2, "nothing to delete")
+        XCTAssertNil(noID.calls.first { ($0["url"] as? String) == "/hub/api/users/alice/tokens" && ($0["method"] as? String) == "GET" },
+                     "the take-back path makes no list request")
         XCTAssertEqual(
             refused.result.failureText, Self.revokeByHand, "status 0 shows the script's message as it is")
     }
@@ -580,6 +594,113 @@ final class HubSignInTests: XCTestCase {
             "POST /hub/api/users/alice/tokens": throwing("reset"),
         ])
         XCTAssertEqual(second.result, .failed(status: nil, message: "reset"))
+    }
+
+    // MARK: The sweep of the sheet's earlier tokens
+
+    private let listURL = "/hub/api/users/alice/tokens"
+
+    /// A mint that succeeds, with `listRoute` as the answer to the list.
+    private func runSweep(list: Any?, extra: [String: Any] = [:]) -> MintRun {
+        var routes: [String: Any] = [
+            "GET /hub/api/user": route(200, ["name": "alice"]),
+            "POST /hub/api/users/alice/tokens": route(201, ["id": "new", "token": "secret", "scopes": [Self.scope]]),
+        ]
+        if let list { routes["GET " + listURL] = list }
+        for (key, value) in extra { routes[key] = value }
+        return runMint(routes: routes)
+    }
+
+    private func entry(_ id: String, _ note: String) -> [String: Any] { ["id": id, "note": note] }
+
+    func testMintScriptSweepsOnlyTheSameNoteAndAnotherID() {
+        let list: [String: Any] = [
+            "api_tokens": [
+                entry("old1", Self.note), entry("new", Self.note), entry("other", "Ganymede on Test (abc123)"),
+                entry("hand", "my own"), entry("old2", Self.note), ["id": "nonote"],
+            ],
+            "oauth_tokens": [entry("oauth1", Self.note)],
+        ]
+        let run = runSweep(list: route(200, list), extra: [
+            "DELETE " + listURL + "/old1": route(204), "DELETE " + listURL + "/old2": route(204),
+        ])
+        XCTAssertEqual(run.result, .token("secret", id: "new", user: "alice"))
+        XCTAssertEqual(run.calls.count, 5)
+        XCTAssertEqual(run.method(2), "GET")
+        XCTAssertEqual(run.url(2), listURL)
+        XCTAssertEqual(run.method(3), "DELETE")
+        XCTAssertEqual(run.url(3), listURL + "/old1")
+        XCTAssertEqual(run.header(3, "X-XSRFToken"), "tok")
+        XCTAssertEqual(run.method(4), "DELETE")
+        XCTAssertEqual(run.url(4), listURL + "/old2")
+        let raw = run.raw as? [String: Any]
+        XCTAssertEqual((raw?["swept"] as? NSNumber)?.intValue, 2)
+        XCTAssertEqual((raw?["sweepFailed"] as? NSNumber)?.intValue, 0)
+    }
+
+    func testMintScriptSweepsWithThePrefixAndEncodesTheID() {
+        let run = runMint(
+            routes: [
+                "GET /jupyter/hub/api/user": route(200, ["name": "alice"]),
+                "POST /jupyter/hub/api/users/alice/tokens": route(201, ["id": "new", "token": "s", "scopes": [Self.scope]]),
+                "GET /jupyter/hub/api/users/alice/tokens": route(200, ["api_tokens": [entry("a/b", Self.note)]]),
+                "DELETE /jupyter/hub/api/users/alice/tokens/a%2Fb": route(204),
+            ], prefix: "/jupyter/")
+        XCTAssertEqual(run.url(3), "/jupyter/hub/api/users/alice/tokens/a%2Fb")
+        XCTAssertEqual(run.method(3), "DELETE")
+    }
+
+    func testMintScriptSweepWithNothingToDeleteMakesOnlyTheList() {
+        let run = runSweep(list: route(200, ["api_tokens": [entry("new", Self.note), entry("x", "other")]]))
+        XCTAssertEqual(run.result, .token("secret", id: "new", user: "alice"))
+        XCTAssertEqual(run.calls.count, 3)
+    }
+
+    func testMintScriptSweepFailuresStillReturnTheToken() {
+        let token = HubTokenResult.token("secret", id: "new", user: "alice")
+        // The list answers an error status.
+        let refused = runSweep(list: route(500))
+        XCTAssertEqual(refused.result, token)
+        XCTAssertEqual(refused.calls.count, 3)
+        XCTAssertEqual(((refused.raw as? [String: Any])?["sweepFailed"] as? NSNumber)?.intValue, 1)
+        // The list throws.
+        let thrown = runSweep(list: throwing("offline"))
+        XCTAssertEqual(thrown.result, token)
+        XCTAssertEqual(((thrown.raw as? [String: Any])?["sweepFailed"] as? NSNumber)?.intValue, 1)
+        // The list has no route at all (the stub rejects it).
+        XCTAssertEqual(runSweep(list: nil).result, token)
+        // Answers of another shape: no sweep, no delete.
+        let shapes: [Any] = [
+            ["api_tokens": "nope"], ["oauth_tokens": [entry("x", Self.note)]], [Any](), "text",
+            ["api_tokens": [5, "x", [String: Any]()]],
+        ]
+        for shape in shapes {
+            let run = runSweep(list: route(200, shape))
+            XCTAssertEqual(run.result, token, "\(shape)")
+            XCTAssertEqual(run.calls.count, 3, "\(shape)")
+        }
+    }
+
+    func testMintScriptSweepDeleteFailuresStillReturnTheToken() {
+        let list = route(200, ["api_tokens": [entry("a", Self.note), entry("b", Self.note), entry("c", Self.note)]])
+        let run = runSweep(list: list, extra: [
+            "DELETE " + listURL + "/a": route(500), "DELETE " + listURL + "/b": throwing("reset"),
+            "DELETE " + listURL + "/c": route(204),
+        ])
+        XCTAssertEqual(run.result, .token("secret", id: "new", user: "alice"))
+        XCTAssertEqual(run.calls.count, 6, "a failed delete doesn't stop the others")
+        let raw = run.raw as? [String: Any]
+        XCTAssertEqual((raw?["swept"] as? NSNumber)?.intValue, 1)
+        XCTAssertEqual((raw?["sweepFailed"] as? NSNumber)?.intValue, 2)
+    }
+
+    func testMintScriptWithoutANewIDDoesNotSweep() {
+        let run = runMint(routes: [
+            "GET /hub/api/user": route(200, ["name": "alice"]),
+            "POST /hub/api/users/alice/tokens": route(201, ["token": "secret", "scopes": [Self.scope]]),
+        ])
+        XCTAssertEqual(run.result, .token("secret", id: nil, user: "alice"))
+        XCTAssertEqual(run.calls.count, 2, "it couldn't tell the new token from the old ones")
     }
 
     // MARK: deleteScript
