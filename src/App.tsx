@@ -719,16 +719,25 @@ export function App() {
         if (pendingOpen.current) {
           setOpenPath(pendingOpen.current);
           pendingOpen.current = undefined;
-        } else if (pendingConsole.current !== undefined) {
-          // A tab's own record, if it has one (a restored tab, a reopened
-          // console), else a new console with the tab's id (#735).
-          const c = startConsole(
-            recentsKey(b.config),
-            pendingSession.current,
-            pendingConsole.current,
-          );
-          setDuck({ id: c.id, name: c.name });
-          setDuckFolder(c.folder);
+        } else {
+          // Whatever the page opened on the old backend while this one was
+          // slow closes (#1282): the pane would re-key to the new backend
+          // and load the same path from a server that may not have it. The
+          // pane's last save goes through the old backend's services (#792).
+          setOpenPath(undefined);
+          if (pendingConsole.current !== undefined) {
+            // A tab's own record, if it has one (a restored tab, a reopened
+            // console), else a new console with the tab's id (#735).
+            const c = startConsole(
+              recentsKey(b.config),
+              pendingSession.current,
+              pendingConsole.current,
+            );
+            setDuck({ id: c.id, name: c.name });
+            setDuckFolder(c.folder);
+          } else {
+            setDuckFolder(undefined);
+          }
         }
         pendingConsole.current = undefined;
         pendingSession.current = undefined;

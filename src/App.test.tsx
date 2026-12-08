@@ -7150,16 +7150,14 @@ describe('API Reference in the browser (#1178)', () => {
   });
 });
 
-describe('a backend that arrives while the Unsaved edits dialog is up (#1226)', () => {
+describe('a backend that arrives while the first one still serves the page (#1226, #1282)', () => {
   /**
    * Orbits is open and dirty on the first server. Connect (its save works,
    * the next ones fail) switches to a second one that is slow to answer;
-   * meanwhile Moons opens on the page, and `ask` runs a command that saves
-   * first and so meets the dialog. The second server then arrives, and
-   * Switch Without Saving runs the command it was asked for, which must
-   * do nothing on a server it wasn't asked on.
+   * meanwhile Moons opens on the page, dirty too. `arrive` and `fail` end
+   * the second connection.
    */
-  const askThenSwitch = async (ask: () => Promise<boolean>) => {
+  const slowSecond = async () => {
     const undo = vi.fn();
     const discard = vi.fn(() => undo);
     mocks.controller = {
@@ -7185,10 +7183,15 @@ describe('a backend that arrives while the Unsaved edits dialog is up (#1226)', 
       used: 1,
     });
     const second = fakeServices({ '': [] });
-    let arrive!: (b: Backend) => void;
-    mocks.connect
-      .mockResolvedValueOnce(fakeBackend(first.services))
-      .mockImplementation(() => new Promise<Backend>(r => (arrive = r)));
+    let resolve!: (b: Backend) => void;
+    let reject!: (e: Error) => void;
+    mocks.connect.mockResolvedValueOnce(fakeBackend(first.services)).mockImplementation(
+      () =>
+        new Promise<Backend>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        }),
+    );
     history.replaceState(null, '', '/?kernels=server&open=work/Orbits.ipynb');
     render(<App />);
     expect(await screen.findByTestId('pane')).toHaveTextContent('work/Orbits.ipynb');
@@ -7199,21 +7202,42 @@ describe('a backend that arrives while the Unsaved edits dialog is up (#1226)', 
     await userEvent.click(screen.getByRole('button', { name: 'Connect' }));
     await waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByTestId('pane')).toBeNull());
+    const arrive = async () => {
+      await act(async () => resolve(fakeBackend(second.services, { kind: 'browser' })));
+      await waitFor(() => expect(screen.queryByText('Where should kernels run?')).toBeNull());
+    };
+    return { first, second, discard, undo, arrive, fail: (e: Error) => act(async () => reject(e)) };
+  };
+
+  const openMoons = async () => {
     expect(await window.ganymede!.command('open', 'work/Moons.ipynb')).toBe(true);
     expect(await screen.findByTestId('pane')).toHaveTextContent('work/Moons.ipynb');
     await screen.findByRole('button', { name: /^Edited/ });
+  };
 
+  /**
+   * Moons is open on the first server and dirty. `ask` runs a command that
+   * saves first and so meets the dialog. The second server then arrives:
+   * Moons and the dialog close with it (#1282), and Switch Without Saving
+   * is never offered, so the command asked on the first server cannot act
+   * on the second one.
+   */
+  const askThenSwitch = async (ask: () => Promise<boolean>) => {
+    const { second, discard, arrive } = await slowSecond();
+    await openMoons();
     expect(await ask()).toBe(false);
     await screen.findByRole('dialog', { name: 'Unsaved edits' });
-    await act(async () => arrive(fakeBackend(second.services, { kind: 'browser' })));
-    await waitFor(() => expect(screen.queryByText('Where should kernels run?')).toBeNull());
+    await arrive();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Switch Without Saving' }));
-    // Refused: the edits come back, and nothing on the new server closed or opened.
-    await waitFor(() => expect(undo).toHaveBeenCalledTimes(1));
-    expect(discard).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('pane')).toHaveTextContent('work/Moons.ipynb');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Unsaved edits' })).toBeNull());
+    expect(screen.queryByTestId('pane')).toBeNull();
     expect(screen.queryByTestId('duck-console')).toBeNull();
+    // The notebook closed through the normal pane unmount, which hands the
+    // last save to the server it was opened on: nothing is discarded.
+    expect(discard).not.toHaveBeenCalled();
+    // (The recents check stats a path with `content: false`; a pane loads it with content.)
+    expect(second.contents.get).not.toHaveBeenCalledWith('work/Rings.ipynb', { content: true });
+    expect(second.contents.get).not.toHaveBeenCalledWith('work/Moons.ipynb', { content: true });
   };
 
   it('does not close the notebook for close-notebook', async () => {
@@ -7230,5 +7254,40 @@ describe('a backend that arrives while the Unsaved edits dialog is up (#1226)', 
 
   it('does not show a recent console for open-console', async () => {
     await askThenSwitch(() => window.ganymede!.command('open-console', 'past'));
+  });
+
+  describe('a notebook opened while the second server is slow (#1282)', () => {
+    it('closes when the second server arrives, and its path is never asked of it', async () => {
+      const { second, arrive } = await slowSecond();
+      await openMoons();
+      await arrive();
+      await waitFor(() => expect(screen.queryByTestId('pane')).toBeNull());
+      expect(second.contents.get).not.toHaveBeenCalledWith('work/Moons.ipynb', { content: true });
+    });
+
+    it('closes a dirty one without discarding its edits', async () => {
+      const { discard, arrive } = await slowSecond();
+      await openMoons();
+      await arrive();
+      await waitFor(() => expect(screen.queryByTestId('pane')).toBeNull());
+      expect(discard).not.toHaveBeenCalled();
+    });
+
+    it('stays open on the first server when the connection fails', async () => {
+      const { fail } = await slowSecond();
+      await openMoons();
+      await fail(new Error('no route'));
+      expect(await screen.findByText(/no route/)).toBeInTheDocument();
+      expect(screen.getByTestId('pane')).toHaveTextContent('work/Moons.ipynb');
+    });
+
+    it('closes a console opened meanwhile when the second server arrives', async () => {
+      const { arrive } = await slowSecond();
+      expect(await window.ganymede!.command('open-console', 'past')).toBe(true);
+      expect(await screen.findByTestId('duck-console')).toHaveAttribute('data-folder', 'work');
+      await arrive();
+      await waitFor(() => expect(screen.queryByTestId('duck-console')).toBeNull());
+      expect(screen.queryByTestId('pane')).toBeNull();
+    });
   });
 });
