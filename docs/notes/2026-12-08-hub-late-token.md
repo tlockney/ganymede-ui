@@ -22,13 +22,14 @@ the sheet is open. `mintFinished` now returns a `MintOutcome`:
   `HubServer.deleteScript` (`DELETE hub/api/users/<user>/tokens/<id>`, same
   `X-XSRFToken` header as the mint) in the same web view. The newer mint and
   the sheet's phase are not touched. The delete runs only when the page
-  showing is on the Hub (`isOnHub`), else it is skipped and logged. A 404
-  means the token is already gone (a newer mint's sweep took it): done. Any
-  other failure is logged with `NSLog` and not shown; the token then stays on
-  the Hub;
+  showing, as of the last commit, is on the Hub
+  (`HubServer.canRunTokenScript(onPage:)`), else it is skipped and logged. A
+  404 means the token is already gone (a newer mint's sweep took it): done
+  (`HubDeleteResult.from`). Any other failure is logged with `NSLog` and not
+  shown; the token then stays on the Hub;
 - after Cancel, the sheet going away, or a token already handed over: `.none`.
-  The web view may be gone, so nothing is deleted, and the docs still list
-  such a token among those to revoke by hand.
+  The web view may be gone, so nothing is deleted, and the docs list such
+  a token among those to revoke by hand.
 
 `mintScript` returns the token's `id` (only when it is a non-empty string)
 and the `user` it was made for, and `HubTokenResult.token` carries both
@@ -56,17 +57,23 @@ device or a token made by hand has another note and is never touched.
   token as the result (`sweepFailed` is logged by the controller). The
   old-Hub take-back doesn't sweep, and neither does a mint whose answer has no
   id (it couldn't tell the new token from the old ones).
-- On Cancel (`HubSignInController.cancel()`): if the sheet was not already
+- On Cancel (`HubSignInController.cancel()`): `HubSignInState.sweepsOnCancel`
+  (asked before `state.cancel()`) is true when the sheet was not already
   closed (a token handed over was swept by its mint), at least one mint
-  started, and the web view's page is on the Hub, `HubServer.sweepScript` asks
-  `hub/api/user` who is signed in and deletes every token with the sheet's note.
-  Fire and forget: the sheet doesn't wait, and a failure is logged with
-  `NSLog`. The task holds the web view until the script ends, and
-  `stopLoading()` runs after it, not before: it should only stop navigation,
-  but nothing documents that it leaves a running `callAsyncJavaScript` alone, so
-  nothing depends on that. The sheet going away (`onDisappear`) may tear the
-  web view down before the script ends: best effort. A second `cancel()` call
-  while the sweep runs doesn't stop loading under it.
+  started, and the page showing, as of the last commit (`currentURL`, not
+  the page a pending load is going to), is on the Hub
+  (`HubServer.canRunTokenScript(onPage:)`). Then `HubServer.sweepScript` asks
+  `hub/api/user` who is signed in and deletes every token with the sheet's
+  note. Fire and forget: the sheet doesn't wait, and a failure is logged with
+  `NSLog`. `cancel()` calls `webView.stopLoading()` first, so a pending Try
+  Again load can't replace the page and kill the sweep; no script of the
+  sweep is running yet, so it can't end it. A second `cancel()` (the sheet
+  going away after the Cancel button) starts no second sweep (the state is
+  closed) and doesn't call `stopLoading` while the sweep runs
+  (`HubSignInState.stopsLoadingOnCancel`): nothing relies on `stopLoading`
+  leaving a running `callAsyncJavaScript` alone. The sheet going away
+  (`onDisappear`) may still tear the web view down before the script ends:
+  best effort.
 
 **Still left.** What the sweeps can't see or reach stays on the Token page with
 the sheet's note, and the docs list it among the tokens to revoke by hand:
@@ -88,12 +95,20 @@ list or delete failures, a 404 not a failure, wrong shapes, no list on the
 take-back path), `sweepScript` (same note only, same guards, user or list
 failures return without throwing, prefix and encoding), and the scripts run in
 JavaScriptCore against the stub `fetch` (`mintScript` returns `id` and `user`;
-`deleteScript` url, header, encoding, error answer and throw). The controller's
-`.discard` to delete and Cancel to sweep wiring is not tested: it needs a seam
-around the web view (ganymede-ui automation issue). `HubSignInView.swift` is
-now in the `GanymedeTests` sources in `apple/project.yml`, which the tag test
-needs. Swift can't build in the container this was written in, so the Mac CI
-run is the first build.
+`deleteScript` url, header, encoding, error answer and throw).
+
+The controller's decisions are pure functions with their own tests, and the
+controller only executes them: `HubServer.canRunTokenScript(onPage:)` (the
+Hub, another site, another scheme or port, a lookalike host, nil),
+`HubSignInState.sweepsOnCancel(onHub:)` (open after a mint on the Hub; not
+off the Hub, not before a mint, not closed by Cancel or by a token),
+`HubSignInState.stopsLoadingOnCancel(sweepRunning:)`,
+`MintOutcome.tokenToDelete` (only `.discard`), and `HubDeleteResult.from`
+(ok, 404 is done, 403 and 500 fail, no status, not a dictionary, a throw).
+The wiring of a real web view to them, and the real-Hub checks, are lines on
+ganymede-ui#1199. `HubSignInView.swift` is now in the `GanymedeTests` sources
+in `apple/project.yml`, which the tag test needs. Swift can't build in the
+container this was written in, so the Mac CI run is the first build.
 
 The JupyterHub section's Unreleased note already covers all of this, so no
 new note.

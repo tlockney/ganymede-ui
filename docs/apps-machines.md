@@ -105,8 +105,9 @@ password:
   addresses, to sign in: for a plain http Hub elsewhere, such as `http://name.ts.net:8000/`,
   paste the token too. If
   getting the token takes more than 30 seconds, the sheet says so: you can
-  keep waiting (a token that arrives afterwards is still used), press
-  **Try Again**, or paste a token.
+  keep waiting (a token that arrives afterwards is still used, while the
+  sheet stays on the Hub's token page), press **Try Again**, or paste a
+  token.
 
   > [!NOTE]
   > **Unreleased.** Available only from a build of `main` (HEAD), not in

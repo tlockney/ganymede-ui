@@ -146,6 +146,16 @@ struct HubServer: Equatable {
         return Self.effectivePort(scheme: aScheme, port: a.port) == Self.effectivePort(scheme: aScheme, port: hub.port)
     }
 
+    /// Whether a script that sends the person's Hub session to `hub/api/...`
+    /// (the delete and the Cancel sweep) may run in the page showing, given
+    /// its URL as of the last commit (not a page still loading): only on
+    /// the Hub's own origin, else the request would go to another site. Nil
+    /// (no page has committed) is no.
+    func canRunTokenScript(onPage url: URL?) -> Bool {
+        guard let url else { return false }
+        return isOnHub(url)
+    }
+
     /// Whether `url` is the Hub's token page: on the Hub (`isOnHub`) and
     /// exactly `prefix + "hub/token"` (a trailing slash is fine, a query is
     /// ignored). The only page the minting script runs on.
@@ -435,6 +445,30 @@ enum HubTokenResult: Equatable {
     }
 }
 
+/// What the delete script (`HubServer.deleteScript`) answered, as the
+/// controller logs it: a 404 means the token is already gone (a newer mint's
+/// sweep took it), which is as good as deleted.
+enum HubDeleteResult: Equatable {
+    case done
+    /// What to log: the token stays on the Hub's Token page.
+    case failed(String)
+
+    /// From the script's value: `{ok: true}` is done, so is `{ok: false,
+    /// status: 404}`; any other status, or none, fails.
+    static func from(_ value: Any?) -> HubDeleteResult {
+        let answer = value as? [String: Any]
+        if answer?["ok"] as? Bool == true { return .done }
+        let status = (answer?["status"] as? NSNumber)?.intValue
+        if status == 404 { return .done }
+        return .failed(status.map { "the Hub answered \($0)" } ?? "the request failed")
+    }
+
+    /// From the script call throwing.
+    static func from(error: Error) -> HubDeleteResult {
+        .failed(error.localizedDescription)
+    }
+}
+
 /// What the sign-in sheet is doing and what to do next, apart from WebKit
 /// (`HubSignInController` is only the plumbing): every guard is here so the
 /// Mac tests cover it.
@@ -489,6 +523,28 @@ struct HubSignInState: Equatable {
         /// A token of a mint a Try Again or a newer mint replaced: delete it on the Hub
         /// (`HubServer.deleteScript`) and carry on with the newer mint.
         case discard(id: String, user: String)
+
+        /// The token to delete on the Hub, if any: only `.discard` has one.
+        var tokenToDelete: (id: String, user: String)? {
+            guard case .discard(let id, let user) = self else { return nil }
+            return (id, user)
+        }
+    }
+
+    /// Whether Cancel sweeps the sheet's tokens (`HubServer.sweepScript`),
+    /// asked before `cancel()`: the sheet isn't closed (a token handed over
+    /// was swept by its mint, and a second Cancel has nothing to add), at
+    /// least one mint started (else the sheet made no token), and the page
+    /// showing is on the Hub (`HubServer.canRunTokenScript`).
+    func sweepsOnCancel(onHub: Bool) -> Bool {
+        !closed && generation > 0 && onHub
+    }
+
+    /// Whether Cancel stops the web view's loading. Not while a sweep runs
+    /// (a second Cancel, the sheet going away): the sweep relies on nothing
+    /// but the web view staying alive, so it is left alone.
+    static func stopsLoadingOnCancel(sweepRunning: Bool) -> Bool {
+        !sweepRunning
     }
 
     /// A page finished loading. True: start a mint now (for the generation
