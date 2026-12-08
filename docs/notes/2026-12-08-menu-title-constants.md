@@ -17,8 +17,10 @@ What moved where (all in `apple/Sources/Ganymede/`):
   Window, Close), `GanymedeApp.swift` (Open…, Open Folder…, Agent Settings…),
   `Terminal/TerminalWindow.swift` (File › New Terminal) and
   `Tabs/WorkspaceTabCommands.swift` (the Window menu's tab items).
-  The bottom panel's and iPad's New Terminal and Close buttons are other
-  controls and keep their literals.
+  Other controls keep their literals: the bottom panel's, the toolbar's
+  terminal menu's and the iPad's New Terminal and Close buttons, and the tab
+  strip's context-menu Move Tab to New Window. `MenuCommands.find` searches
+  only the menu bar.
 - API Reference uses `APIReferenceResources.title`, which the Help menu
   already used.
 

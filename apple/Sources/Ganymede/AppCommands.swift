@@ -378,7 +378,8 @@ enum MacMenuTitle {
 }
 
 /// Menu titles macOS writes, not the app, so no menu code of ours can share
-/// them (#1197): the table lists them as fallbacks beside the app's own.
+/// them (#1197). The table finds Settings… by this title alone, and lists
+/// Show Next and Show Previous Tab as fallbacks beside the app's own titles.
 /// `Settings…` is the app menu's item SwiftUI adds for the `Settings` scene
 /// (`rebindable: false`). `Show Next Tab` and `Show Previous Tab` are the
 /// Window menu items AppKit adds for windows that use native tabs; the
