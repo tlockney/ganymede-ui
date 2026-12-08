@@ -642,6 +642,10 @@ export function App() {
   // stops a run in progress.
   useEffect(() => {
     if (runFor && runFor.path !== openPath) setRunFor(undefined);
+    // The same for Notebook Access and Publish: their server calls would
+    // otherwise reach whichever backend is current for the old path.
+    setAccessFor(a => (a && a.path !== openPath ? undefined : a));
+    setPublishFor(p => (p && p.path !== openPath ? undefined : p));
   }, [runFor, openPath]);
   /** The parameters each notebook last ran with from the sheet, by path. */
   const lastParams = useRef(new Map<string, string>());
@@ -725,6 +729,10 @@ export function App() {
           // and load the same path from a server that may not have it. The
           // pane's last save goes through the old backend's services (#792).
           setOpenPath(undefined);
+          // And so does a close still waiting on that notebook's save: its
+          // Unsaved edits dialog would be for a notebook already gone.
+          closeTry.current++;
+          setBlockedClose(undefined);
           if (pendingConsole.current !== undefined) {
             // A tab's own record, if it has one (a restored tab, a reopened
             // console), else a new console with the tab's id (#735).
@@ -929,7 +937,11 @@ export function App() {
     contents: backend?.services.contents,
     dir: effectiveFolder,
     writable: folderWritable,
-    onCopied: paths => void openNotebook(paths[0]),
+    onCopied: (paths, copiedTo) => {
+      // Not if the backend changed while the copy ran (#1282).
+      if (backendRef.current?.services.contents !== copiedTo) return;
+      void openNotebook(paths[0]);
+    },
     onError: setNewError,
   });
 

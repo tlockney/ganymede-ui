@@ -53,6 +53,8 @@ const mocks = vi.hoisted(() => ({
   controller: undefined as
     undefined | ({ dirty: boolean; save: () => Promise<boolean> } & Record<string, unknown>),
   loadHostGrants: vi.fn(),
+  /** The path of every pane render since a test last emptied it. */
+  panePaths: [] as string[],
   /** The last pane's `onRenamed`. */
   onRenamed: undefined as undefined | ((from: string, to: string) => void),
   /** The last pane's `places` (#832). */
@@ -214,6 +216,7 @@ vi.mock('./components/NotebookPane', async () => {
       onLoadError?(failed: boolean): void;
       onRenamed?(from: string, to: string): void;
     }) => {
+      mocks.panePaths.push(path);
       mocks.places = places;
       mocks.onRenamed = onRenamed;
       mocks.onController = onController;
@@ -258,6 +261,7 @@ beforeEach(() => {
   mocks.copyExamples = undefined;
   mocks.addExamples = undefined;
   mocks.paletteFolder = undefined;
+  mocks.panePaths = [];
   mocks.signedInHere.mockReset().mockResolvedValue(false);
   localStorage.clear();
   resetAgentStorageKeysForTests();
@@ -7203,6 +7207,7 @@ describe('a backend that arrives while the first one still serves the page (#122
     await waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByTestId('pane')).toBeNull());
     const arrive = async () => {
+      mocks.panePaths = [];
       await act(async () => resolve(fakeBackend(second.services, { kind: 'browser' })));
       await waitFor(() => expect(screen.queryByText('Where should kernels run?')).toBeNull());
     };
@@ -7223,7 +7228,7 @@ describe('a backend that arrives while the first one still serves the page (#122
    * on the second one.
    */
   const askThenSwitch = async (ask: () => Promise<boolean>) => {
-    const { second, discard, arrive } = await slowSecond();
+    const { discard, arrive } = await slowSecond();
     await openMoons();
     expect(await ask()).toBe(false);
     await screen.findByRole('dialog', { name: 'Unsaved edits' });
@@ -7235,34 +7240,34 @@ describe('a backend that arrives while the first one still serves the page (#122
     // The notebook closed through the normal pane unmount, which hands the
     // last save to the server it was opened on: nothing is discarded.
     expect(discard).not.toHaveBeenCalled();
-    // (The recents check stats a path with `content: false`; a pane loads it with content.)
-    expect(second.contents.get).not.toHaveBeenCalledWith('work/Rings.ipynb', { content: true });
-    expect(second.contents.get).not.toHaveBeenCalledWith('work/Moons.ipynb', { content: true });
+    // No pane was rendered for either path once the second server arrived.
+    expect(mocks.panePaths).toEqual([]);
   };
 
-  it('does not close the notebook for close-notebook', async () => {
+  it('a close-notebook asked on the first server does nothing on the second', async () => {
     await askThenSwitch(() => window.ganymede!.command('close-notebook'));
   });
 
-  it('does not open another notebook for open', async () => {
+  it('an open asked on the first server opens nothing on the second', async () => {
     await askThenSwitch(() => window.ganymede!.command('open', 'work/Rings.ipynb'));
   });
 
-  it('does not start a console for new-duckdb-console', async () => {
+  it('a new-duckdb-console asked on the first server starts nothing on the second', async () => {
     await askThenSwitch(() => window.ganymede!.command('new-duckdb-console', 'work'));
   });
 
-  it('does not show a recent console for open-console', async () => {
+  it('an open-console asked on the first server shows nothing on the second', async () => {
     await askThenSwitch(() => window.ganymede!.command('open-console', 'past'));
   });
 
   describe('a notebook opened while the second server is slow (#1282)', () => {
     it('closes when the second server arrives, and its path is never asked of it', async () => {
-      const { second, arrive } = await slowSecond();
+      const { arrive } = await slowSecond();
       await openMoons();
       await arrive();
       await waitFor(() => expect(screen.queryByTestId('pane')).toBeNull());
-      expect(second.contents.get).not.toHaveBeenCalledWith('work/Moons.ipynb', { content: true });
+      // Moons never got a pane on the second server (a re-keyed one would render again).
+      expect(mocks.panePaths).toEqual([]);
     });
 
     it('closes a dirty one without discarding its edits', async () => {
@@ -7271,6 +7276,68 @@ describe('a backend that arrives while the first one still serves the page (#122
       await arrive();
       await waitFor(() => expect(screen.queryByTestId('pane')).toBeNull());
       expect(discard).not.toHaveBeenCalled();
+    });
+
+    it('shows no Unsaved edits dialog for a close that was waiting on its save', async () => {
+      const { arrive } = await slowSecond();
+      let finish!: (saved: boolean) => void;
+      mocks.controller!.save = vi.fn(() => new Promise<boolean>(r => (finish = r)));
+      await openMoons();
+      let asked!: Promise<boolean>;
+      act(() => {
+        asked = window.ganymede!.command('open', 'work/Rings.ipynb');
+      });
+      await waitFor(() => expect(mocks.controller!.save).toHaveBeenCalled());
+      await arrive();
+      await waitFor(() => expect(screen.queryByTestId('pane')).toBeNull());
+      await act(async () => finish(false));
+      expect(await asked).toBe(false);
+      expect(screen.queryByRole('dialog', { name: 'Unsaved edits' })).toBeNull();
+      expect(screen.queryByTestId('pane')).toBeNull();
+    });
+
+    it('closes the Notebook Access sheet of the notebook, and asks the second server nothing', async () => {
+      const { arrive } = await slowSecond();
+      mocks.loadHostGrants.mockResolvedValue({
+        path: 'work/Moons.ipynb',
+        grant: {},
+        defaults: { read: [''], edit_self: true, run: [] },
+      });
+      await openMoons();
+      expect(await window.ganymede!.command('notebook-access')).toBe(true);
+      expect(await screen.findByText(/Access for Moons\.ipynb/)).toBeInTheDocument();
+      await waitFor(() => expect(mocks.loadHostGrants).toHaveBeenCalled());
+      const loads = mocks.loadHostGrants.mock.calls.length;
+      await arrive();
+      await waitFor(() => expect(screen.queryByText(/Access for Moons\.ipynb/)).toBeNull());
+      expect(mocks.loadHostGrants.mock.calls.length).toBe(loads);
+    });
+
+    it('closes the Publish sheet of the notebook', async () => {
+      const { arrive } = await slowSecond();
+      await openMoons();
+      expect(await window.ganymede!.command('publish')).toBe(true);
+      expect(await screen.findByRole('dialog', { name: /Publish/ })).toBeInTheDocument();
+      await arrive();
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: /Publish/ })).toBeNull());
+    });
+
+    it('does not open a notebook dropped while connecting once the second server arrives', async () => {
+      const { first, arrive } = await slowSecond();
+      let finish!: () => void;
+      const save = first.contents.save as ReturnType<typeof vi.fn>;
+      save.mockImplementation((path: string) => new Promise(r => (finish = () => r({ path }))));
+      const notebook = new File([JSON.stringify({ nbformat: 4, cells: [] })], 'Callisto.ipynb');
+      fireEvent.drop(document.querySelector('.content')!, {
+        dataTransfer: { types: ['Files'], files: [notebook] },
+      });
+      await waitFor(() => expect(save).toHaveBeenCalled());
+      await arrive();
+      mocks.panePaths = [];
+      await act(async () => finish());
+      await act(async () => {});
+      expect(screen.queryByTestId('pane')).toBeNull();
+      expect(mocks.panePaths).toEqual([]);
     });
 
     it('stays open on the first server when the connection fails', async () => {
