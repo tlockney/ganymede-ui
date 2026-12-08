@@ -14,7 +14,6 @@ import {
   connect,
   SAME_ORIGIN,
   saveConfig,
-  serverName,
   signedInHere,
 } from './lib/backends';
 import { initialConfig, isAppOrMountedServer, isAppServer, sameBackend } from './lib/app-config';
@@ -176,7 +175,8 @@ import {
   useMounts,
 } from './lib/mounts';
 import { copySample } from './lib/sample';
-import { pendingHandoffs, shownHandoff } from './lib/rename';
+import { hostLabel } from './lib/backend-host';
+import { pendingHandoffs, shownHandoff, wasShown } from './lib/rename';
 import { SERVER_TIMEOUT_MS } from './lib/server-request';
 import { refreshKernelsOnReturn } from './lib/kernel-refresh';
 import { StorageNotice } from './components/StorageNotice';
@@ -267,6 +267,9 @@ const KEEPS_REFERENCE = new Set([
   'set-dir',
 ]);
 
+/** Keys the page notices for failed last saves (#1289), one per save. */
+let nextSwitchSaveError = 0;
+
 export function App() {
   const scheme = useColorScheme();
   useJupyterLabTheme(scheme);
@@ -348,7 +351,7 @@ export function App() {
    * left (#1289), until dismissed. Apart from `newError`, which goes when
    * something else opens.
    */
-  const [switchSaveErrors, setSwitchSaveErrors] = useState<string[]>([]);
+  const [switchSaveErrors, setSwitchSaveErrors] = useState<{ id: number; message: string }[]>([]);
   const [backend, setBackend] = useState<Backend>();
   const backendRef = useRef(backend);
   backendRef.current = backend;
@@ -833,16 +836,18 @@ export function App() {
       // the pane that made it is gone. Not if the person went back to that
       // server meanwhile: the pane that opens the file there tells them.
       const scope = recentsKey(b.config);
-      const server = serverName(b.config);
+      const server = hostLabel(b.config) || 'this browser';
       const handoffs = pendingHandoffs(scope);
       for (const h of handoffs) {
         void h.then(
           why => {
             const now = backendRef.current;
-            if (!why || (now && recentsKey(now.config) === scope)) return;
+            // Once per save: this runs again for it when the next switch
+            // finds it pending too, and a reload may have shown it.
+            if (!why || wasShown(h) || (now && recentsKey(now.config) === scope)) return;
             shownHandoff(h);
             const said = `On ${server}: ${why}${/[.!?]$/.test(why) ? '' : '.'} Any edits kept on this device come back when you open the notebook on ${server} again.`;
-            setSwitchSaveErrors(list => (list.includes(said) ? list : [...list, said]));
+            setSwitchSaveErrors(list => [...list, { id: nextSwitchSaveError++, message: said }]);
           },
           () => {},
         );
@@ -2471,12 +2476,12 @@ export function App() {
                 />
               )
             }
-            {switchSaveErrors.map(message => (
-              <div className="pane-notice" role="alert" key={message}>
+            {switchSaveErrors.map(({ id, message }) => (
+              <div className="pane-notice" role="alert" key={id}>
                 <span>{message}</span>
                 <button
                   className="pane-notice-dismiss"
-                  onClick={() => setSwitchSaveErrors(list => list.filter(m => m !== message))}
+                  onClick={() => setSwitchSaveErrors(list => list.filter(e => e.id !== id))}
                 >
                   Dismiss
                 </button>

@@ -6,7 +6,7 @@
  * the last save of a notebook just closed, whose pane is already gone;
  * it asks only when something couldn't be saved.
  */
-import { pendingHandoffs, shownHandoff } from './rename';
+import { pendingHandoffs, shownHandoff, wasShown } from './rename';
 
 /** Saves a notebook if it has edits; true when nothing is left unsaved. */
 export type ReloadGuard = () => Promise<boolean>;
@@ -47,7 +47,8 @@ async function run(reload: () => void, ask: (message: string) => boolean): Promi
       handoffs.map(h => h.catch((e: unknown) => (e instanceof Error ? e.message : String(e)))),
     ),
   ]);
-  const why = [...new Set(handed.filter((m): m is string => !!m))];
+  // Not what the page told the person while this waited (#1289).
+  const why = [...new Set(handed.filter((m, i): m is string => !!m && !wasShown(handoffs[i]!)))];
   if (why.length > 0 || !saved.every(Boolean)) {
     // Asked, so said: a No leaves the page, and the pane that opens one
     // of these files later doesn't say it again.

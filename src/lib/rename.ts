@@ -122,9 +122,22 @@ export function pendingHandoffs(scope?: string): Promise<string | undefined>[] {
   return [...new Set(saves)];
 }
 
+/** Saves whose failure was shown, so the page and a reload don't both say it. */
+const shown = new WeakSet<Promise<string | undefined>>();
+
 /** Forgets `handed` (from `handedOff` or `pendingHandoffs`) once its failure was shown. */
 export function shownHandoff(handed: Promise<string | undefined>): void {
+  shown.add(handed);
   for (const [key, h] of handoffs) if (h.save === handed) handoffs.delete(key);
+}
+
+/**
+ * Whether `handed`'s failure was already shown (`shownHandoff`): for a
+ * caller that got it from `pendingHandoffs` before the failure was shown
+ * by another, such as a reload waiting while the page tells the person.
+ */
+export function wasShown(handed: Promise<string | undefined>): boolean {
+  return shown.has(handed);
 }
 
 /**

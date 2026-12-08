@@ -7419,11 +7419,11 @@ describe('a backend that arrives while the first one still serves the page (#122
       const oldScope = recentsKey(fakeBackend(fakeServices({}).services).config);
       const failure = 'Couldn’t save the latest edits to Moons.ipynb: Disk full';
       const told =
-        'On the previous server: Couldn’t save the latest edits to Moons.ipynb: Disk full. Any edits kept on this device come back when you open the notebook on the previous server again.';
+        'On local server: Couldn’t save the latest edits to Moons.ipynb: Disk full. Any edits kept on this device come back when you open the notebook on local server again.';
       /** What the pane that closed on the old server leaves, still saving. */
-      const leave = () => {
+      const leave = (path = 'work/Moons.ipynb') => {
         let settle!: (why?: string) => void;
-        handOff(oldScope, 'work/Moons.ipynb', new Promise(r => (settle = r)));
+        handOff(oldScope, path, new Promise(r => (settle = r)));
         return settle;
       };
       afterEach(() => {
@@ -7450,6 +7450,16 @@ describe('a backend that arrives while the first one still serves the page (#122
         expect(screen.queryByRole('alert')).toBeNull();
       });
 
+      it('does not double the full stop when the pane’s message ends in one', async () => {
+        const { arrive } = await slowSecond();
+        await openMoons();
+        const settle = leave();
+        await arrive();
+        await act(async () => settle(`${failure}.`));
+        expect(await screen.findByRole('alert')).toHaveTextContent(told);
+        expect(screen.getByRole('alert')).not.toHaveTextContent('..');
+      });
+
       it('says nothing when the last save went through', async () => {
         const { first, arrive } = await slowSecond();
         await openMoons();
@@ -7471,6 +7481,55 @@ describe('a backend that arrives while the first one still serves the page (#122
         expect(handedOff(oldScope, 'work/Moons.ipynb')).toBeDefined();
         await act(async () => settle(failure));
         expect(await screen.findByRole('alert')).toHaveTextContent(told);
+      });
+
+      it('tells of two failures that read the same, once each', async () => {
+        const { arrive } = await slowSecond();
+        await openMoons();
+        // Two files named alike in two folders, failing for the same reason.
+        const settleA = leave('work/Moons.ipynb');
+        const settleB = leave('other/Moons.ipynb');
+        await arrive();
+        await act(async () => {
+          settleA(failure);
+          settleB(failure);
+        });
+        await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
+        for (const alert of screen.getAllByRole('alert')) expect(alert).toHaveTextContent(told);
+        // Each Dismiss takes away its own.
+        await userEvent.click(
+          within(screen.getAllByRole('alert')[0]!).getByRole('button', { name: 'Dismiss' }),
+        );
+        expect(screen.getAllByRole('alert')).toHaveLength(1);
+      });
+
+      it('tells of one save once when two switches both find it pending', async () => {
+        const { first, arrive } = await slowSecond();
+        await openMoons();
+        const settle = leave();
+        await arrive();
+        // Back on the old server, then away again: that backend's disposal
+        // finds the same save pending, as the first one's did.
+        mocks.connect.mockResolvedValueOnce(fakeBackend(first.services));
+        expect(await window.ganymede!.command('connect')).toBe(true);
+        let sheet = await screen.findByRole('dialog', { name: 'Where should kernels run?' });
+        await userEvent.click(within(sheet).getByRole('radio', { name: /Ganymede server/ }));
+        await userEvent.click(within(sheet).getByRole('button', { name: 'Connect' }));
+        await waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(3));
+        await waitFor(() => expect(screen.queryByText('Where should kernels run?')).toBeNull());
+        mocks.connect.mockResolvedValueOnce(
+          fakeBackend(fakeServices({ '': [] }).services, { kind: 'browser' }),
+        );
+        expect(await window.ganymede!.command('connect')).toBe(true);
+        sheet = await screen.findByRole('dialog', { name: 'Where should kernels run?' });
+        await userEvent.click(within(sheet).getByRole('radio', { name: /This browser/ }));
+        await userEvent.click(within(sheet).getByRole('button', { name: 'Connect' }));
+        await waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(4));
+        await waitFor(() => expect(screen.queryByText('Where should kernels run?')).toBeNull());
+        await act(async () => settle(failure));
+        expect(await screen.findByRole('alert')).toHaveTextContent(told);
+        await act(async () => {});
+        expect(screen.getAllByRole('alert')).toHaveLength(1);
       });
 
       it('leaves it to the pane when the person goes back to the old server first', async () => {

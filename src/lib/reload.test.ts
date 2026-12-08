@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UNSAVED_RELOAD, guardReload, reloadPage } from './reload';
-import { handOff, handedOff } from './rename';
+import { handOff, handedOff, pendingHandoffs, shownHandoff } from './rename';
 
 const SCOPE = 'ganymede:http://old';
 const OTHER = 'ganymede:http://new';
@@ -104,6 +104,21 @@ describe('reloadPage and a closed notebook’s last save (#375)', () => {
     );
     expect(handedOff(SCOPE, 'moons/Io.ipynb')).toBeUndefined();
     expect(handedOff(OTHER, 'moons/Io.ipynb')).toBeUndefined();
+  });
+
+  it('does not say again what the page said while it waited (#1289)', async () => {
+    let finish!: (why?: string) => void;
+    handOff(SCOPE, 'moons/Io.ipynb', new Promise(r => (finish = r)));
+    const [pending] = pendingHandoffs();
+    // The page tells the person as soon as the save fails, as App does.
+    void pending!.then(why => why && shownHandoff(pending!));
+    const ask = vi.fn(() => false);
+    const reload = vi.fn();
+    const reloading = reloadPage(reload, ask);
+    finish('Couldn’t save the latest edits to Io.ipynb: Gone');
+    expect(await reloading).toBe(true);
+    expect(ask).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalledOnce();
   });
 
   it('reloads without asking once the save is done', async () => {

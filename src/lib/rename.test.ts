@@ -7,6 +7,7 @@ import {
   renameFile,
   renamedPath,
   shownHandoff,
+  wasShown,
 } from './rename';
 
 const SCOPE = 'ganymede:http://old';
@@ -88,6 +89,14 @@ describe('handOff by server (#1289)', () => {
     await a;
     await new Promise(r => setTimeout(r, 0));
     expect(pendingHandoffs()).toEqual([]);
+  });
+
+  it('remembers which saves were shown', () => {
+    const a = new Promise<string | undefined>(() => {});
+    handOff(SCOPE, 'Io.ipynb', a);
+    expect(wasShown(a)).toBe(false);
+    shownHandoff(a);
+    expect(wasShown(a)).toBe(true);
   });
 
   it('does not mix a scope and a path that join to the same text', () => {
