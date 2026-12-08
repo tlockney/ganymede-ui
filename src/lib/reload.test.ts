@@ -106,7 +106,7 @@ describe('reloadPage and a closed notebook’s last save (#375)', () => {
     expect(handedOff(OTHER, 'moons/Io.ipynb')).toBeUndefined();
   });
 
-  it('does not say again what the page said while it waited (#1289)', async () => {
+  it('lists a failure the page also told while it waited (#1289)', async () => {
     let finish!: (why?: string) => void;
     handOff(SCOPE, 'moons/Io.ipynb', new Promise(r => (finish = r)));
     const [pending] = pendingHandoffs();
@@ -116,9 +116,11 @@ describe('reloadPage and a closed notebook’s last save (#375)', () => {
     const reload = vi.fn();
     const reloading = reloadPage(reload, ask);
     finish('Couldn’t save the latest edits to Io.ipynb: Gone');
-    expect(await reloading).toBe(true);
-    expect(ask).not.toHaveBeenCalled();
-    expect(reload).toHaveBeenCalledOnce();
+    // The page's notice goes with the page: the confirm still says why.
+    expect(await reloading).toBe(false);
+    expect(ask).toHaveBeenCalledOnce();
+    expect(ask).toHaveBeenCalledWith(expect.stringContaining('Io.ipynb: Gone'));
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it('reloads without asking once the save is done', async () => {

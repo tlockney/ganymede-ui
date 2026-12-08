@@ -7208,7 +7208,10 @@ describe('a backend that arrives while the first one still serves the page (#122
    * meanwhile Moons opens on the page, dirty too. `arrive` and `fail` end
    * the second connection.
    */
-  const slowSecond = async () => {
+  const slowSecond = async (
+    firstConfig?: BackendConfig,
+    secondConfig: BackendConfig = { kind: 'browser' },
+  ) => {
     const undo = vi.fn();
     const discard = vi.fn(() => undo);
     mocks.controller = {
@@ -7226,7 +7229,7 @@ describe('a backend that arrives while the first one still serves the page (#122
       ],
     });
     Object.assign(first.services, { dispose: vi.fn() });
-    saveConsole(recentsKey(fakeBackend(first.services).config), {
+    saveConsole(recentsKey(fakeBackend(first.services, firstConfig).config), {
       id: 'past',
       name: 'Past',
       folder: 'work',
@@ -7237,13 +7240,15 @@ describe('a backend that arrives while the first one still serves the page (#122
     Object.assign(second.services, { dispose: vi.fn() });
     let resolve!: (b: Backend) => void;
     let reject!: (e: Error) => void;
-    mocks.connect.mockResolvedValueOnce(fakeBackend(first.services)).mockImplementation(
-      () =>
-        new Promise<Backend>((res, rej) => {
-          resolve = res;
-          reject = rej;
-        }),
-    );
+    mocks.connect
+      .mockResolvedValueOnce(fakeBackend(first.services, firstConfig))
+      .mockImplementation(
+        () =>
+          new Promise<Backend>((res, rej) => {
+            resolve = res;
+            reject = rej;
+          }),
+      );
     history.replaceState(null, '', '/?kernels=server&open=work/Orbits.ipynb');
     render(<App />);
     expect(await screen.findByTestId('pane')).toHaveTextContent('work/Orbits.ipynb');
@@ -7256,7 +7261,7 @@ describe('a backend that arrives while the first one still serves the page (#122
     await waitFor(() => expect(screen.queryByTestId('pane')).toBeNull());
     const arrive = async () => {
       mocks.panePaths = [];
-      await act(async () => resolve(fakeBackend(second.services, { kind: 'browser' })));
+      await act(async () => resolve(fakeBackend(second.services, secondConfig)));
       await waitFor(() => expect(screen.queryByText('Where should kernels run?')).toBeNull());
     };
     return { first, second, discard, undo, arrive, fail: (e: Error) => act(async () => reject(e)) };
@@ -7483,10 +7488,11 @@ describe('a backend that arrives while the first one still serves the page (#122
         expect(await screen.findByRole('alert')).toHaveTextContent(told);
       });
 
-      it('tells of two failures that read the same, once each', async () => {
+      it('tells once of two failures that read the same in one disposal', async () => {
         const { arrive } = await slowSecond();
         await openMoons();
-        // Two files named alike in two folders, failing for the same reason.
+        // Two files named alike in two folders, failing for the same reason:
+        // the text can't tell them apart, so it is told once.
         const settleA = leave('work/Moons.ipynb');
         const settleB = leave('other/Moons.ipynb');
         await arrive();
@@ -7494,13 +7500,96 @@ describe('a backend that arrives while the first one still serves the page (#122
           settleA(failure);
           settleB(failure);
         });
+        expect(await screen.findByRole('alert')).toHaveTextContent(told);
+        await act(async () => {});
+        expect(screen.getAllByRole('alert')).toHaveLength(1);
+        // Both were marked shown, so neither tells again.
+        expect(handedOff(oldScope, 'work/Moons.ipynb')).toBeUndefined();
+        expect(handedOff(oldScope, 'other/Moons.ipynb')).toBeUndefined();
+        await userEvent.click(
+          within(screen.getByRole('alert')).getByRole('button', { name: 'Dismiss' }),
+        );
+        expect(screen.queryByRole('alert')).toBeNull();
+      });
+
+      it('tells different failures separately', async () => {
+        const { arrive } = await slowSecond();
+        await openMoons();
+        const settleA = leave('work/Moons.ipynb');
+        const settleB = leave('work/Rings.ipynb');
+        await arrive();
+        await act(async () => {
+          settleA(failure);
+          settleB('Couldn’t save the latest edits to Rings.ipynb: Disk full');
+        });
         await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
-        for (const alert of screen.getAllByRole('alert')) expect(alert).toHaveTextContent(told);
         // Each Dismiss takes away its own.
         await userEvent.click(
           within(screen.getAllByRole('alert')[0]!).getByRole('button', { name: 'Dismiss' }),
         );
         expect(screen.getAllByRole('alert')).toHaveLength(1);
+      });
+
+      it('tells once of a save a pane closing mid-rename left under two paths', async () => {
+        const { arrive } = await slowSecond();
+        await openMoons();
+        // An earlier save at the new path that hasn't been shown, so the
+        // unmount's second hand-off there stores a combined promise.
+        const earlier = leave('work/Rings.ipynb');
+        let settle!: (why?: string) => void;
+        const work = new Promise<string | undefined>(r => (settle = r));
+        handOff(oldScope, 'work/Rings.ipynb', work);
+        handOff(oldScope, 'work/Moons.ipynb', work);
+        expect(pendingHandoffs(oldScope).length).toBeGreaterThan(1);
+        await arrive();
+        await act(async () => {
+          earlier(undefined);
+          settle(failure);
+        });
+        expect(await screen.findByRole('alert')).toHaveTextContent(told);
+        await act(async () => {});
+        expect(screen.getAllByRole('alert')).toHaveLength(1);
+        expect(pendingHandoffs(oldScope)).toEqual([]);
+      });
+
+      it('tells of a save that rejects, by the error’s message', async () => {
+        const { arrive } = await slowSecond();
+        await openMoons();
+        let reject!: (e: unknown) => void;
+        const work = new Promise<string | undefined>((_, rej) => (reject = rej));
+        handOff(oldScope, 'work/Moons.ipynb', work);
+        await arrive();
+        await act(async () => reject(new Error('Connection lost')));
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+          'On local server: Connection lost. Any edits kept on this device come back when you open the notebook on local server again.',
+        );
+        expect(handedOff(oldScope, 'work/Moons.ipynb')).toBeUndefined();
+      });
+
+      it('names a server by its host', async () => {
+        const config: BackendConfig = {
+          kind: 'ganymede',
+          url: 'http://lab.example:8888',
+          token: 't',
+        };
+        const { arrive } = await slowSecond(config);
+        await openMoons();
+        handOff(recentsKey(config), 'work/Moons.ipynb', Promise.resolve(failure));
+        await arrive();
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+          'On lab.example:8888: Couldn’t save the latest edits to Moons.ipynb: Disk full. Any edits kept on this device come back when you open the notebook on lab.example:8888 again.',
+        );
+      });
+
+      it('names the browser backend as this browser', async () => {
+        const config: BackendConfig = { kind: 'browser' };
+        const { arrive } = await slowSecond(config, { kind: 'ganymede', url: '', token: 't' });
+        await openMoons();
+        handOff(recentsKey(config), 'work/Moons.ipynb', Promise.resolve(failure));
+        await arrive();
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+          'On this browser: Couldn’t save the latest edits to Moons.ipynb: Disk full. Any edits kept on this device come back when you open the notebook on this browser again.',
+        );
       });
 
       it('tells of one save once when two switches both find it pending', async () => {

@@ -103,9 +103,14 @@ export function handOff(scope: string, path: string, work: Promise<string | unde
   const before = handoffs.get(key)?.save;
   const all = before ? Promise.all([before, work]).then(([a, b]) => b ?? a) : work;
   handoffs.set(key, { scope, save: all });
-  void all.then(failed => {
-    if (!failed && handoffs.get(key)?.save === all) handoffs.delete(key);
-  });
+  void all.then(
+    failed => {
+      if (!failed && handoffs.get(key)?.save === all) handoffs.delete(key);
+    },
+    // A save that rejects stays, for whoever shows it; this chain is only
+    // the cleanup of one that went through.
+    () => {},
+  );
 }
 
 /**

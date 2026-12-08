@@ -838,18 +838,26 @@ export function App() {
       const scope = recentsKey(b.config);
       const server = hostLabel(b.config) || 'this browser';
       const handoffs = pendingHandoffs(scope);
+      // What this disposal has told: a pane closing mid-rename leaves one
+      // save under two paths (two promises, one message), and the person
+      // needs it once. Texts alike from two files read as one here too.
+      const told = new Set<string>();
+      const tell = (h: Promise<string | undefined>, why: string | undefined) => {
+        const now = backendRef.current;
+        // Once per save: this runs again for it when the next switch
+        // finds it pending too, and a reload may have shown it.
+        if (!why || wasShown(h) || (now && recentsKey(now.config) === scope)) return;
+        shownHandoff(h);
+        const said = `On ${server}: ${why}${/[.!?]$/.test(why) ? '' : '.'} Any edits kept on this device come back when you open the notebook on ${server} again.`;
+        if (told.has(said)) return;
+        told.add(said);
+        setSwitchSaveErrors(list => [...list, { id: nextSwitchSaveError++, message: said }]);
+      };
       for (const h of handoffs) {
         void h.then(
-          why => {
-            const now = backendRef.current;
-            // Once per save: this runs again for it when the next switch
-            // finds it pending too, and a reload may have shown it.
-            if (!why || wasShown(h) || (now && recentsKey(now.config) === scope)) return;
-            shownHandoff(h);
-            const said = `On ${server}: ${why}${/[.!?]$/.test(why) ? '' : '.'} Any edits kept on this device come back when you open the notebook on ${server} again.`;
-            setSwitchSaveErrors(list => [...list, { id: nextSwitchSaveError++, message: said }]);
-          },
-          () => {},
+          why => tell(h, why),
+          // A save that rejects, as a reload reports one.
+          (e: unknown) => tell(h, e instanceof Error ? e.message : String(e)),
         );
       }
       void Promise.race([Promise.allSettled(handoffs), late]).then(() => {

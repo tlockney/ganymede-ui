@@ -158,10 +158,10 @@ manager shuts them down first, which terminates their Workers.
 
 A pane's last save is left under the server's scope (`recentsKey`) and the
 path, so a pane opening the same path on another server doesn't wait for
-it or show its failure. When a closed pane's last save fails on a server
-the page has left, the page shows a dismissable notice naming that server,
-unless the person has gone back to it, where the pane that opens the file
-tells them.
+it or show its failure. When the page lets a server go, it shows a
+dismissable notice naming that server for each last save left on it that
+failed and wasn't shown yet, unless the person has gone back to it, where
+the pane that opens the file tells them.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
