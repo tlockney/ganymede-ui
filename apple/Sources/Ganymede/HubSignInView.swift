@@ -23,12 +23,23 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
     @ObservationIgnored private var timeout: Task<Void, Never>?
     /// Tells this sheet's tokens from every other's on the Hub: all its mints
     /// have the note `HubServer.note(deviceName:tag:)` with this tag, so a
-    /// mint can delete the sheet's earlier tokens (`HubServer.mintScript`).
+    /// mint can delete the sheet's earlier tokens (`HubServer.mintScript`),
+    /// and Cancel can delete the sheet's tokens (`HubServer.sweepScript`).
     @ObservationIgnored private let tag = HubSignInController.makeTag()
+    /// A Cancel's sweep of the sheet's tokens is running: Cancel again (the
+    /// sheet going away) must not stop loading under it.
+    @ObservationIgnored private var sweeping = false
 
-    /// A short tag for one sheet: 6 lowercase hex characters.
+    /// The note of every token this sheet makes, such as `Ganymede on Mac
+    /// (3f2a9c8d41be)`: the same on every read for this controller (the
+    /// device name is read once), and different for another controller.
+    @ObservationIgnored private(set) lazy var mintNote: String =
+        HubServer.note(deviceName: Self.deviceName, tag: tag)
+
+    /// A short tag for one sheet: 12 lowercase hex characters (48 bits), so
+    /// two sheets of one person never share a note in practice.
     nonisolated static func makeTag() -> String {
-        String(UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(6))
+        String(UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(12))
     }
 
     var phase: HubSignInState.Phase { state.phase }
@@ -54,14 +65,64 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.load(URLRequest(url: server.tokenPageURL))
     }
 
-    /// Cancel, or the sheet going away: a token made meanwhile stays on the
-    /// Hub for the person to revoke, and is dropped here. (While the sheet
-    /// is open, a token that arrives late is used or deleted instead:
+    /// Cancel, or the sheet going away. A token a mint makes after this is
+    /// dropped here and stays on the Hub for the person to revoke. (While the
+    /// sheet is open, a token that arrives late is used or deleted instead:
     /// `HubSignInState.mintFinished`.)
+    ///
+    /// When this is a Cancel (not after a token was handed over, which the
+    /// mint already swept), at least one mint started, and the page showing is
+    /// on the Hub, it also deletes the sheet's tokens it can see
+    /// (`HubServer.sweepScript`, by the note): fire and forget, the sheet
+    /// doesn't wait, and a failure is only logged. Best effort: the sheet
+    /// going away may tear the web view down before the script ends, and a
+    /// token the Hub makes after the sweep stays. The sweep holds the web
+    /// view until it ends. `stopLoading` runs after the sweep, not before:
+    /// it should only stop navigation, but WebKit's documentation doesn't say
+    /// it leaves a running `callAsyncJavaScript` request alone, so this
+    /// doesn't depend on it. (A Cancel without a sweep stops loading at once.)
     func cancel() {
+        let sweeps = !state.closed && state.generation > 0
+            && webView.url.map { server.isOnHub($0) } == true
         state.cancel()
         timeout?.cancel()
-        webView.stopLoading()
+        if sweeps {
+            sweeping = true
+            let view = webView
+            let hub = server
+            let note = mintNote
+            Task { @MainActor [weak self] in
+                await Self.sweep(server: hub, note: note, in: view)
+                self?.sweeping = false
+            }
+        } else if !sweeping {
+            webView.stopLoading()
+        }
+    }
+
+    /// Deletes the tokens with `note` on the Hub, in the page now showing
+    /// (the Hub's own origin has the session), then stops the web view's
+    /// loading. Logs what fails; the tokens then stay on the Hub's Token
+    /// page.
+    private static func sweep(server: HubServer, note: String, in view: WKWebView) async {
+        let arguments: [String: Any] = ["prefix": server.prefix, "note": note]
+        do {
+            let value = try await view.callAsyncJavaScript(
+                HubServer.sweepScript, arguments: arguments, in: nil, contentWorld: .defaultClient)
+            let answer = value as? [String: Any]
+            if answer?["ok"] as? Bool == true {
+                if let failed = (answer?["sweepFailed"] as? NSNumber)?.intValue, failed > 0 {
+                    NSLog("Ganymede: couldn't delete %ld Hub token(s) of the cancelled sign-in", failed)
+                }
+            } else {
+                let status = (answer?["status"] as? NSNumber)?.intValue
+                let detail = status.map { "the Hub answered \($0)" } ?? "the request failed"
+                NSLog("Ganymede: couldn't look for the cancelled sign-in's Hub tokens: %@", detail)
+            }
+        } catch {
+            NSLog("Ganymede: couldn't look for the cancelled sign-in's Hub tokens: %@", error.localizedDescription)
+        }
+        view.stopLoading()
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
@@ -122,7 +183,7 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
         let generation = state.generation
         let arguments: [String: Any] = [
             "prefix": server.prefix,
-            "note": HubServer.note(deviceName: Self.deviceName, tag: tag),
+            "note": mintNote,
             "scope": server.scope,
         ]
         let view = webView
@@ -143,7 +204,7 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
                 // The script's sweep of this sheet's earlier tokens is best
                 // effort; a failure leaves a token on the Hub: log it.
                 if let failed = (value as? [String: Any])?["sweepFailed"] as? NSNumber, failed.intValue > 0 {
-                    NSLog("Ganymede: couldn't delete %d earlier Hub token(s) of this sign-in", failed.intValue)
+                    NSLog("Ganymede: couldn't delete %ld earlier Hub token(s) of this sign-in", failed.intValue)
                 }
             } catch {
                 result = .failed(status: nil, message: error.localizedDescription)
@@ -164,9 +225,16 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     /// Deletes a token on the Hub, in the page now showing (the Hub's own
-    /// origin has the session). A failure leaves the token on the Hub's Token
-    /// page for the person to revoke: logged, not shown.
+    /// origin has the session): skipped, and logged, when the page isn't on
+    /// the Hub, since the script would send the request to another site. A
+    /// 404 means the token is already gone (a newer mint's sweep deleted it):
+    /// done. Any other failure leaves the token on the Hub's Token page for
+    /// the person to revoke: logged, not shown.
     private func deleteToken(id: String, user: String, in view: WKWebView) async {
+        guard view.url.map({ server.isOnHub($0) }) == true else {
+            NSLog("Ganymede: couldn't delete the late Hub token %@ of %@: the page showing isn't the Hub's", id, user)
+            return
+        }
         let arguments: [String: Any] = ["prefix": server.prefix, "user": user, "id": id]
         let detail: String
         do {
@@ -175,6 +243,7 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
             let answer = value as? [String: Any]
             if answer?["ok"] as? Bool == true { return }
             let status = (answer?["status"] as? NSNumber)?.intValue
+            if status == 404 { return }
             detail = status.map { "the Hub answered \($0)" } ?? "the request failed"
         } catch {
             detail = error.localizedDescription

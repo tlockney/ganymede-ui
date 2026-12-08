@@ -168,6 +168,46 @@ struct HubServer: Equatable {
         "Ganymede on \(deviceName) (\(tag))"
     }
 
+    /// The JavaScript function both `mintScript` and `sweepScript` start with
+    /// (one source, so the two sweeps can't drift): `sweepNote(tokensURL,
+    /// headers, note, keepID)` lists `GET tokensURL` and deletes (`DELETE
+    /// tokensURL/<id>`) each entry of the answer's `api_tokens` whose `note`
+    /// equals `note` exactly and whose `id` is a non-empty string other than
+    /// `keepID` (`null` keeps none). Entries that aren't objects, have another
+    /// note, or have a missing, empty or non-string `id` (a number, `null`)
+    /// are never deleted. Returns `{swept, failed}`: tokens deleted, and
+    /// requests that failed (the list answering an error status or throwing,
+    /// a delete answering an error or throwing). A delete the Hub answers
+    /// with 404 means the token is already gone: neither counted. Never
+    /// throws: it is best effort.
+    static let sweepFunctionSource = #"""
+    const sweepNote = async (tokensURL, headers, note, keepID) => {
+      const counts = { swept: 0, failed: 0 };
+      try {
+        const listed = await fetch(tokensURL, { headers: headers, credentials: "same-origin" });
+        const body = listed.ok === true ? await listed.json() : null;
+        if (body && Array.isArray(body.api_tokens)) {
+          for (const old of body.api_tokens) {
+            if (!old || old.note !== note || typeof old.id !== "string" || old.id === "" || old.id === keepID) continue;
+            try {
+              const removed = await fetch(tokensURL + "/" + encodeURIComponent(old.id),
+                { method: "DELETE", headers: headers, credentials: "same-origin" });
+              if (removed.ok === true) counts.swept += 1;
+              else if (removed.status !== 404) counts.failed += 1;
+            } catch (e) {
+              counts.failed += 1;
+            }
+          }
+        } else if (listed.ok !== true) {
+          counts.failed += 1;
+        }
+      } catch (e) {
+        counts.failed += 1;
+      }
+      return counts;
+    };
+    """#
+
     /// The body of the function `callAsyncJavaScript` runs in the Hub's
     /// token page, in an isolated world. It gets `prefix`, `note` and
     /// `scope` as variables (never interpolated) and returns `{token, user}`
@@ -185,7 +225,8 @@ struct HubServer: Equatable {
     /// token and returns `{status: 0, message}`; if the delete fails too,
     /// the message names the token to revoke by hand.
     ///
-    /// After a token that lists the scope is made, the script sweeps: it lists
+    /// After a token that lists the scope is made, the script sweeps
+    /// (`sweepFunctionSource`, shared with `sweepScript`): it lists
     /// the user's tokens (`api_tokens` of `GET hub/api/users/<user>/tokens`)
     /// and deletes each one whose `note` equals this mint's `note` exactly and
     /// whose `id` isn't the new token's. An earlier try of the same sheet
@@ -197,7 +238,7 @@ struct HubServer: Equatable {
     /// adds `swept` (tokens deleted) and `sweepFailed` (requests that failed)
     /// to the result, for tests and the log. The old-Hub take-back above
     /// doesn't sweep.
-    static let mintScript = #"""
+    static let mintScript = sweepFunctionSource + "\n" + #"""
     const cookie = document.cookie.match(/(?:^|;\s*)_xsrf=([^;]*)/);
     const headers = {};
     if (cookie) headers["X-XSRFToken"] = cookie[1];
@@ -249,27 +290,10 @@ struct HubServer: Equatable {
         if (typeof made.id === "string" && made.id !== "") {
           result.id = made.id;
           // Without the new token's id the sweep could delete it: skip.
-          try {
-            const tokensURL = prefix + "hub/api/users/" + encodeURIComponent(me.name) + "/tokens";
-            const listed = await fetch(tokensURL, { headers: headers, credentials: "same-origin" });
-            const body = listed.ok === true ? await listed.json() : null;
-            if (body && Array.isArray(body.api_tokens)) {
-              for (const old of body.api_tokens) {
-                if (!old || old.note !== note || typeof old.id !== "string" || old.id === "" || old.id === made.id) continue;
-                try {
-                  const removed = await fetch(tokensURL + "/" + encodeURIComponent(old.id),
-                    { method: "DELETE", headers: headers, credentials: "same-origin" });
-                  if (removed.ok === true) result.swept += 1; else result.sweepFailed += 1;
-                } catch (e) {
-                  result.sweepFailed += 1;
-                }
-              }
-            } else if (listed.ok !== true) {
-              result.sweepFailed += 1;
-            }
-          } catch (e) {
-            result.sweepFailed += 1;
-          }
+          const swept = await sweepNote(
+            prefix + "hub/api/users/" + encodeURIComponent(me.name) + "/tokens", headers, note, made.id);
+          result.swept = swept.swept;
+          result.sweepFailed = swept.failed;
         }
         return result;
       }
@@ -287,7 +311,8 @@ struct HubServer: Equatable {
     /// <prefix>hub/api/users/<user>/tokens/<id>`, both names
     /// percent-encoded, with the `_xsrf` cookie in `X-XSRFToken` as
     /// `mintScript` does. Returns `{ok: true}`, or `{ok: false, status}` when
-    /// the Hub answered an error, or `{ok: false}` when the request threw.
+    /// the Hub answered an error (a 404 means the token is already gone, which
+    /// the controller counts as done), or `{ok: false}` when the request threw.
     static let deleteScript = #"""
     const cookie = document.cookie.match(/(?:^|;\s*)_xsrf=([^;]*)/);
     const headers = {};
@@ -298,6 +323,33 @@ struct HubServer: Equatable {
         { method: "DELETE", headers: headers, credentials: "same-origin" });
       if (removed.ok === true) return { ok: true };
       return { ok: false, status: removed.status };
+    } catch (e) {
+      return { ok: false };
+    }
+    """#
+
+    /// The body of the function `callAsyncJavaScript` runs in the Hub's token
+    /// page, in an isolated world, when the person cancels the sign-in sheet
+    /// (#1290): it deletes every token of the sheet that is on the Hub. It
+    /// gets `prefix` and `note` as variables (never interpolated), asks `GET
+    /// <prefix>hub/api/user` who is signed in, then runs `sweepNote` on that
+    /// user's tokens with no id kept: every entry whose `note` equals `note`
+    /// exactly goes, as in `mintScript`'s sweep (same function source).
+    /// Returns `{ok: true, swept, sweepFailed}`, or `{ok: false, status}`
+    /// when the Hub answered an error to the user request, or `{ok: false}`
+    /// when it threw or didn't say who is signed in.
+    static let sweepScript = sweepFunctionSource + "\n" + #"""
+    const cookie = document.cookie.match(/(?:^|;\s*)_xsrf=([^;]*)/);
+    const headers = {};
+    if (cookie) headers["X-XSRFToken"] = cookie[1];
+    try {
+      const who = await fetch(prefix + "hub/api/user", { headers: headers, credentials: "same-origin" });
+      if (!who.ok) return { ok: false, status: who.status };
+      const me = await who.json();
+      if (!me || typeof me.name !== "string" || me.name === "") return { ok: false };
+      const swept = await sweepNote(
+        prefix + "hub/api/users/" + encodeURIComponent(me.name) + "/tokens", headers, note, null);
+      return { ok: true, swept: swept.swept, sweepFailed: swept.failed };
     } catch (e) {
       return { ok: false };
     }
@@ -415,12 +467,15 @@ struct HubSignInState: Equatable {
     /// failure stays on show until Try Again, whatever the page does next.
     private var responseFailure = false
     /// The generation whose 30-second timer fired and failed it (`timedOut`).
-    /// Its token may still arrive: used while the sheet is open and no Try
-    /// Again has replaced that mint. Cleared by `retry()`.
+    /// Its token may still arrive: used while the sheet is open and nothing
+    /// has replaced that mint. Never cleared: once a Try Again or a new mint
+    /// replaces it, `supersededThrough` covers its generation first, and a
+    /// later generation never equals it.
     private var timedOutGeneration: Int?
-    /// Mints up to this generation were replaced by a Try Again (`retry()`
-    /// sets it to the generation then): a token one of them makes late is
-    /// deleted on the Hub, not used.
+    /// Mints up to this generation were replaced by a newer one (`retry()`
+    /// and `pageFinished` set it to the generation then, before a new mint
+    /// starts): a token one of them makes late is deleted on the Hub, not
+    /// used.
     private var supersededThrough = 0
 
     /// What to do with the token or failure of a mint that ended.
@@ -431,13 +486,16 @@ struct HubSignInState: Equatable {
         case none
         /// Hand this token over: the sheet is closed now.
         case use(String)
-        /// A token of a mint a Try Again replaced: delete it on the Hub
+        /// A token of a mint a Try Again or a newer mint replaced: delete it on the Hub
         /// (`HubServer.deleteScript`) and carry on with the newer mint.
         case discard(id: String, user: String)
     }
 
     /// A page finished loading. True: start a mint now (for the generation
-    /// in `generation`). False for any other page, while a mint is in
+    /// in `generation`), which replaces the mints before it: a token one of
+    /// them makes late is deleted, not used (the token page can load again
+    /// by itself after a timeout, a refresh or the Hub's own Token link,
+    /// without a Try Again). False for any other page, while a mint is in
     /// flight, and after close; another page shows the sign-in.
     mutating func pageFinished(isTokenPage: Bool) -> Bool {
         guard !closed, !responseFailure else { return false }
@@ -446,6 +504,7 @@ struct HubSignInState: Equatable {
             return false
         }
         guard !minting else { return false }
+        supersededThrough = generation
         minting = true
         generation += 1
         phase = .minting
@@ -480,7 +539,7 @@ struct HubSignInState: Equatable {
     /// order:
     /// - after close or cancel (`closed`): `.none`, whatever the result: a
     ///   token made now stays on the Hub for the person to revoke;
-    /// - a mint a Try Again replaced (`generation <= supersededThrough`): a
+    /// - a mint a Try Again or a newer mint replaced (`generation <= supersededThrough`): a
     ///   token with an id and a user is `.discard`ed (deleted on the Hub), one
     ///   without is `.none`, a failure is `.none`; the newer mint is not
     ///   touched;
@@ -522,12 +581,12 @@ struct HubSignInState: Equatable {
     }
 
     /// Try Again, or the first load: true when the token page should load
-    /// again. Refused after close. Replaces the mint in flight or timed out:
-    /// a token it makes later is deleted (`mintFinished`), not used.
+    /// again. Refused after close. Replaces the mint in flight or timed out
+    /// (`supersededThrough`): a token it makes later is deleted
+    /// (`mintFinished`), not used.
     mutating func retry() -> Bool {
         guard !closed else { return false }
         supersededThrough = generation
-        timedOutGeneration = nil
         minting = false
         responseFailure = false
         phase = .loading
