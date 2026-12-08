@@ -165,6 +165,24 @@ final class HubSignInTests: XCTestCase {
         XCTAssertEqual(HubTokenResult.from(["token": "abc"] as [String: Any]), .token("abc"))
     }
 
+    func testResultTokenReadsIdAndUser() {
+        let full: [String: Any] = ["token": "abc", "id": "t1", "user": "alice"]
+        XCTAssertEqual(HubTokenResult.from(full), .token("abc", id: "t1", user: "alice"))
+        // Absent, empty or of another type: nil.
+        XCTAssertEqual(HubTokenResult.from(["token": "abc"] as [String: Any]), .token("abc", id: nil, user: nil))
+        let wrong: [String: Any] = ["token": "abc", "id": 7, "user": ["alice"]]
+        XCTAssertEqual(HubTokenResult.from(wrong), .token("abc", id: nil, user: nil))
+        let empty: [String: Any] = ["token": "abc", "id": "", "user": ""]
+        XCTAssertEqual(HubTokenResult.from(empty), .token("abc", id: nil, user: nil))
+        // Each on its own.
+        XCTAssertEqual(HubTokenResult.from(["token": "abc", "id": "t1"] as [String: Any]), .token("abc", id: "t1", user: nil))
+        XCTAssertEqual(HubTokenResult.from(["token": "abc", "user": "a"] as [String: Any]), .token("abc", id: nil, user: "a"))
+        // An id and user without a token are no token.
+        XCTAssertEqual(
+            HubTokenResult.from(["id": "t1", "user": "alice"] as [String: Any]),
+            .failed(status: nil, message: HubTokenResult.genericMessage))
+    }
+
     func testResultFailureWithStatusAndMessage() {
         let value: [String: Any] = ["status": NSNumber(value: 403), "message": "no"]
         XCTAssertEqual(HubTokenResult.from(value), .failed(status: 403, message: "no"))
@@ -326,15 +344,35 @@ final class HubSignInTests: XCTestCase {
         routes: [String: Any], cookie: String = "_xsrf=tok", prefix: String = "/",
         file: StaticString = #filePath, line: UInt = #line
     ) -> MintRun {
+        runScript(
+            HubServer.mintScript, variables: ["prefix": prefix, "note": Self.note, "scope": Self.scope],
+            routes: routes, cookie: cookie, file: file, line: line)
+    }
+
+    /// Runs `HubServer.deleteScript` the same way, with `prefix`, `user` and `id`.
+    private func runDelete(
+        routes: [String: Any], cookie: String = "_xsrf=tok", prefix: String = "/", user: String = "alice",
+        id: String = "t1", file: StaticString = #filePath, line: UInt = #line
+    ) -> MintRun {
+        runScript(
+            HubServer.deleteScript, variables: ["prefix": prefix, "user": user, "id": id],
+            routes: routes, cookie: cookie, file: file, line: line)
+    }
+
+    private func runScript(
+        _ script: String, variables: [String: String], routes: [String: Any], cookie: String,
+        file: StaticString, line: UInt
+    ) -> MintRun {
         let context = JSContext()!
         context.exceptionHandler = { _, exception in
             XCTFail("JavaScript exception: \(String(describing: exception))", file: file, line: line)
         }
         context.setObject(["cookie": cookie], forKeyedSubscript: "document" as NSString)
         context.setObject(routes, forKeyedSubscript: "routes" as NSString)
-        context.setObject(prefix, forKeyedSubscript: "prefix" as NSString)
-        context.setObject(Self.note, forKeyedSubscript: "note" as NSString)
-        context.setObject(Self.scope, forKeyedSubscript: "scope" as NSString)
+        let names = variables.keys.sorted()
+        for name in names {
+            context.setObject(variables[name], forKeyedSubscript: name as NSString)
+        }
         context.evaluateScript(#"""
         var calls = [];
         var fetch = function (url, init) {
@@ -353,9 +391,10 @@ final class HubSignInTests: XCTestCase {
         var finished = false;
         var outcome = null;
         """#)
-        context.evaluateScript("var mint = (async function(prefix, note, scope) {\n" + HubServer.mintScript + "\n});")
+        let parameters = names.joined(separator: ", ")
+        context.evaluateScript("var mint = (async function(\(parameters)) {\n" + script + "\n});")
         context.evaluateScript(
-            "mint(prefix, note, scope).then(function (v) { outcome = v; finished = true; },"
+            "mint(\(parameters)).then(function (v) { outcome = v; finished = true; },"
                 + " function (e) { outcome = { rejected: String(e) }; finished = true; });")
         // Microtasks run when evaluateScript returns; one more pass in case not.
         if context.objectForKeyedSubscript("finished").toBool() == false {
@@ -372,7 +411,7 @@ final class HubSignInTests: XCTestCase {
             "GET /hub/api/user": route(200, ["name": "alice"]),
             "POST /hub/api/users/alice/tokens": route(201, ["id": "t1", "token": "secret", "scopes": [Self.scope]]),
         ])
-        XCTAssertEqual(run.result, .token("secret"))
+        XCTAssertEqual(run.result, .token("secret", id: "t1", user: "alice"))
         XCTAssertEqual(run.calls.count, 2, "a token that honours the scope is not taken back")
         XCTAssertEqual(run.method(0), "GET")
         XCTAssertEqual(run.url(0), "/hub/api/user")
@@ -387,13 +426,33 @@ final class HubSignInTests: XCTestCase {
         XCTAssertNil(body?["expires_in"])
     }
 
+    func testMintScriptReturnsTheIdAndUser() {
+        let run = runMint(routes: [
+            "GET /hub/api/user": route(200, ["name": "alice"]),
+            "POST /hub/api/users/alice/tokens": route(201, ["id": "t1", "token": "secret", "scopes": [Self.scope]]),
+        ])
+        let raw = run.raw as? [String: Any]
+        XCTAssertEqual(raw?["id"] as? String, "t1")
+        XCTAssertEqual(raw?["user"] as? String, "alice")
+        // An answer without an id (or with one that isn't a non-empty string) gives none.
+        for id in [nil, "", 7] as [Any?] {
+            var made: [String: Any] = ["token": "secret", "scopes": [Self.scope]]
+            if let id { made["id"] = id }
+            let noID = runMint(routes: [
+                "GET /hub/api/user": route(200, ["name": "alice"]),
+                "POST /hub/api/users/alice/tokens": route(201, made),
+            ])
+            XCTAssertEqual(noID.result, .token("secret", id: nil, user: "alice"), "\(String(describing: id))")
+        }
+    }
+
     func testMintScriptUsesThePrefix() {
         let run = runMint(
             routes: [
                 "GET /jupyter/hub/api/user": route(200, ["name": "alice"]),
                 "POST /jupyter/hub/api/users/alice/tokens": route(201, ["id": "t1", "token": "secret", "scopes": [Self.scope]]),
             ], prefix: "/jupyter/")
-        XCTAssertEqual(run.result, .token("secret"))
+        XCTAssertEqual(run.result, .token("secret", id: "t1", user: "alice"))
         XCTAssertEqual(run.url(1), "/jupyter/hub/api/users/alice/tokens")
     }
 
@@ -403,7 +462,7 @@ final class HubSignInTests: XCTestCase {
             "GET /hub/api/user": route(200, ["name": "bob"]),
             "POST /hub/api/users/bob/tokens": route(201, ["id": "t1", "token": "bobs", "scopes": [Self.scope]]),
         ])
-        XCTAssertEqual(run.result, .token("bobs"))
+        XCTAssertEqual(run.result, .token("bobs", id: "t1", user: "bob"))
         XCTAssertEqual(run.url(1), "/hub/api/users/bob/tokens")
     }
 
@@ -412,7 +471,7 @@ final class HubSignInTests: XCTestCase {
             "GET /hub/api/user": route(200, ["name": "a@b.c/d"]),
             "POST /hub/api/users/a%40b.c%2Fd/tokens": route(201, ["id": "t1", "token": "x", "scopes": [Self.scope]]),
         ])
-        XCTAssertEqual(run.result, .token("x"))
+        XCTAssertEqual(run.result, .token("x", id: "t1", user: "a@b.c/d"))
     }
 
     func testMintScriptSendsNoXSRFHeaderWithoutTheCookie() {
@@ -421,7 +480,7 @@ final class HubSignInTests: XCTestCase {
             "POST /hub/api/users/alice/tokens": route(201, ["id": "t1", "token": "secret", "scopes": [Self.scope]]),
         ]
         let run = runMint(routes: routes, cookie: "session=abc; other=1")
-        XCTAssertEqual(run.result, .token("secret"))
+        XCTAssertEqual(run.result, .token("secret", id: "t1", user: "alice"))
         XCTAssertNil(run.header(0, "X-XSRFToken"))
         XCTAssertNil(run.header(1, "X-XSRFToken"))
         // Only a cookie named exactly `_xsrf` counts.
@@ -523,6 +582,41 @@ final class HubSignInTests: XCTestCase {
         XCTAssertEqual(second.result, .failed(status: nil, message: "reset"))
     }
 
+    // MARK: deleteScript
+
+    func testDeleteScriptDeletesTheToken() {
+        let run = runDelete(routes: ["DELETE /hub/api/users/alice/tokens/t1": route(204)])
+        XCTAssertEqual((run.raw as? [String: Any])?["ok"] as? Bool, true)
+        XCTAssertEqual(run.calls.count, 1)
+        XCTAssertEqual(run.method(0), "DELETE")
+        XCTAssertEqual(run.url(0), "/hub/api/users/alice/tokens/t1")
+        XCTAssertEqual(run.header(0, "X-XSRFToken"), "tok")
+    }
+
+    func testDeleteScriptUsesThePrefixAndEncodesTheNames() {
+        let run = runDelete(
+            routes: ["DELETE /jupyter/hub/api/users/a%40b.c%2Fd/tokens/x%2Fy": route(204)],
+            prefix: "/jupyter/", user: "a@b.c/d", id: "x/y")
+        XCTAssertEqual((run.raw as? [String: Any])?["ok"] as? Bool, true)
+    }
+
+    func testDeleteScriptSendsNoXSRFHeaderWithoutTheCookie() {
+        let run = runDelete(routes: ["DELETE /hub/api/users/alice/tokens/t1": route(204)], cookie: "session=abc")
+        XCTAssertEqual((run.raw as? [String: Any])?["ok"] as? Bool, true)
+        XCTAssertNil(run.header(0, "X-XSRFToken"))
+    }
+
+    func testDeleteScriptReportsAnErrorAnswerOrAThrow() {
+        let refused = runDelete(routes: ["DELETE /hub/api/users/alice/tokens/t1": route(403)])
+        let raw = refused.raw as? [String: Any]
+        XCTAssertEqual(raw?["ok"] as? Bool, false)
+        XCTAssertEqual((raw?["status"] as? NSNumber)?.intValue, 403)
+        let thrown = runDelete(routes: ["DELETE /hub/api/users/alice/tokens/t1": throwing("offline")])
+        let thrownRaw = thrown.raw as? [String: Any]
+        XCTAssertEqual(thrownRaw?["ok"] as? Bool, false)
+        XCTAssertNil(thrownRaw?["status"])
+    }
+
     // MARK: The editor's button and caption
 
     func testSignInTarget() {
@@ -577,29 +671,29 @@ final class HubSignInTests: XCTestCase {
         var state = HubSignInState()
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
         state.cancel()
-        XCTAssertNil(state.mintFinished(ok, generation: 1))
+        XCTAssertEqual(state.mintFinished(ok, generation: 1), .none)
         XCTAssertFalse(state.pageFinished(isTokenPage: true))
     }
 
     func testTokenIsHandedOverOnce() {
         var state = HubSignInState()
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
-        XCTAssertEqual(state.mintFinished(ok, generation: 1), "secret")
-        XCTAssertNil(state.mintFinished(ok, generation: 1))
+        XCTAssertEqual(state.mintFinished(ok, generation: 1), .use("secret"))
+        XCTAssertEqual(state.mintFinished(ok, generation: 1), .none)
         XCTAssertFalse(state.pageFinished(isTokenPage: true))
     }
 
     func testFailedMintShowsItsTextAndAllowsRetry() {
         var state = HubSignInState()
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
-        XCTAssertNil(state.mintFinished(.failed(status: 403, message: ""), generation: 1))
+        XCTAssertEqual(state.mintFinished(.failed(status: 403, message: ""), generation: 1), .none)
         XCTAssertEqual(state.phase, .failed(HubTokenResult.failureText(status: 403, message: "")))
         XCTAssertFalse(state.minting)
         XCTAssertTrue(state.retry())
         XCTAssertEqual(state.phase, .loading)
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
         XCTAssertEqual(state.generation, 2)
-        XCTAssertEqual(state.mintFinished(ok, generation: 2), "secret")
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), .use("secret"))
     }
 
     func testCancelledNavigationIsNotAnError() {
@@ -625,8 +719,8 @@ final class HubSignInTests: XCTestCase {
         XCTAssertEqual(state.phase, .loading)
         XCTAssertTrue(state.pageFinished(isTokenPage: true), "not stuck loading behind the old mint")
         XCTAssertEqual(state.generation, 2)
-        XCTAssertNil(state.mintFinished(ok, generation: 1), "the old mint's answer is dropped")
-        XCTAssertEqual(state.mintFinished(ok, generation: 2), "secret")
+        XCTAssertEqual(state.mintFinished(ok, generation: 1), .none, "the old mint's answer is dropped")
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), .use("secret"))
     }
 
     func testAppTransportSecurityFailureSaysWhatToDo() {
@@ -675,34 +769,151 @@ final class HubSignInTests: XCTestCase {
         XCTAssertTrue(state.timedOut(generation: 1))
         XCTAssertEqual(state.phase, .failed("The Hub didn't answer. Try Again, or paste a token."))
         XCTAssertFalse(state.minting)
-        // The late answer of the timed out mint is dropped.
-        XCTAssertNil(state.mintFinished(ok, generation: 1))
         XCTAssertTrue(state.retry())
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
-        XCTAssertEqual(state.mintFinished(ok, generation: 2), "secret")
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), .use("secret"))
     }
 
     func testTimeoutAfterTheResultIsIgnored() {
         var state = HubSignInState()
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
-        XCTAssertNil(state.mintFinished(.failed(status: 500, message: "x"), generation: 1))
+        XCTAssertEqual(state.mintFinished(.failed(status: 500, message: "x"), generation: 1), .none)
         XCTAssertFalse(state.timedOut(generation: 1))
         XCTAssertEqual(state.phase, .failed("The Hub answered 500: x"))
         var done = HubSignInState()
         XCTAssertTrue(done.pageFinished(isTokenPage: true))
-        XCTAssertEqual(done.mintFinished(ok, generation: 1), "secret")
+        XCTAssertEqual(done.mintFinished(ok, generation: 1), .use("secret"))
         XCTAssertFalse(done.timedOut(generation: 1))
     }
 
     func testOldTimerDoesNotFailANewerMint() {
         var state = HubSignInState()
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
-        XCTAssertNil(state.mintFinished(.failed(status: 500, message: ""), generation: 1))
+        XCTAssertEqual(state.mintFinished(.failed(status: 500, message: ""), generation: 1), .none)
         XCTAssertTrue(state.retry())
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
         XCTAssertFalse(state.timedOut(generation: 1))
         XCTAssertEqual(state.phase, .minting)
         XCTAssertTrue(state.timedOut(generation: 2))
+    }
+
+    // MARK: A token that arrives late (#1290)
+
+    private let lateToken = HubTokenResult.token("secret", id: "t1", user: "alice")
+
+    func testTokenInFlightIsUsedOnce() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.mintFinished(lateToken, generation: 1), .use("secret"))
+        XCTAssertTrue(state.closed)
+        XCTAssertEqual(state.mintFinished(lateToken, generation: 1), .none)
+    }
+
+    func testFailureInFlightShowsItsText() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.mintFinished(.failed(status: 500, message: "boom"), generation: 1), .none)
+        XCTAssertEqual(state.phase, .failed("The Hub answered 500: boom"))
+        XCTAssertFalse(state.closed)
+    }
+
+    func testTokenAfterTheTimeoutIsUsedWhileTheSheetIsOpen() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertTrue(state.timedOut(generation: 1))
+        XCTAssertEqual(state.mintFinished(lateToken, generation: 1), .use("secret"))
+        XCTAssertTrue(state.closed)
+        XCTAssertEqual(state.mintFinished(lateToken, generation: 1), .none, "used once")
+    }
+
+    func testFailureAfterTheTimeoutKeepsTheTimeoutMessage() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertTrue(state.timedOut(generation: 1))
+        XCTAssertEqual(state.mintFinished(.failed(status: 500, message: "late"), generation: 1), .none)
+        XCTAssertEqual(state.phase, .failed(HubSignInState.timeoutMessage))
+        XCTAssertFalse(state.closed)
+        // Try Again is still offered.
+        XCTAssertTrue(state.retry())
+    }
+
+    func testTokenOfATimedOutMintAfterTryAgainIsDiscardedAndTheNewMintCarriesOn() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertTrue(state.timedOut(generation: 1))
+        XCTAssertTrue(state.retry())
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.mintFinished(lateToken, generation: 1), .discard(id: "t1", user: "alice"))
+        XCTAssertTrue(state.minting, "the newer mint is still in flight")
+        XCTAssertEqual(state.phase, .minting)
+        XCTAssertFalse(state.closed)
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), .use("secret"))
+    }
+
+    func testOldTokenWithoutAnIdOrUserCannotBeTakenBack() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertTrue(state.timedOut(generation: 1))
+        XCTAssertTrue(state.retry())
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.mintFinished(.token("old"), generation: 1), .none)
+        XCTAssertEqual(state.mintFinished(.token("old", id: "t1"), generation: 1), .none)
+        XCTAssertEqual(state.mintFinished(.token("old", user: "alice"), generation: 1), .none)
+        XCTAssertEqual(state.phase, .minting)
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), .use("secret"))
+    }
+
+    func testOldTokenAfterTryAgainBeforeTheNewMintStartsIsDiscarded() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertTrue(state.timedOut(generation: 1))
+        XCTAssertTrue(state.retry())
+        // The token page has not finished loading again: no newer mint yet.
+        XCTAssertEqual(state.generation, 1)
+        XCTAssertEqual(state.mintFinished(lateToken, generation: 1), .discard(id: "t1", user: "alice"))
+        XCTAssertFalse(state.closed)
+        XCTAssertEqual(state.phase, .loading)
+    }
+
+    func testTokenOfAMintInFlightWhenTryAgainWasPressedIsDiscarded() {
+        // Try Again while minting (the sheet appearing twice) replaces that mint too.
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertTrue(state.retry())
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.mintFinished(lateToken, generation: 1), .discard(id: "t1", user: "alice"))
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), .use("secret"))
+    }
+
+    func testLateTokenAfterCancelIsDropped() {
+        // Not timed out.
+        var inFlight = HubSignInState()
+        XCTAssertTrue(inFlight.pageFinished(isTokenPage: true))
+        inFlight.cancel()
+        XCTAssertEqual(inFlight.mintFinished(lateToken, generation: 1), .none)
+        // Timed out, then cancelled.
+        var timedOut = HubSignInState()
+        XCTAssertTrue(timedOut.pageFinished(isTokenPage: true))
+        XCTAssertTrue(timedOut.timedOut(generation: 1))
+        timedOut.cancel()
+        XCTAssertEqual(timedOut.mintFinished(lateToken, generation: 1), .none)
+        // Timed out, retried, then cancelled: not deleted either.
+        var retried = HubSignInState()
+        XCTAssertTrue(retried.pageFinished(isTokenPage: true))
+        XCTAssertTrue(retried.timedOut(generation: 1))
+        XCTAssertTrue(retried.retry())
+        retried.cancel()
+        XCTAssertEqual(retried.mintFinished(lateToken, generation: 1), .none)
+    }
+
+    func testOldTokenAfterATokenWasHandedOverIsDropped() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertTrue(state.timedOut(generation: 1))
+        XCTAssertTrue(state.retry())
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), .use("secret"))
+        XCTAssertEqual(state.mintFinished(lateToken, generation: 1), .none, "closed: stays on the Hub")
     }
 
     // A late result of an older mint must not finish a newer one.
@@ -713,11 +924,11 @@ final class HubSignInTests: XCTestCase {
         XCTAssertTrue(state.retry())
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
         XCTAssertEqual(state.generation, 2)
-        XCTAssertNil(state.mintFinished(.failed(status: 500, message: "late"), generation: 1))
+        XCTAssertEqual(state.mintFinished(.failed(status: 500, message: "late"), generation: 1), .none)
         XCTAssertEqual(state.phase, .minting)
-        XCTAssertNil(state.mintFinished(ok, generation: 1))
+        XCTAssertEqual(state.mintFinished(ok, generation: 1), .none)
         XCTAssertEqual(state.phase, .minting)
-        XCTAssertEqual(state.mintFinished(ok, generation: 2), "secret")
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), .use("secret"))
     }
 
     func testPageTimeoutRetryThenOldFailureLeavesTheNewMintRunning() {
@@ -726,9 +937,9 @@ final class HubSignInTests: XCTestCase {
         XCTAssertTrue(state.timedOut(generation: 1))
         XCTAssertTrue(state.retry())
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
-        XCTAssertNil(state.mintFinished(.failed(status: nil, message: "old"), generation: 1))
+        XCTAssertEqual(state.mintFinished(.failed(status: nil, message: "old"), generation: 1), .none)
         XCTAssertEqual(state.phase, .minting)
-        XCTAssertEqual(state.mintFinished(.token("secret"), generation: 2), "secret")
+        XCTAssertEqual(state.mintFinished(.token("secret"), generation: 2), .use("secret"))
     }
 
     func testLoadFailureAfterCancelOrTokenIsIgnored() {
@@ -739,7 +950,7 @@ final class HubSignInTests: XCTestCase {
         XCTAssertEqual(cancelled.phase, .signingIn)
         var done = HubSignInState()
         XCTAssertTrue(done.pageFinished(isTokenPage: true))
-        XCTAssertEqual(done.mintFinished(ok, generation: 1), "secret")
+        XCTAssertEqual(done.mintFinished(ok, generation: 1), .use("secret"))
         done.loadFailed(cancelled: false, code: nil, description: "offline")
         XCTAssertEqual(done.phase, .minting)
     }
@@ -783,7 +994,7 @@ final class HubSignInTests: XCTestCase {
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
         state.responseFailed(status: 500, path: "/hub/x")
         XCTAssertEqual(state.phase, .minting)
-        XCTAssertEqual(state.mintFinished(ok, generation: 1), "secret")
+        XCTAssertEqual(state.mintFinished(ok, generation: 1), .use("secret"))
     }
 
     func testResponseFailedIsIgnoredAfterCloseOrToken() {
@@ -793,7 +1004,7 @@ final class HubSignInTests: XCTestCase {
         XCTAssertEqual(cancelled.phase, .loading)
         var done = HubSignInState()
         XCTAssertTrue(done.pageFinished(isTokenPage: true))
-        XCTAssertEqual(done.mintFinished(ok, generation: 1), "secret")
+        XCTAssertEqual(done.mintFinished(ok, generation: 1), .use("secret"))
         done.responseFailed(status: 500, path: "/")
         XCTAssertEqual(done.phase, .minting)
     }

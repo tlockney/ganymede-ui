@@ -168,7 +168,9 @@ struct HubServer: Equatable {
 
     /// The body of the function `callAsyncJavaScript` runs in the Hub's
     /// token page, in an isolated world. It gets `prefix`, `note` and
-    /// `scope` as variables (never interpolated) and returns `{token}` or
+    /// `scope` as variables (never interpolated) and returns `{token, user}`
+    /// plus `id` when the Hub's answer has one (a non-empty string; `user`
+    /// and `id` are what `deleteScript` needs to take the token back), or
     /// `{status, message, step}` (`step` is `"user"` or `"token"`: which of
     /// the two requests the Hub answered with an error). Plain `fetch`, nothing WebKit-only.
     ///
@@ -227,10 +229,38 @@ struct HubServer: Equatable {
         }
         return { status: 0, message: "This Hub can't limit a token to one server. Paste an API token from its Token page instead." };
       }
-      if (made && typeof made.token === "string" && made.token !== "") return { token: made.token };
+      if (made && typeof made.token === "string" && made.token !== "") {
+        const result = { token: made.token, user: me.name };
+        if (typeof made.id === "string" && made.id !== "") result.id = made.id;
+        return result;
+      }
       return { status: response.status, message: "The Hub's answer had no token." };
     } catch (e) {
       return { message: String((e && e.message) || e) };
+    }
+    """#
+
+    /// The body of the function `callAsyncJavaScript` runs in the Hub's token
+    /// page, in an isolated world, to delete a token `mintScript` made: the
+    /// sheet's way to take back a token that arrived after a Try Again
+    /// replaced its mint (#1290). It gets `prefix`, `user` and `id` as
+    /// variables (never interpolated) and sends `DELETE
+    /// <prefix>hub/api/users/<user>/tokens/<id>`, both names
+    /// percent-encoded, with the `_xsrf` cookie in `X-XSRFToken` as
+    /// `mintScript` does. Returns `{ok: true}`, or `{ok: false, status}` when
+    /// the Hub answered an error, or `{ok: false}` when the request threw.
+    static let deleteScript = #"""
+    const cookie = document.cookie.match(/(?:^|;\s*)_xsrf=([^;]*)/);
+    const headers = {};
+    if (cookie) headers["X-XSRFToken"] = cookie[1];
+    try {
+      const removed = await fetch(
+        prefix + "hub/api/users/" + encodeURIComponent(user) + "/tokens/" + encodeURIComponent(id),
+        { method: "DELETE", headers: headers, credentials: "same-origin" });
+      if (removed.ok === true) return { ok: true };
+      return { ok: false, status: removed.status };
+    } catch (e) {
+      return { ok: false };
     }
     """#
 }
@@ -242,7 +272,9 @@ extension HubServer: Identifiable {
 
 /// What the minting script returned.
 enum HubTokenResult: Equatable {
-    case token(String)
+    /// The new token, and what to delete it with: the Hub's id for it and
+    /// the user it was made for. Nil when the script's answer had none.
+    case token(String, id: String? = nil, user: String? = nil)
     /// Which request of the script the Hub answered with an error.
     enum Step: String, Equatable {
         /// `GET hub/api/user`: who is signed in.
@@ -258,13 +290,14 @@ enum HubTokenResult: Equatable {
     static let genericMessage = "The Hub's answer wasn't what a JupyterHub sends."
 
     /// Reads the script's result: `callAsyncJavaScript` gives the returned
-    /// object as `[String: Any]`, numbers as `NSNumber`.
+    /// object as `[String: Any]`, numbers as `NSNumber`. A token's `id` and
+    /// `user` are nil unless they are non-empty strings.
     static func from(_ jsResult: Any?) -> HubTokenResult {
         guard let dict = jsResult as? [String: Any] else {
             return .failed(status: nil, message: genericMessage)
         }
         if let token = dict["token"] as? String, !token.isEmpty {
-            return .token(token)
+            return .token(token, id: nonEmptyString(dict["id"]), user: nonEmptyString(dict["user"]))
         }
         let status = (dict["status"] as? NSNumber)?.intValue
         let message = dict["message"] as? String
@@ -273,6 +306,12 @@ enum HubTokenResult: Equatable {
         }
         let step = (dict["step"] as? String).flatMap(Step.init(rawValue:))
         return .failed(status: status, message: message ?? "", step: step)
+    }
+
+    /// `value` when it is a non-empty string, else nil.
+    private static func nonEmptyString(_ value: Any?) -> String? {
+        guard let text = value as? String, !text.isEmpty else { return nil }
+        return text
     }
 
     /// What to tell the person about a failure.
@@ -334,6 +373,27 @@ struct HubSignInState: Equatable {
     /// The Hub answered a page with an error status (`responseFailed`): the
     /// failure stays on show until Try Again, whatever the page does next.
     private var responseFailure = false
+    /// The generation whose 30-second timer fired and failed it (`timedOut`).
+    /// Its token may still arrive: used while the sheet is open and no Try
+    /// Again has replaced that mint. Cleared by `retry()`.
+    private var timedOutGeneration: Int?
+    /// Mints up to this generation were replaced by a Try Again (`retry()`
+    /// sets it to the generation then): a token one of them makes late is
+    /// deleted on the Hub, not used.
+    private var supersededThrough = 0
+
+    /// What to do with the token or failure of a mint that ended.
+    enum MintOutcome: Equatable {
+        /// Nothing: the sheet is closed, the result is a failure that shows
+        /// (or must not replace what shows), or a token that can't be taken
+        /// back (the answer had no id or user).
+        case none
+        /// Hand this token over: the sheet is closed now.
+        case use(String)
+        /// A token of a mint a Try Again replaced: delete it on the Hub
+        /// (`HubServer.deleteScript`) and carry on with the newer mint.
+        case discard(id: String, user: String)
+    }
 
     /// A page finished loading. True: start a mint now (for the generation
     /// in `generation`). False for any other page, while a mint is in
@@ -375,20 +435,42 @@ struct HubSignInState: Equatable {
             "The Hub answered \(status) for \(path). Is the URL the server's /user/<name>/ address?")
     }
 
-    /// The mint of `generation` ended. Returns the token to hand over, once;
-    /// nil after close or cancel (`minting` is false then), for a late result
-    /// (timed out, or an older mint) and for a failure, which shows its text
-    /// and allows Try Again.
-    mutating func mintFinished(_ result: HubTokenResult, generation: Int) -> String? {
-        guard minting, generation == self.generation else { return nil }
+    /// The mint of `generation` ended; says what to do with its result. In
+    /// order:
+    /// - after close or cancel (`closed`): `.none`, whatever the result: a
+    ///   token made now stays on the Hub for the person to revoke;
+    /// - a mint a Try Again replaced (`generation <= supersededThrough`): a
+    ///   token with an id and a user is `.discard`ed (deleted on the Hub), one
+    ///   without is `.none`, a failure is `.none`; the newer mint is not
+    ///   touched;
+    /// - the mint in flight: a token closes the sheet and is `.use`d, a
+    ///   failure shows its text and allows Try Again, with `.none`;
+    /// - the mint that timed out, with no Try Again since: a token closes the
+    ///   sheet and is `.use`d (the Hub answered after the app stopped
+    ///   waiting; the token is good), a failure is `.none` and the timeout
+    ///   text stays;
+    /// - any other: `.none`.
+    /// A token is used at most once, since `.use` closes the sheet.
+    mutating func mintFinished(_ result: HubTokenResult, generation: Int) -> MintOutcome {
+        guard !closed else { return .none }
+        if generation <= supersededThrough {
+            guard case .token(_, let id?, let user?) = result else { return .none }
+            return .discard(id: id, user: user)
+        }
+        guard generation == self.generation else { return .none }
+        let inFlight = minting
+        guard inFlight || timedOutGeneration == generation else { return .none }
         minting = false
         switch result {
-        case .token(let token):
+        case .token(let token, _, _):
             closed = true
-            return token
+            return .use(token)
         case .failed(let status, let message, let step):
-            phase = .failed(HubTokenResult.failureText(status: status, message: message, step: step))
-            return nil
+            // A late failure leaves the timeout text on show.
+            if inFlight {
+                phase = .failed(HubTokenResult.failureText(status: status, message: message, step: step))
+            }
+            return .none
         }
     }
 
@@ -399,9 +481,12 @@ struct HubSignInState: Equatable {
     }
 
     /// Try Again, or the first load: true when the token page should load
-    /// again. Refused after close.
+    /// again. Refused after close. Replaces the mint in flight or timed out:
+    /// a token it makes later is deleted (`mintFinished`), not used.
     mutating func retry() -> Bool {
         guard !closed else { return false }
+        supersededThrough = generation
+        timedOutGeneration = nil
         minting = false
         responseFailure = false
         phase = .loading
@@ -409,10 +494,12 @@ struct HubSignInState: Equatable {
     }
 
     /// The timer of the mint of `generation` fired. True when that mint was
-    /// still the one in flight and now failed.
+    /// still the one in flight and now failed; its token is still used if it
+    /// arrives before a Try Again (`mintFinished`).
     mutating func timedOut(generation: Int) -> Bool {
         guard minting, generation == self.generation else { return false }
         minting = false
+        timedOutGeneration = generation
         phase = .failed(Self.timeoutMessage)
         return true
     }

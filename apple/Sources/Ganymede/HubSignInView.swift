@@ -46,7 +46,9 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     /// Cancel, or the sheet going away: a token made meanwhile stays on the
-    /// Hub for the person to revoke, and is dropped here.
+    /// Hub for the person to revoke, and is dropped here. (While the sheet
+    /// is open, a token that arrives late is used or deleted instead:
+    /// `HubSignInState.mintFinished`.)
     func cancel() {
         state.cancel()
         timeout?.cancel()
@@ -133,11 +135,37 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
                 result = .failed(status: nil, message: error.localizedDescription)
             }
             guard let self else { return }
-            if let token = self.state.mintFinished(result, generation: generation) {
+            switch self.state.mintFinished(result, generation: generation) {
+            case .none:
+                break
+            case .use(let token):
                 self.timeout?.cancel()
                 self.onToken(token)
+            case .discard(let id, let user):
+                // A token a Try Again replaced: take it back. The sheet's
+                // phase is the newer mint's, so nothing here changes it.
+                await self.deleteToken(id: id, user: user, in: view)
             }
         }
+    }
+
+    /// Deletes a token on the Hub, in the page now showing (the Hub's own
+    /// origin has the session). A failure leaves the token on the Hub's Token
+    /// page for the person to revoke: logged, not shown.
+    private func deleteToken(id: String, user: String, in view: WKWebView) async {
+        let arguments: [String: Any] = ["prefix": server.prefix, "user": user, "id": id]
+        let detail: String
+        do {
+            let value = try await view.callAsyncJavaScript(
+                HubServer.deleteScript, arguments: arguments, in: nil, contentWorld: .defaultClient)
+            let answer = value as? [String: Any]
+            if answer?["ok"] as? Bool == true { return }
+            let status = (answer?["status"] as? NSNumber)?.intValue
+            detail = status.map { "the Hub answered \($0)" } ?? "the request failed"
+        } catch {
+            detail = error.localizedDescription
+        }
+        NSLog("Ganymede: couldn't delete the late Hub token %@ of %@: %@", id, user, detail)
     }
 
     /// What the token's note calls this device, to find it on the Hub's

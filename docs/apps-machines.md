@@ -74,10 +74,12 @@ password:
   token field; **Save** keeps it in the keychain. The Hub's token age limit,
   if it has one, applies. Any token Ganymede made but you didn't save
   (**Cancel** in Add or Edit Remote, a second sign-in, replacing a saved
-  token, cancelling while one is being made, or getting a token that timed
-  out, since the Hub can still make the token after the app stops waiting and
-  **Try Again** asks for another) stays on the Hub's **Token**
-  page as `Ganymede on …`: revoke it there. A Hub too old to limit a token to
+  token, or closing the sheet while one is being made, so that the token is
+  made after the sheet is gone) stays on the Hub's **Token**
+  page as `Ganymede on …`: revoke it there. A token the Hub makes after the
+  30 seconds the app waits is used if the sheet is still open and you
+  haven't pressed **Try Again**; if you have, the app deletes it on the Hub
+  (and if the Hub won't delete it, it stays there too). A Hub too old to limit a token to
   one server (before JupyterHub 3.0) is refused: the app deletes the token it
   made, or, if the Hub won't delete it, tells you which one to revoke. If the
   Hub answers its token page with an error (a wrong URL, usually), the sheet says what
