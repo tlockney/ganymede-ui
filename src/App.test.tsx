@@ -3398,10 +3398,14 @@ describe('App', () => {
 
     expect(await window.ganymede!.command('notebook-access')).toBe(true);
     expect(await screen.findByText(/Access for Europa\.ipynb/)).toBeInTheDocument();
+    await waitFor(() => expect(mocks.loadHostGrants).toHaveBeenCalled());
+    const loads = mocks.loadHostGrants.mock.calls.length;
     expect(await move('Europa.ipynb', 'Callisto.ipynb')).toBe(true);
     await waitFor(() => expect(screen.getByTestId('pane')).toHaveTextContent('Callisto.ipynb'));
     await act(() => new Promise(r => setTimeout(r, 100)));
     expect(screen.getByText(/Access for Europa\.ipynb/)).toBeInTheDocument();
+    // The same sheet, not a remount that loads the grants again.
+    expect(mocks.loadHostGrants).toHaveBeenCalledTimes(loads);
     vi.unstubAllGlobals();
   });
 
@@ -7374,10 +7378,14 @@ describe('a backend that arrives while the first one still serves the page (#122
       await userEvent.click(within(publish).getByRole('button', { name: 'Cancel' }));
       expect(await window.ganymede!.command('notebook-access')).toBe(true);
       expect(await screen.findByText(/Access for Rings\.ipynb/)).toBeInTheDocument();
+      await waitFor(() => expect(mocks.loadHostGrants).toHaveBeenCalled());
+      const loads = mocks.loadHostGrants.mock.calls.length;
       act(() => mocks.onRenamed!('work/Rings.ipynb', 'work/Titan.ipynb'));
       await waitFor(() => expect(screen.getByTestId('pane')).toHaveTextContent('work/Titan.ipynb'));
       await act(() => new Promise(r => setTimeout(r, 100)));
       expect(screen.getByText(/Access for Rings\.ipynb/)).toBeInTheDocument();
+      // The same sheet, not a remount that loads the grants again.
+      expect(mocks.loadHostGrants).toHaveBeenCalledTimes(loads);
     });
 
     it('does not open a notebook dropped while connecting once the second server arrives', async () => {
