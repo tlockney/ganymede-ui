@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UNSAVED_RELOAD, guardReload, reloadPage } from './reload';
 import { handOff, handedOff } from './rename';
 
+const SCOPE = 'ganymede:http://old';
+const OTHER = 'ganymede:http://new';
+
 const undo: (() => void)[] = [];
 afterEach(() => undo.splice(0).forEach(f => f()));
 
@@ -48,7 +51,7 @@ describe('reloadPage (#375)', () => {
 describe('reloadPage and a closed notebook’s last save (#375)', () => {
   it('waits for the save, and asks with why it failed', async () => {
     let finish!: (why?: string) => void;
-    handOff('moons/Io.ipynb', new Promise(r => (finish = r)));
+    handOff(SCOPE, 'moons/Io.ipynb', new Promise(r => (finish = r)));
     const reload = vi.fn();
     const ask = vi.fn(() => false);
     const reloading = reloadPage(reload, ask);
@@ -61,13 +64,17 @@ describe('reloadPage and a closed notebook’s last save (#375)', () => {
     );
     expect(reload).not.toHaveBeenCalled();
     // Said once: neither the next reload nor the reopened pane says it again.
-    expect(handedOff('moons/Io.ipynb')).toBeUndefined();
+    expect(handedOff(SCOPE, 'moons/Io.ipynb')).toBeUndefined();
     expect(await reloadPage(reload, ask)).toBe(true);
     expect(ask).toHaveBeenCalledOnce();
   });
 
   it('reports a save that failed before Reload was clicked', async () => {
-    handOff('moons/Io.ipynb', Promise.resolve('Couldn’t save the latest edits to Io.ipynb: Gone'));
+    handOff(
+      SCOPE,
+      'moons/Io.ipynb',
+      Promise.resolve('Couldn’t save the latest edits to Io.ipynb: Gone'),
+    );
     await new Promise(r => setTimeout(r, 0));
     const ask = vi.fn(() => true);
     const reload = vi.fn();
@@ -78,8 +85,29 @@ describe('reloadPage and a closed notebook’s last save (#375)', () => {
     expect(reload).toHaveBeenCalledOnce();
   });
 
+  it('waits for and reports the saves of every server', async () => {
+    handOff(
+      SCOPE,
+      'moons/Io.ipynb',
+      Promise.resolve('Couldn’t save the latest edits to Io.ipynb: Old'),
+    );
+    handOff(
+      OTHER,
+      'moons/Io.ipynb',
+      Promise.resolve('Couldn’t save the latest edits to Io.ipynb: New'),
+    );
+    await new Promise(r => setTimeout(r, 0));
+    const ask = vi.fn(() => true);
+    expect(await reloadPage(vi.fn(), ask)).toBe(true);
+    expect(ask).toHaveBeenCalledWith(
+      `Couldn’t save the latest edits to Io.ipynb: Old\n\nCouldn’t save the latest edits to Io.ipynb: New\n\n${UNSAVED_RELOAD}`,
+    );
+    expect(handedOff(SCOPE, 'moons/Io.ipynb')).toBeUndefined();
+    expect(handedOff(OTHER, 'moons/Io.ipynb')).toBeUndefined();
+  });
+
   it('reloads without asking once the save is done', async () => {
-    handOff('moons/Io.ipynb', Promise.resolve(undefined));
+    handOff(SCOPE, 'moons/Io.ipynb', Promise.resolve(undefined));
     const reload = vi.fn();
     const ask = vi.fn(() => false);
     expect(await reloadPage(reload, ask)).toBe(true);

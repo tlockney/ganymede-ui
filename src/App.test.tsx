@@ -33,7 +33,7 @@ import {
   setLocalRecoveryStoreForTests,
 } from './lib/local-recovery';
 import { loadConsoles, saveConsole } from './lib/console-recents';
-import { handOff } from './lib/rename';
+import { handOff, handedOff, pendingHandoffs, shownHandoff } from './lib/rename';
 import { SERVER_TIMEOUT_MS } from './lib/server-request';
 import { NoGrantsRoute } from './lib/host-grants';
 import { resetUpdateNoticeForTests, UPDATE_NOTICE_KEY } from './lib/update-notice';
@@ -4317,7 +4317,11 @@ describe('App', () => {
       const { dispose } = await openOnServer({ dirty: false, save: vi.fn(async () => true) });
       // The pane's teardown save, still going (the real pane hands it off).
       let lastSave!: (failed: string | undefined) => void;
-      handOff('work/Orbits.ipynb', new Promise(r => (lastSave = r)));
+      handOff(
+        recentsKey(fakeBackend(fakeServices({}).services).config),
+        'work/Orbits.ipynb',
+        new Promise(r => (lastSave = r)),
+      );
       await userEvent.click(screen.getByRole('button', { name: 'Connect' }));
       await waitFor(() => expect(mocks.connect).toHaveBeenLastCalledWith({ kind: 'browser' }));
       await waitFor(() => expect(screen.queryByText('Where should kernels run?')).toBeNull());
@@ -4332,7 +4336,11 @@ describe('App', () => {
       let lastSave!: (failed: string | undefined) => void;
       try {
         const { dispose } = await openOnServer({ dirty: false, save: vi.fn(async () => true) });
-        handOff('work/Orbits.ipynb', new Promise(r => (lastSave = r)));
+        handOff(
+          recentsKey(fakeBackend(fakeServices({}).services).config),
+          'work/Orbits.ipynb',
+          new Promise(r => (lastSave = r)),
+        );
         await userEvent.click(screen.getByRole('button', { name: 'Connect' }));
         await waitFor(() => expect(mocks.connect).toHaveBeenLastCalledWith({ kind: 'browser' }));
         await waitFor(() => expect(screen.queryByText('Where should kernels run?')).toBeNull());
@@ -7226,6 +7234,7 @@ describe('a backend that arrives while the first one still serves the page (#122
       used: 1,
     });
     const second = fakeServices({ '': [] });
+    Object.assign(second.services, { dispose: vi.fn() });
     let resolve!: (b: Backend) => void;
     let reject!: (e: Error) => void;
     mocks.connect.mockResolvedValueOnce(fakeBackend(first.services)).mockImplementation(
@@ -7404,6 +7413,86 @@ describe('a backend that arrives while the first one still serves the page (#122
       await act(async () => {});
       expect(screen.queryByTestId('pane')).toBeNull();
       expect(mocks.panePaths).toEqual([]);
+    });
+
+    describe('a failed last save of the closed notebook (#1289)', () => {
+      const oldScope = recentsKey(fakeBackend(fakeServices({}).services).config);
+      const failure = 'Couldn’t save the latest edits to Moons.ipynb: Disk full';
+      const told =
+        'On the previous server: Couldn’t save the latest edits to Moons.ipynb: Disk full. Any edits kept on this device come back when you open the notebook on the previous server again.';
+      /** What the pane that closed on the old server leaves, still saving. */
+      const leave = () => {
+        let settle!: (why?: string) => void;
+        handOff(oldScope, 'work/Moons.ipynb', new Promise(r => (settle = r)));
+        return settle;
+      };
+      afterEach(() => {
+        // Out of the failures nobody showed, for the tests after this one.
+        pendingHandoffs().forEach(shownHandoff);
+      });
+
+      it('tells the person, naming the old server, and marks it shown', async () => {
+        const { arrive } = await slowSecond();
+        await openMoons();
+        const settle = leave();
+        await arrive();
+        await waitFor(() => expect(screen.queryByTestId('pane')).toBeNull());
+        expect(screen.queryByRole('alert')).toBeNull();
+        await act(async () => settle(failure));
+        expect(await screen.findByRole('alert')).toHaveTextContent(told);
+        expect(handedOff(oldScope, 'work/Moons.ipynb')).toBeUndefined();
+        // Not hidden by what clears a failed New Notebook's notice.
+        await act(() => new Promise(r => setTimeout(r, 50)));
+        expect(screen.getByRole('alert')).toHaveTextContent(told);
+        await userEvent.click(
+          within(screen.getByRole('alert')).getByRole('button', { name: 'Dismiss' }),
+        );
+        expect(screen.queryByRole('alert')).toBeNull();
+      });
+
+      it('says nothing when the last save went through', async () => {
+        const { first, arrive } = await slowSecond();
+        await openMoons();
+        const settle = leave();
+        await arrive();
+        await act(async () => settle(undefined));
+        await waitFor(() => expect(first.services.dispose).toHaveBeenCalled());
+        expect(screen.queryByRole('alert')).toBeNull();
+      });
+
+      it('does not make the same path on the second server wait, and still tells when it fails', async () => {
+        const { arrive } = await slowSecond();
+        await openMoons();
+        const settle = leave();
+        await arrive();
+        // The second server's own scope has nothing to wait for.
+        const scope = recentsKey({ kind: 'browser' });
+        expect(handedOff(scope, 'work/Moons.ipynb')).toBeUndefined();
+        expect(handedOff(oldScope, 'work/Moons.ipynb')).toBeDefined();
+        await act(async () => settle(failure));
+        expect(await screen.findByRole('alert')).toHaveTextContent(told);
+      });
+
+      it('leaves it to the pane when the person goes back to the old server first', async () => {
+        const { first, arrive } = await slowSecond();
+        await openMoons();
+        const settle = leave();
+        await arrive();
+        mocks.connect.mockResolvedValueOnce(fakeBackend(first.services));
+        expect(await window.ganymede!.command('connect')).toBe(true);
+        const sheet = await screen.findByRole('dialog', { name: 'Where should kernels run?' });
+        await userEvent.click(within(sheet).getByRole('radio', { name: /Ganymede server/ }));
+        await userEvent.click(within(sheet).getByRole('button', { name: 'Connect' }));
+        await waitFor(() => expect(screen.queryByText('Where should kernels run?')).toBeNull());
+        await waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(3));
+        const handed = handedOff(oldScope, 'work/Moons.ipynb');
+        await act(async () => settle(failure));
+        expect(await handed).toBe(failure);
+        await act(async () => {});
+        expect(screen.queryByRole('alert')).toBeNull();
+        // Kept for the pane that opens the file on that server.
+        expect(handedOff(oldScope, 'work/Moons.ipynb')).toBe(handed);
+      });
     });
 
     it('stays open on the first server when the connection fails', async () => {

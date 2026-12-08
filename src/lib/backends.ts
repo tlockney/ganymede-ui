@@ -59,6 +59,23 @@ export function isMachineId(id: string | null | undefined): id is string {
   return !!id && MACHINE_ID.test(id);
 }
 
+/**
+ * What to call the server a config reaches, in a sentence about what
+ * happened there: a machine by its name, this browser's own storage, a
+ * Ganymede server by its host, and the page's own server (an empty URL),
+ * which another has replaced by the time this is read, as the previous one.
+ */
+export function serverName(config: BackendConfig): string {
+  if (config.kind === 'browser') return 'this browser';
+  if (config.machine) return config.machineName ?? 'the machine';
+  if (!config.url) return 'the previous server';
+  try {
+    return new URL(config.url).host || config.url;
+  } catch {
+    return config.url;
+  }
+}
+
 /** The path a machine's server is mounted at on the app's own server. */
 export function machinePrefix(id: string): string {
   return `/machines/${id}/`;

@@ -39,6 +39,7 @@ import {
   machinePrefix,
   saveConfig,
   serverBase,
+  serverName,
   signedInHere,
   trustNotebook,
 } from './backends';
@@ -91,6 +92,33 @@ afterEach(() => {
   opened?.services.dispose();
   opened = undefined;
   sockets.opened.length = 0;
+});
+
+describe('serverName (#1289)', () => {
+  it('names a machine, or says the machine when it has no name', () => {
+    expect(
+      serverName({ kind: 'ganymede', url: '', token: '', machine: 'm1', machineName: 'Studio' }),
+    ).toBe('Studio');
+    expect(serverName({ kind: 'ganymede', url: '', token: '', machine: 'm1' })).toBe('the machine');
+  });
+
+  it('names the browser', () => {
+    expect(serverName({ kind: 'browser' })).toBe('this browser');
+  });
+
+  it('names a server by its host', () => {
+    expect(
+      serverName({ kind: 'ganymede', url: 'https://lab.example.com:8443/base', token: '' }),
+    ).toBe('lab.example.com:8443');
+  });
+
+  it('falls back to the URL when it does not parse', () => {
+    expect(serverName({ kind: 'ganymede', url: 'not a url', token: '' })).toBe('not a url');
+  });
+
+  it('calls the page’s own server the previous one', () => {
+    expect(serverName({ kind: 'ganymede', url: '', token: '' })).toBe('the previous server');
+  });
 });
 
 describe('connect: ganymede', () => {

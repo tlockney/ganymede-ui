@@ -5224,7 +5224,7 @@ describe('document save states (#808)', () => {
         }),
     );
     unmount();
-    const handed = handedOff('moons/Io.ipynb');
+    const handed = handedOff(scope, 'moons/Io.ipynb');
     expect(handed).toBeDefined();
     await waitFor(() => expect(fake.contents.save).toHaveBeenCalledTimes(5));
     finishHandoff();
