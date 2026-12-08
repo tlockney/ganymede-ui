@@ -462,9 +462,14 @@ export function App() {
   // Not if another notebook was opened while it renamed.
   // A run going on keeps going through a rename or move (of the notebook
   // or a folder it's in): its sheet and parameters follow the name.
+  // (Despite the name, this moves the Access and Publish sheets too.)
   const followRun = useCallback((from: string, to: string) => {
     const moved = (p: string) => to + p.slice(from.length);
     setRunFor(r => (r && within(r.path, from) ? { ...r, path: moved(r.path) } : r));
+    // The Notebook Access and Publish sheets follow too, so a rename doesn't
+    // close them (even mid-publish).
+    setAccessFor(a => (a && within(a.path, from) ? { ...a, path: moved(a.path) } : a));
+    setPublishFor(p => (p && within(p.path, from) ? { ...p, path: moved(p.path) } : p));
     for (const [p, params] of [...lastParams.current]) {
       if (!within(p, from)) continue;
       lastParams.current.delete(p);
@@ -732,6 +737,7 @@ export function App() {
           // And so does a close still waiting on that notebook's save: its
           // Unsaved edits dialog would be for a notebook already gone.
           closeTry.current++;
+          // Mirrors `switchBackend` (the openPath effect clears it too).
           setBlockedClose(undefined);
           if (pendingConsole.current !== undefined) {
             // A tab's own record, if it has one (a restored tab, a reopened
@@ -2535,7 +2541,7 @@ export function App() {
       {settingsOpen && <SettingsSheet onClose={closeSettings} />}
       {accessFor && backend && (
         <HostAccessSheet
-          key={`access:${accessFor.path}`}
+          key="access"
           name={accessFor.name}
           wants={accessFor.wants}
           load={() => loadHostGrants(backend, accessFor.path)}
@@ -2545,7 +2551,7 @@ export function App() {
       )}
       {publishFor && (
         <PublishSheet
-          key={`publish:${publishFor.path}`}
+          key="publish"
           name={publishFor.name}
           publish={async opts => {
             // The notebook it was opened for, not one opened since.

@@ -3370,6 +3370,41 @@ describe('App', () => {
     vi.unstubAllGlobals();
   });
 
+  it('keeps the Notebook Access and Publish sheets through a native move of the notebook (#1282)', async () => {
+    vi.stubGlobal('webkit', {
+      messageHandlers: { state: { postMessage: () => {} }, openFile: { postMessage: () => {} } },
+    });
+    mocks.controller = { dirty: false, save: vi.fn(async () => true) };
+    mocks.loadHostGrants.mockResolvedValue({
+      path: 'Io.ipynb',
+      grant: {},
+      defaults: { read: [''], edit_self: true, run: [] },
+    });
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&chrome=native&open=Io.ipynb');
+    render(<App />);
+    expect(await screen.findByTestId('pane')).toHaveTextContent('Io.ipynb');
+    const move = (from: string, to: string) =>
+      window.ganymede!.command('file-moved', JSON.stringify({ from, to }));
+
+    await waitFor(async () => expect(await window.ganymede!.command('publish')).toBe(true));
+    const publish = await screen.findByRole('dialog', { name: /Publish/ });
+    expect(await move('Io.ipynb', 'Europa.ipynb')).toBe(true);
+    await waitFor(() => expect(screen.getByTestId('pane')).toHaveTextContent('Europa.ipynb'));
+    await act(() => new Promise(r => setTimeout(r, 100)));
+    expect(screen.getByRole('dialog', { name: /Publish/ })).toBe(publish);
+    await userEvent.click(within(publish).getByRole('button', { name: 'Cancel' }));
+
+    expect(await window.ganymede!.command('notebook-access')).toBe(true);
+    expect(await screen.findByText(/Access for Europa\.ipynb/)).toBeInTheDocument();
+    expect(await move('Europa.ipynb', 'Callisto.ipynb')).toBe(true);
+    await waitFor(() => expect(screen.getByTestId('pane')).toHaveTextContent('Callisto.ipynb'));
+    await act(() => new Promise(r => setTimeout(r, 100)));
+    expect(screen.getByText(/Access for Europa\.ipynb/)).toBeInTheDocument();
+    vi.unstubAllGlobals();
+  });
+
   it('opens a fresh DuckDB console each time, and keeps one through a move of its folder (#679)', async () => {
     vi.stubGlobal('webkit', {
       messageHandlers: { state: { postMessage: () => {} }, openFile: { postMessage: () => {} } },
@@ -7320,6 +7355,29 @@ describe('a backend that arrives while the first one still serves the page (#122
       expect(await screen.findByRole('dialog', { name: /Publish/ })).toBeInTheDocument();
       await arrive();
       await waitFor(() => expect(screen.queryByRole('dialog', { name: /Publish/ })).toBeNull());
+    });
+
+    it('keeps the Notebook Access and Publish sheets through a rename of the notebook', async () => {
+      await slowSecond();
+      mocks.loadHostGrants.mockResolvedValue({
+        path: 'work/Moons.ipynb',
+        grant: {},
+        defaults: { read: [''], edit_self: true, run: [] },
+      });
+      await openMoons();
+      expect(await window.ganymede!.command('publish')).toBe(true);
+      const publish = await screen.findByRole('dialog', { name: /Publish/ });
+      act(() => mocks.onRenamed!('work/Moons.ipynb', 'work/Rings.ipynb'));
+      await waitFor(() => expect(screen.getByTestId('pane')).toHaveTextContent('work/Rings.ipynb'));
+      await act(() => new Promise(r => setTimeout(r, 100)));
+      expect(screen.getByRole('dialog', { name: /Publish/ })).toBe(publish);
+      await userEvent.click(within(publish).getByRole('button', { name: 'Cancel' }));
+      expect(await window.ganymede!.command('notebook-access')).toBe(true);
+      expect(await screen.findByText(/Access for Rings\.ipynb/)).toBeInTheDocument();
+      act(() => mocks.onRenamed!('work/Rings.ipynb', 'work/Titan.ipynb'));
+      await waitFor(() => expect(screen.getByTestId('pane')).toHaveTextContent('work/Titan.ipynb'));
+      await act(() => new Promise(r => setTimeout(r, 100)));
+      expect(screen.getByText(/Access for Rings\.ipynb/)).toBeInTheDocument();
     });
 
     it('does not open a notebook dropped while connecting once the second server arrives', async () => {
