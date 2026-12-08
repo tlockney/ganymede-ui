@@ -81,6 +81,16 @@ struct Remote: Codable, Identifiable, Hashable {
     /// kernel gateway signs in by token (#706).
     var canRunKernels: Bool { hasServer && !usesPassword }
 
+    /// A machine's connection failure (`AppModel.machineFailure(for:)`) as
+    /// a sentence, so the terminal window can put a hint after it and the
+    /// editor can show it as its own line (#1277). The failure ends with the
+    /// error's own description, which may or may not end in a period.
+    static func failureSentence(_ failure: String) -> String {
+        let text = failure.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let last = text.last else { return text }
+        return ".!?…".contains(last) ? text : text + "."
+    }
+
     /// What a remote's server takes as its token: the keychain's `secret`,
     /// but not a password, which only the app's own server signs in with.
     /// Every place that sends a remote's secret as a token reads it here.

@@ -586,4 +586,19 @@ final class RemoteStoreTests: XCTestCase {
         XCTAssertFalse(loaded.remotes[0].usesPassword)
         XCTAssertEqual(loaded.remotes[1].signInKind, .password)
     }
+
+    /// A machine's connection failure reads as a sentence before the
+    /// terminal's Settings hint and in the editor (#1277).
+    func testAFailureReadsAsASentence() {
+        XCTAssertEqual(
+            Remote.failureSentence("Ganymede couldn’t connect to m5: the server has stopped"),
+            "Ganymede couldn’t connect to m5: the server has stopped."
+        )
+        // One that already ends a sentence keeps its own mark, after trimming.
+        XCTAssertEqual(Remote.failureSentence("Refused.\n"), "Refused.")
+        XCTAssertEqual(Remote.failureSentence("Is it up?"), "Is it up?")
+        XCTAssertEqual(Remote.failureSentence("Waiting…"), "Waiting…")
+        XCTAssertEqual(Remote.failureSentence("Stopped!"), "Stopped!")
+        XCTAssertEqual(Remote.failureSentence(""), "")
+    }
 }

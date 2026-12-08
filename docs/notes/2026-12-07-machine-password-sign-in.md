@@ -45,7 +45,8 @@ probe, badges, Journals, kernel usage) had shipped.
   forwards `api/terminals` and `terminals/websocket` (ganymede#1099 opens a
   terminal through a password mount in its test). Until it is mounted the
   window says "Not connected to <machine> yet." and opens when the mount
-  is made (`AppModel.mountChanges`).
+  is made (`AppModel.mountChanges`). A failed mount shows its reason there
+  instead, followed by the Settings hint (#1277).
 - **Editor.** A "Sign in with" segmented picker (Token, Password) above the
   secure field for a URL remote not over an SSH tunnel; the label, the
   footer and the kernels toggle follow it, so a remote switched to an SSH
@@ -83,7 +84,9 @@ probe, badges, Journals, kernel usage) had shipped.
   switches on; `ThisMacServers.bearerToken(for:in:secret:)` is what the
   this-Mac check and `AppModel.bearerToken` read; `Remote.kernelMove` is
   what the editor's save does. Not tested: `mountChanges` and the terminal
-  window's `onChange` (view glue), and `ServerHost.addMachine(password:)`
+  window's `onChange` (view glue), the failed mount's message in the
+  terminal window and in Edit (view glue; `Remote.failureSentence` is
+  tested, #1277), and `ServerHost.addMachine(password:)`
   against the real library: `ServerHostTests` has no machine test to follow
   (and the FFI's refusal of an empty password isn't reachable, since the app
   never calls it with one), so the by-hand check below covers it.
