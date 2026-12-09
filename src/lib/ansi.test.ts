@@ -76,6 +76,11 @@ describe('parseAnsi', () => {
     expect(parseAnsi(`${E}[31m${E}[32m${E}[0m`)).toEqual([]);
   });
 
+  it('keeps the text after a CSI sequence that ends at a non-parameter byte', () => {
+    expect(stripAnsi(`a${E}[31\nbc`)).toBe('a\nbc');
+    expect(parseAnsi(`a${E}[31\nbc`)).toEqual([{ text: 'a\nbc' }]);
+  });
+
   it('ignores malformed numbers safely', () => {
     expect(parseAnsi(`${E}[38;5;999mx${E}[38;2;1;2mx${E}[38;9mx`)).toEqual([{ text: 'xxx' }]);
     expect(parseAnsi(`${E}[99999999999;31mz`)).toEqual([{ text: 'z', fg: { index: 1 } }]);

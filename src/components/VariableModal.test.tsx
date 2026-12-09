@@ -1,5 +1,5 @@
 import '../test/notebook-env';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DATA_RESOURCE_MIME, type InspectorCapabilities, type Variable } from '../lib/variables';
@@ -1421,6 +1421,94 @@ describe('VariableModal Raw colors and Copy (#1196)', () => {
     expect(button).not.toHaveTextContent('Copied');
     write.resolve();
     await waitFor(() => expect(button).toHaveTextContent('Copied'));
+  });
+
+  it('copies the child, not the parent, after drilling in and clicking Copy again', async () => {
+    const writeText = mockClipboard();
+    const kernel = debugKernel({
+      variables: (args: Record<string, unknown>) =>
+        args.variablesReference === 11
+          ? {
+              variables: [{ name: 'k', value: '1', type: 'number', variablesReference: 0 }],
+              total: 1,
+            }
+          : {
+              variables: [
+                {
+                  name: '0',
+                  value: 'Object',
+                  type: 'Object',
+                  variablesReference: 11,
+                  namedVariables: 1,
+                  collectionKind: 'object',
+                  entryKind: 'index',
+                  evaluateName: 'moons[0]',
+                },
+              ],
+              total: 4,
+            },
+      richInspectVariables: (args: Record<string, unknown>) => ({
+        data: { 'text/plain': args.variableName === 'moons[0]' ? 'child text' : plain },
+      }),
+    });
+    open(kernel, arrayVar);
+    await waitFor(() => expect(screen.getByRole('table')).toBeInTheDocument());
+    await userEvent.click(copyButton());
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(plain));
+    await userEvent.click(screen.getByRole('button', { name: 'Drill into 0' }));
+    await waitFor(() =>
+      expect(screen.getByRole('navigation', { name: 'Variable path' })).toBeInTheDocument(),
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'Copy value of 0' }));
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith('child text'));
+    expect(writeText).toHaveBeenCalledTimes(2);
+  });
+
+  it('copies the full text, not the summary, when Copy is clicked in Raw while the bundle loads', async () => {
+    const writeText = mockClipboard();
+    const kernel = arrayKernel(colored);
+    const hold = holdCommand(kernel, 'richInspectVariables');
+    open(kernel, { ...arrayVar, variablesReference: 0 });
+    const button = await screen.findByRole('button', { name: 'Copy raw text' });
+    await userEvent.click(button);
+    // Still loading: the summary must not be written in place of the value.
+    expect(writeText).not.toHaveBeenCalled();
+    hold.release();
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(plain));
+    expect(writeText).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes text the view already has synchronously inside the click', async () => {
+    const writeText = mockClipboard();
+    const kernel = arrayKernel(colored);
+    open(kernel, { ...arrayVar, variablesReference: 0 });
+    await waitFor(() =>
+      expect(document.querySelector('.variable-modal-raw-pre')?.textContent).toBe(plain),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Copy raw text' }));
+    // No await between the click and this check: the write began inside the gesture.
+    expect(writeText).toHaveBeenCalledWith(plain);
+  });
+
+  it('asks the kernel again on the next Copy after a fetch that failed', async () => {
+    const writeText = mockClipboard();
+    let calls = 0;
+    const kernel = debugKernel({
+      variables: () => ({
+        variables: [{ name: '0', value: '1', type: 'number', variablesReference: 0 }],
+        total: 4,
+      }),
+      richInspectVariables: () => (++calls === 1 ? undefined : { data: { 'text/plain': colored } }),
+    });
+    open(kernel, arrayVar);
+    await waitFor(() => expect(screen.getByRole('table')).toBeInTheDocument());
+    await userEvent.click(copyButton());
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(richCalls(kernel)).toBe(1);
+    await userEvent.click(copyButton());
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    expect(richCalls(kernel)).toBe(2);
+    expect(writeText).toHaveBeenLastCalledWith(plain);
   });
 
   it('sets no "Copied" state when the write resolves after the dialog closed', async () => {

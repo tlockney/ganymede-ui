@@ -1374,4 +1374,23 @@ describe('ANSI colors in the variable dialog Raw view (#1196)', () => {
       expect(contrast(fg, bg), `index ${n} (${fgClass})`).toBeGreaterThanOrEqual(AA);
     }
   });
+
+  it('declares each style class the parser emits', () => {
+    const rule = (selector: string) => app.find(r => r.media === null && r.selector === selector);
+    const expected: Record<string, [string, (v: string) => boolean]> = {
+      'gn-ansi-bold': ['font-weight', v => v === '700'],
+      // Dim lowers the opacity or sets its own color.
+      'gn-ansi-dim': ['opacity', v => Number(v) > 0 && Number(v) < 1],
+      'gn-ansi-italic': ['font-style', v => v === 'italic'],
+      'gn-ansi-underline': ['text-decoration', v => v === 'underline'],
+    };
+    const [run] = parseAnsi('\u001b[1;2;3;4mx');
+    const emitted = ansiRunClass(run!)!.split(' ');
+    expect(emitted).toEqual(Object.keys(expected));
+    for (const [name, [property, ok]] of Object.entries(expected)) {
+      const value = rule(`.${name}`)?.decls.get(property);
+      expect(value, `.${name} ${property}`).toBeDefined();
+      expect(ok(value!), `.${name} ${property}: ${value}`).toBe(true);
+    }
+  });
 });

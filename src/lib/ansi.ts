@@ -204,7 +204,7 @@ export function parseAnsi(text: string): AnsiRun[] {
       const params = text.slice(paramsFrom, end - 1);
       if (/^[0-9;]*$/.test(params)) applySgr(style, params);
     }
-    pos = Math.max(end, paramsFrom);
+    pos = end;
   }
   return runs;
 }

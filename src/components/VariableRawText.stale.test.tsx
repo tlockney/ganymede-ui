@@ -7,12 +7,14 @@ import { VariableRawText } from './VariableRawText';
 
 // The grammar chunk is replaced so the test decides when each highlight resolves.
 const pending = new Map<string, (runs: HighlightRun[] | null) => void>();
+const failing = new Map<string, (error: Error) => void>();
 vi.mock('../lib/code-highlight', () => ({
   mountSyntaxHighlightStyles: () => {},
   resolveCodeLanguage: () => ({ name: 'json' }),
   highlightCodeRuns: (code: string) =>
-    new Promise<HighlightRun[] | null>(resolve => {
+    new Promise<HighlightRun[] | null>((resolve, reject) => {
       pending.set(code, resolve);
+      failing.set(code, reject);
     }),
 }));
 
@@ -37,6 +39,33 @@ describe('VariableRawText stale highlights (#1196)', () => {
     expect(view.container.querySelector('.tok-old')).toBeNull();
     expect(view.container.querySelector('.tok-new')?.textContent).toBe(second);
     expect(view.container.textContent).toBe(second);
+  });
+
+  it('shows the new text, not the old highlighted text, while the new highlight is pending', async () => {
+    const first = '{"first": 1}';
+    const second = '{"second": 2}';
+    const view = render(<VariableRawText text={first} kind="json" />);
+    await waitFor(() => expect(pending.has(first)).toBe(true));
+    await act(async () => {
+      pending.get(first)?.([{ text: first, className: 'tok-old' }]);
+    });
+    await waitFor(() => expect(view.container.querySelector('.tok-old')).not.toBeNull());
+
+    view.rerender(<VariableRawText text={second} kind="json" />);
+    // The second highlight has not resolved: the DOM is the new text, none of the old.
+    expect(view.container.textContent).toBe(second);
+    expect(view.container.querySelector('.tok-old')).toBeNull();
+  });
+
+  it('shows the text as it is when the highlighter fails to load', async () => {
+    const text = '{"broken": true}';
+    const view = render(<VariableRawText text={text} kind="json" />);
+    await waitFor(() => expect(failing.has(text)).toBe(true));
+    await act(async () => {
+      failing.get(text)?.(new Error('chunk failed'));
+    });
+    expect(view.container.textContent).toBe(text);
+    expect(view.container.querySelector('span')).toBeNull();
   });
 
   it('shows text that has no grammar as it is', async () => {

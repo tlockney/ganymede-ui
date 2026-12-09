@@ -19,6 +19,13 @@ describe('VariableRawText (#1196)', () => {
     expect(plain.container.querySelector('span')).toBeNull();
   });
 
+  it('gives bold, dim, italic and underline their classes', () => {
+    const { container } = render(<VariableRawText text={`${E}[1;2;3;4m x`} kind="plain" />);
+    const span = container.querySelector('span');
+    expect(span?.className).toBe('gn-ansi-bold gn-ansi-dim gn-ansi-italic gn-ansi-underline');
+    expect(span?.textContent).toBe(' x');
+  });
+
   it('gives a background without a foreground a readable text class', () => {
     const { container } = render(
       <VariableRawText text={`${E}[41ma${E}[0m${E}[43mb${E}[0m${E}[41;37mc${E}[0m`} kind="plain" />,

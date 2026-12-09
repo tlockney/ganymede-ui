@@ -559,8 +559,7 @@ export function useVariableModal({
     ) {
       return null;
     }
-    const rich = richContentRef.current;
-    return rich.textKind !== 'fallback' ? rich.copyText : stripAnsi(activeRef.current.value);
+    return richContentRef.current.copyText;
   }, []);
 
   /**
@@ -581,8 +580,11 @@ export function useVariableModal({
     if (!kernel || !inspectName) return Promise.resolve(stripAnsi(target.value));
     const promise = richInspectVariable(kernel, inspectName).then(bundle => {
       if (!mountedRef.current || session !== sessionSeqRef.current) return null;
-      const extracted = extractRichContent(bundle, target.value);
-      return extracted.textKind !== 'fallback' ? extracted.copyText : stripAnsi(target.value);
+      // A failed fetch is not kept: the next Copy asks the kernel again.
+      if (bundle === null && copyFetchRef.current?.promise === promise) {
+        copyFetchRef.current = null;
+      }
+      return extractRichContent(bundle, target.value).copyText;
     });
     copyFetchRef.current = { session, promise };
     return promise;
