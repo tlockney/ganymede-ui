@@ -1297,3 +1297,126 @@ describe('useVariableModal (#1105)', () => {
     expect(result.current.trail).toHaveLength(1);
   });
 });
+
+describe('useVariableModal opens a rich DataResource table in Table (#1252)', () => {
+  const tableBundle = {
+    data: {
+      [DATA_RESOURCE_MIME]: { schema: { fields: [{ name: 'a' }] }, data: [{ a: 1 }] },
+      'text/plain': 'a=1',
+    },
+  };
+  const tableVar: Variable = {
+    name: 't',
+    value: 'Object',
+    type: 'Object',
+    variablesReference: 0,
+    evaluateName: 't',
+  };
+  const open = (kernel: ReturnType<typeof debugKernel>, initialVariable: Variable = tableVar) =>
+    renderHook(() =>
+      useVariableModal({ kernel, capabilities: basicCaps, initialVariable, rootPath: ['t'] }),
+    );
+
+  it('switches a non-expandable value to Table once its bundle has a table', async () => {
+    const rich = deferred<Record<string, unknown>>();
+    const { result } = open(debugKernel({ richInspectVariables: () => rich.promise }));
+    expect(result.current.view).toBe('raw');
+    await act(async () => rich.resolve(tableBundle));
+    await waitFor(() => expect(result.current.view).toBe('table'));
+    expect(result.current.richContent.tableResource).toBeDefined();
+  });
+
+  it('stays in Raw when the bundle has no table', async () => {
+    const { result } = open(
+      debugKernel({
+        richInspectVariables: () => ({
+          data: { 'text/html': '<b>x</b>', 'text/plain': 'x', 'image/png': 'AAAA' },
+        }),
+      }),
+    );
+    await waitFor(() => expect(result.current.richStatus).toBe('ready'));
+    expect(result.current.view).toBe('raw');
+  });
+
+  it('does not override a view the person picked before the bundle arrived', async () => {
+    const rich = deferred<Record<string, unknown>>();
+    const { result } = open(debugKernel({ richInspectVariables: () => rich.promise }));
+    act(() => result.current.setView('raw'));
+    await act(async () => rich.resolve(tableBundle));
+    await waitFor(() => expect(result.current.richStatus).toBe('ready'));
+    expect(result.current.richContent.tableResource).toBeDefined();
+    expect(result.current.view).toBe('raw');
+  });
+
+  it('drops a stale bundle after the person opens another variable', async () => {
+    const rich = deferred<Record<string, unknown>>();
+    const other: Variable = { name: 'n', value: '7', type: 'number', variablesReference: 0 };
+    const kernel = debugKernel({
+      richInspectVariables: (args: Record<string, unknown>) =>
+        JSON.stringify(args).includes('"t"') ? rich.promise : { data: { 'text/plain': '7' } },
+    });
+    const hook = renderHook(
+      ({ variable }: { variable: Variable }) =>
+        useVariableModal({
+          kernel,
+          capabilities: basicCaps,
+          initialVariable: variable,
+          rootPath: [variable.name],
+        }),
+      { initialProps: { variable: tableVar } },
+    );
+    hook.rerender({ variable: other });
+    await waitFor(() => expect(hook.result.current.richStatus).toBe('ready'));
+    await act(async () => rich.resolve(tableBundle));
+    expect(hook.result.current.active.name).toBe('n');
+    expect(hook.result.current.view).toBe('raw');
+    expect(hook.result.current.richContent.tableResource).toBeUndefined();
+  });
+
+  it('keeps a Raw view a breadcrumb restores', async () => {
+    const rich = deferred<Record<string, unknown>>();
+    const leaf: Variable = { name: 'leaf', value: '7', type: 'number', variablesReference: 0 };
+    const root: Variable = { ...tableVar, name: 'root', variablesReference: 1 };
+    const kernel = debugKernel({
+      variables: () => ({ variables: [leaf], total: 1 }),
+      richInspectVariables: () => rich.promise,
+    });
+    const { result } = open(kernel, root);
+    act(() => result.current.setView('raw'));
+    act(() => result.current.drillInto(leaf));
+    await waitFor(() => expect(result.current.trail).toHaveLength(2));
+    act(() => result.current.jumpToBreadcrumb(0));
+    await waitFor(() => expect(result.current.trail).toHaveLength(1));
+    expect(result.current.view).toBe('raw');
+    await act(async () => rich.resolve(tableBundle));
+    expect(result.current.view).toBe('raw');
+  });
+
+  it('stays in Table across a refresh, then falls back to Raw when the bundle has no table', async () => {
+    let withTable = true;
+    const { result } = open(
+      debugKernel({
+        inspectVariables: () => ({
+          variables: [{ name: 't', value: 'Object', type: 'Object', variablesReference: 0 }],
+        }),
+        richInspectVariables: () => (withTable ? tableBundle : { data: { 'text/plain': 'plain' } }),
+      }),
+    );
+    await waitFor(() => expect(result.current.view).toBe('table'));
+
+    await act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.richStatus).toBe('ready'));
+    expect(result.current.view).toBe('table');
+    expect(result.current.richContent.tableResource).toBeDefined();
+
+    withTable = false;
+    await act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.view).toBe('raw'));
+    expect(result.current.richContent.text).toBe('plain');
+
+    // A refresh is not a pick: Raw returns to Table when the table comes back.
+    withTable = true;
+    await act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.view).toBe('table'));
+  });
+});

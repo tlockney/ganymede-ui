@@ -353,6 +353,18 @@ export function useVariableModal({
     [],
   );
 
+  // True once the person chose the view in this navigation session (a view button, or a
+  // breadcrumb restore of a saved view). `loadRich` only switches to Table on its own while
+  // this is false.
+  const viewPickedRef = useRef(false);
+  const pickView = useCallback(
+    (next: VariableModalView | ((prev: VariableModalView) => VariableModalView)) => {
+      viewPickedRef.current = true;
+      setView(next);
+    },
+    [setView],
+  );
+
   const sessionSeqRef = useRef(0);
   const pageSeqRef = useRef(0);
   const nextTreeSeqRef = useRef(0);
@@ -495,7 +507,18 @@ export function useVariableModal({
       const extracted = extractRichContent(bundle, target.value);
       setRichContent(extracted);
       setRichStatus('ready');
-      if (!modalViewAvailability(target, Boolean(extracted.tableResource))[viewRef.current]) {
+      // A value that is not expandable (a `jupyter.table`) opens in Raw before its bundle
+      // arrives; once the bundle has a DataResource table, show it unless the person chose.
+      if (
+        extracted.tableResource &&
+        viewRef.current === 'raw' &&
+        !viewPickedRef.current &&
+        target.variablesReference <= 0
+      ) {
+        setView('table');
+      } else if (
+        !modalViewAvailability(target, Boolean(extracted.tableResource))[viewRef.current]
+      ) {
         setView('raw');
       }
     },
@@ -511,6 +534,7 @@ export function useVariableModal({
     pageSeqRef.current++;
     richSeqRef.current++;
     richLoadedForSeqRef.current = -1;
+    viewPickedRef.current = false;
     treeSeqRef.current.clear();
     treePagesRef.current.clear();
     expandedRef.current = new Set();
@@ -599,6 +623,7 @@ export function useVariableModal({
       pageSeqRef.current++;
       richSeqRef.current++;
       richLoadedForSeqRef.current = -1;
+      viewPickedRef.current = Boolean(restore?.view);
       treeSeqRef.current.clear();
       treePagesRef.current.clear();
       expandedRef.current = new Set();
@@ -1003,7 +1028,8 @@ export function useVariableModal({
       setLoading(false);
       if (isTabularVariable(resolved)) {
         if (viewRef.current === 'tree') setView('table');
-      } else {
+      } else if (viewRef.current !== 'table') {
+        // Table stays: `loadRich` falls back to Raw when the new bundle has no table.
         setView('raw');
       }
     }
@@ -1060,7 +1086,7 @@ export function useVariableModal({
     trail,
     active,
     view,
-    setView,
+    setView: pickView,
     availability,
     filter,
     setFilter,
