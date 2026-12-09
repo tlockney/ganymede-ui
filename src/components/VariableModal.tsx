@@ -1,11 +1,14 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { stripAnsi } from '../lib/ansi';
 import { useModalFocus } from '../lib/modal-focus';
 import type { KernelSource } from '../lib/table-output';
 import type { VariableNode, VariablePageInfo } from '../lib/useVariables';
 import { type ModalLevelState, useVariableModal } from '../lib/useVariableModal';
+import { VariableRawText } from './VariableRawText';
 import {
   type CollectionSortBy,
   type DebugKernel,
+  type ExtractedRichContent,
   type InspectorCapabilities,
   MODAL_PAGE_SIZES,
   type SortDir,
@@ -326,6 +329,7 @@ export function VariableModal({
     clientFallbackMode,
     richStatus,
     richContent,
+    ensureRich,
     expanded,
     drillInto: drillIntoAt,
     jumpToBreadcrumb,
@@ -483,8 +487,18 @@ export function VariableModal({
     };
   }, [richStatus, view, rawMode, richContent.html, trusted]);
 
+  // Copy puts the whole value on the clipboard as plain text in every view (#1196): the
+  // kernel's rich text, loaded first when the view has not (Tree, Table), else the summary.
   const handleCopy = () => {
-    copyText(view === 'raw' ? richContent.text : active.value);
+    const variable = active;
+    const copyFrom = (rich: ExtractedRichContent | null) =>
+      copyText(rich && rich.textKind !== 'fallback' ? rich.copyText : stripAnsi(variable.value));
+    if (richStatus === 'ready') {
+      // Loaded: copy inside the click, where browsers allow clipboard writes.
+      copyFrom(richContent);
+    } else {
+      void ensureRich().then(copyFrom);
+    }
     setCopied(true);
     if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current);
     copiedTimerRef.current = setTimeout(() => {
@@ -883,7 +897,7 @@ export function VariableModal({
                 </div>
               ) : (
                 <pre className={`variable-modal-raw-pre${wrapRaw ? ' is-wrapped' : ''}`}>
-                  {richContent.text}
+                  <VariableRawText text={richContent.text} kind={richContent.textKind} />
                 </pre>
               )}
             </div>

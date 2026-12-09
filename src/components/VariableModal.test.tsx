@@ -925,3 +925,167 @@ describe('VariableModal (#1105)', () => {
     }
   });
 });
+
+describe('VariableModal Raw colors and Copy (#1196)', () => {
+  const E = '\u001b';
+  const colored = `{ name: ${E}[32m'Io'${E}[39m, radiusKm: ${E}[33m1821.6${E}[39m }`;
+  const plain = "{ name: 'Io', radiusKm: 1821.6 }";
+
+  function mockClipboard() {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    return writeText;
+  }
+
+  const arrayVar: Variable = {
+    name: 'moons',
+    value: 'Array(4)',
+    type: 'Array',
+    variablesReference: 9,
+    indexedVariables: 4,
+    collectionKind: 'array',
+    evaluateName: 'moons',
+  };
+
+  function arrayKernel(richText: string | undefined) {
+    return debugKernel({
+      variables: () => ({
+        variables: [{ name: '0', value: '1', type: 'number', variablesReference: 0 }],
+        total: 4,
+      }),
+      richInspectVariables:
+        richText === undefined ? undefined : () => ({ data: { 'text/plain': richText } }),
+    });
+  }
+
+  function open(kernel: ReturnType<typeof debugKernel>, variable: Variable) {
+    return render(
+      <VariableModal
+        kernel={kernel}
+        capabilities={basicCaps}
+        variable={variable}
+        rootPath={[variable.name]}
+        trusted={false}
+        onClose={() => {}}
+      />,
+    );
+  }
+
+  it('shows ANSI colors as styled spans, never the escape characters', async () => {
+    const kernel = arrayKernel(colored);
+    open(kernel, { ...arrayVar, variablesReference: 0 });
+    const pre = await waitFor(() => {
+      const el = document.querySelector('.variable-modal-raw-pre');
+      expect(el).not.toBeNull();
+      expect(el?.textContent).toBe(plain);
+      return el as HTMLElement;
+    });
+    expect(pre.textContent).not.toContain('\u001b');
+    expect(pre.textContent).not.toContain('[32m');
+    const spans = Array.from(pre.querySelectorAll('span'));
+    expect(spans.map(s => [s.textContent, s.className])).toEqual([
+      ["'Io'", 'gn-ansi-fg-2'],
+      ['1821.6', 'gn-ansi-fg-3'],
+    ]);
+  });
+
+  it('renders truecolor and 256-color as inline styles and drops other sequences', async () => {
+    const kernel = arrayKernel(
+      `${E}[38;2;10;20;30mrgb${E}[0m ${E}[2Kgone${E}]8;;u${E}\\link${E}]8;;${E}\\`,
+    );
+    open(kernel, { ...arrayVar, variablesReference: 0 });
+    const pre = await waitFor(() => {
+      const el = document.querySelector('.variable-modal-raw-pre') as HTMLElement;
+      expect(el.textContent).toBe('rgb gonelink');
+      return el;
+    });
+    expect((pre.querySelector('span') as HTMLElement).style.color).toBe('rgb(10, 20, 30)');
+  });
+
+  it('shows plain text without ANSI as it is, with no spans', async () => {
+    const kernel = arrayKernel('just text');
+    open(kernel, { ...arrayVar, variablesReference: 0 });
+    const pre = await waitFor(() => {
+      const el = document.querySelector('.variable-modal-raw-pre') as HTMLElement;
+      expect(el.textContent).toBe('just text');
+      return el;
+    });
+    expect(pre.querySelector('span')).toBeNull();
+  });
+
+  it('highlights JSON with the notebook highlighter and keeps the text', async () => {
+    const kernel = debugKernel({
+      richInspectVariables: () => ({ data: { 'application/json': { a: 1, b: 'x' } } }),
+    });
+    open(kernel, { ...arrayVar, variablesReference: 0 });
+    const text = '{\n  "a": 1,\n  "b": "x"\n}';
+    const pre = await waitFor(
+      () => {
+        const el = document.querySelector('.variable-modal-raw-pre') as HTMLElement;
+        expect(el.textContent).toBe(text);
+        expect(el.querySelectorAll('span[class]').length).toBeGreaterThan(0);
+        return el;
+      },
+      { timeout: 5000 },
+    );
+    expect(pre.textContent).toBe(text);
+  });
+
+  it('copies the whole rich text, stripped, from Tree view after loading it', async () => {
+    const writeText = mockClipboard();
+    const kernel = arrayKernel(colored);
+    open(kernel, arrayVar);
+    await waitFor(() => expect(screen.getByRole('table')).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: 'Tree' }));
+    await waitFor(() =>
+      expect(screen.getByRole('treegrid', { name: 'moons tree' })).toBeInTheDocument(),
+    );
+    const richCalls = () =>
+      kernel.requestDebug.mock.calls.filter(c => c[0].command === 'richInspectVariables').length;
+    expect(richCalls()).toBe(0);
+    await userEvent.click(screen.getByRole('button', { name: 'Copy value of moons' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(plain));
+    expect(richCalls()).toBe(1);
+    // Copy does not change the view, and a second Copy reuses the loaded content.
+    expect(screen.getByRole('button', { name: 'Tree' })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(screen.getByRole('button', { name: 'Copy value of moons' }));
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(richCalls()).toBe(1);
+  });
+
+  it('copies the full rich text from Table view without leaving it', async () => {
+    const writeText = mockClipboard();
+    const kernel = arrayKernel(colored);
+    open(kernel, arrayVar);
+    await waitFor(() => expect(screen.getByRole('table')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(screen.getByRole('button', { name: 'Copy value of moons' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(plain));
+    expect(screen.getByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('copies the value, stripped, when the kernel has no rich text', async () => {
+    const writeText = mockClipboard();
+    const kernel = arrayKernel(undefined);
+    open(kernel, { ...arrayVar, value: `${E}[33mArray(4)${E}[39m` });
+    await waitFor(() => expect(screen.getByRole('table')).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: 'Tree' }));
+    await waitFor(() =>
+      expect(screen.getByRole('treegrid', { name: 'moons tree' })).toBeInTheDocument(),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Copy value of moons' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('Array(4)'));
+  });
+
+  it('copies plain text from Raw view', async () => {
+    const writeText = mockClipboard();
+    const kernel = arrayKernel(colored);
+    open(kernel, { ...arrayVar, variablesReference: 0 });
+    await waitFor(() =>
+      expect(document.querySelector('.variable-modal-raw-pre')?.textContent).toBe(plain),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Copy raw text' }));
+    expect(writeText).toHaveBeenCalledWith(plain);
+    expect(screen.getByRole('button', { name: 'Copy raw text' })).toHaveTextContent('Copied');
+  });
+});

@@ -5410,6 +5410,210 @@ button {
   overflow-wrap: anywhere;
 }
 
+/* ANSI colors a kernel put in a variable's text (#1196): theme-aware, readable on --window-bg. */
+.variable-modal-raw-pre {
+  --gn-ansi-black: #3b3b40;
+  --gn-ansi-red: #c2271d;
+  --gn-ansi-green: #1d7a2e;
+  --gn-ansi-yellow: #8a6100;
+  --gn-ansi-blue: #1f58c4;
+  --gn-ansi-magenta: #a2328f;
+  --gn-ansi-cyan: #0d7a8a;
+  --gn-ansi-white: #8e8e93;
+  --gn-ansi-bright-black: #5c5c63;
+  --gn-ansi-bright-red: #e0463b;
+  --gn-ansi-bright-green: #2a9a3f;
+  --gn-ansi-bright-yellow: #a67a00;
+  --gn-ansi-bright-blue: #3b78e7;
+  --gn-ansi-bright-magenta: #c04aa9;
+  --gn-ansi-bright-cyan: #1595a8;
+  --gn-ansi-bright-white: #c7c7cc;
+}
+
+:root[data-scheme='dark'] .variable-modal-raw-pre {
+  --gn-ansi-black: #8b90a8;
+  --gn-ansi-red: #ff6b61;
+  --gn-ansi-green: #5fd778;
+  --gn-ansi-yellow: #e6c860;
+  --gn-ansi-blue: #7aa7ff;
+  --gn-ansi-magenta: #e08fe0;
+  --gn-ansi-cyan: #5fd3e0;
+  --gn-ansi-white: #d5d7e0;
+  --gn-ansi-bright-black: #a9aec4;
+  --gn-ansi-bright-red: #ff8f87;
+  --gn-ansi-bright-green: #86e69a;
+  --gn-ansi-bright-yellow: #f2d982;
+  --gn-ansi-bright-blue: #9dbfff;
+  --gn-ansi-bright-magenta: #f0aef0;
+  --gn-ansi-bright-cyan: #86e3ed;
+  --gn-ansi-bright-white: #f5f5f7;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-scheme]) .variable-modal-raw-pre {
+    --gn-ansi-black: #8b90a8;
+    --gn-ansi-red: #ff6b61;
+    --gn-ansi-green: #5fd778;
+    --gn-ansi-yellow: #e6c860;
+    --gn-ansi-blue: #7aa7ff;
+    --gn-ansi-magenta: #e08fe0;
+    --gn-ansi-cyan: #5fd3e0;
+    --gn-ansi-white: #d5d7e0;
+    --gn-ansi-bright-black: #a9aec4;
+    --gn-ansi-bright-red: #ff8f87;
+    --gn-ansi-bright-green: #86e69a;
+    --gn-ansi-bright-yellow: #f2d982;
+    --gn-ansi-bright-blue: #9dbfff;
+    --gn-ansi-bright-magenta: #f0aef0;
+    --gn-ansi-bright-cyan: #86e3ed;
+    --gn-ansi-bright-white: #f5f5f7;
+  }
+}
+
+.gn-ansi-fg-0 {
+  color: var(--gn-ansi-black);
+}
+
+.gn-ansi-bg-0 {
+  background-color: var(--gn-ansi-black);
+}
+
+.gn-ansi-fg-1 {
+  color: var(--gn-ansi-red);
+}
+
+.gn-ansi-bg-1 {
+  background-color: var(--gn-ansi-red);
+}
+
+.gn-ansi-fg-2 {
+  color: var(--gn-ansi-green);
+}
+
+.gn-ansi-bg-2 {
+  background-color: var(--gn-ansi-green);
+}
+
+.gn-ansi-fg-3 {
+  color: var(--gn-ansi-yellow);
+}
+
+.gn-ansi-bg-3 {
+  background-color: var(--gn-ansi-yellow);
+}
+
+.gn-ansi-fg-4 {
+  color: var(--gn-ansi-blue);
+}
+
+.gn-ansi-bg-4 {
+  background-color: var(--gn-ansi-blue);
+}
+
+.gn-ansi-fg-5 {
+  color: var(--gn-ansi-magenta);
+}
+
+.gn-ansi-bg-5 {
+  background-color: var(--gn-ansi-magenta);
+}
+
+.gn-ansi-fg-6 {
+  color: var(--gn-ansi-cyan);
+}
+
+.gn-ansi-bg-6 {
+  background-color: var(--gn-ansi-cyan);
+}
+
+.gn-ansi-fg-7 {
+  color: var(--gn-ansi-white);
+}
+
+.gn-ansi-bg-7 {
+  background-color: var(--gn-ansi-white);
+}
+
+.gn-ansi-fg-8 {
+  color: var(--gn-ansi-bright-black);
+}
+
+.gn-ansi-bg-8 {
+  background-color: var(--gn-ansi-bright-black);
+}
+
+.gn-ansi-fg-9 {
+  color: var(--gn-ansi-bright-red);
+}
+
+.gn-ansi-bg-9 {
+  background-color: var(--gn-ansi-bright-red);
+}
+
+.gn-ansi-fg-10 {
+  color: var(--gn-ansi-bright-green);
+}
+
+.gn-ansi-bg-10 {
+  background-color: var(--gn-ansi-bright-green);
+}
+
+.gn-ansi-fg-11 {
+  color: var(--gn-ansi-bright-yellow);
+}
+
+.gn-ansi-bg-11 {
+  background-color: var(--gn-ansi-bright-yellow);
+}
+
+.gn-ansi-fg-12 {
+  color: var(--gn-ansi-bright-blue);
+}
+
+.gn-ansi-bg-12 {
+  background-color: var(--gn-ansi-bright-blue);
+}
+
+.gn-ansi-fg-13 {
+  color: var(--gn-ansi-bright-magenta);
+}
+
+.gn-ansi-bg-13 {
+  background-color: var(--gn-ansi-bright-magenta);
+}
+
+.gn-ansi-fg-14 {
+  color: var(--gn-ansi-bright-cyan);
+}
+
+.gn-ansi-bg-14 {
+  background-color: var(--gn-ansi-bright-cyan);
+}
+
+.gn-ansi-fg-15 {
+  color: var(--gn-ansi-bright-white);
+}
+
+.gn-ansi-bg-15 {
+  background-color: var(--gn-ansi-bright-white);
+}
+
+.gn-ansi-bold {
+  font-weight: 700;
+}
+
+.gn-ansi-dim {
+  opacity: 0.65;
+}
+
+.gn-ansi-italic {
+  font-style: italic;
+}
+
+.gn-ansi-underline {
+  text-decoration: underline;
+}
+
 .variable-modal-html-sanitized {
   flex: 1;
   min-height: 0;
