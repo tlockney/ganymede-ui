@@ -278,7 +278,8 @@ describe('VariableModal (#1105)', () => {
     let pending: {
       promise: Promise<Record<string, unknown>>;
       resolve: (v: Record<string, unknown>) => void;
-    } | null = null;
+    } | null = deferred<Record<string, unknown>>();
+    const first = pending;
     const kernel = debugKernel({
       inspectVariables: () => ({
         variables: [{ name: 'moons', value: 'Object', type: 'Object', variablesReference: 0 }],
@@ -302,8 +303,13 @@ describe('VariableModal (#1105)', () => {
         onClose={() => {}}
       />,
     );
-    // Before the bundle arrives the Raw view is showing; it is never an empty Table.
-    expect(screen.queryByText('No entries in moons.')).not.toBeInTheDocument();
+    // Before the bundle arrives the viewer is in Raw and loading, never an empty Table.
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Raw' })).toHaveAttribute('aria-pressed', 'true'),
+    );
+    expect(screen.getByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'false');
+    expect(container.textContent).not.toContain('No entries in moons.');
+    first.resolve(bundle);
     await waitFor(() => expect(screen.getByText('Ganymede')).toBeInTheDocument(), {
       timeout: 12_000,
     });
@@ -315,6 +321,9 @@ describe('VariableModal (#1105)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(screen.getByText('Reading moons…')).toBeInTheDocument());
     expect(screen.queryByText('No entries in moons.')).not.toBeInTheDocument();
+    // The pressed Table button is not disabled while the bundle reloads.
+    expect(screen.getByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Table' })).toBeEnabled();
     pending.resolve(bundle);
     await waitFor(() => expect(screen.getByText('Ganymede')).toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'true');

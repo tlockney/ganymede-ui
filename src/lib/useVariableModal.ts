@@ -54,6 +54,11 @@ export type ModalLevelState = {
   sortBy: CollectionSortBy;
   sortDir: SortDir;
   view: VariableModalView;
+  /**
+   * Whether the person chose `view` (a view button) rather than the app, so a restore keeps a
+   * chosen Raw but may still move an app-chosen view to Table (#1252).
+   */
+  viewPicked: boolean;
   scrollTop: number;
   /**
    * The row (its path key) that was drilled from, at this level's top. When Tree branches
@@ -353,9 +358,9 @@ export function useVariableModal({
     [],
   );
 
-  // True once the person chose the view in this navigation session (a view button, or a
-  // breadcrumb restore of a saved view). `loadRich` only switches to Table on its own while
-  // this is false.
+  // True once the person chose the view at the current level (a view button, or a breadcrumb
+  // restore of a level where they had). `loadRich` only switches to Table on its own while
+  // this is false, and clears it when it has to leave the view because it became unavailable.
   const viewPickedRef = useRef(false);
   const pickView = useCallback(
     (next: VariableModalView | ((prev: VariableModalView) => VariableModalView)) => {
@@ -497,6 +502,7 @@ export function useVariableModal({
         setRichContent(extractRichContent(null, target.value));
         setRichStatus('ready');
         if (!modalViewAvailability(target, false)[viewRef.current]) {
+          viewPickedRef.current = false;
           setView('raw');
         }
         return;
@@ -509,9 +515,10 @@ export function useVariableModal({
       setRichStatus('ready');
       // A value that is not expandable (a `jupyter.table`) opens in Raw before its bundle
       // arrives; once the bundle has a DataResource table, show it unless the person chose.
+      // Tree is never available here, so a restored Tree counts like Raw.
       if (
         extracted.tableResource &&
-        viewRef.current === 'raw' &&
+        viewRef.current !== 'table' &&
         !viewPickedRef.current &&
         target.variablesReference <= 0
       ) {
@@ -519,6 +526,9 @@ export function useVariableModal({
       } else if (
         !modalViewAvailability(target, Boolean(extracted.tableResource))[viewRef.current]
       ) {
+        // The view is gone (e.g. Table with no table in the new bundle), so the person's
+        // pick of it no longer applies: a later table may switch back to Table.
+        viewPickedRef.current = false;
         setView('raw');
       }
     },
@@ -623,7 +633,7 @@ export function useVariableModal({
       pageSeqRef.current++;
       richSeqRef.current++;
       richLoadedForSeqRef.current = -1;
-      viewPickedRef.current = Boolean(restore?.view);
+      viewPickedRef.current = restore?.viewPicked ?? false;
       treeSeqRef.current.clear();
       treePagesRef.current.clear();
       expandedRef.current = new Set();
@@ -692,6 +702,7 @@ export function useVariableModal({
         sortBy: sortByRef.current,
         sortDir: sortDirRef.current,
         view: viewRef.current,
+        viewPicked: viewPickedRef.current,
         scrollTop: Math.max(0, scrollTop),
         anchor: childPath && childPath.length > 0 ? key(childPath.slice(0, 1)) : null,
         // Table never shows nested rows, so its saved offset stays exact.
@@ -1052,9 +1063,12 @@ export function useVariableModal({
     setView,
   ]);
 
+  // While the bundle reloads (a refresh clears it) a value shown in Table keeps Table enabled,
+  // so the pressed button is not also disabled; `loadRich` falls back to Raw if no table returns.
+  const tableKept = view === 'table' && richStatus !== 'ready';
   const availability = useMemo(
-    () => modalViewAvailability(active, Boolean(richContent.tableResource)),
-    [active, richContent.tableResource],
+    () => modalViewAvailability(active, Boolean(richContent.tableResource) || tableKept),
+    [active, richContent.tableResource, tableKept],
   );
 
   // Client-side filter/sort fallback when kernel does not advertise server-side filter/sort.
