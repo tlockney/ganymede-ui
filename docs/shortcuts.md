@@ -240,4 +240,6 @@ Shortcuts and overlay list Toggle Inspector, and its key can be changed there.
 On Windows and Linux, a Ctrl+Alt key that types a character on your layout
 (AltGr, as `}` on a German layout) types it and doesn't run the shortcut. On
 a Cyrillic, Greek or other non-Latin layout, Ctrl+Alt on the shortcut's own
-key (`Ctrl+Alt+S` on the S key, whatever letter it types) runs it.
+letter or digit key (`Ctrl+Alt+S` on the S key, whatever letter it types)
+runs it. A shortcut on a punctuation key, or a key that types a combining
+mark, still follows the AltGr rule there.

@@ -194,6 +194,13 @@ describe('AltGr (#1166)', () => {
       expect(matches(ru, 'toggle-sidebar')).toBe(true);
     });
 
+    it('takes a non-Latin letter on the binding’s own digit key', () => {
+      // Thai Kedmanee: the 0 key types จ, so Ctrl+Alt+0 is the inspector's key.
+      const th = k({ key: 'จ', code: 'Digit0', keyCode: 48 });
+      expect(isAltGrText(th, 'toggle-inspector')).toBe(false);
+      expect(matches(th, 'toggle-inspector')).toBe(true);
+    });
+
     it('still takes AltGr text on a Latin layout', () => {
       expect(isAltGrText(k({ key: '}', code: 'Digit0', keyCode: 48 }), 'toggle-inspector')).toBe(
         true,
