@@ -271,6 +271,61 @@ describe('handoffFailureOrigin (#1294)', () => {
     clear();
   });
 
+  it('is the earlier save when it rejects and the new work goes through', async () => {
+    handOff(SCOPE, 'e/Io.ipynb', Promise.reject(new Error('Earlier')));
+    const [earlier] = pendingHandoffs(SCOPE);
+    let finish!: (why?: string) => void;
+    handOff(SCOPE, 'e/Io.ipynb', new Promise<string | undefined>(r => (finish = r)));
+    const [combined] = pendingHandoffs(SCOPE);
+    expect(combined).not.toBe(earlier);
+    const origin = handoffFailureOrigin(combined!);
+    finish(undefined);
+    const o = await origin;
+    expect(o).toBeDefined();
+    expect(o).toBe(await handoffFailureOrigin(earlier!));
+    await expect(combined).rejects.toThrow('Earlier');
+    clear();
+  });
+
+  it('follows whichever rejects first when the earlier save and the new work both reject', async () => {
+    for (const first of ['earlier', 'work'] as const) {
+      let failEarlier!: (e: unknown) => void;
+      handOff(
+        SCOPE,
+        'f/Io.ipynb',
+        new Promise<string | undefined>((_, rej) => (failEarlier = rej)),
+      );
+      const [earlier] = pendingHandoffs(SCOPE);
+      let failWork!: (e: unknown) => void;
+      const work = new Promise<string | undefined>((_, rej) => (failWork = rej));
+      // Mid-rename: the new work at the new path (combined) and the old one.
+      handOff(SCOPE, 'f/Io.ipynb', work);
+      handOff(SCOPE, 'g/Io.ipynb', work);
+      const [combined, alone] = pendingHandoffs(SCOPE);
+      expect(alone).toBe(work);
+      const origins = Promise.all([combined!, alone!, earlier!].map(handoffFailureOrigin));
+      if (first === 'earlier') {
+        failEarlier(new Error('Earlier'));
+        await settled();
+        failWork(new Error('Work'));
+      } else {
+        failWork(new Error('Work'));
+        await settled();
+        failEarlier(new Error('Earlier'));
+      }
+      const [c, a, e] = await origins;
+      expect(c).toBeDefined();
+      if (first === 'earlier') {
+        expect(c).toBe(e);
+        expect(c).not.toBe(a);
+      } else {
+        expect(c).toBe(a);
+        expect(c).not.toBe(e);
+      }
+      clear();
+    }
+  });
+
   it('stands a promise handOff did not store for itself', async () => {
     const own = Promise.resolve('Couldn’t save');
     expect(await handoffFailureOrigin(own)).toBe(await handoffFailureOrigin(own));
