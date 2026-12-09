@@ -16,9 +16,12 @@ and a drill-in clear the flag. A level saves the flag in `ModalLevelState`
 (`viewPicked`) when the person drills in from it, and a breadcrumb restores it,
 so a restored Raw that the person chose stays Raw, while a restored view the
 app chose moves to Table if that level's value is now a table value (for
-example after a refresh turned an ancestor into one). When `loadRich` has to
-leave the current view because it is no longer available (Table with no table
-in the new bundle), it also clears the flag, since the pick no longer applies.
+example after a refresh turned an ancestor into one). When the picked view is no
+longer available (Table with no table in the new bundle, Tree on a value that
+is no longer expandable), `loadRich` clears the flag before it decides, since
+the pick no longer applies, so a table in the bundle still takes over; a
+refresh that forces a picked Tree to Raw clears it too. A value that is
+expandable never switches on its own: its Raw stays Raw.
 The stale-session guards run first, so a bundle that arrives after the person
 moved on changes nothing.
 
@@ -36,8 +39,10 @@ Table, an HTML/text/PNG bundle staying in Raw, a person's pick before the
 bundle arrives, a stale bundle after opening another variable, a drill-in
 after a pick (Tree) into a table value, a rerender with another variable after
 a pick, a breadcrumb restoring a picked Raw and a not-picked view at a level
-that a refresh made a table value, refresh in Table, and a refresh that drops
-and restores the table after a Table pick. `src/components/VariableModal.test.tsx`
+that a refresh made a table value, refresh in Table, a refresh that drops
+and restores the table after a Table pick, a picked Tree restored or refreshed
+onto a table value (Table), and a table arriving for a value that is
+expandable again (stays Raw). `src/components/VariableModal.test.tsx`
 covers the Raw/loading state before the bundle, the open in Table, and, on
 refresh, the loading state and an enabled Table button. The e2e test
 "shows cdp-kernel's rich values in Table and Raw" now expects Table to be

@@ -513,9 +513,13 @@ export function useVariableModal({
       const extracted = extractRichContent(bundle, target.value);
       setRichContent(extracted);
       setRichStatus('ready');
+      // A view that is gone (Table with no table in the new bundle, Tree on a value that
+      // is no longer expandable) means the person's pick of it no longer applies, so a
+      // table can still take over below, and a later table may switch back to Table.
+      const available = modalViewAvailability(target, Boolean(extracted.tableResource));
+      if (!available[viewRef.current]) viewPickedRef.current = false;
       // A value that is not expandable (a `jupyter.table`) opens in Raw before its bundle
       // arrives; once the bundle has a DataResource table, show it unless the person chose.
-      // Tree is never available here, so a restored Tree counts like Raw.
       if (
         extracted.tableResource &&
         viewRef.current !== 'table' &&
@@ -523,12 +527,7 @@ export function useVariableModal({
         target.variablesReference <= 0
       ) {
         setView('table');
-      } else if (
-        !modalViewAvailability(target, Boolean(extracted.tableResource))[viewRef.current]
-      ) {
-        // The view is gone (e.g. Table with no table in the new bundle), so the person's
-        // pick of it no longer applies: a later table may switch back to Table.
-        viewPickedRef.current = false;
+      } else if (!available[viewRef.current]) {
         setView('raw');
       }
     },
@@ -1040,7 +1039,10 @@ export function useVariableModal({
       if (isTabularVariable(resolved)) {
         if (viewRef.current === 'tree') setView('table');
       } else if (viewRef.current !== 'table') {
-        // Table stays: `loadRich` falls back to Raw when the new bundle has no table.
+        // Table stays: `loadRich` falls back to Raw when the new bundle has no table. A
+        // picked Tree is gone on a value that is no longer expandable, so the pick no
+        // longer applies and a table in the new bundle can take over.
+        if (viewRef.current === 'tree') viewPickedRef.current = false;
         setView('raw');
       }
     }

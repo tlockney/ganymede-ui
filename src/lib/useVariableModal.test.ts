@@ -1471,6 +1471,77 @@ describe('useVariableModal opens a rich DataResource table in Table (#1252)', ()
       expect(hook.result.current.richContent.tableResource).toBeDefined();
       expect(hook.result.current.view).toBe('table');
     });
+
+    it('moves a picked Tree that the value no longer has to Table', async () => {
+      const hook = await restoreRoot('tree');
+      expect(hook.result.current.richContent.tableResource).toBeDefined();
+      expect(hook.result.current.view).toBe('table');
+    });
+  });
+
+  it('moves a picked Tree to Table when a refresh makes the value a table', async () => {
+    let expandable = true;
+    const root: Variable = { ...tableVar, variablesReference: 1 };
+    const { result } = open(
+      debugKernel({
+        variables: () => ({
+          variables: [{ name: 'a', value: '1', type: 'number', variablesReference: 0 }],
+          total: 1,
+        }),
+        inspectVariables: () => ({
+          variables: [
+            { name: 't', value: 'Object', type: 'Object', variablesReference: expandable ? 1 : 0 },
+          ],
+        }),
+        richInspectVariables: () => tableBundle,
+      }),
+      root,
+    );
+    await waitFor(() => expect(result.current.items).toHaveLength(1));
+    act(() => result.current.setView('tree'));
+    expect(result.current.view).toBe('tree');
+
+    expandable = false;
+    await act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.richStatus).toBe('ready'));
+    expect(result.current.active.variablesReference).toBe(0);
+    expect(result.current.view).toBe('table');
+  });
+
+  it('leaves Raw alone when a table arrives for a value that is expandable again', async () => {
+    let state: 'table' | 'plain' | 'expandable' = 'table';
+    const { result } = open(
+      debugKernel({
+        variables: () => ({
+          variables: [{ name: 'a', value: '1', type: 'number', variablesReference: 0 }],
+          total: 1,
+        }),
+        inspectVariables: () => ({
+          variables: [
+            {
+              name: 't',
+              value: 'Object',
+              type: 'Object',
+              variablesReference: state === 'expandable' ? 5 : 0,
+            },
+          ],
+        }),
+        richInspectVariables: () =>
+          state === 'plain' ? { data: { 'text/plain': 'plain' } } : tableBundle,
+      }),
+    );
+    await waitFor(() => expect(result.current.view).toBe('table'));
+
+    state = 'plain';
+    await act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.view).toBe('raw'));
+
+    state = 'expandable';
+    await act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.richStatus).toBe('ready'));
+    expect(result.current.active.variablesReference).toBe(5);
+    expect(result.current.richContent.tableResource).toBeDefined();
+    expect(result.current.view).toBe('raw');
   });
 
   it('stays in Table across a refresh, then falls back to Raw when the bundle has no table', async () => {
