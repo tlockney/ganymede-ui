@@ -155,8 +155,12 @@ enum SharedConfig {
 
     /// The Mac app's shared settings read from `ganymede.toml`.
     struct Settings: Equatable {
-        var mcpMode: MCPMode = .off
+        /// Edit and run when no choice is recorded (#1297).
+        var mcpMode: MCPMode = .full
         var mcpImages: Bool = false
+        /// Whether a choice of MCP mode is recorded (`hasMCPChoice`), in the
+        /// file or, unmigrated, in `UserDefaults`. False shows the default.
+        var mcpChoiceRecorded: Bool = false
         var tailnetAllow: [String] = []
         var hostFolders: [URL] = []
     }
@@ -167,12 +171,34 @@ enum SharedConfig {
         var error: String?
     }
 
-    /// Derives `MCPMode` from `ganymede.toml`'s MCP keys.
+    /// Whether `ganymede.toml` records a choice of MCP mode, Off included
+    /// (which is `mcp_enabled = false`). Ganymede's rule (`mcp_unset` in its
+    /// config.rs): none when `mcp_enabled` is absent and `mcp_read_only` and
+    /// `mcp_no_execute` are not true. A `false` on either of those two is no
+    /// choice.
+    static func hasMCPChoice(in config: [String: Any]) -> Bool {
+        config["mcp_enabled"] != nil
+            || GanymedeConfig.boolValue(config["mcp_read_only"]) == true
+            || GanymedeConfig.boolValue(config["mcp_no_execute"]) == true
+    }
+
+    /// Derives `MCPMode` from `ganymede.toml`'s MCP keys. With none of them
+    /// set, nobody chose, and the mode is Edit and run (#1297).
     static func mcpMode(from config: [String: Any]) -> MCPMode {
+        guard hasMCPChoice(in: config) else { return .full }
         guard GanymedeConfig.boolValue(config["mcp_enabled"]) == true else { return .off }
         if GanymedeConfig.boolValue(config["mcp_read_only"]) == true { return .readOnly }
         if GanymedeConfig.boolValue(config["mcp_no_execute"]) == true { return .editOnly }
         return .full
+    }
+
+    /// Whether picking `mode` and `images` in Settings writes
+    /// `ganymede.toml`: when it changes what is shown, and also when no
+    /// choice is recorded yet, so picking the shown default records it (#1297).
+    static func shouldWriteMCP(
+        mode: MCPMode, images: Bool, current: MCPMode, currentImages: Bool, recorded: Bool
+    ) -> Bool {
+        !recorded || mode != current || images != currentImages
     }
 
     /// JSON patch for MCP settings in `ganymede.toml`. Never contains `mcp_token`.
@@ -204,6 +230,7 @@ enum SharedConfig {
         return Settings(
             mcpMode: mcpMode(from: config),
             mcpImages: GanymedeConfig.boolValue(config["mcp_images"]) ?? false,
+            mcpChoiceRecorded: hasMCPChoice(in: config),
             tailnetAllow: allow,
             hostFolders: HostDefaults.folders(fromRead: readPaths)
         )
@@ -239,14 +266,15 @@ enum SharedConfig {
         }
 
         var patch: [String: Any] = [:]
-        if hasMCPMode,
-           existing["mcp_enabled"] == nil,
-           existing["mcp_read_only"] == nil,
-           existing["mcp_no_execute"] == nil {
-            let mode = defaults.string(forKey: AppMCP.modeKey).flatMap(MCPMode.init(rawValue:)) ?? .off
-            patch["mcp_enabled"] = mode != .off
-            patch["mcp_read_only"] = mode == .readOnly
-            patch["mcp_no_execute"] = mode == .editOnly
+        if hasMCPMode, !hasMCPChoice(in: existing) {
+            // A saved string that names no mode records no choice: it is
+            // left for the default to fill in, not turned into Off.
+            let mode = defaults.string(forKey: AppMCP.modeKey).flatMap(MCPMode.init(rawValue:))
+            if let mode {
+                patch["mcp_enabled"] = mode != .off
+                patch["mcp_read_only"] = mode == .readOnly
+                patch["mcp_no_execute"] = mode == .editOnly
+            }
         }
         if hasMCPImages, existing["mcp_images"] == nil {
             patch["mcp_images"] = defaults.bool(forKey: AppMCP.imagesKey)
@@ -294,7 +322,10 @@ enum SharedConfig {
             }
             return LoadResult(settings: loaded, error: migrationError)
         } catch {
+            // An unreadable file may hold a choice, Off included: MCP stays
+            // off until it reads (#1297).
             var fallback = Settings()
+            fallback.mcpMode = .off
             applyUnmigratedFallbacks(to: &fallback, file: [:], defaults: defaults)
             return LoadResult(settings: fallback, error: migrationError ?? error.localizedDescription)
         }
@@ -310,13 +341,18 @@ enum SharedConfig {
     ) -> Settings {
         do {
             let file = try store.read()
+            // No keys: `.full`, what the bundled ganymede's background server
+            // does (tlockney/ganymede#1114: `--role background` serves MCP
+            // unless `mcp_enabled = false`).
             var loaded = settings(from: file)
             if !defaults.bool(forKey: migratedKey) {
                 applyUnmigratedFallbacks(to: &loaded, file: file, defaults: defaults)
             }
             return loaded
         } catch {
+            // Unreadable: it may hold a choice, Off included, so report Off.
             var fallback = Settings()
+            fallback.mcpMode = .off
             if !defaults.bool(forKey: migratedKey) {
                 applyUnmigratedFallbacks(to: &fallback, file: [:], defaults: defaults)
             }
@@ -329,12 +365,11 @@ enum SharedConfig {
         file: [String: Any],
         defaults: UserDefaults
     ) {
-        if file["mcp_enabled"] == nil,
-           file["mcp_read_only"] == nil,
-           file["mcp_no_execute"] == nil,
+        if !hasMCPChoice(in: file),
            let raw = defaults.string(forKey: AppMCP.modeKey),
            let mode = MCPMode(rawValue: raw) {
             result.mcpMode = mode
+            result.mcpChoiceRecorded = true
         }
         if file["mcp_images"] == nil, defaults.object(forKey: AppMCP.imagesKey) != nil {
             result.mcpImages = defaults.bool(forKey: AppMCP.imagesKey)
