@@ -1,5 +1,9 @@
 import Foundation
 import GanymedeFFI
+import Observation
+#if os(macOS)
+import ServiceManagement
+#endif
 
 /// Reading and updating `ganymede.toml` through ganymede-ffi's C ABI
 /// (`ganymede_config_read` and `ganymede_config_set`, ganymede#995).
@@ -496,6 +500,96 @@ enum SharedConfig {
         tailscale["allow"] = allow
         merged["tailscale"] = tailscale
         return merged
+    }
+}
+
+/// Records a change of the MCP mode in `ganymede.toml` and restarts the
+/// background server for it (#1297): the decision `AppModel.setMCP` makes,
+/// apart from the model so tests drive the real code path with a fake config
+/// store, status and backend.
+@MainActor
+@Observable
+final class MCPSettingsController {
+    /// Whether `ganymede.toml` records an MCP choice. Until it does, Settings
+    /// shows the default, and picking any mode writes it.
+    @ObservationIgnored private(set) var choiceRecorded: Bool
+    /// The last background server restart's error, shown in Settings › MCP.
+    /// Cleared when a change starts.
+    private(set) var restartError: String?
+    @ObservationIgnored private let store: any GanymedeConfigStore
+    @ObservationIgnored private let backgroundStatus: @Sendable () -> SMAppService.Status
+    @ObservationIgnored private let backend: any ServiceControlBackend
+    /// Queues at most one waiting restart of the background server.
+    @ObservationIgnored private var gate = BackgroundServerRestartGate()
+    /// Restarts run one at a time, in the order asked for.
+    @ObservationIgnored private var restartTask: Task<Void, Never>?
+
+    init(
+        choiceRecorded: Bool,
+        store: any GanymedeConfigStore,
+        backgroundStatus: @escaping @Sendable () -> SMAppService.Status,
+        backend: any ServiceControlBackend
+    ) {
+        self.choiceRecorded = choiceRecorded
+        self.store = store
+        self.backgroundStatus = backgroundStatus
+        self.backend = backend
+    }
+
+    /// Writes `mode` and `images` to `ganymede.toml` when that changes what is
+    /// shown or no choice is recorded yet (`SharedConfig.shouldWriteMCP`), and
+    /// clears the restart error. Returns whether it wrote; throws the store's
+    /// error, leaving the choice as it was.
+    func record(
+        mode: MCPMode, images: Bool, current: MCPMode, currentImages: Bool
+    ) throws -> Bool {
+        guard SharedConfig.shouldWriteMCP(
+            mode: mode, images: images, current: current, currentImages: currentImages,
+            recorded: choiceRecorded
+        ) else { return false }
+        restartError = nil
+        try store.set(SharedConfig.mcpPatch(mode: mode, images: images))
+        choiceRecorded = true
+        return true
+    }
+
+    /// Clears the restart error, as when the background server is no longer
+    /// enabled and there is no restart to have failed.
+    func clearRestartError() {
+        restartError = nil
+    }
+
+    /// Restarts the background server, if it is enabled, since it reads the
+    /// MCP settings in `ganymede.toml` only when it starts. Its kernels restart
+    /// with it. Runs off the main thread, as unregistering waits for launchd.
+    /// `finished` runs on the main actor with whether a restart ran or failed
+    /// (so the status may have changed), before an error is set. A restart
+    /// already waiting covers a later change (`BackgroundServerRestartGate`).
+    func restartBackgroundServer(finished: @escaping @MainActor (Bool) -> Void = { _ in }) {
+        guard gate.request(status: backgroundStatus()) else { return }
+        let previous = restartTask
+        let backend = self.backend
+        restartTask = Task { [weak self] in
+            await previous?.value
+            self?.gate.started()
+            let result = await Task.detached(priority: .userInitiated) { () -> (restarted: Bool, error: String?) in
+                do {
+                    return (try ServiceControlCLI.restartServerIfEnabled(backend: backend), nil)
+                } catch {
+                    return (false, error.localizedDescription)
+                }
+            }.value
+            guard let self else { return }
+            finished(result.restarted || result.error != nil)
+            // After `finished`, whose status refresh clears the error when the
+            // server is no longer enabled: a failed restart shows its error.
+            self.restartError = result.error
+        }
+    }
+
+    /// Waits for the restarts asked for so far (tests).
+    func waitForRestarts() async {
+        await restartTask?.value
     }
 }
 #endif
