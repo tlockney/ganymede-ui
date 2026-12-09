@@ -20,6 +20,7 @@ import {
   richInspectVariable,
   variableTotal,
 } from './variables';
+import { stripAnsi } from './ansi';
 import { messageOf } from './problems';
 import {
   type VariableNode,
@@ -377,6 +378,19 @@ export function useVariableModal({
   const treePagesRef = useRef<Map<string, { start: number; pageSize: number }>>(new Map());
   const richSeqRef = useRef(0);
   const richLoadedForSeqRef = useRef(-1);
+  const richStatusRef = useRef(richStatus);
+  richStatusRef.current = richStatus;
+  const richContentRef = useRef(richContent);
+  richContentRef.current = richContent;
+  // The text Copy fetched for a session, so two clicks before it arrives make one request.
+  const copyFetchRef = useRef<{ session: number; promise: Promise<string | null> } | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const filterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const cancelFilterTimer = useCallback(() => {
@@ -493,90 +507,86 @@ export function useVariableModal({
     [kernel, capabilities.pureEvaluate, serverQueryFor, setTrail],
   );
 
-  // The rich bundle of the current session once it has loaded, and the load while it runs, so
-  // Copy (`ensureRich`) can reuse what the view loads and the view reuses what Copy loads.
-  const richReadyRef = useRef<{ session: number; content: ExtractedRichContent } | null>(null);
-  const richInflightRef = useRef<{
-    session: number;
-    promise: Promise<ExtractedRichContent | null>;
-  } | null>(null);
-
-  /**
-   * Loads the bundle for `target`. Resolves to its content, or null when a newer load or
-   * session replaced this one. `autoView: false` (Copy's load) never moves the person to
-   * Table on its own, so copying does not change the view they chose.
-   */
   const loadRich = useCallback(
-    (
-      target: Variable,
-      trailLength: number,
-      sessionSeq: number,
-      { autoView = true }: { autoView?: boolean } = {},
-    ): Promise<ExtractedRichContent | null> => {
+    async (target: Variable, trailLength: number, sessionSeq: number) => {
       const seq = ++richSeqRef.current;
       richLoadedForSeqRef.current = sessionSeq;
       const inspectName = richInspectName(target, trailLength, rootPath);
-      const run = async (): Promise<ExtractedRichContent | null> => {
-        if (!kernel || !inspectName) {
-          const extracted = extractRichContent(null, target.value);
-          richReadyRef.current = { session: sessionSeq, content: extracted };
-          setRichContent(extracted);
-          setRichStatus('ready');
-          if (!modalViewAvailability(target, false)[viewRef.current]) {
-            viewPickedRef.current = false;
-            setView('raw');
-          }
-          return extracted;
-        }
-        setRichStatus('loading');
-        const bundle = await richInspectVariable(kernel, inspectName);
-        if (sessionSeq !== sessionSeqRef.current || seq !== richSeqRef.current) return null;
-        const extracted = extractRichContent(bundle, target.value);
-        richReadyRef.current = { session: sessionSeq, content: extracted };
-        setRichContent(extracted);
+      if (!kernel || !inspectName) {
+        setRichContent(extractRichContent(null, target.value));
         setRichStatus('ready');
-        // A view that is gone (Table with no table in the new bundle, Tree on a value that
-        // is no longer expandable) means the person's pick of it no longer applies, so a
-        // table can still take over below, and a later table may switch back to Table.
-        const available = modalViewAvailability(target, Boolean(extracted.tableResource));
-        if (!available[viewRef.current]) viewPickedRef.current = false;
-        // A value that is not expandable (a `jupyter.table`) opens in Raw before its bundle
-        // arrives; once the bundle has a DataResource table, show it unless the person chose.
-        if (
-          autoView &&
-          extracted.tableResource &&
-          viewRef.current !== 'table' &&
-          !viewPickedRef.current &&
-          target.variablesReference <= 0
-        ) {
-          setView('table');
-        } else if (!available[viewRef.current]) {
+        if (!modalViewAvailability(target, false)[viewRef.current]) {
+          viewPickedRef.current = false;
           setView('raw');
         }
-        return extracted;
-      };
-      const promise = run();
-      richInflightRef.current = { session: sessionSeq, promise };
-      return promise;
+        return;
+      }
+      setRichStatus('loading');
+      const bundle = await richInspectVariable(kernel, inspectName);
+      if (sessionSeq !== sessionSeqRef.current || seq !== richSeqRef.current) return;
+      const extracted = extractRichContent(bundle, target.value);
+      setRichContent(extracted);
+      setRichStatus('ready');
+      // A view that is gone (Table with no table in the new bundle, Tree on a value that
+      // is no longer expandable) means the person's pick of it no longer applies, so a
+      // table can still take over below, and a later table may switch back to Table.
+      const available = modalViewAvailability(target, Boolean(extracted.tableResource));
+      if (!available[viewRef.current]) viewPickedRef.current = false;
+      // A value that is not expandable (a `jupyter.table`) opens in Raw before its bundle
+      // arrives; once the bundle has a DataResource table, show it unless the person chose.
+      if (
+        extracted.tableResource &&
+        viewRef.current !== 'table' &&
+        !viewPickedRef.current &&
+        target.variablesReference <= 0
+      ) {
+        setView('table');
+      } else if (!available[viewRef.current]) {
+        setView('raw');
+      }
     },
     [kernel, rootPath, setView],
   );
 
   /**
-   * The active variable's rich content, loading it first when the view has not (Tree and
-   * Table views of an expandable value never load it on their own). Reuses a load that is
-   * running or done for this session. Null when the session changed while it loaded (#1196).
+   * The full plain text Copy puts on the clipboard, when the view's rich content is already
+   * loaded for this session (Raw, or a tabular value's bundle); null otherwise (#1196).
    */
-  const ensureRich = useCallback(async (): Promise<ExtractedRichContent | null> => {
-    const session = sessionSeqRef.current;
-    const ready = richReadyRef.current;
-    if (ready && ready.session === session) return ready.content;
-    const inflight = richInflightRef.current;
-    if (inflight && inflight.session === session && richLoadedForSeqRef.current === session) {
-      return inflight.promise;
+  const readyCopyText = useCallback((): string | null => {
+    if (
+      richStatusRef.current !== 'ready' ||
+      richLoadedForSeqRef.current !== sessionSeqRef.current
+    ) {
+      return null;
     }
-    return loadRich(activeRef.current, trailRef.current.length, session, { autoView: false });
-  }, [loadRich]);
+    const rich = richContentRef.current;
+    return rich.textKind !== 'fallback' ? rich.copyText : stripAnsi(activeRef.current.value);
+  }, []);
+
+  /**
+   * The text Copy puts on the clipboard: the whole value as plain text in every view (#1196).
+   * Uses the view's content when it is loaded; otherwise fetches the bundle itself, without
+   * touching `richContent`, `richStatus` or the view, so copying never changes what the
+   * dialog shows or races the view's own load. Resolves null when the session changed (a
+   * drill-in, breadcrumb, refresh or close) while it fetched, so nothing is copied.
+   */
+  const copyTextForActive = useCallback((): Promise<string | null> => {
+    const ready = readyCopyText();
+    if (ready !== null) return Promise.resolve(ready);
+    const session = sessionSeqRef.current;
+    const cached = copyFetchRef.current;
+    if (cached && cached.session === session) return cached.promise;
+    const target = activeRef.current;
+    const inspectName = richInspectName(target, trailRef.current.length, rootPath);
+    if (!kernel || !inspectName) return Promise.resolve(stripAnsi(target.value));
+    const promise = richInspectVariable(kernel, inspectName).then(bundle => {
+      if (!mountedRef.current || session !== sessionSeqRef.current) return null;
+      const extracted = extractRichContent(bundle, target.value);
+      return extracted.textKind !== 'fallback' ? extracted.copyText : stripAnsi(target.value);
+    });
+    copyFetchRef.current = { session, promise };
+    return promise;
+  }, [kernel, rootPath, readyCopyText]);
 
   // Open / re-initialize when initialVariable or kernel changes.
   // When `capabilities.pureEvaluate` and `evaluateName` are available, also acquire an
@@ -1164,7 +1174,8 @@ export function useVariableModal({
     clientFallbackMode,
     richStatus,
     richContent,
-    ensureRich,
+    readyCopyText,
+    copyTextForActive,
     expanded: isExpanded,
     drillInto,
     jumpToBreadcrumb,

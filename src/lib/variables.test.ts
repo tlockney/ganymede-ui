@@ -695,4 +695,19 @@ describe('variables', () => {
     expect(v?.value).toBe("{ a: 1, s: 'x' }");
     expect(v?.type).toBe('Object');
   });
+
+  it('strips ANSI escapes from the result and type of evaluateReadOnly (#1196)', async () => {
+    const kernel = debugKernel({
+      evaluate: {
+        result: "[ { name: \u001b[32m'Io'\u001b[39m } ]",
+        type: '\u001b[1mArray\u001b[22m',
+        variablesReference: 4,
+      },
+    });
+    const res = await evaluateReadOnly(kernel, 'moons');
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.variable.value).toBe("[ { name: 'Io' } ]");
+    expect(res.variable.type).toBe('Array');
+  });
 });

@@ -1,5 +1,4 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { stripAnsi } from '../lib/ansi';
 import { useModalFocus } from '../lib/modal-focus';
 import type { KernelSource } from '../lib/table-output';
 import type { VariableNode, VariablePageInfo } from '../lib/useVariables';
@@ -8,7 +7,6 @@ import { VariableRawText } from './VariableRawText';
 import {
   type CollectionSortBy,
   type DebugKernel,
-  type ExtractedRichContent,
   type InspectorCapabilities,
   MODAL_PAGE_SIZES,
   type SortDir,
@@ -299,6 +297,7 @@ export function VariableModal({
   const [rawMode, setRawMode] = useState<'rendered' | 'text'>('rendered');
   const [copied, setCopied] = useState(false);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const aliveRef = useRef(true);
 
   const modal = useVariableModal({
     kernel,
@@ -329,7 +328,8 @@ export function VariableModal({
     clientFallbackMode,
     richStatus,
     richContent,
-    ensureRich,
+    readyCopyText,
+    copyTextForActive,
     expanded,
     drillInto: drillIntoAt,
     jumpToBreadcrumb,
@@ -361,12 +361,13 @@ export function VariableModal({
     consumePendingScroll();
   }, [pendingScroll, loading, items, consumePendingScroll]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
       if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current);
-    },
-    [],
-  );
+    };
+  }, []);
 
   // Reset raw mode to rendered whenever switching active target.
   useEffect(() => {
@@ -487,24 +488,54 @@ export function VariableModal({
     };
   }, [richStatus, view, rawMode, richContent.html, trusted]);
 
-  // Copy puts the whole value on the clipboard as plain text in every view (#1196): the
-  // kernel's rich text, loaded first when the view has not (Tree, Table), else the summary.
+  // Copy puts the whole value on the clipboard as plain text in every view (#1196). The write
+  // starts inside the click: browsers (WebKit, Firefox) refuse one that waits on the kernel
+  // first. A value the view has loaded is written at once; otherwise the write is handed a
+  // promise of the text (`ClipboardItem`), which keeps the gesture, or waits for it where
+  // `ClipboardItem` is missing. "Copied" shows once the write has resolved, never when it was
+  // refused or the text went stale (a drill-in or close while the kernel answered).
   const handleCopy = () => {
-    const variable = active;
-    const copyFrom = (rich: ExtractedRichContent | null) =>
-      copyText(rich && rich.textKind !== 'fallback' ? rich.copyText : stripAnsi(variable.value));
-    if (richStatus === 'ready') {
-      // Loaded: copy inside the click, where browsers allow clipboard writes.
-      copyFrom(richContent);
-    } else {
-      void ensureRich().then(copyFrom);
+    const clip = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
+    const writeText = (text: string): Promise<void> =>
+      clip?.writeText ? clip.writeText(text) : Promise.reject(new Error('no clipboard'));
+    const waitThenWrite = (pending: Promise<string | null>): Promise<void> =>
+      pending.then(text => (text === null ? Promise.reject(new Error('stale')) : writeText(text)));
+    const write = (): Promise<void> => {
+      const ready = readyCopyText();
+      if (ready !== null) return writeText(ready);
+      const pending = copyTextForActive();
+      if (clip?.write && typeof ClipboardItem !== 'undefined') {
+        try {
+          const blob = pending.then(text =>
+            text === null
+              ? Promise.reject(new Error('stale'))
+              : new Blob([text], { type: 'text/plain' }),
+          );
+          return clip.write([new ClipboardItem({ 'text/plain': blob })]);
+        } catch {
+          // A browser whose ClipboardItem takes no promise: wait for the text instead.
+        }
+      }
+      return waitThenWrite(pending);
+    };
+    let written: Promise<void>;
+    try {
+      written = write();
+    } catch (e) {
+      written = Promise.reject(e);
     }
-    setCopied(true);
-    if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current);
-    copiedTimerRef.current = setTimeout(() => {
-      copiedTimerRef.current = null;
-      setCopied(false);
-    }, 1500);
+    void written.then(
+      () => {
+        if (!aliveRef.current) return;
+        setCopied(true);
+        if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = setTimeout(() => {
+          copiedTimerRef.current = null;
+          setCopied(false);
+        }, 1500);
+      },
+      () => {},
+    );
   };
 
   const badge = variableBadge(active);

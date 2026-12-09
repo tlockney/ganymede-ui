@@ -1031,7 +1031,81 @@ describe('VariableModal Raw colors and Copy (#1196)', () => {
     expect(pre.textContent).toBe(text);
   });
 
-  it('copies the whole rich text, stripped, from Tree view after loading it', async () => {
+  const richCalls = (kernel: ReturnType<typeof debugKernel>) =>
+    kernel.requestDebug.mock.calls.filter(c => c[0].command === 'richInspectVariables').length;
+
+  /** Holds the replies to `command` until `release()`; the kernel answers others at once. */
+  function holdCommand(kernel: ReturnType<typeof debugKernel>, command: string) {
+    const original = kernel.requestDebug.getMockImplementation() as (req: { command: string }) => {
+      done: Promise<unknown>;
+    };
+    const gate = deferred<void>();
+    let released = false;
+    kernel.requestDebug.mockImplementation(((req: { command: string }) => {
+      const reply = original(req);
+      if (req.command !== command || released) return reply;
+      return { done: gate.promise.then(() => reply.done) };
+    }) as never);
+    return {
+      release: () => {
+        released = true;
+        gate.resolve();
+      },
+    };
+  }
+
+  /** A `ClipboardItem` stand-in and a `clipboard.write` that reads the blob it is given. */
+  function mockClipboardItem(options: { rejectPromises?: boolean } = {}) {
+    class FakeClipboardItem {
+      readonly items: Record<string, Promise<Blob> | Blob>;
+      constructor(items: Record<string, Promise<Blob> | Blob>) {
+        if (options.rejectPromises && Object.values(items).some(v => v instanceof Promise)) {
+          throw new TypeError('Promise values are not supported');
+        }
+        this.items = items;
+      }
+    }
+    vi.stubGlobal('ClipboardItem', FakeClipboardItem);
+    const written: string[] = [];
+    const writeText = vi.fn(async () => {});
+    const write = vi.fn(async (items: FakeClipboardItem[]) => {
+      for (const item of items) {
+        const blob = await item.items['text/plain'];
+        written.push(
+          await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(reader.error);
+            reader.readAsText(blob);
+          }),
+        );
+      }
+    });
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText, write },
+    });
+    return { write, writeText, written };
+  }
+
+  const copyButton = (name = 'Copy value of moons') => screen.getByRole('button', { name });
+  const tableBundle = (text: string) => ({
+    data: {
+      [DATA_RESOURCE_MIME]: {
+        schema: { fields: [{ name: 'moon', type: 'string' }] },
+        data: [{ moon: 'Ganymede' }],
+        ganymede: { rows: 1, shown: 1 },
+      },
+      'text/plain': text,
+    },
+    metadata: {},
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('copies the whole rich text, stripped, from Tree view after fetching it', async () => {
     const writeText = mockClipboard();
     const kernel = arrayKernel(colored);
     open(kernel, arrayVar);
@@ -1040,28 +1114,37 @@ describe('VariableModal Raw colors and Copy (#1196)', () => {
     await waitFor(() =>
       expect(screen.getByRole('treegrid', { name: 'moons tree' })).toBeInTheDocument(),
     );
-    const richCalls = () =>
-      kernel.requestDebug.mock.calls.filter(c => c[0].command === 'richInspectVariables').length;
-    expect(richCalls()).toBe(0);
-    await userEvent.click(screen.getByRole('button', { name: 'Copy value of moons' }));
+    expect(richCalls(kernel)).toBe(0);
+    await userEvent.click(copyButton());
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(plain));
-    expect(richCalls()).toBe(1);
-    // Copy does not change the view, and a second Copy reuses the loaded content.
+    expect(richCalls(kernel)).toBe(1);
+    // Copy does not change the view, and a second Copy reuses the text it fetched.
     expect(screen.getByRole('button', { name: 'Tree' })).toHaveAttribute('aria-pressed', 'true');
-    await userEvent.click(screen.getByRole('button', { name: 'Copy value of moons' }));
-    expect(writeText).toHaveBeenCalledTimes(2);
-    expect(richCalls()).toBe(1);
+    await userEvent.click(copyButton());
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    expect(richCalls(kernel)).toBe(1);
   });
 
-  it('copies the full rich text from Table view without leaving it', async () => {
+  it('copies from Table without changing what Table shows, even when the bundle has a DataResource', async () => {
     const writeText = mockClipboard();
-    const kernel = arrayKernel(colored);
-    open(kernel, arrayVar);
+    const kernel = debugKernel({
+      variables: () => ({
+        variables: [{ name: '0', value: '1', type: 'number', variablesReference: 0 }],
+        total: 4,
+      }),
+      richInspectVariables: () => tableBundle(colored),
+    });
+    const { container } = open(kernel, arrayVar);
     await waitFor(() => expect(screen.getByRole('table')).toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'true');
-    await userEvent.click(screen.getByRole('button', { name: 'Copy value of moons' }));
+    expect(screen.getByText(/of 4/)).toBeInTheDocument();
+    await userEvent.click(copyButton());
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(plain));
+    expect(richCalls(kernel)).toBe(1);
+    // Still the kernel's paged table with its filter and footer, not the rich grid.
     expect(screen.getByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText(/of 4/)).toBeInTheDocument();
+    expect(container.querySelector('.gm-table')).toBeNull();
   });
 
   it('copies the value, stripped, when the kernel has no rich text', async () => {
@@ -1073,19 +1156,302 @@ describe('VariableModal Raw colors and Copy (#1196)', () => {
     await waitFor(() =>
       expect(screen.getByRole('treegrid', { name: 'moons tree' })).toBeInTheDocument(),
     );
-    await userEvent.click(screen.getByRole('button', { name: 'Copy value of moons' }));
+    await userEvent.click(copyButton());
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('Array(4)'));
   });
 
-  it('copies plain text from Raw view', async () => {
+  it('copies the stripped value without asking the kernel when the variable has no inspect name', async () => {
     const writeText = mockClipboard();
+    const kernel = arrayKernel(colored);
+    const { evaluateName: _drop, ...unnamed } = arrayVar;
+    render(
+      <VariableModal
+        kernel={kernel}
+        capabilities={basicCaps}
+        variable={{ ...unnamed, value: `${E}[33mArray(4)${E}[39m` }}
+        rootPath={['a', 'moons']}
+        trusted={false}
+        onClose={() => {}}
+      />,
+    );
+    await waitFor(() => expect(screen.getByRole('table')).toBeInTheDocument());
+    await userEvent.click(copyButton());
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('Array(4)'));
+    expect(richCalls(kernel)).toBe(0);
+  });
+
+  it('makes one richInspectVariables request for two Copy clicks before it answers', async () => {
+    const writeText = mockClipboard();
+    const kernel = arrayKernel(colored);
+    open(kernel, arrayVar);
+    await waitFor(() => expect(screen.getByRole('table')).toBeInTheDocument());
+    const hold = holdCommand(kernel, 'richInspectVariables');
+    await userEvent.click(copyButton());
+    await userEvent.click(copyButton());
+    expect(richCalls(kernel)).toBe(1);
+    expect(writeText).not.toHaveBeenCalled();
+    hold.release();
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    expect(writeText).toHaveBeenNthCalledWith(1, plain);
+    expect(writeText).toHaveBeenNthCalledWith(2, plain);
+    expect(richCalls(kernel)).toBe(1);
+  });
+
+  it('lets Raw load normally after a Copy during a Refresh', async () => {
+    const writeText = mockClipboard();
+    const kernel = debugKernel({
+      evaluate: () => ({
+        result: 'Array(4)',
+        type: 'Array',
+        variablesReference: 9,
+        indexedVariables: 4,
+        collectionKind: 'array',
+      }),
+      variables: () => ({
+        variables: [{ name: '0', value: '1', type: 'number', variablesReference: 0 }],
+        total: 4,
+      }),
+      richInspectVariables: () => ({ data: { 'text/plain': colored } }),
+    });
+    render(
+      <VariableModal
+        kernel={kernel}
+        capabilities={fullCaps}
+        variable={arrayVar}
+        rootPath={['moons']}
+        trusted={false}
+        onClose={() => {}}
+      />,
+    );
+    await waitFor(() => expect(screen.getByRole('table')).toBeInTheDocument());
+    const hold = holdCommand(kernel, 'evaluate');
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await userEvent.click(copyButton());
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(plain));
+    hold.release();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
+    await userEvent.click(screen.getByRole('button', { name: 'Raw' }));
+    await waitFor(() =>
+      expect(document.querySelector('.variable-modal-raw-pre')?.textContent).toBe(plain),
+    );
+  });
+
+  it('copies the refreshed text, not the old Raw text, when Copy is clicked during a Refresh', async () => {
+    const writeText = mockClipboard();
+    let version = 1;
+    const kernel = debugKernel({
+      evaluate: () => ({
+        result: 'Array(4)',
+        type: 'Array',
+        variablesReference: 9,
+        indexedVariables: 4,
+        collectionKind: 'array',
+      }),
+      variables: () => ({
+        variables: [{ name: '0', value: '1', type: 'number', variablesReference: 0 }],
+        total: 4,
+      }),
+      richInspectVariables: () => ({ data: { 'text/plain': `version ${version}` } }),
+    });
+    render(
+      <VariableModal
+        kernel={kernel}
+        capabilities={fullCaps}
+        variable={arrayVar}
+        rootPath={['moons']}
+        trusted={false}
+        onClose={() => {}}
+      />,
+    );
+    await waitFor(() => expect(screen.getByRole('table')).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: 'Raw' }));
+    await waitFor(() =>
+      expect(document.querySelector('.variable-modal-raw-pre')?.textContent).toBe('version 1'),
+    );
+    version = 2;
+    const hold = holdCommand(kernel, 'evaluate');
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Copy raw text' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('version 2'));
+    hold.release();
+  });
+
+  it('writes nothing and shows no "Copied" when the dialog moved on while Copy fetched', async () => {
+    const writeText = mockClipboard();
+    const kernel = debugKernel({
+      evaluate: () => ({
+        result: 'Array(4)',
+        type: 'Array',
+        variablesReference: 9,
+        indexedVariables: 4,
+        collectionKind: 'array',
+      }),
+      variables: () => ({
+        variables: [{ name: '0', value: '1', type: 'number', variablesReference: 0 }],
+        total: 4,
+      }),
+      richInspectVariables: () => ({ data: { 'text/plain': colored } }),
+    });
+    render(
+      <VariableModal
+        kernel={kernel}
+        capabilities={fullCaps}
+        variable={arrayVar}
+        rootPath={['moons']}
+        trusted={false}
+        onClose={() => {}}
+      />,
+    );
+    await waitFor(() => expect(screen.getByRole('table')).toBeInTheDocument());
+    const hold = holdCommand(kernel, 'richInspectVariables');
+    await userEvent.click(copyButton());
+    // A refresh starts a new session while the copy's fetch is out.
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
+    hold.release();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(writeText).not.toHaveBeenCalled();
+    expect(copyButton()).toHaveTextContent('Copy');
+    expect(copyButton()).not.toHaveTextContent('Copied');
+  });
+
+  it('writes nothing when the dialog closes while Copy fetched, and sets no state after', async () => {
+    const writeText = mockClipboard();
+    const kernel = arrayKernel(colored);
+    const view = open(kernel, arrayVar);
+    await waitFor(() => expect(screen.getByRole('table')).toBeInTheDocument());
+    const hold = holdCommand(kernel, 'richInspectVariables');
+    await userEvent.click(copyButton());
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    view.unmount();
+    hold.release();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(writeText).not.toHaveBeenCalled();
+    expect(timers.mock.calls.some(c => c[1] === 1500)).toBe(false);
+  });
+
+  it('starts the clipboard write inside the click with a ClipboardItem that resolves to the full text', async () => {
+    const { write, writeText, written } = mockClipboardItem();
+    const kernel = arrayKernel(colored);
+    open(kernel, arrayVar);
+    await waitFor(() => expect(screen.getByRole('table')).toBeInTheDocument());
+    const hold = holdCommand(kernel, 'richInspectVariables');
+    await userEvent.click(copyButton());
+    // Written before the kernel answered: the gesture is still the click's.
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(copyButton()).not.toHaveTextContent('Copied');
+    hold.release();
+    await waitFor(() => expect(copyButton()).toHaveTextContent('Copied'));
+    expect(written).toEqual([plain]);
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it('rejects the ClipboardItem when the text went stale, so nothing is copied', async () => {
+    const { write, written } = mockClipboardItem();
+    const kernel = debugKernel({
+      evaluate: () => ({
+        result: 'Array(4)',
+        type: 'Array',
+        variablesReference: 9,
+        indexedVariables: 4,
+        collectionKind: 'array',
+      }),
+      variables: () => ({
+        variables: [{ name: '0', value: '1', type: 'number', variablesReference: 0 }],
+        total: 4,
+      }),
+      richInspectVariables: () => ({ data: { 'text/plain': colored } }),
+    });
+    render(
+      <VariableModal
+        kernel={kernel}
+        capabilities={fullCaps}
+        variable={arrayVar}
+        rootPath={['moons']}
+        trusted={false}
+        onClose={() => {}}
+      />,
+    );
+    await waitFor(() => expect(screen.getByRole('table')).toBeInTheDocument());
+    const hold = holdCommand(kernel, 'richInspectVariables');
+    await userEvent.click(copyButton());
+    expect(write).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
+    hold.release();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(written).toEqual([]);
+    expect(copyButton()).not.toHaveTextContent('Copied');
+  });
+
+  it('waits for the text and uses writeText when ClipboardItem cannot take a promise', async () => {
+    const { write, writeText } = mockClipboardItem({ rejectPromises: true });
+    const kernel = arrayKernel(colored);
+    open(kernel, arrayVar);
+    await waitFor(() => expect(screen.getByRole('table')).toBeInTheDocument());
+    await userEvent.click(copyButton());
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(plain));
+    expect(write).not.toHaveBeenCalled();
+    await waitFor(() => expect(copyButton()).toHaveTextContent('Copied'));
+  });
+
+  it('uses writeText after the text arrives when there is no ClipboardItem', async () => {
+    const writeText = mockClipboard();
+    vi.stubGlobal('ClipboardItem', undefined);
+    const kernel = arrayKernel(colored);
+    open(kernel, arrayVar);
+    await waitFor(() => expect(screen.getByRole('table')).toBeInTheDocument());
+    await userEvent.click(copyButton());
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(plain));
+  });
+
+  it('copies plain text from Raw inside the click and shows "Copied" only once the write resolves', async () => {
+    const write = deferred<void>();
+    const writeText = vi.fn(() => write.promise);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     const kernel = arrayKernel(colored);
     open(kernel, { ...arrayVar, variablesReference: 0 });
     await waitFor(() =>
       expect(document.querySelector('.variable-modal-raw-pre')?.textContent).toBe(plain),
     );
-    await userEvent.click(screen.getByRole('button', { name: 'Copy raw text' }));
+    const button = screen.getByRole('button', { name: 'Copy raw text' });
+    await userEvent.click(button);
     expect(writeText).toHaveBeenCalledWith(plain);
-    expect(screen.getByRole('button', { name: 'Copy raw text' })).toHaveTextContent('Copied');
+    expect(button).not.toHaveTextContent('Copied');
+    write.resolve();
+    await waitFor(() => expect(button).toHaveTextContent('Copied'));
+  });
+
+  it('sets no "Copied" state when the write resolves after the dialog closed', async () => {
+    const write = deferred<void>();
+    const writeText = vi.fn(() => write.promise);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const kernel = arrayKernel(colored);
+    const view = open(kernel, { ...arrayVar, variablesReference: 0 });
+    await waitFor(() =>
+      expect(document.querySelector('.variable-modal-raw-pre')?.textContent).toBe(plain),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Copy raw text' }));
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    view.unmount();
+    write.resolve();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(timers.mock.calls.some(c => c[1] === 1500)).toBe(false);
+  });
+
+  it('shows no "Copied" when the browser refuses the write', async () => {
+    const writeText = vi.fn(() => Promise.reject(new Error('NotAllowedError')));
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const kernel = arrayKernel(colored);
+    open(kernel, { ...arrayVar, variablesReference: 0 });
+    await waitFor(() =>
+      expect(document.querySelector('.variable-modal-raw-pre')?.textContent).toBe(plain),
+    );
+    const button = screen.getByRole('button', { name: 'Copy raw text' });
+    await userEvent.click(button);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(button).not.toHaveTextContent('Copied');
   });
 });

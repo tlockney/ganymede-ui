@@ -144,13 +144,17 @@ function csiEnd(text: string, from: number): number {
   return text.length;
 }
 
-/** Index just past the OSC string that starts at `from` (after BEL or `ESC \`), or the end. */
+/**
+ * Index just past the OSC string that starts at `from` (after BEL or `ESC \`). An unterminated
+ * one is not a string at all: only its introducer is dropped (`from`), so the text after it
+ * stays and a stray `ESC ]` cannot swallow the rest of the value.
+ */
 function oscEnd(text: string, from: number): number {
   for (let i = from; i < text.length; i++) {
     if (text[i] === BEL) return i + 1;
     if (text[i] === ESC && text[i + 1] === '\\') return i + 2;
   }
-  return text.length;
+  return from;
 }
 
 /** Splits `text` into runs of one style each, dropping every escape sequence. */
@@ -186,8 +190,13 @@ export function parseAnsi(text: string): AnsiRun[] {
       pos = oscEnd(text, next + 2);
       continue;
     } else {
-      // A lone ESC and the one character it escapes.
-      pos = Math.min(text.length, next + 2);
+      // A lone ESC and the one character it escapes (a whole code point, never half of a
+      // surrogate pair). Another ESC is not escaped: it starts the next sequence.
+      const after = text.codePointAt(next + 1);
+      pos =
+        after === undefined || text[next + 1] === ESC
+          ? next + 1
+          : next + 1 + (after > 0xffff ? 2 : 1);
       continue;
     }
     const end = csiEnd(text, paramsFrom);
@@ -206,4 +215,24 @@ export function stripAnsi(text: string): string {
   return parseAnsi(text)
     .map(run => run.text)
     .join('');
+}
+
+/** The basic-color backgrounds light enough to need dark text (`.gn-ansi-bg-N` in app.css). */
+const LIGHT_BACKGROUNDS: ReadonlySet<number> = new Set([2, 3, 6, 7, 9, 10, 11, 12, 13, 14, 15]);
+
+/** The CSS classes (`gn-ansi-*`, defined in app.css) that style `run`, or undefined for none. */
+export function ansiRunClass(run: AnsiRun): string | undefined {
+  const names: string[] = [];
+  if (run.fg && 'index' in run.fg) names.push(`gn-ansi-fg-${run.fg.index}`);
+  if (run.bg && 'index' in run.bg) {
+    names.push(`gn-ansi-bg-${run.bg.index}`);
+    // A background with no foreground of its own gets one that reads on it.
+    if (!run.fg)
+      names.push(LIGHT_BACKGROUNDS.has(run.bg.index) ? 'gn-ansi-on-light' : 'gn-ansi-on-dark');
+  }
+  if (run.bold) names.push('gn-ansi-bold');
+  if (run.dim) names.push('gn-ansi-dim');
+  if (run.italic) names.push('gn-ansi-italic');
+  if (run.underline) names.push('gn-ansi-underline');
+  return names.length > 0 ? names.join(' ') : undefined;
 }

@@ -90,7 +90,28 @@ describe('parseAnsi', () => {
       { text: 'link after' },
     ]);
     expect(parseAnsi(`${E}]0;title\u0007text`)).toEqual([{ text: 'text' }]);
-    expect(parseAnsi(`ab${E}]8;;unterminated`)).toEqual([{ text: 'ab' }]);
+  });
+
+  it('drops only the introducer of an unterminated OSC and keeps the text after it', () => {
+    expect(parseAnsi(`a${E}]x rest`)).toEqual([{ text: 'ax rest' }]);
+    expect(parseAnsi(`ab${E}]8;;unterminated`)).toEqual([{ text: 'ab8;;unterminated' }]);
+    // A terminated one still drops its parameters.
+    expect(parseAnsi(`a${E}]0;title\u0007b`)).toEqual([{ text: 'ab' }]);
+  });
+
+  it('lets the second ESC of ESC ESC start a new sequence', () => {
+    expect(parseAnsi(`a${E}${E}[31mb`)).toEqual([{ text: 'a' }, { text: 'b', fg: { index: 1 } }]);
+    expect(stripAnsi(`${E}${E}${E}[0mx`)).toBe('x');
+  });
+
+  it('skips the character after a lone ESC by code point, never half a surrogate pair', () => {
+    expect(parseAnsi(`a${E}\u{1F600}b`)).toEqual([{ text: 'ab' }]);
+    expect(stripAnsi(`${E}\u{1F600}`)).toBe('');
+    const out = stripAnsi(`x${E}\u{1F4A9}y`);
+    expect(out).toBe('xy');
+    expect(out).not.toMatch(/[\ud800-\udfff]/);
+    // An astral character that is not escaped survives whole.
+    expect(stripAnsi(`${E}[0m\u{1F600}`)).toBe('\u{1F600}');
   });
 
   it('drops a lone ESC and the character after it, and a trailing ESC', () => {

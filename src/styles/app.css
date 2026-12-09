@@ -5410,7 +5410,7 @@ button {
   overflow-wrap: anywhere;
 }
 
-/* ANSI colors a kernel put in a variable's text (#1196): theme-aware, readable on --window-bg. */
+/* ANSI colors a kernel put in a variable's text (#1196): theme-aware, at least 4.5:1 on --window-bg in every catalog theme (contrast.test.ts). */
 .variable-modal-raw-pre {
   --gn-ansi-black: #3b3b40;
   --gn-ansi-red: #c2271d;
@@ -5419,15 +5419,15 @@ button {
   --gn-ansi-blue: #1f58c4;
   --gn-ansi-magenta: #a2328f;
   --gn-ansi-cyan: #0d7a8a;
-  --gn-ansi-white: #8e8e93;
+  --gn-ansi-white: #6a6a72;
   --gn-ansi-bright-black: #5c5c63;
-  --gn-ansi-bright-red: #e0463b;
-  --gn-ansi-bright-green: #2a9a3f;
-  --gn-ansi-bright-yellow: #a67a00;
-  --gn-ansi-bright-blue: #3b78e7;
-  --gn-ansi-bright-magenta: #c04aa9;
-  --gn-ansi-bright-cyan: #1595a8;
-  --gn-ansi-bright-white: #c7c7cc;
+  --gn-ansi-bright-red: #c4302a;
+  --gn-ansi-bright-green: #23803a;
+  --gn-ansi-bright-yellow: #946500;
+  --gn-ansi-bright-blue: #2f66d0;
+  --gn-ansi-bright-magenta: #b0389c;
+  --gn-ansi-bright-cyan: #0e7787;
+  --gn-ansi-bright-white: #4a4a52;
 }
 
 :root[data-scheme='dark'] .variable-modal-raw-pre {
@@ -5475,7 +5475,7 @@ button {
 }
 
 .gn-ansi-bg-0 {
-  background-color: var(--gn-ansi-black);
+  background-color: #1e1e1e;
 }
 
 .gn-ansi-fg-1 {
@@ -5483,7 +5483,7 @@ button {
 }
 
 .gn-ansi-bg-1 {
-  background-color: var(--gn-ansi-red);
+  background-color: #cd3131;
 }
 
 .gn-ansi-fg-2 {
@@ -5491,7 +5491,7 @@ button {
 }
 
 .gn-ansi-bg-2 {
-  background-color: var(--gn-ansi-green);
+  background-color: #0dbc79;
 }
 
 .gn-ansi-fg-3 {
@@ -5499,7 +5499,7 @@ button {
 }
 
 .gn-ansi-bg-3 {
-  background-color: var(--gn-ansi-yellow);
+  background-color: #e5e510;
 }
 
 .gn-ansi-fg-4 {
@@ -5507,7 +5507,7 @@ button {
 }
 
 .gn-ansi-bg-4 {
-  background-color: var(--gn-ansi-blue);
+  background-color: #2472c8;
 }
 
 .gn-ansi-fg-5 {
@@ -5515,7 +5515,7 @@ button {
 }
 
 .gn-ansi-bg-5 {
-  background-color: var(--gn-ansi-magenta);
+  background-color: #bc3fbc;
 }
 
 .gn-ansi-fg-6 {
@@ -5523,7 +5523,7 @@ button {
 }
 
 .gn-ansi-bg-6 {
-  background-color: var(--gn-ansi-cyan);
+  background-color: #11a8cd;
 }
 
 .gn-ansi-fg-7 {
@@ -5531,7 +5531,7 @@ button {
 }
 
 .gn-ansi-bg-7 {
-  background-color: var(--gn-ansi-white);
+  background-color: #e5e5e5;
 }
 
 .gn-ansi-fg-8 {
@@ -5539,7 +5539,7 @@ button {
 }
 
 .gn-ansi-bg-8 {
-  background-color: var(--gn-ansi-bright-black);
+  background-color: #666666;
 }
 
 .gn-ansi-fg-9 {
@@ -5547,7 +5547,7 @@ button {
 }
 
 .gn-ansi-bg-9 {
-  background-color: var(--gn-ansi-bright-red);
+  background-color: #f14c4c;
 }
 
 .gn-ansi-fg-10 {
@@ -5555,7 +5555,7 @@ button {
 }
 
 .gn-ansi-bg-10 {
-  background-color: var(--gn-ansi-bright-green);
+  background-color: #23d18b;
 }
 
 .gn-ansi-fg-11 {
@@ -5563,7 +5563,7 @@ button {
 }
 
 .gn-ansi-bg-11 {
-  background-color: var(--gn-ansi-bright-yellow);
+  background-color: #f5f543;
 }
 
 .gn-ansi-fg-12 {
@@ -5571,7 +5571,7 @@ button {
 }
 
 .gn-ansi-bg-12 {
-  background-color: var(--gn-ansi-bright-blue);
+  background-color: #3b8eea;
 }
 
 .gn-ansi-fg-13 {
@@ -5579,7 +5579,7 @@ button {
 }
 
 .gn-ansi-bg-13 {
-  background-color: var(--gn-ansi-bright-magenta);
+  background-color: #d670d6;
 }
 
 .gn-ansi-fg-14 {
@@ -5587,7 +5587,7 @@ button {
 }
 
 .gn-ansi-bg-14 {
-  background-color: var(--gn-ansi-bright-cyan);
+  background-color: #29b8db;
 }
 
 .gn-ansi-fg-15 {
@@ -5595,7 +5595,19 @@ button {
 }
 
 .gn-ansi-bg-15 {
-  background-color: var(--gn-ansi-bright-white);
+  background-color: #ffffff;
+}
+
+/*
+ * Backgrounds are the same in every scheme, so a run with a background and no foreground gets
+ * the text color that reads on it (`gn-ansi-on-light` / `gn-ansi-on-dark`, chosen by index).
+ */
+.gn-ansi-on-light {
+  color: #111114;
+}
+
+.gn-ansi-on-dark {
+  color: #ffffff;
 }
 
 .gn-ansi-bold {
