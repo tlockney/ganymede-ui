@@ -2058,7 +2058,9 @@ export function App() {
     agentAvailable: agentSettings.enabled && !!loadedAgentKey,
     agentRunning: agentSnapshot.status === 'running',
     sidebarOpen,
-    inspectorOpen,
+    // With the reference up the inspector can't be seen, and its row shows
+    // it (#1259), so the row says Show.
+    inspectorOpen: inspectorOpen && !reference,
     appCommands,
     native,
     appCommandsAvailable,
