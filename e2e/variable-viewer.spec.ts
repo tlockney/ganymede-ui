@@ -6,7 +6,8 @@
 // and cdp-kernel's rich values (a jupyter.table, HTML, a PNG) in Table and Raw.
 // The dialog over a dimmed notebook in Light and Dark, closed by a click on
 // the dimmed area but not by a selection dragged onto it, is here too; its
-// size and phone layout are in variable-modal.spec.ts. By touch at iPad and
+// size and phone layout are in variable-modal.spec.ts. Table and Tree text can
+// be selected by a drag, without drilling in (#1264). By touch at iPad and
 // iPhone widths, its controls are 44px targets and each works by tap.
 import { expect, type Locator, type Page, test } from '@playwright/test';
 import { APP_URL } from './env';
@@ -355,6 +356,63 @@ test('opens a large array as a dialog over a dimmed notebook, in Light and Dark'
   }
   // Dark mode draws the dialog in other colors than Light.
   expect(backgrounds[1]).not.toBe(backgrounds[0]);
+});
+
+test('Table and Tree text can be selected (#1264)', async ({ page }) => {
+  const { view, tree } = await openInspector(page, NOTEBOOK, 'ships');
+  const dialog = await openViewer(page, view, tree, 'ships');
+  await expect(range(dialog)).toContainText('of 2,000');
+  await expect(tableRows(dialog).first()).toBeVisible();
+  const count = await tableRows(dialog).count();
+  const crumbs = dialog.getByRole('navigation', { name: 'Variable path' });
+
+  /** Drags across the text of a cell and returns the page's selection. */
+  const dragAcross = async (cell: Locator) => {
+    const box = (await cell.boundingBox())!;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + 2, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 2, y, { steps: 8 });
+    await page.mouse.up();
+    return page.evaluate(() => String(window.getSelection()));
+  };
+
+  // Table: a drag across the first row's key cell selects its text and doesn't drill in.
+  const keyCell = tableRows(dialog).first().locator('.variable-modal-cell-key');
+  const keyText = ((await keyCell.textContent()) ?? '').trim();
+  expect(keyText).not.toBe('');
+  const picked = await dragAcross(keyCell);
+  expect(picked.trim()).not.toBe('');
+  expect(keyText).toContain(picked.trim());
+  await expect(crumbs).toHaveCount(0);
+  await expect(tableRows(dialog)).toHaveCount(count);
+
+  // Headers and buttons stay unselectable.
+  const userSelect = (el: Locator) =>
+    el.evaluate(node => {
+      const style = getComputedStyle(node);
+      return style.userSelect || style.webkitUserSelect;
+    });
+  expect(await userSelect(dialog.locator('.variable-modal-table thead th').first())).toBe('none');
+  expect(await userSelect(tableRows(dialog).first().getByRole('button').first())).toBe('none');
+
+  // A double-click on an expandable row (the ships are objects) still drills in.
+  await tableRows(dialog).first().locator('.variable-modal-cell-type').dblclick();
+  await expect(crumbs.getByRole('button').first()).toHaveText('ships · 1–100');
+  await crumbs.getByRole('button').first().click();
+  await expect(crumbs).toHaveCount(0);
+
+  // Tree: a drag across the first row's value selects it.
+  await dialog.getByRole('button', { name: 'Tree', exact: true }).click();
+  const treeView = dialog.getByRole('treegrid', { name: 'ships tree' });
+  const value = treeView.locator('.variable-value').first();
+  await expect(value).toBeVisible();
+  const valueText = ((await value.textContent()) ?? '').trim();
+  expect(valueText).not.toBe('');
+  const treePicked = await dragAcross(value);
+  expect(treePicked.trim()).not.toBe('');
+  expect(valueText).toContain(treePicked.trim());
+  expect(await userSelect(treeView.getByRole('button').first())).toBe('none');
 });
 
 // Touch screens (#1202, from #273): the viewer's view tabs, pager controls and
