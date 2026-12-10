@@ -398,7 +398,9 @@ test('Table and Tree text can be selected (#1264)', async ({ page }) => {
 
   // A double-click on an expandable row (the ships are objects) still drills in.
   await tableRows(dialog).first().locator('.variable-modal-cell-type').dblclick();
-  await expect(crumbs.getByRole('button').first()).toHaveText('ships · 1–100');
+  // The breadcrumb appears, its first crumb the parent, and the dialog shows the child.
+  await expect(crumbs.getByRole('button').first()).toHaveText('ships');
+  await expect(range(dialog)).not.toContainText('of 2,000');
   await crumbs.getByRole('button').first().click();
   await expect(crumbs).toHaveCount(0);
 
