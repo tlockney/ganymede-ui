@@ -18,7 +18,7 @@ concurrency:
 jobs:
   e2e-webkit:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,7 +48,10 @@ jobs:
           path: ~/Library/Caches/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-webkit
       - run: npx playwright install webkit
-      - run: npm run e2e:webkit -- --global-timeout=1200000
+      # The suite took ~18 min of a 20-min limit on macos-latest in Dec 2026
+      # (#1198): 30 min leaves room for growth and retries; the job limit stays
+      # 10 min above it for setup.
+      - run: npm run e2e:webkit -- --global-timeout=1800000
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
