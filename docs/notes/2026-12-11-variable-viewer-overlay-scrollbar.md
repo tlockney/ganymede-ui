@@ -16,3 +16,11 @@ The e2e now names what `elementFromPoint` found when the check fails, and
 checks the room before the scroller's edge for the Table and Tree buttons,
 which fails on Chromium and WebKit on Linux without the CSS change (12px
 and 14px).
+
+The Table's actions column width is checked against its parts: in a row
+with both buttons, the room left in the cell is 7.5em less the buttons'
+text (within 3px for hairline borders), on desktop and by touch. Removing
+the 8px from either width fails it.
+
+The sidebar Variables panel has the same layout and is left to #1317,
+since the clearance costs the narrow sidebar text width.
