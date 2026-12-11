@@ -43,6 +43,23 @@ async function openViewer(page: Page, view: Locator, tree: Locator, name: string
   return page.getByRole('dialog');
 }
 
+/**
+ * Pixels between `el`'s right edge and the inner right edge of its scrolling
+ * ancestor, where an overlay scrollbar (macOS, iPadOS) lies over the content.
+ */
+function roomBeforeScrollbar(el: Locator): Promise<number> {
+  return el.evaluate(node => {
+    let scroller = node.parentElement;
+    while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) {
+      scroller = scroller.parentElement;
+    }
+    if (!scroller) throw new Error('no scrolling ancestor');
+    const inner =
+      scroller.getBoundingClientRect().left + scroller.clientLeft + scroller.clientWidth;
+    return inner - node.getBoundingClientRect().right;
+  });
+}
+
 const tableRows = (dialog: Locator) => dialog.locator('.variable-modal-table tbody tr');
 const footer = (dialog: Locator) => dialog.locator('.variable-modal-footer');
 const range = (dialog: Locator) => footer(dialog).locator('.variable-pager-range');
@@ -182,14 +199,22 @@ test('drills in past the first page and comes back to it', async ({ page }) => {
   const target = tableRows(dialog).nth(middle);
   // The row's Drill in button fits inside the actions cell's content box,
   // whatever the fonts (#1258): past it, the cell's ellipsis covers the button
-  // and takes its clicks. Check what is visible at both of its ends, then click.
+  // and takes its clicks. Check what is visible at both of its ends, naming
+  // what is there instead, then click.
   const drill = target.getByRole('button', { name: /^Drill into / });
-  const visible = await drill.evaluate(el => {
+  const hits = await drill.evaluate(el => {
     const box = el.getBoundingClientRect();
     const y = box.top + box.height / 2;
-    return [box.left + 1, box.right - 1].every(x => document.elementFromPoint(x, y) === el);
+    return [box.left + 1, box.right - 1].map(x => {
+      const hit = document.elementFromPoint(x, y);
+      return hit === el ? 'button' : `${hit?.tagName ?? 'none'}.${hit?.className ?? ''}`;
+    });
   });
-  expect(visible).toBe(true);
+  expect(hits).toEqual(['button', 'button']);
+  // macOS and iPadOS overlay scrollbars take no layout space: they lie over the
+  // table's right edge and take the clicks there (#1314). Keep the button clear
+  // of the widest one (16px) inside the scroller's padding box.
+  expect(await roomBeforeScrollbar(drill)).toBeGreaterThanOrEqual(16);
   await drill.click({ timeout: 5000 });
   const crumbs = dialog.getByRole('navigation', { name: 'Variable path' });
   const back = crumbs.getByRole('button').first();
@@ -212,10 +237,11 @@ test('drills in past the first page and comes back to it', async ({ page }) => {
   const treeButton = dialog.getByRole('button', { name: 'Tree', exact: true });
   await treeButton.click();
   const treeView = dialog.getByRole('treegrid', { name: 'ships tree' });
-  await treeView
-    .getByRole('button', { name: /^Drill into / })
-    .first()
-    .click();
+  const treeDrill = treeView.getByRole('button', { name: /^Drill into / }).first();
+  // The Tree rows' buttons stay clear of an overlay scrollbar too (#1314).
+  await treeDrill.hover();
+  expect(await roomBeforeScrollbar(treeDrill)).toBeGreaterThanOrEqual(16);
+  await treeDrill.click();
   await expect(back).toHaveText('ships · 1,001–1,100');
   await back.click();
   await expect(crumbs).toHaveCount(0);
