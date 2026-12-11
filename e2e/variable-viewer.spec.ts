@@ -255,7 +255,8 @@ test("shows cdp-kernel's rich values in Table and Raw", async ({ page }) => {
 
 test('shows HTML sanitized, with no frame, in an untrusted notebook (#1253)', async ({ page }) => {
   // Only the cell that defines `note` runs, so the other cell's saved output
-  // (nobody signed this file) leaves the notebook untrusted.
+  // (a `display_data` HTML output, which the server counts as unsafe, so autosave
+  // doesn't sign the file) leaves the notebook untrusted.
   const untrusted = 'Viewer-untrusted.ipynb';
   copyFileSync(new URL(`./data/${untrusted}`, import.meta.url), `${ROOT_DIR}/${untrusted}`);
   try {
@@ -266,27 +267,29 @@ test('shows HTML sanitized, with no frame, in an untrusted notebook (#1253)', as
     const note = await openViewer(page, view, tree, 'note');
     await expect(note.locator('.variable-modal-raw-kind')).toHaveText('HTML');
     const html = note.locator('.variable-modal-html-sanitized');
-    // The sanitizer drops `id` attributes, so the bold text is found by its tag.
-    await expect(html.locator('b')).toHaveText('bold');
+    // The sanitizer renames `id` to `data-jupyter-id`, so the bold text is found by its tag.
+    const bold = html.locator('b');
+    await expect(bold).toHaveText('bold');
+    await expect(bold).toHaveAttribute('data-jupyter-id', 'bold');
     // The trusted path's frame is absent, and the HTML is in the app's own DOM.
     await expect(note.locator('iframe')).toHaveCount(0);
-    expect(await html.evaluate(el => el.ownerDocument === document && !el.closest('iframe'))).toBe(
-      true,
-    );
+    // The <script> element is stripped.
+    await expect(html.locator('script')).toHaveCount(0);
     // The handler is gone from the markup. The image still loads from `x`, fails and would
-    // have run it: wait for that error, then give the handler a moment more, and the title
-    // is still the app's.
+    // have run it: wait for that error, then sample the title for 1.5 s. Neither the
+    // handler nor the script changed it.
     const broken = html.locator('img');
     await expect(broken).toHaveCount(1);
     await expect(broken).not.toHaveAttribute('onerror', /.*/);
     await expect
       .poll(() => broken.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth === 0))
       .toBe(true);
-    await expect(async () => {
+    for (let i = 0; i < 15; i++) {
       expect(await page.title()).toBe(title);
-    }).toPass({ timeout: 1_500 });
-    await page.waitForTimeout(1_000);
-    expect(await page.title()).toBe(title);
+      await page.waitForTimeout(100);
+    }
+    // Still untrusted after all of that: the viewer never switched to the frame.
+    await expect(page.getByTitle('Trust Notebook')).toBeAttached();
   } finally {
     await removeDataNotebook(untrusted);
   }
