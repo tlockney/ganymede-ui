@@ -261,11 +261,6 @@ test('runs Pyodide through the Apple kernel web view relay: picker, loading stat
     return route.abort();
   });
 
-  // Mirror `AppKernels.staticHeaders` with real response headers (see the file
-  // header): cross-origin isolate `/kernel.html` and `/assets/*` so Pyodide's
-  // Worker gets SharedArrayBuffer, while `index.html` stays un-isolated.
-  const proxy = await startIsolatingProxy();
-
   // Page 1: the hidden kernel web view (`kernel.html`).
   const kernelPage = await context.newPage();
   const kernelApiPaths: string[] = [];
@@ -361,6 +356,11 @@ test('runs Pyodide through the Apple kernel web view relay: picker, loading stat
     };
   `);
 
+  // Mirror `AppKernels.staticHeaders` with real response headers (see the file
+  // header): cross-origin isolate `/kernel.html` and `/assets/*` so Pyodide's
+  // Worker gets SharedArrayBuffer, while `index.html` stays un-isolated.
+  // Started right before `try`, whose `finally` closes it.
+  const proxy = await startIsolatingProxy();
   try {
     await kernelPage.goto(`${proxy.origin}/kernel.html`);
     await kernelHostReady;

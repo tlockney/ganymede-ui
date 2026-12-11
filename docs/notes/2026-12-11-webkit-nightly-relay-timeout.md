@@ -28,14 +28,22 @@ headers WebKit has `SharedArrayBuffer`, takes the `coincident` worker, and
 the whole test passes on `webkit-desktop` (about 28 s). The spec also
 asserts `typeof SharedArrayBuffer === 'function'` on the kernel page, so it
 can't silently take the comlink path again. The spec runs in WebKit and
-Chromium. A check through a real WKWebView is listed on #1202.
+Chromium. A real WKWebView (the apps' kernel web view) is still only
+checked by hand: #1202's XCUITest lines for in-app kernels.
 
 **Time limit.** The suite (200 tests on `webkit-desktop` and the touch
 projects) passed the 20-minute `--global-timeout`, so later specs never
 ran. Measured: in the 2026-12-10 nightly, the 147 tests that ran took
 878 s on `macos-latest`, 1.31x the same tests in the container (672 s).
 Estimated: the 53 that didn't run take 256 s in the container, about 335 s
-on the runner. That puts the whole suite at about 18 minutes (estimated),
-and the relay test adds about 30 s when it passes. The suite never
-finished inside 20 minutes, so the limit is now 30 minutes, and the job's
-`timeout-minutes` 40.
+on the runner. With about 30 s for the relay test when it passes and about
+30 s of per-test overhead (the nightly's wall clock ran that much over the
+sum of its test times), the whole suite comes to about 21 minutes
+(estimated). The limit is now 30 minutes, about 9 minutes of headroom, and
+the job's `timeout-minutes` 40.
+
+**Proof on macOS.** The acceptance's manual WebKit run on `main` also needs
+#1256's fix (PR #1309): the overlay-key tests in `e2e/shortcuts.spec.ts`
+fail on the macOS runner until it merges. A run dispatched on this branch
+shows the relay test and the time limit; the run on `main` follows both
+merges.
