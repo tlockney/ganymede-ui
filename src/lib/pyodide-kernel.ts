@@ -1,4 +1,5 @@
 import { KernelMessage, type Contents } from '@jupyterlab/services';
+import { wrap } from 'comlink';
 import type { IKernel } from '@jupyterlite/services';
 // Import the kernel module directly rather than the package barrel (`lib/index.js`),
 // which re-exports `comlink.worker.js` and `coincident.worker.js` and would
@@ -625,10 +626,61 @@ export class GanymedePyodideKernel extends PyodideKernel {
     this._policyReady.catch(() => {});
   }
 
+  /**
+   * Whether this kernel's Worker speaks coincident (in-place interrupt) rather
+   * than Comlink. `initWorker` and `initRemote` both ask this, so they pick the
+   * same transport. The library's own `initRemote` keys on `crossOriginIsolated`
+   * alone, so an isolated page without `SharedArrayBuffer` needs our Comlink
+   * path (#1311).
+   */
+  private useCoincident(options: GanymedePyodideKernelOptions): boolean {
+    return Boolean(options.interruptBuffer) && canInterruptInPlace();
+  }
+
+  /** Talks Comlink to the worker, as the library's non-isolated branch does (#1311). */
+  private initComlinkRemote(options: GanymedePyodideKernelOptions): IPyodideWorkerKernel {
+    // The library's private members, reached through one narrow cast.
+    const self = this as unknown as {
+      _worker: Worker;
+      _ready: { resolve(): void; reject(reason: unknown): void };
+      _logger(entry: unknown): void;
+      _processWorkerMessage(msg: unknown): void;
+      _processLogMessage(msg: unknown): void;
+    };
+    // The library types the wrapped worker as `IPyodideWorkerKernel` too.
+    const remote = wrap<IPyodideWorkerKernel>(self._worker) as unknown as IPyodideWorkerKernel;
+    self._worker.addEventListener('message', ev => {
+      const data = (ev as MessageEvent).data as
+        { _kernelMessage?: unknown; _logMessage?: unknown } | undefined;
+      if (typeof data?._kernelMessage !== 'undefined') {
+        self._processWorkerMessage(data._kernelMessage);
+      } else if (typeof data?._logMessage !== 'undefined') {
+        self._processLogMessage(data._logMessage);
+      }
+    });
+    remote
+      .initialize(this.initRemoteOptions(options))
+      .then(() => self._ready.resolve())
+      .catch((err: Error) => {
+        // The library assigns `_logger` after `initRemote`, so read it here.
+        self._logger({
+          payload: { type: 'text', level: 'critical', data: err.message },
+          kernelId: this.id,
+        });
+        self._ready.reject(err.message);
+      });
+    return remote;
+  }
+
   protected override initRemote(options: GanymedePyodideKernelOptions): IPyodideWorkerKernel {
+    if (!this.useCoincident(options)) {
+      const comlinkRemote = this.initComlinkRemote(options);
+      this._remote = comlinkRemote;
+      return comlinkRemote;
+    }
     const remote = super.initRemote(options);
     this._remote = remote;
-    if (options.interruptBuffer && canInterruptInPlace()) {
+    if (options.interruptBuffer) {
       const interruptBuffer = options.interruptBuffer;
       const coincidentRemote = remote as IPyodideWorkerKernel & {
         processWorkerMessage?: (msg: unknown) => void;
@@ -679,7 +731,7 @@ export class GanymedePyodideKernel extends PyodideKernel {
 
   protected override initWorker(options: GanymedePyodideKernelOptions): Worker {
     const worker = new Worker(
-      options.interruptBuffer && canInterruptInPlace() ? coincidentWorkerUrl : comlinkWorkerUrl,
+      this.useCoincident(options) ? coincidentWorkerUrl : comlinkWorkerUrl,
       { type: 'module' },
     );
     kernelWorkers.set(this, worker);
