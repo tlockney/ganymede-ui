@@ -341,7 +341,65 @@ test.describe('isolated page without SharedArrayBuffer (#1311)', () => {
     );
     await waitForIdle(page, 120_000);
 
+    // The restarted kernel runs cells again.
+    const cell2 = await runCell(page, 'print("RECOVERED", 6*7)', 2);
+    await expect(
+      cell2.locator('.jp-OutputArea-output').filter({ hasText: 'RECOVERED 42' }),
+    ).toBeVisible({ timeout: 90_000 });
+    await waitForIdle(page, 30_000);
+
     expect(externalRequests).toEqual([]);
     expect(pageErrors).toEqual([]);
+  });
+
+  // Without the service worker the Comlink worker can't mount /drive. lite.ts
+  // used to mount it on any isolated page, so cwd became /drive, which isn't a
+  // directory, and every write failed with OSError 28.
+  test.describe('with service workers blocked', () => {
+    test.use({ serviceWorkers: 'block' });
+
+    test('starts in /home/pyodide and writes files in memory', async ({ page }) => {
+      test.setTimeout(240_000);
+
+      const externalRequests: string[] = [];
+      const pageErrors: Error[] = [];
+      page.on('pageerror', err => pageErrors.push(err));
+      await page.context().route(EXTERNAL_PY_HOSTS, route => {
+        externalRequests.push(route.request().url());
+        return route.abort();
+      });
+      await page.addInitScript(() => {
+        delete (globalThis as { SharedArrayBuffer?: unknown }).SharedArrayBuffer;
+      });
+
+      await openPyodideNotebook(page, `${server.url}/`);
+      expect(
+        await page.evaluate(
+          () => 'serviceWorker' in navigator && navigator.serviceWorker.controller,
+        ),
+      ).toBeFalsy();
+
+      const cell0 = await runCell(
+        page,
+        [
+          'import os',
+          'print("CWD", os.getcwd())',
+          'with open("x1311.txt", "w") as f:',
+          '    f.write("hello")',
+          'print("WROTE", open("x1311.txt").read(), "x1311.txt" in os.listdir("."))',
+        ].join('\n'),
+        0,
+      );
+      const output = cell0.locator('.jp-OutputArea-output');
+      await expect(output.filter({ hasText: 'WROTE hello True' })).toBeVisible({
+        timeout: 120_000,
+      });
+      await expect(output.filter({ hasText: 'CWD /home/pyodide' })).toBeVisible();
+      await expect(output.filter({ hasText: 'OSError' })).toHaveCount(0);
+      await waitForIdle(page, 60_000);
+
+      expect(externalRequests).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    });
   });
 });

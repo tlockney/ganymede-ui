@@ -218,7 +218,9 @@ describe('pyodide-kernel', () => {
 
   describe('isolated page without SharedArrayBuffer (#1311)', () => {
     /** An isolated page whose `SharedArrayBuffer` is gone: the kernel must use Comlink. */
-    function startKernelWithoutSab() {
+    function startKernelWithoutSab(
+      extra: { logger?: ReturnType<typeof vi.fn>; failInitialize?: string } = {},
+    ) {
       const posted: unknown[] = [];
       const workers: FakeWorker[] = [];
 
@@ -231,6 +233,30 @@ describe('pyodide-kernel', () => {
         }
         postMessage(data: unknown) {
           posted.push(data);
+          const msg = data as ComlinkApplyMsg;
+          if (
+            extra.failInitialize !== undefined &&
+            msg.type === 'APPLY' &&
+            msg.id &&
+            msg.path?.[0] === 'initialize'
+          ) {
+            // Comlink's wire format for a value the worker threw.
+            queueMicrotask(() =>
+              this.dispatchEvent(
+                new MessageEvent('message', {
+                  data: {
+                    id: msg.id,
+                    type: 'HANDLER',
+                    name: 'throw',
+                    value: {
+                      isError: true,
+                      value: { message: extra.failInitialize, name: 'Error' },
+                    },
+                  },
+                }),
+              ),
+            );
+          }
         }
         terminate() {}
       }
@@ -247,6 +273,8 @@ describe('pyodide-kernel', () => {
         sendMessage,
         contentsManager: {} as Contents.IManager,
         mountDrive: false,
+        // The library reads `options.logger` but its option type omits it.
+        ...({ logger: extra.logger } as object),
       });
       return { kernel, posted, workers, sendMessage };
     }
@@ -263,6 +291,32 @@ describe('pyodide-kernel', () => {
 
         expect(findComlinkCall(posted, 'initialize')).toBeDefined();
         expect(posted.every(msg => parseCoincidentPost(msg) === null)).toBe(true);
+      } finally {
+        kernel.dispose();
+      }
+    });
+
+    it('rejects ready and logs a critical entry when initialize throws', async () => {
+      const logger = vi.fn();
+      const { kernel } = startKernelWithoutSab({ logger, failInitialize: 'boom 1311' });
+      try {
+        await expect(kernel.ready).rejects.toBe('boom 1311');
+        expect(logger).toHaveBeenCalledWith({
+          payload: { type: 'text', level: 'critical', data: 'boom 1311' },
+          kernelId: 'k-py-no-sab',
+        });
+      } finally {
+        kernel.dispose();
+      }
+    });
+
+    it("forwards the worker's log messages to the logger", () => {
+      const logger = vi.fn();
+      const { kernel, workers } = startKernelWithoutSab({ logger });
+      try {
+        const payload = { type: 'text', level: 'info', data: 'loading pyodide' };
+        workers[0]!.dispatchEvent(new MessageEvent('message', { data: { _logMessage: payload } }));
+        expect(logger).toHaveBeenCalledWith({ payload, kernelId: 'k-py-no-sab' });
       } finally {
         kernel.dispose();
       }

@@ -6,8 +6,11 @@ Cause: `GanymedePyodideKernel.initWorker` picked the worker with
 `crossOriginIsolated` alone. On an isolated page with no `SharedArrayBuffer`
 the kernel started the Comlink worker and spoke coincident to it, so
 `initialize` never arrived and no cell ran. Reproduced in Chromium with
-COOP same-origin, COEP require-corp and `SharedArrayBuffer` deleted. #1119's
-module shim only made it visible.
+COOP same-origin, COEP require-corp and `SharedArrayBuffer` deleted. #1119
+introduced the mismatch: before it (commit 0199a9c0) the no-interrupt-buffer
+branch called `super.initWorker(options)`, which picks `coincident.worker.js`
+whenever `crossOriginIsolated`, matching the library's coincident
+`initRemote`; #1119 changed that branch to `comlinkWorkerUrl`.
 
 Fix: one private `useCoincident(options)` decides for both `initWorker` and
 `initRemote`. When it is false, `initRemote` doesn't call the library's
@@ -22,9 +25,14 @@ without waiting for the service worker. Only the coincident worker mounts
 service worker. It now uses `canInterruptInPlace()`. `docs/python.md` says
 the same.
 
-Tests: two unit tests in `pyodide-kernel.test.ts` (Comlink worker and
+Tests: four unit tests in `pyodide-kernel.test.ts` (Comlink worker and
 `initialize` posted, no coincident envelope; worker kernel messages reach
-the kernel) and an e2e in `pyodide-interrupt.spec.ts` that serves `dist/`
+the kernel; a thrown `initialize` rejects `ready` and logs a critical
+entry; worker log messages reach the logger) and an e2e in `pyodide-interrupt.spec.ts` that serves `dist/`
 with COOP/COEP and no `SharedArrayBuffer`, runs a cell, and checks Interrupt
-restarts the kernel. `lite.ts` has no test seam for its `mountDrive`
-decision, so that change has none.
+restarts the kernel. A second e2e in the same file serves the
+same page with service workers blocked and checks the `lite.ts` `mountDrive`
+change: cwd is `/home/pyodide` and a file can be written and read back in
+memory. Before the change `mountDrive` was true on any isolated page, so cwd
+was `/drive`, which isn't a directory without the service worker, and the
+write failed with `OSError 28`.

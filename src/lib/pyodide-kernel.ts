@@ -640,7 +640,7 @@ export class GanymedePyodideKernel extends PyodideKernel {
   /** Talks Comlink to the worker, as the library's non-isolated branch does (#1311). */
   private initComlinkRemote(options: GanymedePyodideKernelOptions): IPyodideWorkerKernel {
     // The library's private members, reached through one narrow cast.
-    const self = this as unknown as {
+    const lib = this as unknown as {
       _worker: Worker;
       _ready: { resolve(): void; reject(reason: unknown): void };
       _logger(entry: unknown): void;
@@ -648,26 +648,26 @@ export class GanymedePyodideKernel extends PyodideKernel {
       _processLogMessage(msg: unknown): void;
     };
     // The library types the wrapped worker as `IPyodideWorkerKernel` too.
-    const remote = wrap<IPyodideWorkerKernel>(self._worker) as unknown as IPyodideWorkerKernel;
-    self._worker.addEventListener('message', ev => {
+    const remote = wrap<IPyodideWorkerKernel>(lib._worker) as unknown as IPyodideWorkerKernel;
+    lib._worker.addEventListener('message', ev => {
       const data = (ev as MessageEvent).data as
         { _kernelMessage?: unknown; _logMessage?: unknown } | undefined;
       if (typeof data?._kernelMessage !== 'undefined') {
-        self._processWorkerMessage(data._kernelMessage);
+        lib._processWorkerMessage(data._kernelMessage);
       } else if (typeof data?._logMessage !== 'undefined') {
-        self._processLogMessage(data._logMessage);
+        lib._processLogMessage(data._logMessage);
       }
     });
     remote
       .initialize(this.initRemoteOptions(options))
-      .then(() => self._ready.resolve())
+      .then(() => lib._ready.resolve())
       .catch((err: Error) => {
         // The library assigns `_logger` after `initRemote`, so read it here.
-        self._logger({
+        lib._logger({
           payload: { type: 'text', level: 'critical', data: err.message },
           kernelId: this.id,
         });
-        self._ready.reject(err.message);
+        lib._ready.reject(err.message);
       });
     return remote;
   }
