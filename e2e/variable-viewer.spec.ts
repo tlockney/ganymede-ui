@@ -4,17 +4,21 @@
 // drilling in past the first page and coming back by the breadcrumb; and
 // opening it from Focus breadcrumbs, a pinned row and the expression drawer;
 // and cdp-kernel's rich values (a jupyter.table, HTML, a PNG) in Table and Raw.
+// In a notebook that isn't trusted, Raw shows an HTML value sanitized in the app's
+// own DOM, not in a frame, and an injected handler doesn't run (#1253).
 // The dialog over a dimmed notebook in Light and Dark, closed by a click on
 // the dimmed area but not by a selection dragged onto it, is here too; its
 // size and phone layout are in variable-modal.spec.ts. Table and Tree text can
 // be selected by a drag, without drilling in (#1264). By touch at iPad and
 // iPhone widths, its controls are 44px targets and each works by tap.
 import { expect, type Locator, type Page, test } from '@playwright/test';
-import { APP_URL } from './env';
+import { copyFileSync } from 'node:fs';
+import { APP_URL, ROOT_DIR } from './env';
 import {
   openInspector,
   pageSize,
   pagerSettled,
+  removeDataNotebook,
   row,
   runInLastCell,
   step,
@@ -247,6 +251,45 @@ test("shows cdp-kernel's rich values in Table and Raw", async ({ page }) => {
   const img = dot.getByRole('img', { name: 'dot' });
   await expect(img).toHaveAttribute('src', /^data:image\/png;base64,iVBOR/);
   await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
+});
+
+test('shows HTML sanitized, with no frame, in an untrusted notebook (#1253)', async ({ page }) => {
+  // Only the cell that defines `note` runs, so the other cell's saved output
+  // (nobody signed this file) leaves the notebook untrusted.
+  const untrusted = 'Viewer-untrusted.ipynb';
+  copyFileSync(new URL(`./data/${untrusted}`, import.meta.url), `${ROOT_DIR}/${untrusted}`);
+  try {
+    const { view, tree } = await openInspector(page, untrusted, 'note', 0);
+    await expect(page.getByTitle('Trust Notebook')).toBeAttached();
+    const title = await page.title();
+
+    const note = await openViewer(page, view, tree, 'note');
+    await expect(note.locator('.variable-modal-raw-kind')).toHaveText('HTML');
+    const html = note.locator('.variable-modal-html-sanitized');
+    // The sanitizer drops `id` attributes, so the bold text is found by its tag.
+    await expect(html.locator('b')).toHaveText('bold');
+    // The trusted path's frame is absent, and the HTML is in the app's own DOM.
+    await expect(note.locator('iframe')).toHaveCount(0);
+    expect(await html.evaluate(el => el.ownerDocument === document && !el.closest('iframe'))).toBe(
+      true,
+    );
+    // The handler is gone from the markup. The image still loads from `x`, fails and would
+    // have run it: wait for that error, then give the handler a moment more, and the title
+    // is still the app's.
+    const broken = html.locator('img');
+    await expect(broken).toHaveCount(1);
+    await expect(broken).not.toHaveAttribute('onerror', /.*/);
+    await expect
+      .poll(() => broken.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth === 0))
+      .toBe(true);
+    await expect(async () => {
+      expect(await page.title()).toBe(title);
+    }).toPass({ timeout: 1_500 });
+    await page.waitForTimeout(1_000);
+    expect(await page.title()).toBe(title);
+  } finally {
+    await removeDataNotebook(untrusted);
+  }
 });
 
 test('opens from Focus breadcrumbs, a pinned row and the expression drawer', async ({ page }) => {
