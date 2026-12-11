@@ -9,6 +9,6 @@ tests now press `ControlOrMeta+Alt+/`, as the other Accel tests do.
 
 Checked in the container with Playwright WebKit and `navigator.platform`
 set to `MacIntel` (Lumino reads it for Accel): `Control+Alt+/` doesn't
-open the overlay, `Meta+Alt+/` does. The other `Control+Alt` presses in
-`e2e/` are for `Ctrl Alt` bindings (sidebar, inspector), which stay Ctrl
-on a Mac.
+open the overlay, `Meta+Alt+/` does. The only other `Control+Alt` press in
+`e2e/` is `reference-browser.spec.ts`'s ⌃⌥0, for the `Ctrl Alt 0`
+inspector binding, which stays Ctrl on a Mac.
