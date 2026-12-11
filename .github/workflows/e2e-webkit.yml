@@ -48,9 +48,12 @@ jobs:
           path: ~/Library/Caches/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-webkit
       - run: npx playwright install webkit
-      # The suite took ~18 min of a 20-min limit on macos-latest in Dec 2026
-      # (#1198): 30 min leaves room for growth and retries; the job limit stays
-      # 10 min above it for setup.
+      # The suite never finished inside 20 min on macos-latest in Dec 2026
+      # (#1198). About 18 min is an estimate: 878 s measured for the 147 tests
+      # that ran in the 2026-12-10 nightly, plus ~335 s estimated for the 53
+      # that didn't (container time scaled by 1.31x). The relay test adds ~30 s
+      # when it passes. 30 min leaves room for growth and retries; the job limit
+      # stays 10 min above it for setup.
       - run: npm run e2e:webkit -- --global-timeout=1800000
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

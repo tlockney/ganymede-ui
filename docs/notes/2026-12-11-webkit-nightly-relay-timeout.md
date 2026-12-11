@@ -4,25 +4,38 @@ The nightly WebKit e2e run had failed since 2026-12-01 on two counts.
 
 **Pyodide relay test.** `e2e/kernel-relay.spec.ts` came in with the
 in-app Pyodide kernel (#292, PR #1059, merged 2026-11-30 after that day's
-nightly) and has never passed in WebKit. It checks in-place interrupt
-through a `SharedArrayBuffer` and the `coincident` worker. Playwright's
-WebKit reports `crossOriginIsolated` true on the isolated kernel page but
-has no `SharedArrayBuffer` global (checked in the container with
-Playwright 1.65.2's WebKit), so the kernel takes the non-isolated
-`comlink` worker instead. Under the page's `require-corp` embedder policy
-that worker closes before it posts anything (no `error` event), so the
-first cell waits out its 120 s. With the isolation headers removed, the
-same worker loads Pyodide and runs the cells, which points at the test
-harness, not the app: the apps' kernel web view (WKWebView) has
-`SharedArrayBuffer` and takes the `coincident` worker. The spec now joins
-`WEBKIT_DESKTOP_IGNORE` with that reason; Chromium still runs it in PR CI.
-A check through a real WKWebView is listed on #1202.
+nightly) and never passed in WebKit. The cause was the test's header
+injection, not the app. The test added COOP/COEP to `kernel.html` and COEP
+to `/assets/*` in the browser with `context.route` + `route.fulfill`. In
+Playwright 1.65.2's WebKit, headers injected that way make
+`crossOriginIsolated` true but give no `SharedArrayBuffer`, so the kernel
+took the non-isolated `comlink` worker instead of the `coincident` one the
+apps' WKWebView uses.
+
+- On 2026-12-01 the comlink path still ran the first cell and failed
+  later, at `waitForIdle`.
+- From 2026-12-02, after #1119 replaced the library's prebuilt comlink
+  worker with the module shim `src/lib/pyodide-comlink.worker.ts`, that
+  worker never starts under `require-corp`, so the first cell waited out
+  its 120 s. That was not bisected; the worker problem itself is filed as
+  #1311.
+
+The fix serves the headers from a real server. The spec now starts a small
+local HTTP proxy in front of `ganymede serve` that sends the same headers
+as `AppKernels.staticHeaders` on the wire, loads `kernel.html` and the
+contents `baseUrl` through it, and closes it in `finally`. With real
+headers WebKit has `SharedArrayBuffer`, takes the `coincident` worker, and
+the whole test passes on `webkit-desktop` (about 28 s). The spec also
+asserts `typeof SharedArrayBuffer === 'function'` on the kernel page, so it
+can't silently take the comlink path again. The spec runs in WebKit and
+Chromium. A check through a real WKWebView is listed on #1202.
 
 **Time limit.** The suite (200 tests on `webkit-desktop` and the touch
 projects) passed the 20-minute `--global-timeout`, so later specs never
 ran. Measured: in the 2026-12-10 nightly, the 147 tests that ran took
-878 s on `macos-latest`, 1.31× the same tests in the container (672 s);
-the 53 that didn't run take 256 s in the container, about 335 s on the
-runner. Without the relay test's two 2.1-minute attempts, the whole suite
-is about 18 minutes on the runner, too close to 20. The limit is now 30
-minutes, and the job's `timeout-minutes` 40.
+878 s on `macos-latest`, 1.31x the same tests in the container (672 s).
+Estimated: the 53 that didn't run take 256 s in the container, about 335 s
+on the runner. That puts the whole suite at about 18 minutes (estimated),
+and the relay test adds about 30 s when it passes. The suite never
+finished inside 20 minutes, so the limit is now 30 minutes, and the job's
+`timeout-minutes` 40.

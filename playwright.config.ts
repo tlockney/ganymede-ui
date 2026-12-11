@@ -25,10 +25,6 @@ const WEBKIT_DESKTOP_IGNORE = [
   '**/screenshots.spec.ts',
   // Routed across the 4 responsive touch WebKit projects instead:
   '**/webkit-eyebrow.spec.ts',
-  // Needs SharedArrayBuffer (in-place interrupt, the coincident worker), which
-  // Playwright's WebKit doesn't expose even on a cross-origin isolated page, and
-  // its isolated kernel page's worker never starts there (#1198). Chromium runs it.
-  '**/kernel-relay.spec.ts',
 ];
 
 const projects: Project[] = useWebkit
