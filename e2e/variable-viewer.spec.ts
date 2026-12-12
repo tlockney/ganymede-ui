@@ -12,7 +12,9 @@
 // be selected by a drag, without drilling in (#1264). By touch at iPad and
 // iPhone widths, its controls are 44px targets and each works by tap.
 import { expect, type Locator, type Page, test } from '@playwright/test';
-import { copyFileSync } from 'node:fs';
+import { copyFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { APP_URL, ROOT_DIR } from './env';
 import {
   openInspector,
@@ -101,9 +103,16 @@ test('switches views, sorts and pages, copies, refreshes and closes', async ({
   if (browserName === 'chromium') {
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_URL });
   }
-  // A change the kernel makes a few seconds after the viewer opens, for Refresh.
+  // A change the kernel makes only when the test says so, for Refresh: the kernel polls for a
+  // flag file and changes the value once it exists. A timer started here would fire on its own
+  // clock, and on a slow runner before the Refresh step, after the page-size refetches
+  // already showed `later` (#1257).
+  const flag = join(tmpdir(), `ganymede-e2e-refresh-${process.pid}-${Date.now()}`);
   const { view, tree } = await openInspector(page, NOTEBOOK, 'ships');
-  await runInLastCell(page, "setTimeout(() => { ships[0].name = 'later'; }, 6000);");
+  await runInLastCell(
+    page,
+    `const fs = await import('node:fs'); const poll = setInterval(() => { if (fs.existsSync(${JSON.stringify(flag)})) { clearInterval(poll); ships[0].name = 'later'; } }, 50);`,
+  );
 
   const dialog = await openViewer(page, view, tree, 'ships');
   const tableButton = dialog.getByRole('button', { name: 'Table', exact: true });
@@ -120,12 +129,18 @@ test('switches views, sorts and pages, copies, refreshes and closes', async ({
   }
 
   // Refresh reads the kernel again: the change made after opening shows.
-  // Not yet changed here, so a Refresh that does nothing can't pass.
+  // Not yet changed here, so a Refresh that does nothing can't pass; the change is made
+  // only now, after the opening and the page-size refetches.
   await expect(tableRows(dialog).first()).not.toContainText('later');
-  await expect(async () => {
-    await dialog.getByRole('button', { name: 'Refresh' }).click();
-    await expect(tableRows(dialog).first()).toContainText('later', { timeout: 2_000 });
-  }).toPass({ timeout: 20_000 });
+  writeFileSync(flag, '');
+  try {
+    await expect(async () => {
+      await dialog.getByRole('button', { name: 'Refresh' }).click();
+      await expect(tableRows(dialog).first()).toContainText('later', { timeout: 2_000 });
+    }).toPass({ timeout: 20_000 });
+  } finally {
+    rmSync(flag, { force: true });
+  }
 
   // Tree and Raw views; Copy says it copied.
   await dialog.getByRole('button', { name: 'Tree', exact: true }).click();
@@ -164,6 +179,12 @@ test('switches views, sorts and pages, copies, refreshes and closes', async ({
   await expect(again).toHaveCount(0);
 });
 
+/** The key and value cells of a Table row, for checks that must not match across cells. */
+async function expectRow(row: Locator, key: string, value: string) {
+  await expect(row.locator('td.variable-modal-cell-key')).toContainText(key);
+  await expect(row.locator('td.variable-modal-cell-value')).toHaveText(value);
+}
+
 test('sorts a Map by its columns', async ({ page }) => {
   const { view, tree } = await openInspector(page, NOTEBOOK, 'flights');
   const dialog = await openViewer(page, view, tree, 'flights');
@@ -171,26 +192,36 @@ test('sorts a Map by its columns', async ({ page }) => {
   const keyHeader = dialog.locator('th.variable-modal-col-key');
   const valueHeader = dialog.locator('th.variable-modal-col-value');
   const firstKey = tableRows(dialog).first();
+  const secondKey = tableRows(dialog).nth(1);
 
-  // flights maps f000…f299 to 299…0, so a value sort is the reverse of a key sort.
+  // flights maps f000…f299 to 299…0, so a value sort is the reverse of a key sort. Each order
+  // is checked by the first two rows (key and value), not only by aria-sort: natural, key
+  // ascending and value descending all put f000 (299) first, and the second row (f001, 298)
+  // tells them from a list that didn't move.
+  await expectRow(firstKey, 'f000', '299');
   await keyHeader.getByRole('button').click();
   await expect(keyHeader).toHaveAttribute('aria-sort', 'ascending');
-  await expect(firstKey).toContainText('f000');
+  await expectRow(firstKey, 'f000', '299');
+  await expectRow(secondKey, 'f001', '298');
   await keyHeader.getByRole('button').click();
   await expect(keyHeader).toHaveAttribute('aria-sort', 'descending');
-  await expect(firstKey).toContainText('f299');
+  await expectRow(firstKey, 'f299', '0');
+  await expectRow(secondKey, 'f298', '1');
 
   await valueHeader.getByRole('button').click();
   await expect(valueHeader).toHaveAttribute('aria-sort', 'ascending');
   await expect(keyHeader).toHaveAttribute('aria-sort', 'none');
-  await expect(firstKey).toContainText('f299');
+  await expectRow(firstKey, 'f299', '0');
+  await expectRow(secondKey, 'f298', '1');
   await valueHeader.getByRole('button').click();
   await expect(valueHeader).toHaveAttribute('aria-sort', 'descending');
-  await expect(firstKey).toContainText('f000');
+  await expectRow(firstKey, 'f000', '299');
+  await expectRow(secondKey, 'f001', '298');
   // A third click goes back to the natural (insertion) order.
   await valueHeader.getByRole('button').click();
   await expect(valueHeader).toHaveAttribute('aria-sort', 'none');
-  await expect(firstKey).toContainText('f000');
+  await expectRow(firstKey, 'f000', '299');
+  await expectRow(secondKey, 'f001', '298');
 });
 
 test('drills in past the first page and comes back to it', async ({ page }) => {
@@ -311,6 +342,16 @@ test("shows cdp-kernel's rich values in Table and Raw", async ({ page }) => {
   await expect(frame).toHaveAttribute('sandbox', /allow-scripts/);
   await expect(frame).not.toHaveAttribute('sandbox', /allow-same-origin/);
   await expect(frame.contentFrame().locator('#bold')).toHaveText('bold');
+  // The frame's image fails to load and its onerror would set the parent's title: wait for
+  // that error, then check the title, so the check can't run before the handler would have.
+  await expect
+    .poll(() =>
+      frame
+        .contentFrame()
+        .locator('img')
+        .evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth === 0),
+    )
+    .toBe(true);
   expect(await page.title()).toBe(title);
   await page.keyboard.press('Escape');
 

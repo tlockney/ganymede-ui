@@ -1,5 +1,5 @@
 // TypeScript language features (#676) and in-app kernel offline persistence (#668) on WebKit.
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { outputs, removeFromServer, waitForIdle, waitForReady } from './helpers';
 import { openNewBrowserNotebook, openNewServerNotebook, runPaletteCommand } from './webkit-helpers';
 
@@ -80,11 +80,43 @@ for (const mode of ['server', 'browser'] as const) {
   });
 }
 
+const TS2322 = "Type 'number' is not assignable to type 'string'";
+
+// Replaces the focused cell's text in one step and waits for the TS2322 tooltip. The text goes in
+// with `insertText`, not one key at a time: typed keys lint every half-written prefix (`cons`
+// gives TS2304), and a bare "some error range is visible" check then hovers a stale diagnostic.
+// The hover and tooltip check sit inside the caller's retry, so a stale range retries.
+async function expectTs2322OnHover(page: Page, cellIndex: number, code: string, retryMs: number) {
+  const cell = page.locator('.jp-Cell').nth(cellIndex);
+  await expect(async () => {
+    await cell.locator('.cm-content').click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.insertText(code);
+    await cell.locator('.cm-lintRange-error').first().hover({ timeout: 10_000 });
+    await expect(page.locator('.cm-tooltip-lint')).toContainText(TS2322, { timeout: 5_000 });
+  }).toPass({ timeout: retryMs });
+}
+
 test('in-app browser kernel shows TS2322 diagnostics on hover and keeps TypeScript tools working offline after reload (#668)', async ({
   page,
   context,
 }) => {
   await openNewBrowserNotebook(page);
+
+  // The `kernel-typescript` cache is filled by the Workbox runtime route (CacheFirst, vite.config.ts),
+  // which only sees fetches from a page the service worker already controls. The language worker
+  // fetches TypeScript on the first typed help; if that happens before the worker has claimed the
+  // page, the files are never cached and the offline reload below has nothing to use. So wait for
+  // the controller before anything asks for typed help.
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        await navigator.serviceWorker.ready;
+        return navigator.serviceWorker.controller !== null;
+      }),
+    )
+    .toBe(true);
 
   // Start the in-app worker by running a typed binding first, matching real notebook editing.
   const cell0 = page.locator('.jp-Cell .cm-content').first();
@@ -95,14 +127,7 @@ test('in-app browser kernel shows TS2322 diagnostics on hover and keeps TypeScri
 
   const cell1 = page.locator('.jp-Cell .cm-content').nth(1);
   await cell1.click();
-  await page.keyboard.type('const badMoon: string = n;');
-
-  const lintMark = page.locator('.jp-Cell').nth(1).locator('.cm-lintRange-error').first();
-  await expect(lintMark).toBeVisible({ timeout: 60_000 });
-  await lintMark.hover();
-  await expect(page.locator('.cm-tooltip-lint')).toContainText(
-    "Type 'number' is not assignable to type 'string'",
-  );
+  await expectTs2322OnHover(page, 1, 'const badMoon: string = n;', 60_000);
 
   // Wait for Workbox Service Worker controller + settled `kernel-typescript` Cache Storage assets.
   await expect
@@ -142,19 +167,7 @@ test('in-app browser kernel shows TS2322 diagnostics on hover and keeps TypeScri
     await page.keyboard.press('Shift+Enter');
     await waitForIdle(page);
 
-    const offlineCell1 = page.locator('.jp-Cell .cm-content').nth(1);
-    const offlineLint = page.locator('.jp-Cell').nth(1).locator('.cm-lintRange-error').first();
-    await expect(async () => {
-      await offlineCell1.click();
-      await page.keyboard.press('ControlOrMeta+a');
-      await page.keyboard.press('Backspace');
-      await page.keyboard.type('const offMoon: string = offN;');
-      await expect(offlineLint).toBeVisible({ timeout: 10_000 });
-    }).toPass({ timeout: 60_000 });
-    await offlineLint.hover();
-    await expect(page.locator('.cm-tooltip-lint')).toContainText(
-      "Type 'number' is not assignable to type 'string'",
-    );
+    await expectTs2322OnHover(page, 1, 'const offMoon: string = offN;', 60_000);
 
     // Signature help also keeps working offline from the cached compiler.
     await expect(async () => {
