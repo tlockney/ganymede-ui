@@ -287,6 +287,16 @@ async function commandOnceConnected(name: string, arg?: string) {
   await waitFor(async () => expect(await window.ganymede!.command(name, arg)).toBe(true));
 }
 
+/**
+ * Waits until the page has its backend, for a test whose first commands
+ * can't be retried (they run at once on purpose, or stay pending). Clearing
+ * the recent files needs the backend and changes nothing in a test that
+ * has none (#1338).
+ */
+async function waitForBackend() {
+  await commandOnceConnected('clear-recents');
+}
+
 describe('App', () => {
   it('shows the start screen, not the sheet, on first start (#815)', async () => {
     render(<App />);
@@ -3616,7 +3626,7 @@ describe('App', () => {
       await waitFor(() => expect(window.ganymede).toBeDefined());
 
       // First Cmd-N on the empty start screen opens in place (no stray empty tab).
-      expect(await window.ganymede!.command('new-notebook', 'moons')).toBe(true);
+      await commandOnceConnected('new-notebook', 'moons');
       await waitFor(() =>
         expect(screen.getByTestId('pane')).toHaveTextContent('moons/Untitled.ipynb'),
       );
@@ -3651,6 +3661,7 @@ describe('App', () => {
       history.replaceState(null, '', '/?kernels=server&chrome=native&dir=moons');
       render(<App />);
       await waitFor(() => expect(window.ganymede).toBeDefined());
+      await waitForBackend();
 
       const first = window.ganymede!.command('new-notebook', 'moons');
       const second = window.ganymede!.command('new-notebook', 'moons');
@@ -3720,6 +3731,7 @@ describe('App', () => {
       history.replaceState(null, '', '/?kernels=server&dir=moons');
       render(<App />);
       await waitFor(() => expect(window.ganymede).toBeDefined());
+      await waitForBackend();
 
       const pending = window.ganymede!.command('new-notebook', 'moons');
       await waitFor(() => expect(first.contents.newUntitled).toHaveBeenCalledTimes(1));
@@ -6621,6 +6633,52 @@ describe('keys for the palette’s commands (#1169)', () => {
       expect(overlay()).not.toBeInTheDocument();
       resetKeys('palette:show-shortcuts');
       await opens();
+    });
+
+    it('on the iPad the menu owns the key: the page ignores it, and the app’s command toggles (#1345)', async () => {
+      vi.stubGlobal('webkit', { messageHandlers: { appCommand: { postMessage: vi.fn() } } });
+      try {
+        await loaded();
+        await waitFor(() => expect(window.ganymede).toBeDefined());
+        // Before the app lists its item the page owns ⌥⌘/, as in a browser.
+        await opens();
+        slash();
+        expect(overlay()).not.toBeInTheDocument();
+        const list = JSON.stringify([
+          {
+            id: 'menu:keyboard-shortcuts',
+            label: 'Keyboard Shortcuts',
+            group: 'Help',
+            keys: '⌥⌘/',
+            enabled: true,
+            keystroke: 'Accel Alt /',
+            rebindable: true,
+          },
+        ]);
+        expect(await window.ganymede!.command('app-commands', list)).toBe(true);
+        await act(async () => {});
+        // The press the menu already handled does nothing here.
+        const event = slash();
+        expect(event.defaultPrevented).toBe(false);
+        expect(overlay()).not.toBeInTheDocument();
+        // The menu's action is the page command, which toggles.
+        expect(await window.ganymede!.command('show-shortcuts')).toBe(true);
+        expect(
+          await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' }),
+        ).toBeInTheDocument();
+        slash();
+        expect(overlay()).toBeInTheDocument();
+        expect(await window.ganymede!.command('show-shortcuts')).toBe(true);
+        await act(async () => {});
+        expect(overlay()).not.toBeInTheDocument();
+        expect(await window.ganymede!.command('show-shortcuts')).toBe(true);
+        expect(
+          await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' }),
+        ).toBeInTheDocument();
+      } finally {
+        registerAppCommands([]);
+        vi.unstubAllGlobals();
+      }
     });
 
     it('is in the command palette with its key, and picking it opens the overlay', async () => {

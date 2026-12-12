@@ -321,14 +321,27 @@ Terminals and text files cover the screen.
   button, which puts its code on the clipboard, and an Insert into notebook
   button, which adds a code cell below the active cell of the most recently
   used awake TypeScript notebook tab in that scene and switches to it. Insert
-  is disabled when there is no such tab, in a second iPad window's reference
-  sheet, and on the iPhone for now (#1211). On the iPhone, the first screen's
+  is disabled when there is no such tab (the line beside the button says to
+  open a TypeScript notebook), and in a second iPad window's reference sheet
+  and on the iPhone for now (#1211), where the line says Insert isn't
+  available there yet. One Undo removes an inserted example. On the iPhone, the first screen's
   Help section and Settings > Help > API Reference open the reference as a
   screen from the main list: Settings closes first, the list's row pushes
   the index and Settings pushes the reference's first page, with the system
   back button returning. The other links
   under Settings > Help and the iPad Help menu open ganymede-server.com, its
   docs and the apps guide in Safari.
+
+  Help > Keyboard Shortcuts (⌥⌘/) in the iPad's menu bar opens the read-only
+  list of every key (see [Keyboard shortcuts](shortcuts.md)), and the same
+  key closes it. It is a menu key because a hardware key reaches the page
+  only while a text field is active; the key you give Keyboard Shortcuts in
+  Settings > Shortcuts moves the menu's key.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release, where the iPad has no Help > Keyboard Shortcuts and
+  > ⌥⌘/ does nothing.
 
 - **Terminals**: the terminal button opens a shell on a remote, over SSH
   or on its server's terminals. SSH signs in with an ed25519 key the app
