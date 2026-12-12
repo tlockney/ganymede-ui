@@ -1118,6 +1118,27 @@ describe('exampleActions (#1186)', () => {
     expect(post).toHaveBeenCalledWith({ action: 'insert', code: 'go()', language: 'typescript' });
   });
 
+  it('shows why Insert is disabled as text a touch user can see (#1211)', () => {
+    const host = example('<pre><code class="language-ts">go()\n</code></pre>');
+    exampleActions(host, vi.fn());
+    window.__ganymedeReference!.setInsertEnabled(false);
+
+    const group = groups(host)[0]!;
+    const insert = button(group, 'Insert into notebook');
+    const hint = group.querySelector<HTMLElement>('.ref-example-hint');
+    expect(hint?.textContent).toBe('Open a TypeScript notebook to insert');
+    expect(hint?.hidden).toBe(false);
+    // Screen readers hear the reason with the button.
+    expect(insert.getAttribute('aria-describedby')).toBe(hint!.id);
+
+    window.__ganymedeReference!.setInsertEnabled(true);
+    expect(hint!.hidden).toBe(true);
+    expect(insert.hasAttribute('aria-describedby')).toBe(false);
+
+    window.__ganymedeReference!.setInsertEnabled(false);
+    expect(hint!.hidden).toBe(false);
+  });
+
   it('without an app offers Copy alone, writing the code to the clipboard', async () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });

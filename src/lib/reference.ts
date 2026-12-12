@@ -291,19 +291,36 @@ export function normalizeExampleLanguage(language: string): string {
 
 /** Whether the app's notebook can take an Insert; false until it says so. */
 let insertEnabled = false;
-const insertButtons = new Set<HTMLButtonElement>();
+/** Each Insert button, with the visible line saying why it is disabled. */
+const insertButtons = new Map<HTMLButtonElement, HTMLElement>();
+let nextHintId = 0;
+
+/**
+ * Shows one Insert button's state. The reason it is disabled is the button's
+ * title for a pointer, and a line beside it for touch, which has no tooltip
+ * (#1211); screen readers get it from `aria-describedby`.
+ */
+function showInsertState(button: HTMLButtonElement, hint: HTMLElement, enabled: boolean): void {
+  button.disabled = !enabled;
+  hint.hidden = enabled;
+  if (enabled) {
+    button.removeAttribute('title');
+    button.removeAttribute('aria-describedby');
+  } else {
+    button.title = INSERT_DISABLED_TITLE;
+    button.setAttribute('aria-describedby', hint.id);
+  }
+}
 
 function setInsertEnabled(enabled: boolean): void {
   insertEnabled = enabled;
-  for (const button of insertButtons) {
+  for (const [button, hint] of insertButtons) {
     // Buttons of a page that has since been replaced are gone with it.
     if (!button.isConnected) {
       insertButtons.delete(button);
       continue;
     }
-    button.disabled = !enabled;
-    if (enabled) button.removeAttribute('title');
-    else button.title = INSERT_DISABLED_TITLE;
+    showInsertState(button, hint, enabled);
   }
 }
 
@@ -380,13 +397,16 @@ export function exampleActions(container: ParentNode & Node, post?: ReferenceExa
       insert.type = 'button';
       insert.className = 'ref-example-button';
       insert.textContent = 'Insert into notebook';
-      insert.disabled = !insertEnabled;
-      if (!insertEnabled) insert.title = INSERT_DISABLED_TITLE;
-      insertButtons.add(insert);
+      const hint = doc.createElement('span');
+      hint.className = 'ref-example-hint';
+      hint.id = `ref-example-hint-${nextHintId++}`;
+      hint.textContent = INSERT_DISABLED_TITLE;
+      showInsertState(insert, hint, insertEnabled);
+      insertButtons.set(insert, hint);
       insert.addEventListener('click', () => {
         insertPost({ action: 'insert', code, language });
       });
-      actions.append(insert);
+      actions.append(hint, insert);
     }
 
     wrap.append(actions);
