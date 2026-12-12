@@ -6,13 +6,15 @@ import XCTest
 /// does, a right-click opens the row's menu, and Up, Down, Right, Left and
 /// Return act on the selected row without opening a file by accident.
 ///
-/// The tree: `Alpha/` (holding `Beta/deep.ipynb` and `inner.ipynb`) and
-/// `top.ipynb`. Folders list before files, so Down from `Alpha` selects
-/// `Beta`, then `inner.ipynb`.
+/// The tree: `Alpha/` (holding `Beta/deep.ipynb` and `inner.ipynb`),
+/// `top.ipynb` and `zeta.ipynb`. Folders list before files, so Down from
+/// `Alpha` selects `Beta`, then `inner.ipynb`. The window opens `top.ipynb`;
+/// `zeta.ipynb` stays closed until a key opens it.
 @MainActor
 final class MacFilesSidebarUITests: GanymedeUITestCase {
     private func openTree() throws -> XCUIElement {
         try writeNotebook(relativePath: "top.ipynb", cells: [markdownCell("Top notebook prose")])
+        try writeNotebook(relativePath: "zeta.ipynb", cells: [markdownCell("Zeta notebook prose")])
         try writeNotebook(relativePath: "Alpha/inner.ipynb", cells: [markdownCell("Inner notebook prose")])
         try writeNotebook(relativePath: "Alpha/Beta/deep.ipynb", cells: [markdownCell("Deep notebook prose")])
         launchApp(openPath: "top.ipynb", windowSize: "1000x700")
@@ -125,23 +127,42 @@ final class MacFilesSidebarUITests: GanymedeUITestCase {
         app.typeKey(.return, modifierFlags: [])
         waitForDisappear(inner, timeout: 5)
 
-        // ↓ past Alpha selects top.ipynb; ← on a top-level notebook changes
-        // nothing (#791 step 2).
+        // ↓ past Alpha selects top.ipynb, ↓ again zeta.ipynb; neither opens
+        // (#787 step 1).
         app.typeKey(.downArrow, modifierFlags: [])
-        app.typeKey(.leftArrow, modifierFlags: [])
+        app.typeKey(.downArrow, modifierFlags: [])
         pause()
-        XCTAssertFalse(inner.exists, "← on top.ipynb didn't expand Alpha")
-        XCTAssertEqual(elements("workspace-tab").count, tabs)
+        XCTAssertEqual(elements("workspace-tab").count, tabs, "↓ opened no tab")
+        XCTAssertFalse(webText("Zeta notebook prose").exists, "↓ opened no notebook")
 
-        // Return on a selected notebook opens it (#787 step 3): back up to
-        // Alpha, expand it, down past Beta to inner.ipynb.
+        // ↑ moves the selection without opening a file either (#787 step
+        // 1): up to Alpha, expand it, down to top.ipynb, then ↑ onto
+        // inner.ipynb.
+        app.typeKey(.upArrow, modifierFlags: [])
         app.typeKey(.upArrow, modifierFlags: [])
         app.typeKey(.rightArrow, modifierFlags: [])
         waitFor(inner, timeout: 5)
         app.typeKey(.downArrow, modifierFlags: [])
         app.typeKey(.downArrow, modifierFlags: [])
+        app.typeKey(.downArrow, modifierFlags: [])
+        app.typeKey(.upArrow, modifierFlags: [])
+        pause()
+        XCTAssertEqual(elements("workspace-tab").count, tabs, "↑ opened no tab")
+        XCTAssertFalse(webText("Inner notebook prose").exists, "↑ opened no notebook")
+
+        // ← on a top-level notebook changes nothing (#791 step 2): Alpha
+        // stays expanded, and the selection stays on zeta.ipynb, so Return
+        // opens it (#787 step 3). Had ← moved the selection to Alpha,
+        // Return would collapse Alpha; to top.ipynb, it would show the
+        // notebook already open.
+        app.typeKey(.downArrow, modifierFlags: [])
+        app.typeKey(.downArrow, modifierFlags: [])
+        app.typeKey(.leftArrow, modifierFlags: [])
+        pause()
+        XCTAssertTrue(inner.exists, "← on zeta.ipynb didn't collapse Alpha")
+        XCTAssertEqual(elements("workspace-tab").count, tabs)
         app.typeKey(.return, modifierFlags: [])
-        waitForTextInWebView("Inner notebook prose", timeout: 25)
+        waitForTextInWebView("Zeta notebook prose", timeout: 25)
     }
 }
 #endif
