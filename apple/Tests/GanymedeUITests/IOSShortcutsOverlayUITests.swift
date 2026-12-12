@@ -33,6 +33,27 @@ final class IOSShortcutsOverlayUITests: GanymedeUITestCase {
             print("DIAG1248 after ⌘/ \(keylog)")
             app.typeKey("/", modifierFlags: [.option])
             print("DIAG1248 after ⌥/ \(keylog)")
+            // Second probe: put the caret in the code cell's editor, which
+            // makes the web view first responder if anything does.
+            waitFor(webText("ipad-overlay"), timeout: 10).tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            app.typeKey("q", modifierFlags: [])
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            print("DIAG1248 after tap code + q \(keylog)")
+            app.typeKey(.escape, modifierFlags: [])
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            print("DIAG1248 after esc \(keylog)")
+            let byEdit = typeShortcut("/", modifierFlags: [.command, .option], retries: 3) { overlay.exists }
+            print("DIAG1248 after edit+esc ⌥⌘/ opened=\(byEdit) \(keylog)")
+            // Third probe: tap the prose again now the view has held focus.
+            if byEdit {
+                app.typeKey(.escape, modifierFlags: [])
+                waitForDisappear(overlay, timeout: 10)
+            }
+            waitFor(webText("Overlay prose"), timeout: 10).tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            let again = typeShortcut("/", modifierFlags: [.command, .option], retries: 2) { overlay.exists }
+            print("DIAG1248 after prose tap 2 ⌥⌘/ opened=\(again) \(keylog)")
         }
         XCTAssertTrue(opened)
 
