@@ -338,8 +338,15 @@ function syncAppKeys(): void {
   }
   // A palette row the menu owns sends its key the same way (#1345).
   for (const row of appOwnedPalette) {
-    const own = overrides[row];
-    keys[APP_OWNED_PALETTE[row]!] = own === undefined ? null : (own[0]?.[0] ?? '');
+    const bindings = keysFor(row);
+    const first = bindings[0];
+    // The menu's own key stands only while the default is in effect. A
+    // default another command took (keysFor drops it), a key that isn't a
+    // single menu key, or none: send '' so the menu doesn't fall back to
+    // its fixed key and take it from the command that has it.
+    if (overrides[row] === undefined && first) keys[APP_OWNED_PALETTE[row]!] = null;
+    else if (!first || menuKeyProblem(first)) keys[APP_OWNED_PALETTE[row]!] = '';
+    else keys[APP_OWNED_PALETTE[row]!] = first[0]!;
   }
   const text = JSON.stringify(keys);
   if (!Object.keys(keys).length || text === lastSentKeys) return;
@@ -485,6 +492,24 @@ const EDITING_KEYS = new Set([
 ]);
 
 /**
+ * Why the binding `keys` can't be a native menu key, or undefined if it can:
+ * the menu takes one keystroke, and SwiftUI has no function keys (#1169).
+ */
+function menuKeyProblem(keys: readonly string[]): string | undefined {
+  if (keys.length > 1) return 'A menu key is a single keystroke.';
+  const parts = CommandRegistry.parseKeystroke(keys[0]!);
+  if (FUNCTION_KEY.test(parts.key)) {
+    return `${formatKeys(keys)} can't be a menu key in the app.`;
+  }
+  // AppKit matches a menu key by the character it types, so ⇧ with a
+  // symbol or digit (⇧= is +, ⇧9 is "(") would never fire as written.
+  if (parts.shift && parts.key.length === 1 && !/^[A-Za-z]$/.test(parts.key)) {
+    return `${formatKeys(keys)} can't be a menu key: the menu matches the character Shift types. Use the key without ${IS_MAC ? '⇧' : 'Shift'}.`;
+  }
+  return undefined;
+}
+
+/**
  * Why `keys` can't be added to the shortcut `id`, or undefined if it can:
  * a plain character where text is typed, or a binding another shortcut
  * that can fire at the same time already has.
@@ -493,17 +518,8 @@ export function problemWith(id: string, keys: readonly string[]): string | undef
   const shortcut = lookup(id);
   if (!shortcut || !keys.length) return 'Not a shortcut.';
   if (isMenuKey(id)) {
-    // The menu takes one keystroke, and SwiftUI has no function keys (#1169).
-    if (keys.length > 1) return 'A menu key is a single keystroke.';
-    const parts = CommandRegistry.parseKeystroke(keys[0]!);
-    if (FUNCTION_KEY.test(parts.key)) {
-      return `${formatKeys(keys)} can't be a menu key in the app.`;
-    }
-    // AppKit matches a menu key by the character it types, so ⇧ with a
-    // symbol or digit (⇧= is +, ⇧9 is "(") would never fire as written.
-    if (parts.shift && parts.key.length === 1 && !/^[A-Za-z]$/.test(parts.key)) {
-      return `${formatKeys(keys)} can't be a menu key: the menu matches the character Shift types. Use the key without ${IS_MAC ? '⇧' : 'Shift'}.`;
-    }
+    const bad = menuKeyProblem(keys);
+    if (bad) return bad;
   }
   const typed = shortcut.group !== 'Command mode';
   if (typed) {

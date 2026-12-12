@@ -496,7 +496,8 @@ extension IPadMenuCommands {
     /// The whole list the iPad sends: the window's View commands, then the
     /// menu's.
     static func sentItems(
-        app: AppCommandState, menu: IPadMenuState, userKeys: [String: String] = [:]
+        app: AppCommandState, menu: IPadMenuState, userKeys: [String: String] = [:],
+        phone: Bool = false
     ) -> [AppCommandItem] {
         AppCommandList.items(
             sidebarShown: app.sidebarShown,
@@ -506,7 +507,8 @@ extension IPadMenuCommands {
             zen: app.zen,
             toolbarShown: app.toolbarShown,
             userKeys: userKeys
-        ) + items(menu, userKeys: userKeys) + [keyboardShortcutsItem(userKeys: userKeys)]
+        ) + items(menu, userKeys: userKeys)
+            + (phone ? [] : [keyboardShortcutsItem(userKeys: userKeys)])
             + FixedMenuKeys.items(FixedMenuKeys.iPad)
     }
 
@@ -516,7 +518,9 @@ extension IPadMenuCommands {
     /// that row's key on the iPad (WebKit takes a hardware key before the
     /// page sees it), so the page sends the person's key for it as this id
     /// and no longer acts on the press (`APP_OWNED_PALETTE` in the page's
-    /// `shortcuts.ts`). The menu runs the page's `show-shortcuts`.
+    /// `shortcuts.ts`). The menu runs the page's `show-shortcuts`. The iPhone
+    /// has no menu bar, so its lists leave the item out (`phone`) and the page
+    /// keeps the key.
     static func keyboardShortcutsItem(userKeys: [String: String]) -> AppCommandItem {
         AppCommandItem(
             id: keyboardShortcutsID, label: IPadMenuTitle.keyboardShortcuts, group: "Help",
@@ -531,7 +535,7 @@ extension IPadMenuCommands {
     /// What Settings › Shortcuts lists on the iPad (#1169): the page asks the
     /// app, and the app answers with the commands whose keys it can change,
     /// and those whose fixed keys the check must know, with neutral titles.
-    static func settingsItems(userKeys: [String: String]) -> [AppCommandItem] {
+    static func settingsItems(userKeys: [String: String], phone: Bool = false) -> [AppCommandItem] {
         func row(
             _ id: String, _ label: String, _ group: String, _ fixed: MenuShortcut?,
             rebindable: Bool = true
@@ -556,8 +560,8 @@ extension IPadMenuCommands {
             row(
                 "menu:code-font-actual-size", CodeFontMenuTitle.actualSize, "View",
                 IPadMenuShortcut.codeFontActualSize),
-            keyboardShortcutsItem(userKeys: userKeys),
             row("menu:api-reference", APIReferenceResources.title, "Help", nil),
-        ] + FixedMenuKeys.items(FixedMenuKeys.iPad)
+        ] + (phone ? [] : [keyboardShortcutsItem(userKeys: userKeys)])
+            + FixedMenuKeys.items(FixedMenuKeys.iPad)
     }
 }

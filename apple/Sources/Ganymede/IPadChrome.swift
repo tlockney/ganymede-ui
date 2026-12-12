@@ -2046,6 +2046,14 @@ private struct IPadKeyboardShortcutsButton: View {
     @FocusedValue(\.pageModel) private var page
 
     var body: some View {
+        // iPad only: the iPhone's page never gets the app-owned list, so its
+        // rebinding wouldn't move this key and the page would act on it too.
+        if !isPhone {
+            button
+        }
+    }
+
+    private var button: some View {
         Button(IPadMenuTitle.keyboardShortcuts) {
             guard let page, page.ready else { return }
             // With focus in the sidebar, a terminal or a field that took the

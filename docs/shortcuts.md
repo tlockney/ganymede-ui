@@ -6,6 +6,10 @@ press `H` or `?` in command mode, choose Keyboard Shortcuts in the
 toolbar's ⋯ menu, or choose Help › Keyboard Shortcuts in the Mac or iPad app.
 On the iPad, `⌥⌘/` is that Help item's own key, so it works with a hardware
 keyboard from command mode and from a cell, and the same key closes the list.
+`H` and `?` don't work in command mode on the iPad yet
+([#1347](https://github.com/tlockney/ganymede-ui/issues/1347)): use `⌥⌘/` or
+Help › Keyboard Shortcuts there. The iPhone has no Help menu item, so its
+page keeps the key.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
@@ -116,7 +120,9 @@ Keyboard Shortcuts here becomes the Help item's key, and the page doesn't
 act on it as well. As for any menu key, it is a single keystroke (not a
 sequence), can't be an `F` key, and can't be Shift with a symbol or digit.
 A command you already gave that key keeps it, and Keyboard Shortcuts has
-none until you give it one.
+none until you give it one (on the iPad the Help item has no key then, rather
+than keeping `⌥⌘/`). Only the iPad's Help item takes the key this way; the
+iPhone's page keeps it.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
@@ -234,7 +240,9 @@ origin across launches, so changes there last.
 <!-- shortcuts:end -->
 
 Show keyboard shortcuts in command mode is `H` or `⇧/` (`?`); `⇧/` steps
-aside when you already gave it to another command.
+aside when you already gave it to another command. On the iPad these don't
+work yet ([#1347](https://github.com/tlockney/ganymede-ui/issues/1347)): use
+`⌥⌘/` or Help › Keyboard Shortcuts.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in

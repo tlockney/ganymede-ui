@@ -721,6 +721,61 @@ describe('the app’s own commands (#1169)', () => {
       });
     });
 
+    it('sends "" when another command holds the default, so the menu doesn’t take it', () => {
+      inApp();
+      registerAppCommands([owner()]);
+      setKeys('palette:run-all', [['Accel Alt /']]);
+      expect(keysFor('palette:show-shortcuts')).toEqual([]);
+      expect(post).toHaveBeenLastCalledWith({
+        id: 'app-command-keys',
+        keys: { 'menu:keyboard-shortcuts': '' },
+      });
+      resetKeys('palette:run-all');
+      expect(post).toHaveBeenLastCalledWith({
+        id: 'app-command-keys',
+        keys: { 'menu:keyboard-shortcuts': null },
+      });
+    });
+
+    it('sends "" for a stored key that isn’t a single menu key', () => {
+      inApp();
+      registerAppCommands([owner()]);
+      // Stored before the row was held to a menu key.
+      setKeys('palette:show-shortcuts', [['Alt F6']]);
+      expect(post).toHaveBeenLastCalledWith({
+        id: 'app-command-keys',
+        keys: { 'menu:keyboard-shortcuts': '' },
+      });
+      setKeys('palette:show-shortcuts', [['Ctrl K', 'Ctrl L']]);
+      expect(post).toHaveBeenLastCalledWith({
+        id: 'app-command-keys',
+        keys: { 'menu:keyboard-shortcuts': '' },
+      });
+      // A valid first binding is what the menu gets.
+      setKeys('palette:show-shortcuts', [['Accel Alt K'], ['Alt F6']]);
+      expect(post).toHaveBeenLastCalledWith({
+        id: 'app-command-keys',
+        keys: { 'menu:keyboard-shortcuts': 'Accel Alt K' },
+      });
+    });
+
+    it('lists and notifies with only the owned item, and sends its keys once', () => {
+      inApp();
+      const listener = vi.fn();
+      const stop = subscribe(listener);
+      try {
+        registerAppCommands([owner()]);
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(post).toHaveBeenCalledTimes(1);
+        // The same list again changes nothing and resends nothing.
+        registerAppCommands([owner()]);
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(post).toHaveBeenCalledTimes(1);
+      } finally {
+        stop();
+      }
+    });
+
     it('holds the row to what a menu key can be', () => {
       inApp();
       registerAppCommands([owner()]);

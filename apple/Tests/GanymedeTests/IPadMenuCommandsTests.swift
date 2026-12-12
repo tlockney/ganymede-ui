@@ -227,4 +227,18 @@ final class IPadMenuCommandsTests: XCTestCase {
         let items = IPadMenuCommands.settingsItems(userKeys: [:])
         XCTAssertEqual(items.filter { $0.id == "menu:keyboard-shortcuts" }.count, 1)
     }
+
+    /// The iPhone has no Help menu item, and its page never gets the app-owned
+    /// list, so its lists leave the item out and the page keeps the key (#1345).
+    func testPhoneListsLeaveKeyboardShortcutsOut() {
+        let app = AppCommandState(
+            page: nil, ready: true, sidebarShown: true, sidebarAvailable: true, filled: nil,
+            inspectorShown: false, inspectorAvailable: true, zen: false, toolbarShown: true)
+        let sent = IPadMenuCommands.sentItems(app: app, menu: state(), phone: true).map(\.id)
+        XCTAssertFalse(sent.contains("menu:keyboard-shortcuts"))
+        XCTAssertEqual(
+            sent.count, IPadMenuCommands.sentItems(app: app, menu: state()).count - 1)
+        let settings = IPadMenuCommands.settingsItems(userKeys: [:], phone: true).map(\.id)
+        XCTAssertFalse(settings.contains("menu:keyboard-shortcuts"))
+    }
 }
