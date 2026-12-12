@@ -5865,6 +5865,7 @@ describe('NotebookPane insert-snippet (#1186)', () => {
       activeCellIndex: number;
       activeCell?: unknown;
       notebookConfig?: { defaultCell: string };
+      scrollToItem: ReturnType<typeof vi.fn>;
     };
     notebook.activeCellIndex = 0;
     notebook.notebookConfig = { defaultCell: 'code' };
@@ -5878,6 +5879,9 @@ describe('NotebookPane insert-snippet (#1186)', () => {
 
     expect(view.latest()!.insert('code', 'jupyter.display(1)')).toBe(true);
     expect(model.cells.length).toBe(before + 1);
+    // The new cell is the active one and scrolled into view, as insertBelow.
+    expect(notebook.activeCellIndex).toBe(1);
+    expect(notebook.scrollToItem).toHaveBeenCalledWith(1, 'auto', 0);
 
     // The snippet arrives with the cell, so the cell's own history (⌘Z
     // while editing it) has no step that would leave it empty.

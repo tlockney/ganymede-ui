@@ -1139,6 +1139,42 @@ describe('exampleActions (#1186)', () => {
     expect(hint!.hidden).toBe(false);
   });
 
+  it('shows the host-given reason, on buttons that exist and later ones, until cleared (#1211)', () => {
+    const host = example('<pre><code class="language-ts">go()\n</code></pre>');
+    exampleActions(host, vi.fn());
+    const bridge = window.__ganymedeReference!;
+
+    bridge.setInsertEnabled(false, "Insert isn't available here yet");
+    const first = groups(host)[0]!;
+    const hint = first.querySelector<HTMLElement>('.ref-example-hint')!;
+    expect(hint.textContent).toBe("Insert isn't available here yet");
+    expect(hint.hidden).toBe(false);
+    expect(button(first, 'Insert into notebook').title).toBe("Insert isn't available here yet");
+
+    // A button made after the app spoke gets the same reason.
+    const later = example('<pre><code class="language-ts">more()\n</code></pre>');
+    exampleActions(later, vi.fn());
+    const laterGroup = groups(later)[0]!;
+    expect(laterGroup.querySelector('.ref-example-hint')?.textContent).toBe(
+      "Insert isn't available here yet",
+    );
+    expect(button(laterGroup, 'Insert into notebook').title).toBe(
+      "Insert isn't available here yet",
+    );
+
+    // Enabled, then disabled again without a reason: the default returns.
+    bridge.setInsertEnabled(true);
+    bridge.setInsertEnabled(false);
+    expect(hint.textContent).toBe('Open a TypeScript notebook to insert');
+    expect(button(first, 'Insert into notebook').title).toBe(
+      'Open a TypeScript notebook to insert',
+    );
+
+    // An empty reason is no reason.
+    bridge.setInsertEnabled(false, '');
+    expect(hint.textContent).toBe('Open a TypeScript notebook to insert');
+  });
+
   it('without an app offers Copy alone, writing the code to the clipboard', async () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });

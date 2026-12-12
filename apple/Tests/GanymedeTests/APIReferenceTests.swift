@@ -1084,6 +1084,21 @@ final class APIReferenceTests: XCTestCase {
         lonely.onInsert("x = 1", "python")
         XCTAssertFalse(lonely.insertEnabled)
         XCTAssertEqual(lonelyInserts, 0)
+        // ...and the page is told so, rather than asked to open a notebook.
+        XCTAssertTrue(lonely.insertUnavailable)
+        XCTAssertFalse(coordinator.insertUnavailable)
+        XCTAssertEqual(
+            APIReferenceWebCoordinator.insertEnabledCall(enabled: false, unavailable: true),
+            "window.__ganymedeReference?.setInsertEnabled(false, \"Insert isn't available here yet\")"
+        )
+        XCTAssertEqual(
+            APIReferenceWebCoordinator.insertEnabledCall(enabled: false, unavailable: false),
+            "window.__ganymedeReference?.setInsertEnabled(false)"
+        )
+        XCTAssertEqual(
+            APIReferenceWebCoordinator.insertEnabledCall(enabled: true, unavailable: false),
+            "window.__ganymedeReference?.setInsertEnabled(true)"
+        )
     }
 
     // MARK: - Reference example wiring (#1186)

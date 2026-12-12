@@ -2730,6 +2730,8 @@ export function NotebookPane({
           notebook.activeCellIndex = index;
           notebook.deselectAll();
           notebook.mode = 'command';
+          // As insertBelow's handleState: bring the new cell into view.
+          void notebook.scrollToItem(index, 'auto', 0).catch(() => {});
           return true;
         }
         NotebookActions.insertBelow(notebook);

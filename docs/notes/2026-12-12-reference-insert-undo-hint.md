@@ -31,6 +31,28 @@ hidden on pointer devices (`@media (hover: hover)`), which keep the
 tooltip, and the button names it with `aria-describedby` while disabled, so
 screen readers hear the reason too.
 
+### Review round 1
+
+- **Scroll.** `insertBelow` ended in `handleState(..., true)`, which scrolls
+  the new cell into view; the new path didn't. It now calls
+  `notebook.scrollToItem(index, 'auto', 0)` after making the cell active.
+- **Per-host reason.** The line always said "Open a TypeScript notebook to
+  insert", which is wrong where there is no notebook to open: the iPhone,
+  the Mac reference window and a second iPad scene's sheet (they pass no
+  `insertTarget`). `setInsertEnabled(enabled, reason?)` now takes the reason
+  (a non-empty string, else the default), applies it to the title and the
+  line of existing and later buttons, and forgets it on the next call
+  without one. `APIReferenceWebCoordinator` sets `insertUnavailable` when
+  `configure` gets no target, and pushes `setInsertEnabled(false, "Insert
+isn't available here yet")`; the `WKUserScript` stub records the reason
+  and hands it to each new bridge with the value. The Mac hides the line for
+  pointers, so there it is the title tooltip.
+- **e2e.** `e2e/reference-examples.spec.ts` fakes the app's
+  `referenceExample` handler so Insert exists, then checks the line is in the
+  DOM but hidden for a pointer and visible on touch. With the
+  `@media (hover: hover)` rule deleted the pointer test fails (the line is
+  visible); it passes with the rule.
+
 ### Tests
 
 - `NotebookPane.test.tsx`: `undoes an inserted snippet in one step (#1211)`
@@ -38,3 +60,12 @@ screen readers hear the reason too.
 - `reference.test.ts`: `shows why Insert is disabled as text a touch user
 can see (#1211)` covers the line, its `hidden` state and
   `aria-describedby` across enable and disable.
+- `NotebookPane.test.tsx`: the same test asserts the new cell is active and
+  `scrollToItem(1, 'auto', 0)` was called.
+- `reference.test.ts`: `shows the host-given reason...` covers the default,
+  a custom reason on existing and later buttons, and the default returning
+  after re-enabling.
+- `APIReferenceTests.swift`: the unavailable reason is set from a missing
+  `insertTarget` and `insertEnabledCall` builds the script (not run here:
+  no Swift toolchain in the cloud; CI compiles it).
+- `reference-examples.spec.ts`: the pointer and touch checks above.
