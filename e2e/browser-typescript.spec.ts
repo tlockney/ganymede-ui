@@ -4,7 +4,7 @@
 // language features work in the in-browser backend, as in the apps' in-app
 // kernel. Needs no server, only the production build.
 import { expect, test } from '@playwright/test';
-import { outputs, useThisBrowser, waitForReady } from './helpers';
+import { outputs, useThisBrowser, waitForReady, waitForServiceWorker } from './helpers';
 
 test.use({ serviceWorkers: 'allow' });
 
@@ -22,6 +22,7 @@ test('type errors and typed completion from TypeScript the app serves', async ({
   await waitForReady(page);
   // Nothing of TypeScript is fetched with the page or the notebook, nor
   // precached by the service worker once it is installed.
+  await waitForServiceWorker(page, { controlled: false });
   const precached = await page.evaluate(async () => {
     await navigator.serviceWorker.ready;
     const urls: string[] = [];

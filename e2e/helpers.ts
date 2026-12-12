@@ -117,6 +117,47 @@ export async function waitForReady(page: Page, timeout = 60_000) {
   });
 }
 
+/**
+ * Waits until Workbox's service worker is active and, with `controlled`
+ * (the default), controls the page. When it never gets there, the error
+ * carries each registration's worker states, so a run that fails says
+ * whether install failed, stalled or never started (#1331).
+ */
+export async function waitForServiceWorker(
+  page: Page,
+  { controlled = true, timeout = 60_000 }: { controlled?: boolean; timeout?: number } = {},
+) {
+  const deadline = Date.now() + timeout;
+  let last: unknown;
+  for (;;) {
+    last = await page.evaluate(async () => {
+      if (!('serviceWorker' in navigator)) return { supported: false };
+      const registrations = await navigator.serviceWorker.getRegistrations();
+      return {
+        supported: true,
+        controller: navigator.serviceWorker.controller?.state ?? null,
+        registrations: registrations.map(r => ({
+          scope: r.scope,
+          installing: r.installing?.state ?? null,
+          waiting: r.waiting?.state ?? null,
+          active: r.active?.state ?? null,
+        })),
+      };
+    });
+    const state = last as {
+      controller?: string | null;
+      registrations?: { active: string | null }[];
+    };
+    const active = state.registrations?.some(r => r.active === 'activated') ?? false;
+    if (active && (!controlled || state.controller)) return;
+    if (Date.now() > deadline) break;
+    await page.waitForTimeout(250);
+  }
+  throw new Error(
+    `The service worker didn't ${controlled ? 'control the page' : 'activate'} in ${timeout}ms: ${JSON.stringify(last)}`,
+  );
+}
+
 export async function openNotebook(page: Page, file: string) {
   const name = notebookName(file);
   await expect(sidebarItem(page, name)).toBeVisible();

@@ -6,7 +6,13 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 import { FIXTURE, GANYMEDE_URL, ROOT_DIR, TOKEN } from './env';
-import { openNotebook, outputs, removeFromServer, statusLine } from './helpers';
+import {
+  openNotebook,
+  outputs,
+  removeFromServer,
+  statusLine,
+  waitForServiceWorker,
+} from './helpers';
 
 test.use({ serviceWorkers: 'allow' });
 
@@ -46,11 +52,7 @@ test('opens from the URL ganymede serve prints, runs a cell and saves', async ({
 // kernel web view has its own store, which no worker controls).
 test('serves the kernel page, not the app, under the service worker', async ({ page }) => {
   await page.goto(`${GANYMEDE_URL}/?token=${TOKEN}`);
-  await expect
-    .poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null), {
-      timeout: 60_000,
-    })
-    .toBe(true);
+  await waitForServiceWorker(page);
   for (const path of ['/kernel.html', `/kernel.html?token=${TOKEN}`]) {
     await page.goto(`${GANYMEDE_URL}${path}`);
     await expect(page).toHaveTitle('Ganymede kernels');

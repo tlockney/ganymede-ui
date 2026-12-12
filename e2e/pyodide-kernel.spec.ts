@@ -10,6 +10,7 @@ import {
   useThisBrowser,
   waitForIdle,
   waitForReady,
+  waitForServiceWorker,
 } from './helpers';
 
 test.use({ serviceWorkers: 'allow' });
@@ -55,6 +56,7 @@ test('runs Python (Pyodide) offline: execute, input(), matplotlib, ipywidgets, D
   await waitForReady(page);
 
   // Pyodide files must NOT be in Workbox's precache or fetched before Python is selected.
+  await waitForServiceWorker(page, { controlled: false });
   const precache = await page.evaluate(async () => {
     await navigator.serviceWorker.ready;
     const urls: string[] = [];
