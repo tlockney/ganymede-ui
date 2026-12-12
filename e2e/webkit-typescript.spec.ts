@@ -105,10 +105,10 @@ test('in-app browser kernel shows TS2322 diagnostics on hover and keeps TypeScri
   await openNewBrowserNotebook(page);
 
   // The `kernel-typescript` cache is filled by the Workbox runtime route (CacheFirst, vite.config.ts),
-  // which only sees fetches from a page the service worker already controls. The language worker
-  // fetches TypeScript on the first typed help; if that happens before the worker has claimed the
-  // page, the files are never cached and the offline reload below has nothing to use. So wait for
-  // the controller before anything asks for typed help.
+  // which only sees fetches from a page, and the workers it starts, that the service worker already
+  // controls. The language worker fetches TypeScript on the first typed help; if that happens
+  // before the service worker has claimed the page, the files are never cached and the offline
+  // reload below has nothing to use. So wait for the controller before anything asks for typed help.
   await expect
     .poll(() =>
       page.evaluate(async () => {

@@ -194,10 +194,10 @@ test('sorts a Map by its columns', async ({ page }) => {
   const firstKey = tableRows(dialog).first();
   const secondKey = tableRows(dialog).nth(1);
 
-  // flights maps f000…f299 to 299…0, so a value sort is the reverse of a key sort. Each order
-  // is checked by the first two rows (key and value), not only by aria-sort: natural, key
-  // ascending and value descending all put f000 (299) first, and the second row (f001, 298)
-  // tells them from a list that didn't move.
+  // flights maps f000…f299 to 299…0, so a value sort is the reverse of a key sort. The first two
+  // rows' keys and values are checked after each click, but natural, key ascending and value
+  // descending give the same list, as do key descending and value ascending: the row checks
+  // catch a sort that doesn't reverse the list, and aria-sort tells the same-list steps apart.
   await expectRow(firstKey, 'f000', '299');
   await keyHeader.getByRole('button').click();
   await expect(keyHeader).toHaveAttribute('aria-sort', 'ascending');
@@ -349,7 +349,12 @@ test("shows cdp-kernel's rich values in Table and Raw", async ({ page }) => {
       frame
         .contentFrame()
         .locator('img')
-        .evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth === 0),
+        .evaluate(async (el: HTMLImageElement) => {
+          if (!el.complete || el.naturalWidth !== 0) return false;
+          // WebKit can mark the image complete a task before it fires `error`: let one pass.
+          await new Promise(r => setTimeout(r, 0));
+          return true;
+        }),
     )
     .toBe(true);
   expect(await page.title()).toBe(title);
