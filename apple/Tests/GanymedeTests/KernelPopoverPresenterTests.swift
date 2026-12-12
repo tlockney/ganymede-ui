@@ -612,6 +612,29 @@ final class KernelPopoverPresenterTests: XCTestCase {
         XCTAssertTrue(presenter.toggle(animates: false) { _ in Text("Kernel").padding() })
         XCTAssertTrue(presenter.isShown)
     }
+
+    func testPositionsAgainstTheWindowFrameViewAtTheAnchorsRect() throws {
+        // #1229: on macOS 26 a popover shown against a toolbar item's view is
+        // left out of the accessibility tree, so it's shown against the frame
+        // view (which is in the tree) at the same rect.
+        let window = makeWindow()
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        let anchor = NSView(frame: NSRect(x: 40, y: 300, width: 184, height: 16))
+        content.addSubview(anchor)
+        window.contentView = content
+        let frameView = try XCTUnwrap(content.superview)
+
+        let positioning = KernelPopoverPresenter.positioning(for: anchor, in: window)
+        XCTAssertTrue(positioning.view === frameView)
+        XCTAssertEqual(positioning.rect, frameView.convert(anchor.bounds, from: anchor))
+        XCTAssertEqual(positioning.rect.size, anchor.bounds.size)
+
+        // An anchor outside the window's frame view keeps itself.
+        let stray = NSView(frame: NSRect(x: 0, y: 0, width: 50, height: 10))
+        let strayPositioning = KernelPopoverPresenter.positioning(for: stray, in: window)
+        XCTAssertTrue(strayPositioning.view === stray)
+        XCTAssertEqual(strayPositioning.rect, stray.bounds)
+    }
 }
 
 @MainActor
