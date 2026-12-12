@@ -16,6 +16,11 @@ so both show none. So `watchServiceWorker`, called before the page loads,
 also records each `register` call and its outcome, each worker's state
 changes (a failed install ends `redundant`), `controllerchange`, and
 same-origin requests that fail or answer 400 or more, and the error
-carries those too. `service-worker-wait.spec.ts` checks the error with
-service workers blocked. Once #1321 merged, `webkit-typescript.spec.ts`'s
+carries those too. Playwright reports the service worker's own fetches
+only in Chromium, so on WebKit a failed precache fetch shows only as the
+worker going `redundant` in the log, not in `requests`.
+`service-worker-wait.spec.ts` checks the error for both outcomes: with
+service workers blocked, none comes; in Chromium, with the worker's
+precache fetches answered 404, the install fails and the log and
+`requests` say so. Once #1321 merged, `webkit-typescript.spec.ts`'s
 controller wait moved to the helper as well.

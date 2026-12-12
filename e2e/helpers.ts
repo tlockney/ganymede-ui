@@ -127,6 +127,10 @@ const SW_LOG = 'e2e-sw-log';
  * same-origin requests that fail or answer 400 or more. Call it before the
  * page's first `goto`. A failed first install leaves no registration, so
  * the states at the end can't tell it from one that never started (#1331).
+ * Playwright reports the service worker's own fetches (its precache) only
+ * in Chromium, so on WebKit a failed precache fetch shows only as the
+ * worker going `redundant` in the log, and an empty `requests` there
+ * doesn't mean no fetch failed.
  */
 export async function watchServiceWorker(page: Page) {
   const requests: string[] = [];
@@ -170,6 +174,11 @@ export async function watchServiceWorker(page: Page) {
       log(`register ${String(args[0])}`);
       try {
         const registration = await register(...args);
+        // Under `serviceWorkers: 'block'`, Playwright's stub resolves nothing.
+        if (!registration) {
+          log('register returned nothing (blocked)');
+          return registration;
+        }
         track(registration.installing, 'installing');
         track(registration.waiting, 'waiting');
         track(registration.active, 'active');
