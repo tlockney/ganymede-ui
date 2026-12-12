@@ -1496,9 +1496,28 @@ final class KeyboardOnTap: NSObject, UIGestureRecognizerDelegate {
         // On the next turn, once WebKit has handled the tap and any focus it
         // gave an editor.
         DispatchQueue.main.async {
-            guard web.window != nil, !web.isHidden, !Self.holdsFirstResponder(web) else { return }
-            _ = web.becomeFirstResponder()
+            let before = Self.firstResponderName(web)
+            var became = "skip"
+            if web.window != nil, !web.isHidden, !Self.holdsFirstResponder(web) {
+                became = String(web.becomeFirstResponder())
+            }
+            let after = Self.firstResponderName(web)
+            let msg = "T:before=\(before),became=\(became),after=\(after)"
+            web.evaluateJavaScript("window.__uitestLog && window.__uitestLog(\(String(reflecting: msg)))")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                let later = "T+0.5:fr=\(Self.firstResponderName(web))"
+                web.evaluateJavaScript("window.__uitestLog && window.__uitestLog(\(String(reflecting: later)))")
+            }
         }
+    }
+
+    static func firstResponderName(_ view: UIView) -> String {
+        if view.isFirstResponder { return String(describing: type(of: view)) }
+        for sub in view.subviews {
+            let n = firstResponderName(sub)
+            if n != "none" { return n }
+        }
+        return "none"
     }
 
     static func holdsFirstResponder(_ view: UIView) -> Bool {

@@ -22,7 +22,10 @@ final class IOSShortcutsOverlayUITests: GanymedeUITestCase {
         // Command mode, with the page holding the keyboard focus. The first
         // press after a launch may reach it as a bare `/`, which does nothing
         // there, so `typeShortcut` types it again (#1218).
+        print("DIAG1248 before tap \(keylog)")
         waitFor(webText("Overlay prose"), timeout: 10).tap()
+        Thread.sleep(forTimeInterval: 1.5)
+        print("DIAG1248 after tap \(keylog)")
         let opened = typeShortcut("/", modifierFlags: [.command, .option]) { overlay.exists }
         print("DIAG1248 tap fix: prose tap ⌥⌘/ opened=\(opened) \(keylog)")
         if opened {
@@ -62,7 +65,7 @@ final class IOSShortcutsOverlayUITests: GanymedeUITestCase {
             .matching(NSPredicate(format: "label BEGINSWITH 'keylog' OR value BEGINSWITH 'keylog'"))
             .firstMatch
         guard el.exists else { return "(no keylog element)" }
-        return String(describing: el.value)
+        return "label=\(el.label) value=\(String(describing: el.value))"
     }
 }
 #endif
