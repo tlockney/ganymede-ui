@@ -5771,11 +5771,9 @@ describe('multi-root mounts (#465)', () => {
       '/?kernels=server&chrome=native',
     );
     let copiedCall:
-      | { dir: string; mounts?: readonly { name: string; writable: boolean }[] | null }
-      | undefined;
+      { dir: string; mounts?: readonly { name: string; writable: boolean }[] | null } | undefined;
     let addedCall:
-      | { dir: string; mounts?: readonly { name: string; writable: boolean }[] | null }
-      | undefined;
+      { dir: string; mounts?: readonly { name: string; writable: boolean }[] | null } | undefined;
     mocks.copyExamples = vi.fn(
       async (
         _contents: unknown,
