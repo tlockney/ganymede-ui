@@ -17,4 +17,5 @@ also records each `register` call and its outcome, each worker's state
 changes (a failed install ends `redundant`), `controllerchange`, and
 same-origin requests that fail or answer 400 or more, and the error
 carries those too. `service-worker-wait.spec.ts` checks the error with
-service workers blocked.
+service workers blocked. Once #1321 merged, `webkit-typescript.spec.ts`'s
+controller wait moved to the helper as well.
