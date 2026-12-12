@@ -30,3 +30,9 @@ stay put, so they keep the plain property.
 
 Not covered: the iPad ⌥⌘/ shortcuts overlay (#1248) and the Mac kernel
 popover (#1229), which fail for other reasons.
+
+Round 2: a run on ef0ab83 failed the iPad Zen test's last step (⌃⌘Z after
+rotating, line 39) with no message. A lost press and a sidebar that came back
+but didn't count as hittable look the same there, so the step's failure now
+says where the sidebar and toolbar were (`whereIs`: the element's frame and
+the app's).

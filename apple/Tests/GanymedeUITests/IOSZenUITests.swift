@@ -35,9 +35,16 @@ final class IOSZenUITests: GanymedeUITestCase {
         XCTAssertFalse(isHittableNow(toolbarItem))
 
         // Keys are registered by now, so later presses must work first time.
+        // A failure says where the sidebar was, so a lost press (still off
+        // screen) reads apart from a sidebar that came back but didn't count
+        // as hittable.
         app.typeKey("z", modifierFlags: [.control, .command])
-        XCTAssertTrue(waitUntil(timeout: 10) { isHittableNow(sidebar) })
-        XCTAssertTrue(waitUntil(timeout: 10) { isHittableNow(toolbarItem) })
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { isHittableNow(sidebar) },
+            "⌃⌘Z after rotating didn't bring the sidebar back: \(whereIs(sidebar))")
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { isHittableNow(toolbarItem) },
+            "⌃⌘Z after rotating didn't bring the toolbar back: \(whereIs(toolbarItem))")
     }
 
     /// A key given to Enter or Exit Zen Mode in Settings › Shortcuts runs it

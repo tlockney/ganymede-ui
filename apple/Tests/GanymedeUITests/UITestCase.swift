@@ -188,6 +188,13 @@ class GanymedeUITestCase: XCTestCase {
         return element.isHittable
     }
 
+    /// Where `element` is, for a failure message: its frame from one
+    /// snapshot and the app's, or that it isn't in the tree.
+    func whereIs(_ element: XCUIElement) -> String {
+        guard let snap = try? element.snapshot() else { return "not in the tree" }
+        return "frame \(snap.frame), app frame \(app.frame)"
+    }
+
     @discardableResult
     func waitUntil(timeout: TimeInterval = 20, pollInterval: TimeInterval = 0.2, condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
