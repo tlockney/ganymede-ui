@@ -210,9 +210,8 @@ export async function waitForServiceWorker(
   { controlled = true, timeout = 60_000 }: { controlled?: boolean; timeout?: number } = {},
 ) {
   const deadline = Date.now() + timeout;
-  let last: ServiceWorkerSeen = { supported: false, log: [] };
   for (;;) {
-    last = await page.evaluate(async key => {
+    const seen: ServiceWorkerSeen = await page.evaluate(async key => {
       let log: string[] = [];
       try {
         log = JSON.parse(sessionStorage.getItem(key) ?? '[]') as string[];
@@ -233,15 +232,16 @@ export async function waitForServiceWorker(
         log,
       };
     }, SW_LOG);
-    const active = last.registrations?.some(r => r.active === 'activated') ?? false;
-    if (active && (!controlled || last.controller)) return;
-    if (Date.now() > deadline) break;
+    const active = seen.registrations?.some(r => r.active === 'activated') ?? false;
+    if (active && (!controlled || seen.controller)) return;
+    if (Date.now() > deadline) {
+      const requests = swRequests.get(page) ?? ['(not watched)'];
+      throw new Error(
+        `The service worker didn't ${controlled ? 'control the page' : 'activate'} in ${timeout}ms: ${JSON.stringify({ ...seen, requests })}`,
+      );
+    }
     await page.waitForTimeout(250);
   }
-  const requests = swRequests.get(page) ?? ['(not watched)'];
-  throw new Error(
-    `The service worker didn't ${controlled ? 'control the page' : 'activate'} in ${timeout}ms: ${JSON.stringify({ ...last, requests })}`,
-  );
 }
 
 export async function openNotebook(page: Page, file: string) {
