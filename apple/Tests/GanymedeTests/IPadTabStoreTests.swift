@@ -826,18 +826,14 @@ final class IPadTabStoreTests: XCTestCase {
         XCTAssertNotEqual(tab?.requestToken, token, "picking the page it shows still navigates")
     }
 
-    /// Recording the location the tab already has writes nothing (#1280): it
-    /// can run inside a view update, where an Observable write is a state
-    /// change mid-update. A new page or anchor is still a change.
-    func testRecordingTheSameReferenceLocationIsNoChange() throws {
+    /// A new page or anchor that the page reports is an observed change
+    /// (#1280). Recording the location the tab already has isn't tested:
+    /// Swift 6.2's `@Observable` setter skips an equal write by itself, so
+    /// such a test passes with or without `recordLocation`'s guards.
+    func testRecordingANewReferenceLocationIsAChange() throws {
         let store = makeStore()
         _ = store.openReference(page: "api/index", anchor: "cells")
         let tab = try XCTUnwrap(store.activeReferenceTab)
-
-        let same = IPadObservedChange()
-        withObservationTracking { _ = (tab.page, tab.anchor) } onChange: { same.fired = true }
-        tab.recordLocation(page: "api/index", anchor: "cells")
-        XCTAssertFalse(same.fired, "an unchanged location must not be written")
 
         let page = IPadObservedChange()
         withObservationTracking { _ = tab.page } onChange: { page.fired = true }
