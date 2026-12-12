@@ -2055,7 +2055,7 @@ private struct IPadKeyboardShortcutsButton: View {
 
     private var button: some View {
         Button(IPadMenuTitle.keyboardShortcuts) {
-            guard let page, page.ready else { return }
+            guard let page = page ?? PageModel.keyWindowPage, page.ready else { return }
             // With focus in the sidebar, a terminal or a field that took the
             // keyboard from the web view, the overlay's filter would take DOM
             // focus while the web view isn't first responder: typing and Esc
@@ -2066,7 +2066,11 @@ private struct IPadKeyboardShortcutsButton: View {
             page.run("show-shortcuts")
         }
         .userMenuKey(IPadMenuCommands.keyboardShortcutsID, fixed: AppMenuShortcut.keyboardShortcuts)
-        .disabled(page?.ready != true)
+        // A focused page that hasn't loaded disables it. With none, the item
+        // stays enabled and the press finds the key window's page: the
+        // focused value can stay nil after a first launch (#1345), and a
+        // disabled item would drop the key.
+        .disabled(page.map { !$0.ready } ?? false)
     }
 }
 

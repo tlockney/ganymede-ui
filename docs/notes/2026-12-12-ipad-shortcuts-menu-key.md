@@ -49,3 +49,12 @@ valid first binding is sent as it is. Rebinding the row fixes the item.
 `?` and `H` still don't reach the page in command mode on the iPad, for the
 same reason; follow-up ganymede-ui#1347. Not checked on a device: whether
 UIKit matches ⌥⌘/ from `/` with ⌥ (the simulator reported ÷).
+
+On the Mac mini's iPad simulator the first launch after install left the
+menus' focused `pageModel` nil for the whole test, so the item fell back
+to `PageModel.keyWindowPage` (the page in the key window) and stays enabled
+when no focused page has arrived; the same gap for the other page menu
+commands is #1348. The first presses after a launch can also arrive without
+their modifiers for 15 to 20 s (#1218), so the UI test retries up to 12
+times. With both, `IOSShortcutsOverlayUITests` passed 3 of 3 runs on the
+iPad simulator, and skips on iPhone.

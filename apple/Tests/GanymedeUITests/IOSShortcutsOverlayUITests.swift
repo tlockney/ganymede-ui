@@ -21,10 +21,12 @@ final class IOSShortcutsOverlayUITests: GanymedeUITestCase {
         let overlay = shortcutsOverlay
         XCTAssertFalse(overlay.exists)
 
-        // Command mode. The first press after a launch may not reach the
-        // scene's menu yet (#1218), so `typeShortcut` types it again.
+        // Command mode. The presses in the first 15 to 20 seconds after a
+        // launch can arrive without their modifiers, before UIKit has the
+        // scene's key commands (#1218), so `typeShortcut` types it again for
+        // longer than its default, as IOSCloseTabKeyUITests does.
         waitFor(webText("Overlay prose"), timeout: 10).tap()
-        XCTAssertTrue(typeShortcut("/", modifierFlags: [.command, .option]) { overlay.exists })
+        XCTAssertTrue(typeShortcut("/", modifierFlags: [.command, .option], retries: 12) { overlay.exists })
 
         // The same key closes it: the menu toggles, and the page doesn't act
         // on the press as well (which would close it and open it again).
@@ -73,8 +75,9 @@ final class IOSShortcutsOverlayUITests: GanymedeUITestCase {
         let overlay = shortcutsOverlay
         XCTAssertFalse(overlay.exists)
 
+        // The same warm-up as above (#1218).
         waitFor(webText("Overlay key prose"), timeout: 10).tap()
-        XCTAssertTrue(typeShortcut("k", modifierFlags: [.command, .option]) { overlay.exists })
+        XCTAssertTrue(typeShortcut("k", modifierFlags: [.command, .option], retries: 12) { overlay.exists })
         app.typeKey("k", modifierFlags: [.command, .option])
         waitForDisappear(overlay, timeout: 10)
 
