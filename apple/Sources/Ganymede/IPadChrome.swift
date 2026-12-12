@@ -169,6 +169,7 @@ struct IPadSidebar: View {
         } label: {
             Label("New", systemImage: "plus")
         }
+        .accessibilityIdentifier("sidebar-new-menu")
     }
 
     // `body` is split into steps: as one chain it is too much for the type
@@ -301,8 +302,7 @@ struct IPadSidebar: View {
                 VStack(spacing: 0) {
                     sidebarHeader
                     if showsPlaceMenu, let onPlace {
-                        PlaceMenu(
-                            entries: model.places, current: place, reachability: .shared, pick: onPlace)
+                        placeMenu(onPlace)
                             .padding(.horizontal)
                             .padding(.vertical, 4)
                     }
@@ -568,6 +568,13 @@ struct IPadSidebar: View {
         }
     }
 
+    /// The iPad's place menu: the places, the current one marked, each
+    /// answering `onPlace`. The list's section and the Reference pane's
+    /// header both show it.
+    private func placeMenu(_ onPlace: @escaping (Place) -> Void) -> some View {
+        PlaceMenu(entries: model.places, current: place, reachability: .shared, pick: onPlace)
+    }
+
     /// Whether the iPad's place menu shows: tabbed, with a way to pick
     /// (`onPlace`), and a machine to pick or one being shown. The list and
     /// the Reference pane both use it.
@@ -585,8 +592,7 @@ struct IPadSidebar: View {
         if let onPlace, showsPlaceMenu {
             // The iPad: the current place's name, with a dot, as the Mac's.
             Section {
-                PlaceMenu(
-                    entries: model.places, current: place, reachability: .shared, pick: onPlace)
+                placeMenu(onPlace)
             }
         } else if let onPlace, !machines.isEmpty || place.isMachine {
             Section("Places") {

@@ -823,6 +823,17 @@ final class IPadTabStoreTests: XCTestCase {
         XCTAssertTrue(IPadTabStore.showsNotebookControls(selected: nil))
     }
 
+    /// The value the reference view exposes to UI tests (#1187): the tab's
+    /// page and heading, following a retarget and a browse.
+    func testTheReferenceTabDescribesItsLocation() {
+        let tab = IPadReferenceTabState()
+        XCTAssertEqual(tab.locationDescription, "#")
+        tab.retarget(page: "jupyter", anchor: "jupyter-md")
+        XCTAssertEqual(tab.locationDescription, "jupyter#jupyter-md")
+        tab.recordLocation(page: "cells", anchor: nil)
+        XCTAssertEqual(tab.locationDescription, "cells#")
+    }
+
     func testReusingTheReferenceTabKeepsTheScenesPlace() {
         let store = makeStore()
         let local = store.selectedID

@@ -317,6 +317,10 @@ final class IPadReferenceTabState: Identifiable {
         self.requestToken = 0
     }
 
+    /// Where the tab is, as `page#anchor` (either may be empty): the value
+    /// the reference view exposes to accessibility (#1187).
+    var locationDescription: String { "\(page ?? "")#\(anchor ?? "")" }
+
     /// Points the tab at `page`/`anchor` and asks the web view to navigate
     /// there — loading the page again when that is where it already was.
     func retarget(page: String?, anchor: String?) {
