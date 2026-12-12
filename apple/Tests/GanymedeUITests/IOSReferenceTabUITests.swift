@@ -62,8 +62,24 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
             .containing(NSPredicate(format: "label CONTAINS 'jupyter.md'"))
             .firstMatch
         waitFor(other, timeout: 10).tap()
-        XCTAssertTrue(element("reference-pages").exists, "the index stays in the sidebar")
+
+        // The retarget took effect (#1187): the page the tab shows opens at
+        // the second entry's heading. The tab count is read once it has, so a
+        // second tab opened late would show, and not before the tap landed.
+        let retargeted = selectedWebView(timeout: 15).staticTexts
+            .containing(NSPredicate(format: "label CONTAINS 'jupyter.md'"))
+            .firstMatch
+        waitFor(retargeted, timeout: 25)
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { retargeted.isHittable },
+            "the reference tab opened at jupyter.md's heading"
+        )
+        let settled = waitUntil(timeout: 10) {
+            self.tabStripButtons(containing: "API Reference").count == stripMatches
+        }
+        XCTAssertTrue(settled, "the tab count settled at one reference tab")
         XCTAssertEqual(tabStripButtons(containing: "API Reference").count, stripMatches, "one reference tab")
+        XCTAssertTrue(element("reference-pages").exists, "the index stays in the sidebar")
     }
 
     /// The iPhone's reference (#1185): the list's API Reference row pushes the

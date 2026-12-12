@@ -568,6 +568,13 @@ final class IPadTabStore {
 
     // MARK: - Active Tab Queries
 
+    /// Whether the toolbar shows the notebook's controls (Run, Share, trust,
+    /// access, journal picker, inspector, the More menu's notebook items) for
+    /// the `selected` tab: not on the reference tab, which has no notebook.
+    static func showsNotebookControls(selected: IPadTabSession?) -> Bool {
+        selected?.referenceTab == nil
+    }
+
     var selectedSession: IPadTabSession? {
         sessions.first { $0.id == selectedID } ?? sessions.first
     }
@@ -828,7 +835,9 @@ final class IPadTabStore {
     ) -> UUID {
         if place.isThisDevice {
             if reuseExisting {
-                if let active = selectedSession, active.place.isThisDevice {
+                // Not the reference tab: it keeps a place but isn't this
+                // device's page, so picking This iPad from it lands on a page.
+                if let active = selectedSession, active.place.isThisDevice, active.referenceTab == nil {
                     return active.id
                 }
                 if let recentLocal = allPageTabs

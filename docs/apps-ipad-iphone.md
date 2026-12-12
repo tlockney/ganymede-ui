@@ -68,7 +68,12 @@ share (Settings, Shortcuts, links, files), and Tailscale SSH.
   of the main view beside your notebooks, scrolled to it; tapping another
   retargets that same tab rather than opening a second, and the index
   stays in the sidebar. The reference is read in the tab, never in the
-  sidebar, and works offline.
+  sidebar, and works offline. With a connected machine, the place menu
+  stays under the tabs, so you can switch place from the reference; This
+  iPad then goes to your last notebook here, never to the reference tab.
+  The reference tab's toolbar leaves out the notebook's Run, Share and
+  inspector buttons, and the sidebar's New menu and pull to refresh,
+  since it has no notebook or files.
   The tab remembers the page and heading you browsed to inside the
   reference, so reopening the app brings it back there rather than at the
   last page you picked in the sidebar.
