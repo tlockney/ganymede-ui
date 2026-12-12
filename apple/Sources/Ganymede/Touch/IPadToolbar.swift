@@ -95,7 +95,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
                     .accessibilityIdentifier("access-button")
                 }
             }
-            if showsNotebookControls, page.state.showsJournalPicker {
+            if page.state.showsJournalPicker, showsNotebookControls {
                 ToolbarItem(placement: .topBarTrailing) {
                     JournalViewPicker(page: page)
                         .fixedSize()

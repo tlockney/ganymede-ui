@@ -74,7 +74,6 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
             "no Run pill on the reference tab")
         XCTAssertFalse(element("share-menu").exists, "no Share button on the reference tab")
         XCTAssertFalse(element("inspector-toggle").exists, "no inspector toggle on the reference tab")
-        XCTAssertFalse(moreMenuShowsRename(), "no Rename… in the reference tab's ⋯ menu")
         // The sidebar still shows the index, so it has no New menu.
         XCTAssertFalse(element("sidebar-new-menu").exists, "no New menu beside the reference page")
 
@@ -113,6 +112,9 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
         XCTAssertTrue(settled, "the tab count settled at one reference tab")
         XCTAssertEqual(tabStripButtons(containing: "API Reference").count, stripMatches, "one reference tab")
         XCTAssertTrue(element("reference-pages").exists, "the index stays in the sidebar")
+
+        // Last, since the open ⋯ menu covers the page: no Rename… there.
+        XCTAssertFalse(moreMenuShowsRename(), "no Rename… in the reference tab's ⋯ menu")
     }
 
     /// Picking This iPad in the place menu from the reference tab leaves it
@@ -161,7 +163,10 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
             waitUntil(timeout: 20) { self.element("notebook-title").label != "API Reference" },
             "picking This iPad left the reference tab")
         waitForNotebookOpen(timeout: 30)
-        XCTAssertFalse(element("api-reference-view").exists, "the reference page is no longer shown")
+        // The notebook's own controls are back. The reference tab's view
+        // stays in the accessibility tree while hidden (#1227), so its
+        // absence can't be asserted.
+        waitFor(element("run-button"), timeout: 15)
     }
 
     /// The iPhone's reference (#1185): the list's API Reference row pushes the
