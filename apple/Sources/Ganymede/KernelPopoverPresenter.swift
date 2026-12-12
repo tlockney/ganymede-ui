@@ -202,10 +202,15 @@ final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
         activePresentation = presentation
 
         switch target {
-        case .view(let anchor, _, let hitTarget):
+        case .view(let anchor, let parent, let hitTarget):
             activeHitTarget = hitTarget
-            let edge: NSRectEdge = anchor.isFlipped ? .maxY : .minY
-            popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: edge)
+            // DIAGNOSTIC (scratch, #1229): position against the window's frame
+            // view, which is in the accessibility tree, at the anchor's rect.
+            let positioning = parent.contentView?.superview ?? anchor
+            let rect = positioning.convert(anchor.bounds, from: anchor)
+            let edge: NSRectEdge = positioning.isFlipped ? .maxY : .minY
+            popover.show(relativeTo: rect, of: positioning, preferredEdge: edge)
+            print("DIAG1229 positioning=\(type(of: positioning)) rect=\(rect) shown=\(popover.isShown) win=\(String(describing: popover.contentViewController?.view.window)) axParent=\(String(describing: popover.contentViewController?.view.window?.accessibilityParent()))")
         case .toolbarItem(let item, _):
             activeHitTarget = item.view
             popover.show(relativeTo: item)

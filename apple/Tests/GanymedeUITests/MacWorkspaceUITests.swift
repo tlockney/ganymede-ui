@@ -123,7 +123,10 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
         // Open kernel popover and verify it stays open > 6s and shows status/memory controls (#892, #241).
         kernelChip.click()
         let popover = element("kernel-popover")
-        waitFor(popover, timeout: 5)
+        if !popover.waitForExistence(timeout: 5) {
+            print("DIAG1229 tree:\n\(app.debugDescription)")
+        }
+        waitFor(popover, timeout: 1)
         RunLoop.current.run(until: Date().addingTimeInterval(6.5))
         XCTAssertTrue(popover.exists, "Kernel popover closed unexpectedly before 6.5s")
         XCTAssertTrue(element("kernel-popover-interrupt").exists)
