@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 
 @MainActor
@@ -825,6 +826,30 @@ final class IPadTabStoreTests: XCTestCase {
         XCTAssertNotEqual(tab?.requestToken, token, "picking the page it shows still navigates")
     }
 
+    /// Recording the location the tab already has writes nothing (#1280): it
+    /// can run inside a view update, where an Observable write is a state
+    /// change mid-update. A new page or anchor is still a change.
+    func testRecordingTheSameReferenceLocationIsNoChange() throws {
+        let store = makeStore()
+        _ = store.openReference(page: "api/index", anchor: "cells")
+        let tab = try XCTUnwrap(store.activeReferenceTab)
+
+        let same = IPadObservedChange()
+        withObservationTracking { _ = (tab.page, tab.anchor) } onChange: { same.fired = true }
+        tab.recordLocation(page: "api/index", anchor: "cells")
+        XCTAssertFalse(same.fired, "an unchanged location must not be written")
+
+        let page = IPadObservedChange()
+        withObservationTracking { _ = tab.page } onChange: { page.fired = true }
+        tab.recordLocation(page: "notebooks", anchor: "cells")
+        XCTAssertTrue(page.fired)
+
+        let anchor = IPadObservedChange()
+        withObservationTracking { _ = tab.anchor } onChange: { anchor.fired = true }
+        tab.recordLocation(page: "notebooks", anchor: "running")
+        XCTAssertTrue(anchor.fired)
+    }
+
     /// Relaunch restores where the tab was browsed to, not the last pick
     /// (#1180).
     func testAReferenceTabSavesTheBrowsedLocationNotTheLastPick() {
@@ -1054,4 +1079,9 @@ final class IPadTabStoreTests: XCTestCase {
         insertion.onInserted()
         XCTAssertEqual(store.selectedID, reference)
     }
+}
+
+/// Set by an Observation `onChange`, which may run off the main actor.
+private final class IPadObservedChange: @unchecked Sendable {
+    var fired = false
 }
