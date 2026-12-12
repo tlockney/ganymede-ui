@@ -568,6 +568,28 @@ export function useVariableModal({
   }, []);
 
   /**
+   * The fetch behind both Copy paths (#1196, #1304): the bundle for `inspectName` as plain text,
+   * `fallback` (the value's summary) when the bundle has no text. Resolves null when the session
+   * changed or the dialog closed meanwhile, so nothing is copied. A failed fetch (no bundle) calls
+   * `drop`, so the caller forgets the promise and the next Copy asks the kernel again.
+   */
+  const fetchCopyText = useCallback(
+    (
+      kernel: DebugKernel,
+      inspectName: string,
+      fallback: string,
+      session: number,
+      drop: () => void,
+    ): Promise<string | null> =>
+      richInspectVariable(kernel, inspectName).then(bundle => {
+        if (!mountedRef.current || session !== sessionSeqRef.current) return null;
+        if (bundle === null) drop();
+        return extractRichContent(bundle, fallback).copyText;
+      }),
+    [],
+  );
+
+  /**
    * The text Copy puts on the clipboard: the whole value as plain text in every view (#1196).
    * Uses the view's content when it is loaded; otherwise fetches the bundle itself, without
    * touching `richContent`, `richStatus` or the view, so copying never changes what the
@@ -583,17 +605,18 @@ export function useVariableModal({
     const target = activeRef.current;
     const inspectName = richInspectName(target, trailRef.current.length, rootPath);
     if (!kernel || !inspectName) return Promise.resolve(stripAnsi(target.value));
-    const promise = richInspectVariable(kernel, inspectName).then(bundle => {
-      if (!mountedRef.current || session !== sessionSeqRef.current) return null;
-      // A failed fetch is not kept: the next Copy asks the kernel again.
-      if (bundle === null && copyFetchRef.current?.promise === promise) {
-        copyFetchRef.current = null;
-      }
-      return extractRichContent(bundle, target.value).copyText;
-    });
+    const promise: Promise<string | null> = fetchCopyText(
+      kernel,
+      inspectName,
+      target.value,
+      session,
+      () => {
+        if (copyFetchRef.current?.promise === promise) copyFetchRef.current = null;
+      },
+    );
     copyFetchRef.current = { session, promise };
     return promise;
-  }, [kernel, rootPath, readyCopyText]);
+  }, [kernel, rootPath, readyCopyText, fetchCopyText]);
 
   /**
    * The text a row's Copy puts on the clipboard: the row's whole value as plain text (#1304).
@@ -613,18 +636,19 @@ export function useVariableModal({
       const { byName } = nodeCopyRef.current;
       const cached = byName.get(inspectName);
       if (cached) return cached;
-      const promise: Promise<string | null> = richInspectVariable(kernel, inspectName).then(
-        bundle => {
-          if (!mountedRef.current || session !== sessionSeqRef.current) return null;
-          // A failed fetch is not kept: the next Copy asks the kernel again.
-          if (bundle === null && byName.get(inspectName) === promise) byName.delete(inspectName);
-          return extractRichContent(bundle, node.value).copyText;
+      const promise: Promise<string | null> = fetchCopyText(
+        kernel,
+        inspectName,
+        node.value,
+        session,
+        () => {
+          if (byName.get(inspectName) === promise) byName.delete(inspectName);
         },
       );
       byName.set(inspectName, promise);
       return promise;
     },
-    [kernel],
+    [kernel, fetchCopyText],
   );
 
   // Open / re-initialize when initialVariable or kernel changes.

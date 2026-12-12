@@ -30,9 +30,21 @@ resolved, never after a refusal or a stale fetch. Only that row shows it
 
 **Tests.** `VariableModal.test.tsx` has one test per case: Tree and Table
 rows, one request per row per session, a new request after a refresh, a
-row with no name, refused writes (`writeText` and `ClipboardItem`), the
-write starting in the click, a session change while fetching (with and
-without `ClipboardItem`), and two rows copied quickly. They fail without
-the change. `e2e/variable-viewer.spec.ts` copies `ships[0]` (an object)
-from Tree and Table and, on Chromium, checks the clipboard holds its
-fields, not `Object`.
+failed fetch asked again, a row with no name, refused writes (`writeText`
+and `ClipboardItem`), the write starting in the click, a session change or
+an unmount while fetching, two rows copied quickly, and the "Copied" timers
+(fake timers: a second row keeps its full 1.5 s; no timer starts after an
+unmount). Each of the new fetch and timer guards was checked by removing
+its line alone and watching its test fail. Most tests fail without the
+change; "shows no Copied when the write is refused" and the no-name test
+also pass on `main`, which never showed "Copied" and wrote the summary. The
+no-name test does not reach the `stripAnsi` in `copyTextForNode`, because
+child values arrive from `variables.ts` already stripped.
+`e2e/variable-viewer.spec.ts` copies `ships[0]` (an object) from Tree and
+Table and, on Chromium, clears the clipboard first and checks it then holds
+the fetched `name: 'later'` (single quotes; the summary has double quotes)
+and not the parent's `id: 1`.
+
+**Left for a follow-up.** The Variables sidebar's own row Copy
+(`VariablesPanel.tsx`, `copyText(node.value)`) still copies the summary. It
+is outside this dialog change and gets its own issue.

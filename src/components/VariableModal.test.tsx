@@ -1,5 +1,5 @@
 import '../test/notebook-env';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DATA_RESOURCE_MIME, type InspectorCapabilities, type Variable } from '../lib/variables';
@@ -1778,6 +1778,9 @@ describe('VariableModal row Copy (#1304)', () => {
     expect(richCalls(kernel)).toHaveLength(2);
   });
 
+  // The row's value reaches the dialog already stripped of escapes (variables.ts does that for
+  // child values), so this proves the no-name fallback path and its no-request rule, not the
+  // `stripAnsi` call in `copyTextForNode`; no constructible node keeps escapes in `value`.
   it('writes the plain summary of a row the kernel cannot name, with no request', async () => {
     const writeText = mockWriteText();
     const kernel = rowKernel();
@@ -1868,5 +1871,93 @@ describe('VariableModal row Copy (#1304)', () => {
     );
     await waitFor(() => expect(rowCopy('1')).toHaveTextContent('Copied'));
     expect(rowCopy('0')).not.toHaveTextContent('Copied');
+  });
+
+  it('asks again after a failed fetch: the first Copy writes the summary, the second the full value', async () => {
+    const writeText = mockWriteText();
+    let failures = 1;
+    const kernel = rowKernel();
+    const base = kernel.requestDebug.getMockImplementation() as (req: { command: string }) => {
+      done: Promise<unknown>;
+    };
+    kernel.requestDebug.mockImplementation(((req: { command: string }) => {
+      if (req.command === 'richInspectVariables' && failures-- > 0) {
+        return { done: Promise.resolve({ content: { success: false, message: 'boom' } }) };
+      }
+      return base(req);
+    }) as never);
+    await openView(kernel, 'Table');
+    await userEvent.click(rowCopy('0'));
+    // A failed fetch has no bundle, so the row's summary is what gets written.
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText).toHaveBeenLastCalledWith('Array(2)');
+    expect(richCalls(kernel)).toHaveLength(1);
+    await userEvent.click(rowCopy('0'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    expect(richCalls(kernel)).toHaveLength(2);
+    expect(writeText).toHaveBeenLastCalledWith(full('moons[0]'));
+  });
+
+  it('writes nothing when the dialog unmounts while the row text is fetched', async () => {
+    const writeText = mockWriteText();
+    const kernel = rowKernel();
+    await openView(kernel, 'Table');
+    const hold = holdRich(kernel);
+    await userEvent.click(rowCopy('0'));
+    expect(richCalls(kernel)).toHaveLength(1);
+    cleanup();
+    hold.release();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  describe('Copied timers', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("a second row copied within the first one's 1.5 s keeps its own full 1.5 s", async () => {
+      const writeText = mockWriteText();
+      const kernel = rowKernel();
+      await openView(kernel, 'Tree');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const settle = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      fireEvent.click(rowCopy('0'));
+      await settle(0);
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(rowCopy('0')).toHaveTextContent('Copied');
+      await settle(1000);
+      fireEvent.click(rowCopy('1'));
+      await settle(0);
+      expect(writeText).toHaveBeenCalledTimes(2);
+      expect(rowCopy('1')).toHaveTextContent('Copied');
+      // Row 0's timer would fire here (t = 1.5 s) and clear row 1's label if it were kept.
+      await settle(600);
+      expect(rowCopy('1')).toHaveTextContent('Copied');
+      await settle(1000);
+      expect(rowCopy('1')).not.toHaveTextContent('Copied');
+    });
+
+    it('starts no "Copied" timer when the dialog unmounts during the write', async () => {
+      const gate = deferred<void>();
+      const writeText = mockWriteText(() => gate.promise);
+      const kernel = rowKernel();
+      await openView(kernel, 'Table');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      fireEvent.click(rowCopy('0'));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(writeText).toHaveBeenCalledTimes(1);
+      cleanup();
+      gate.resolve();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 });
