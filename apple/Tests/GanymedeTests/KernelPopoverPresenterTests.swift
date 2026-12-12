@@ -635,6 +635,34 @@ final class KernelPopoverPresenterTests: XCTestCase {
         XCTAssertTrue(strayPositioning.view === stray)
         XCTAssertEqual(strayPositioning.rect, stray.bounds)
     }
+
+    func testPopoverRectFollowsThePillWhenItMovesOrResizesWhileOpen() throws {
+        let window = makeWindow()
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        let anchor = NSView(frame: NSRect(x: 40, y: 300, width: 184, height: 16))
+        content.addSubview(anchor)
+        window.contentView = content
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        let frameView = try XCTUnwrap(content.superview)
+
+        let presenter = KernelPopoverPresenter()
+        defer { presenter.close() }
+        presenter.registerAnchor(anchor)
+        XCTAssertTrue(presenter.show(animates: false) { _ in Text("Kernel").padding() })
+        XCTAssertTrue(presenter.hasFrameObservers)
+        let popover = try XCTUnwrap(presenter.activePopover)
+        XCTAssertEqual(popover.positioningRect, frameView.convert(anchor.bounds, from: anchor))
+
+        // The pill's text follows the kernel's status, so it can resize and
+        // move while the popover is open.
+        anchor.frame = NSRect(x: 60, y: 300, width: 240, height: 16)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(popover.positioningRect, frameView.convert(anchor.bounds, from: anchor))
+
+        presenter.close()
+        XCTAssertFalse(presenter.hasFrameObservers)
+    }
 }
 
 @MainActor
