@@ -2026,10 +2026,39 @@ struct IPadCommands: Commands {
         }
         // The iPadOS 26 menu bar's Help menu (#409, #423).
         CommandGroup(replacing: .help) {
+            IPadKeyboardShortcutsButton()
             IPadAPIReferenceButton()
             Divider()
             HelpLinkCommands()
         }
+    }
+}
+
+/// Help › Keyboard Shortcuts (#1345, #1170): the page's read-only overlay of
+/// every key, from ⌥⌘/ (or the person's key) as a native menu key, since
+/// WebKit gives the page a hardware key only while a text input session is
+/// active and a native key command wins before it. Pressing it again closes
+/// the overlay, as the page's `show-shortcuts` does. The page leaves the key
+/// alone once it lists this item (`appOwnsKey`), so the press runs once.
+/// Disabled until the page can take the command: one that hasn't loaded
+/// would queue it and open the overlay long after the press.
+private struct IPadKeyboardShortcutsButton: View {
+    @FocusedValue(\.pageModel) private var page
+
+    var body: some View {
+        Button(IPadMenuTitle.keyboardShortcuts) {
+            guard let page, page.ready else { return }
+            // With focus in the sidebar, a terminal or a field that took the
+            // keyboard from the web view, the overlay's filter would take DOM
+            // focus while the web view isn't first responder: typing and Esc
+            // would go to the native view.
+            if let web = page.webView, web.window != nil, !web.isHidden {
+                _ = web.becomeFirstResponder()
+            }
+            page.run("show-shortcuts")
+        }
+        .userMenuKey(IPadMenuCommands.keyboardShortcutsID, fixed: AppMenuShortcut.keyboardShortcuts)
+        .disabled(page?.ready != true)
     }
 }
 

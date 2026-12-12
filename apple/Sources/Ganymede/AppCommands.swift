@@ -192,6 +192,9 @@ enum AppMenuShortcut {
     static let inspector = MenuShortcut(key: "0", modifiers: [.command, .option])
     static let zen = MenuShortcut(key: "z", modifiers: [.control, .command])
     static let toolbar = MenuShortcut(key: "t", modifiers: [.command, .option])
+    /// The iPad's Help › Keyboard Shortcuts (#1345). The Mac's item has no key:
+    /// the page owns ⌥⌘/ there.
+    static let keyboardShortcuts = MenuShortcut(key: "/", modifiers: [.command, .option])
     static let newWindow = MenuShortcut(key: "n", modifiers: [.command, .option])
     static let showAllTabs = MenuShortcut(key: "\\", modifiers: [.command, .shift])
     static let open = MenuShortcut(key: "o")
@@ -352,6 +355,7 @@ enum IPadMenuTitle {
     static let previousTab = "Select Previous Tab"
     static let fillScreen = "Fill Screen"
     static let restoreLayout = FillWindowTitle.restore
+    static let keyboardShortcuts = "Keyboard Shortcuts"
 }
 
 /// The Mac menu titles that the menus and the palette's `MenuCommandTable`
@@ -502,8 +506,25 @@ extension IPadMenuCommands {
             zen: app.zen,
             toolbarShown: app.toolbarShown,
             userKeys: userKeys
-        ) + items(menu, userKeys: userKeys) + FixedMenuKeys.items(FixedMenuKeys.iPad)
+        ) + items(menu, userKeys: userKeys) + [keyboardShortcutsItem(userKeys: userKeys)]
+            + FixedMenuKeys.items(FixedMenuKeys.iPad)
     }
+
+    /// Help › Keyboard Shortcuts (#1345), with the key the menu has now. It
+    /// is not a row of `items`: the page's palette lists its own Keyboard
+    /// Shortcuts row, and this item only tells the page that the menu owns
+    /// that row's key on the iPad (WebKit takes a hardware key before the
+    /// page sees it), so the page sends the person's key for it as this id
+    /// and no longer acts on the press (`APP_OWNED_PALETTE` in the page's
+    /// `shortcuts.ts`). The menu runs the page's `show-shortcuts`.
+    static func keyboardShortcutsItem(userKeys: [String: String]) -> AppCommandItem {
+        AppCommandItem(
+            id: keyboardShortcutsID, label: IPadMenuTitle.keyboardShortcuts, group: "Help",
+            fixed: AppMenuShortcut.keyboardShortcuts, enabled: true, user: userKeys)
+    }
+
+    /// The id the page's `APP_OWNED_PALETTE` and the menu's key use.
+    static let keyboardShortcutsID = "menu:keyboard-shortcuts"
 }
 
 extension IPadMenuCommands {
@@ -535,6 +556,7 @@ extension IPadMenuCommands {
             row(
                 "menu:code-font-actual-size", CodeFontMenuTitle.actualSize, "View",
                 IPadMenuShortcut.codeFontActualSize),
+            keyboardShortcutsItem(userKeys: userKeys),
             row("menu:api-reference", APIReferenceResources.title, "Help", nil),
         ] + FixedMenuKeys.items(FixedMenuKeys.iPad)
     }
