@@ -14,4 +14,5 @@ keeps the controller its page had when it started; on a fresh context the
 language worker could start before Workbox's worker claimed the page, fetch
 TypeScript past it, and leave the cache empty. The WebKit spec now waits for
 the controller before its first typed cell. A first visit that never reloads
-still leaves TypeScript uncached until the next one.
+still leaves TypeScript uncached until the next one; #1333 tracks that
+product gap.
