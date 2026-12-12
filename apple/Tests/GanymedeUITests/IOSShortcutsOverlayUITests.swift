@@ -22,42 +22,36 @@ final class IOSShortcutsOverlayUITests: GanymedeUITestCase {
         // Command mode, with the page holding the keyboard focus. The first
         // press after a launch may reach it as a bare `/`, which does nothing
         // there, so `typeShortcut` types it again (#1218).
-        print("DIAG1248 before tap \(keylog)")
-        waitFor(webText("Overlay prose"), timeout: 10).tap()
-        Thread.sleep(forTimeInterval: 1.5)
-        print("DIAG1248 after tap \(keylog)")
-        let opened = typeShortcut("/", modifierFlags: [.command, .option]) { overlay.exists }
-        print("DIAG1248 tap fix: prose tap ⌥⌘/ opened=\(opened) \(keylog)")
-        if opened {
-            app.typeKey(.escape, modifierFlags: [])
-            let escClosed = waitUntil(timeout: 4) { !overlay.exists }
-            print("DIAG1248 Esc (XCUIKeyboardKey) closed=\(escClosed) \(keylog)")
-            if !escClosed {
-                app.typeKey("\u{1B}", modifierFlags: [])
-                let raw = waitUntil(timeout: 4) { !overlay.exists }
-                print("DIAG1248 Esc (raw 1B) closed=\(raw) \(keylog)")
-                if !raw {
-                    app.typeKey("/", modifierFlags: [.command, .option])
-                    let same = waitUntil(timeout: 4) { !overlay.exists }
-                    print("DIAG1248 ⌥⌘/ closed=\(same) \(keylog)")
-                }
-            }
+        // DIAG round 4: from edit mode (a tap in the code cell), does the
+        // page get ⌥⌘/ to open, ⌥⌘/ to close, reopen, and Esc to close?
+        let web = selectedWebView()
+        let code = web.textViews.firstMatch.exists ? web.textViews.firstMatch : webText("ipad-overlay")
+        waitFor(code, timeout: 10).tap()
+        Thread.sleep(forTimeInterval: 1.0)
+        print("DIAG1248 r4 after code tap \(keylog)")
+        for round in 1...3 {
+            let opened = typeShortcut("/", modifierFlags: [.command, .option], retries: 2) { overlay.exists }
+            print("DIAG1248 r4 round \(round) open=\(opened) \(keylog)")
+            guard opened else { break }
+            app.typeKey("/", modifierFlags: [.command, .option])
+            let closedBySame = waitUntil(timeout: 5) { !overlay.exists }
+            print("DIAG1248 r4 round \(round) closed by ⌥⌘/=\(closedBySame) \(keylog)")
+            if !closedBySame { break }
             let reopened = typeShortcut("/", modifierFlags: [.command, .option], retries: 2) { overlay.exists }
-            print("DIAG1248 reopen opened=\(reopened) \(keylog)")
+            print("DIAG1248 r4 round \(round) reopen=\(reopened) \(keylog)")
+            guard reopened else { break }
+            app.typeKey(.escape, modifierFlags: [])
+            let closedByEsc = waitUntil(timeout: 5) { !overlay.exists }
+            print("DIAG1248 r4 round \(round) closed by Esc=\(closedByEsc) \(keylog)")
+            if !closedByEsc {
+                app.typeKey("/", modifierFlags: [.command, .option])
+                _ = waitUntil(timeout: 5) { !overlay.exists }
+            }
+            // Back to edit mode for the next round.
+            waitFor(code, timeout: 10).tap()
+            Thread.sleep(forTimeInterval: 1.0)
         }
-        XCTAssertTrue(opened)
-
-        // The same key closes it and opens it again, and Esc closes it too.
-        // A run on CI had the reopening press come to nothing once, so it
-        // gets the same retries; a page that lost the keyboard would still
-        // fail here.
-        app.typeKey("/", modifierFlags: [.command, .option])
-        waitForDisappear(overlay, timeout: 10)
-        XCTAssertTrue(
-            typeShortcut("/", modifierFlags: [.command, .option], retries: 2) { overlay.exists },
-            "⌥⌘/ didn't open the overlay again after it closed")
-        app.typeKey(.escape, modifierFlags: [])
-        waitForDisappear(overlay, timeout: 10)
+        XCTFail("DIAG round 4 only")
     }
 
     private var keylog: String {
