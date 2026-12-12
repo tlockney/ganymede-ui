@@ -8,10 +8,6 @@ import XCTest
 /// policy, scheme handler, sheet coordination, and live offline WebView rendering (#423).
 final class APIReferenceTests: XCTestCase {
     private var root: URL!
-    #if os(iOS)
-    /// The window `loadStubPage` puts its web view in (#1280).
-    private var stubWindow: UIWindow?
-    #endif
 
     /// The hops between the tab hosts, the reference view and its web view's
     /// coordinator (#1186). Each is one line that could go without any
@@ -89,9 +85,6 @@ final class APIReferenceTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        #if os(iOS)
-        stubWindow = nil
-        #endif
         if let root {
             try? FileManager.default.removeItem(at: root)
         }
@@ -1258,13 +1251,13 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertEqual(inserted.first?.0, "x()")
         XCTAssertEqual(inserted.first?.1, "typescript")
     }
-    #endif
 
-    /// The real proof (#1180), on macOS and iOS (#1280): the page navigates
-    /// itself with `pushState` and a hash change, the web view's `url`
-    /// follows, the hook gets the page and anchor, and loading the URL built
-    /// from them with the same token leaves the document alone. After
-    /// `teardown()` it reports nothing.
+    /// The real proof (#1180; macOS only: on the iOS simulator a web view
+    /// with no window never loads the stub page, so the iPad's path is a
+    /// by-hand line in #1206): the page navigates itself with `pushState`
+    /// and a hash change, the web view's `url` follows, the hook gets the
+    /// page and anchor, and loading the URL built from them with the same
+    /// token leaves the document alone. After `teardown()` it reports nothing.
     @MainActor
     func testCoordinatorReportsThePagesOwnNavigationAndDoesNotReloadIt() async throws {
         let coordinator = APIReferenceWebCoordinator(root: root)
@@ -1318,18 +1311,6 @@ final class APIReferenceTests: XCTestCase {
     private func loadStubPage(_ coordinator: APIReferenceWebCoordinator) async throws -> WKWebView {
         let webView = coordinator.makeWebView()
         webView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
-        #if os(iOS)
-        // On the simulator a web view with no window never loads the page,
-        // and this test bundle has no host app to give it one, so it gets a
-        // visible window of its own, kept until tear down (#1280).
-        let window = UIWindow(frame: webView.frame)
-        let controller = UIViewController()
-        controller.view.addSubview(webView)
-        window.rootViewController = controller
-        window.isHidden = false
-        window.layoutIfNeeded()
-        stubWindow = window
-        #endif
         coordinator.load(APIReferenceResources.pageURL, in: webView)
         let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
@@ -1345,7 +1326,6 @@ final class APIReferenceTests: XCTestCase {
         throw StubPageError.didNotLoad
     }
 
-    #if os(macOS)
     @MainActor
     private func handlerType(in webView: WKWebView) async throws -> String {
         let script = "typeof (window.webkit && window.webkit.messageHandlers"
