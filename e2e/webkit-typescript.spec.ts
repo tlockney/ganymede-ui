@@ -95,9 +95,16 @@ test('in-app browser kernel shows TS2322 diagnostics on hover and keeps TypeScri
 
   const cell1 = page.locator('.jp-Cell .cm-content').nth(1);
   await cell1.click();
-  await page.keyboard.type('const badMoon: string = n;');
+  // Inserted whole, not typed key by key: a lint pass over a partly typed line
+  // marks other errors (TS2304 on `cons`), and the hover below could find one
+  // of those. The mark is the one over `badMoon`, where TS2322 lies.
+  await page.keyboard.insertText('const badMoon: string = n;');
 
-  const lintMark = page.locator('.jp-Cell').nth(1).locator('.cm-lintRange-error').first();
+  const lintMark = page
+    .locator('.jp-Cell')
+    .nth(1)
+    .locator('.cm-lintRange-error', { hasText: 'badMoon' })
+    .first();
   await expect(lintMark).toBeVisible({ timeout: 60_000 });
   await lintMark.hover();
   await expect(page.locator('.cm-tooltip-lint')).toContainText(
@@ -143,12 +150,19 @@ test('in-app browser kernel shows TS2322 diagnostics on hover and keeps TypeScri
     await waitForIdle(page);
 
     const offlineCell1 = page.locator('.jp-Cell .cm-content').nth(1);
-    const offlineLint = page.locator('.jp-Cell').nth(1).locator('.cm-lintRange-error').first();
+    // As above: the whole line at once, and the mark over `offMoon`. The
+    // nightly WebKit run at 943d343 hovered a stale TS2304 mark on `cons` left by
+    // a lint pass over the half-typed line.
+    const offlineLint = page
+      .locator('.jp-Cell')
+      .nth(1)
+      .locator('.cm-lintRange-error', { hasText: 'offMoon' })
+      .first();
     await expect(async () => {
       await offlineCell1.click();
       await page.keyboard.press('ControlOrMeta+a');
       await page.keyboard.press('Backspace');
-      await page.keyboard.type('const offMoon: string = offN;');
+      await page.keyboard.insertText('const offMoon: string = offN;');
       await expect(offlineLint).toBeVisible({ timeout: 10_000 });
     }).toPass({ timeout: 60_000 });
     await offlineLint.hover();
