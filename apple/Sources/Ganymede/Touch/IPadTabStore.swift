@@ -317,6 +317,10 @@ final class IPadReferenceTabState: Identifiable {
         self.requestToken = 0
     }
 
+    /// Where the tab is, as `page#anchor` (either may be empty): the value
+    /// the reference view exposes to accessibility (#1187).
+    var locationDescription: String { "\(page ?? "")#\(anchor ?? "")" }
+
     /// Points the tab at `page`/`anchor` and asks the web view to navigate
     /// there — loading the page again when that is where it already was.
     func retarget(page: String?, anchor: String?) {
@@ -329,10 +333,12 @@ final class IPadReferenceTabState: Identifiable {
     /// restores it (the iPad has no detach or merge). Unlike `retarget` it leaves
     /// `requestToken` alone: the web view already shows this location.
     func recordLocation(page: String?, anchor: String?) {
-        // The guards keep an unchanged value from being written: this can run
-        // synchronously inside `updateNSView`/`updateUIView` (via
+        // This can run synchronously inside `updateNSView`/`updateUIView` (via
         // `reportLocation`), where an @Observable write is a state change
-        // during the view update.
+        // during the view update. Swift 6.2's `@Observable` setter already
+        // skips an equal write of an Equatable value, so the guards are belt
+        // and braces: they keep the rule visible here and hold if the macro's
+        // behaviour changes. No test can tell they are there (#1280).
         if self.page != page { self.page = page }
         if self.anchor != anchor { self.anchor = anchor }
     }
@@ -567,6 +573,13 @@ final class IPadTabStore {
     }
 
     // MARK: - Active Tab Queries
+
+    /// Whether the toolbar shows the notebook's controls (Run, Share, trust,
+    /// access, journal picker, inspector, the More menu's notebook items) for
+    /// the `selected` tab: not on the reference tab, which has no notebook.
+    static func showsNotebookControls(selected: IPadTabSession?) -> Bool {
+        selected?.referenceTab == nil
+    }
 
     var selectedSession: IPadTabSession? {
         sessions.first { $0.id == selectedID } ?? sessions.first
@@ -828,7 +841,9 @@ final class IPadTabStore {
     ) -> UUID {
         if place.isThisDevice {
             if reuseExisting {
-                if let active = selectedSession, active.place.isThisDevice {
+                // Not the reference tab: it keeps a place but isn't this
+                // device's page, so picking This iPad from it lands on a page.
+                if let active = selectedSession, active.place.isThisDevice, active.referenceTab == nil {
                     return active.id
                 }
                 if let recentLocal = allPageTabs
