@@ -143,6 +143,25 @@ test('switches views, sorts and pages, copies, refreshes and closes', async ({
     expect(copied).toContain('s0001');
     expect(copied).not.toContain('\u001b');
   }
+  // A row's Copy (#1304): ships[0] is an object whose one-line summary is not its value, so
+  // the clipboard text shows the dialog fetched the row's whole value. Tree, then Table.
+  const copyElement = async (): Promise<void> => {
+    const row = dialog.getByRole('button', { name: 'Copy value of 0', exact: true });
+    await row.click();
+    await expect(row).toHaveText('Copied');
+    if (browserName === 'chromium') {
+      const copied = await page.evaluate(() => navigator.clipboard.readText());
+      expect(copied).toContain('later');
+      expect(copied).not.toContain('\u001b');
+      expect(copied.trim()).not.toBe('Object');
+    }
+  };
+  await copyElement();
+  await dialog.getByRole('button', { name: 'Table', exact: true }).click();
+  await expect(tableRows(dialog).first()).toContainText('later');
+  await copyElement();
+  await dialog.getByRole('button', { name: 'Tree', exact: true }).click();
+  await expect(dialog.getByRole('treegrid', { name: 'ships tree' })).toBeVisible();
   await dialog.getByRole('button', { name: 'Raw', exact: true }).click();
   await expect(dialog.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute(
     'aria-pressed',

@@ -384,6 +384,11 @@ export function useVariableModal({
   richContentRef.current = richContent;
   // The text Copy fetched for a session, so two clicks before it arrives make one request.
   const copyFetchRef = useRef<{ session: number; promise: Promise<string | null> } | null>(null);
+  // Per-row Copy fetches (#1304), keyed by the row's inspect name; replaced when the session changes.
+  const nodeCopyRef = useRef<{ session: number; byName: Map<string, Promise<string | null>> }>({
+    session: 0,
+    byName: new Map(),
+  });
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -589,6 +594,38 @@ export function useVariableModal({
     copyFetchRef.current = { session, promise };
     return promise;
   }, [kernel, rootPath, readyCopyText]);
+
+  /**
+   * The text a row's Copy puts on the clipboard: the row's whole value as plain text (#1304).
+   * Fetches the row's bundle by its `evaluateName` without touching `richContent`,
+   * `richStatus` or the view, once per row per session; a failed fetch is asked again by the
+   * next Copy. A row the kernel can't name copies its summary. Resolves null when the session
+   * changed or the dialog closed while it fetched, so nothing is copied.
+   */
+  const copyTextForNode = useCallback(
+    (node: Variable): Promise<string | null> => {
+      const inspectName = node.evaluateName?.trim() ?? '';
+      if (!kernel || !inspectName) return Promise.resolve(stripAnsi(node.value));
+      const session = sessionSeqRef.current;
+      if (nodeCopyRef.current.session !== session) {
+        nodeCopyRef.current = { session, byName: new Map() };
+      }
+      const { byName } = nodeCopyRef.current;
+      const cached = byName.get(inspectName);
+      if (cached) return cached;
+      const promise: Promise<string | null> = richInspectVariable(kernel, inspectName).then(
+        bundle => {
+          if (!mountedRef.current || session !== sessionSeqRef.current) return null;
+          // A failed fetch is not kept: the next Copy asks the kernel again.
+          if (bundle === null && byName.get(inspectName) === promise) byName.delete(inspectName);
+          return extractRichContent(bundle, node.value).copyText;
+        },
+      );
+      byName.set(inspectName, promise);
+      return promise;
+    },
+    [kernel],
+  );
 
   // Open / re-initialize when initialVariable or kernel changes.
   // When `capabilities.pureEvaluate` and `evaluateName` are available, also acquire an
@@ -1178,6 +1215,7 @@ export function useVariableModal({
     richContent,
     readyCopyText,
     copyTextForActive,
+    copyTextForNode,
     expanded: isExpanded,
     drillInto,
     jumpToBreadcrumb,
