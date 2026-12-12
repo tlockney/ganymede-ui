@@ -23,7 +23,26 @@ final class IOSShortcutsOverlayUITests: GanymedeUITestCase {
         // press after a launch may reach it as a bare `/`, which does nothing
         // there, so `typeShortcut` types it again (#1218).
         waitFor(webText("Overlay prose"), timeout: 10).tap()
-        XCTAssertTrue(typeShortcut("/", modifierFlags: [.command, .option]) { overlay.exists })
+        let opened = typeShortcut("/", modifierFlags: [.command, .option]) { overlay.exists }
+        print("DIAG1248 tap fix: prose tap ⌥⌘/ opened=\(opened) \(keylog)")
+        if opened {
+            app.typeKey(.escape, modifierFlags: [])
+            let escClosed = waitUntil(timeout: 4) { !overlay.exists }
+            print("DIAG1248 Esc (XCUIKeyboardKey) closed=\(escClosed) \(keylog)")
+            if !escClosed {
+                app.typeKey("\u{1B}", modifierFlags: [])
+                let raw = waitUntil(timeout: 4) { !overlay.exists }
+                print("DIAG1248 Esc (raw 1B) closed=\(raw) \(keylog)")
+                if !raw {
+                    app.typeKey("/", modifierFlags: [.command, .option])
+                    let same = waitUntil(timeout: 4) { !overlay.exists }
+                    print("DIAG1248 ⌥⌘/ closed=\(same) \(keylog)")
+                }
+            }
+            let reopened = typeShortcut("/", modifierFlags: [.command, .option], retries: 2) { overlay.exists }
+            print("DIAG1248 reopen opened=\(reopened) \(keylog)")
+        }
+        XCTAssertTrue(opened)
 
         // The same key closes it and opens it again, and Esc closes it too.
         // A run on CI had the reopening press come to nothing once, so it
@@ -36,6 +55,14 @@ final class IOSShortcutsOverlayUITests: GanymedeUITestCase {
             "⌥⌘/ didn't open the overlay again after it closed")
         app.typeKey(.escape, modifierFlags: [])
         waitForDisappear(overlay, timeout: 10)
+    }
+
+    private var keylog: String {
+        let el = app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH 'keylog' OR value BEGINSWITH 'keylog'"))
+            .firstMatch
+        guard el.exists else { return "(no keylog element)" }
+        return String(describing: el.value)
     }
 }
 #endif

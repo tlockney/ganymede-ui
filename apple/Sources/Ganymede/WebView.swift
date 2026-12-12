@@ -472,6 +472,10 @@ enum NotebookWindows {
 
 @MainActor
 final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, DownloadTracking {
+    #if os(iOS)
+    /// Gives the page the hardware keyboard after a tap (#1248).
+    var keyboardOnTap: KeyboardOnTap?
+    #endif
     /// The app's page loads: which URL for which server start (#640).
     private var loads = PageLoads()
     /// The page's URL, the in-app server's.
@@ -753,6 +757,14 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         #endif
         // Safari's Web Inspector can attach (Develop menu).
         view.isInspectable = true
+        #if os(iOS)
+        // A tap on the page's text gives it the hardware keyboard (#1248).
+        if !isPhone {
+            let helper = KeyboardOnTap()
+            helper.install(on: view)
+            keyboardOnTap = helper
+        }
+        #endif
         return view
     }
 
@@ -1459,5 +1471,44 @@ private final class DocumentHandler: NSObject, WKScriptMessageHandler {
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         coordinator?.received(document: message)
     }
+}
+#endif
+
+#if os(iOS)
+/// A tap on rendered text in the page doesn't make WebKit's content view
+/// first responder, so no hardware key reaches the page until something
+/// editable takes focus (#1248). After a tap that left no view in the web
+/// view as first responder, the web view becomes first responder itself.
+/// The recognizer runs alongside WebKit's own and cancels no touches.
+@MainActor
+final class KeyboardOnTap: NSObject, UIGestureRecognizerDelegate {
+    func install(on view: WKWebView) {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesBegan = false
+        tap.delaysTouchesEnded = false
+        tap.delegate = self
+        view.addGestureRecognizer(tap)
+    }
+
+    @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
+        guard recognizer.state == .ended, let web = recognizer.view as? WKWebView else { return }
+        // On the next turn, once WebKit has handled the tap and any focus it
+        // gave an editor.
+        DispatchQueue.main.async {
+            guard web.window != nil, !web.isHidden, !Self.holdsFirstResponder(web) else { return }
+            _ = web.becomeFirstResponder()
+        }
+    }
+
+    static func holdsFirstResponder(_ view: UIView) -> Bool {
+        if view.isFirstResponder { return true }
+        return view.subviews.contains { holdsFirstResponder($0) }
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+    ) -> Bool { true }
 }
 #endif

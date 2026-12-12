@@ -32,6 +32,33 @@ enum PageScripts {
         if let script = UITestHarness.menuKeysPageScript() {
             scripts.addUserScript(script)
         }
+        // DIAGNOSTIC (scratch, #1248): show the page's last keydowns to the UI test.
+        if UITestHarness.isActive {
+            let source = """
+            (() => {
+              const log = [];
+              const show = () => {
+                let el = document.getElementById('uitest-keylog');
+                if (!el && document.body) {
+                  el = document.createElement('div');
+                  el.id = 'uitest-keylog';
+                  el.setAttribute('role', 'note');
+                  el.style.cssText = 'position:fixed;left:0;bottom:0;z-index:99999;font-size:9px;background:#ff0;color:#000;max-width:60vw;pointer-events:none';
+                  document.body.appendChild(el);
+                }
+                if (el) el.textContent = 'keylog ' + log.join(' | ');
+              };
+              window.addEventListener('keydown', e => {
+                const t = e.target;
+                log.push([e.key, e.code, e.keyCode, (e.metaKey?'M':'')+(e.altKey?'A':'')+(e.ctrlKey?'C':'')+(e.shiftKey?'S':''), t && t.tagName, t && t.className && String(t.className).slice(0,30), e.defaultPrevented].join(','));
+                while (log.length > 8) log.shift();
+                show();
+              }, true);
+              document.addEventListener('DOMContentLoaded', show);
+            })();
+            """
+            scripts.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         #endif
         // The person's name for the notebook rooms (#606): a machine's
         // window only when its remote's setting says so (#842).
