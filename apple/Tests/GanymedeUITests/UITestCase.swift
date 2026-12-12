@@ -212,7 +212,8 @@ class GanymedeUITestCase: XCTestCase {
     /// synthetic keyboard as one. Until the app registers, a few keys
     /// later, the system sends ⌘, ⌃ and ⌥ to its own ⌘ overlay and the app
     /// gets the bare letter. Use it only for the first shortcut after a
-    /// launch, and only where the bare letter is harmless for whatever has
+    /// launch or a rotation, which can cost the app its key commands again,
+    /// and only where the bare letter is harmless for whatever has
     /// focus (in command mode `Z` undoes a cell operation; in a cell it
     /// types). Then a retry can't undo a press that worked; `wait` is long
     /// enough for a press that worked to show.

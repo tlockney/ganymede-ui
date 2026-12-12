@@ -17,8 +17,9 @@ final class IOSZenUITests: GanymedeUITestCase {
         waitFor(sidebar, timeout: 10)
         waitFor(toolbarItem, timeout: 10)
 
-        // A hidden split-view column stays in the tree, off screen, so
-        // "hidden" means not hittable, as the rotation test checks (#208).
+        // A hidden split-view column can stay in the tree off screen, or
+        // leave it, so "hidden" means not hittable, as the rotation test
+        // checks (#208).
         // `typeShortcut` types it again if the first press is lost (#1218).
         XCTAssertTrue(typeShortcut("z", modifierFlags: [.control, .command]) {
             !isHittableNow(sidebar)
@@ -34,14 +35,20 @@ final class IOSZenUITests: GanymedeUITestCase {
         XCTAssertFalse(isHittableNow(sidebar), "widening in Zen mode keeps the sidebar hidden")
         XCTAssertFalse(isHittableNow(toolbarItem))
 
-        // Keys are registered by now, so later presses must work first time.
-        // A failure says where the sidebar was, so a lost press (still off
-        // screen) reads apart from a sidebar that came back but didn't count
-        // as hittable.
-        app.typeKey("z", modifierFlags: [.control, .command])
+        // Rotating can cost the app its key commands again (#1218): in CI the
+        // first ⌃⌘Z after it sometimes never arrived, and Zen mode takes the
+        // sidebar out of the tree rather than off screen. So type it again
+        // while neither the toolbar nor the sidebar is back. The toolbar
+        // doesn't depend on the split view, so once it's back the press
+        // worked, and a sidebar that stays away is a real failure.
+        XCTAssertTrue(
+            typeShortcut("z", modifierFlags: [.control, .command], retries: 3, wait: 5) {
+                isHittableNow(toolbarItem) || isHittableNow(sidebar)
+            },
+            "⌃⌘Z after rotating didn't leave Zen mode: sidebar \(whereIs(sidebar)), toolbar \(whereIs(toolbarItem))")
         XCTAssertTrue(
             waitUntil(timeout: 10) { isHittableNow(sidebar) },
-            "⌃⌘Z after rotating didn't bring the sidebar back: \(whereIs(sidebar))")
+            "Zen mode ended after rotating but the sidebar didn't come back: \(whereIs(sidebar))")
         XCTAssertTrue(
             waitUntil(timeout: 10) { isHittableNow(toolbarItem) },
             "⌃⌘Z after rotating didn't bring the toolbar back: \(whereIs(toolbarItem))")

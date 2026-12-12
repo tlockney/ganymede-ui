@@ -36,3 +36,5 @@ rotating, line 39) with no message. A lost press and a sidebar that came back
 but didn't count as hittable look the same there, so the step's failure now
 says where the sidebar and toolbar were (`whereIs`: the element's frame and
 the app's).
+
+Round 3: the iPad run with the new message said the sidebar was "not in the tree" after the ⌃⌘Z that follows the rotation. The test log shows Zen mode takes the sidebar out of the tree (it isn't found from the first ⌃⌘Z on), so that message can't tell a lost press from a sidebar that never came back. The same symptom failed the Dec 11 nightly. The test now types that ⌃⌘Z with `typeShortcut`, retrying while neither the toolbar nor the sidebar is back, since rotating can cost the app its key commands the way a launch does (#1218). The toolbar doesn't depend on the split view, so once it's back the press worked, and a sidebar that stays away fails with its own message.
