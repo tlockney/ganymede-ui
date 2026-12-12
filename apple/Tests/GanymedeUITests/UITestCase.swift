@@ -168,6 +168,26 @@ class GanymedeUITestCase: XCTestCase {
         XCTAssertEqual(result, .completed, "Element did not disappear: \(element)", file: file, line: line)
     }
 
+    /// Whether `element` is there and enabled, read from one snapshot.
+    /// Reading `exists` and then `isEnabled` races an element that goes away
+    /// between the two reads: the second read fails the test with "Failed to
+    /// get matching snapshot". `snapshot()` throws instead, which reads as false.
+    func isEnabledNow(_ element: XCUIElement) -> Bool {
+        (try? element.snapshot())?.isEnabled ?? false
+    }
+
+    /// Whether `element` can be tapped now. `isHittable` fails the test
+    /// ("Failed to determine hittability") when the element vanishes or sits
+    /// off screen mid-animation, such as a split-view column sliding in, so
+    /// this checks one snapshot first and asks `isHittable` only when the
+    /// element's centre is on screen.
+    func isHittableNow(_ element: XCUIElement) -> Bool {
+        guard let snap = try? element.snapshot(), !snap.frame.isEmpty else { return false }
+        let centre = CGPoint(x: snap.frame.midX, y: snap.frame.midY)
+        guard app.frame.contains(centre) else { return false }
+        return element.isHittable
+    }
+
     @discardableResult
     func waitUntil(timeout: TimeInterval = 20, pollInterval: TimeInterval = 0.2, condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)

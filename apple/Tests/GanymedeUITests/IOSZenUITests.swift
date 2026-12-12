@@ -21,23 +21,23 @@ final class IOSZenUITests: GanymedeUITestCase {
         // "hidden" means not hittable, as the rotation test checks (#208).
         // `typeShortcut` types it again if the first press is lost (#1218).
         XCTAssertTrue(typeShortcut("z", modifierFlags: [.control, .command]) {
-            !sidebar.exists || !sidebar.isHittable
+            !isHittableNow(sidebar)
         })
-        XCTAssertTrue(waitUntil(timeout: 10) { !toolbarItem.exists || !toolbarItem.isHittable })
+        XCTAssertTrue(waitUntil(timeout: 10) { !isHittableNow(toolbarItem) })
 
         // Rotating to portrait and back in Zen mode leaves the sidebar hidden.
         XCUIDevice.shared.orientation = .portrait
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
-        XCTAssertFalse(sidebar.exists && sidebar.isHittable)
+        XCTAssertFalse(isHittableNow(sidebar))
         XCUIDevice.shared.orientation = .landscapeLeft
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
-        XCTAssertFalse(sidebar.exists && sidebar.isHittable, "widening in Zen mode keeps the sidebar hidden")
-        XCTAssertFalse(toolbarItem.exists && toolbarItem.isHittable)
+        XCTAssertFalse(isHittableNow(sidebar), "widening in Zen mode keeps the sidebar hidden")
+        XCTAssertFalse(isHittableNow(toolbarItem))
 
         // Keys are registered by now, so later presses must work first time.
         app.typeKey("z", modifierFlags: [.control, .command])
-        XCTAssertTrue(waitUntil(timeout: 10) { sidebar.isHittable })
-        XCTAssertTrue(waitUntil(timeout: 10) { toolbarItem.isHittable })
+        XCTAssertTrue(waitUntil(timeout: 10) { isHittableNow(sidebar) })
+        XCTAssertTrue(waitUntil(timeout: 10) { isHittableNow(toolbarItem) })
     }
 
     /// A key given to Enter or Exit Zen Mode in Settings › Shortcuts runs it
@@ -57,15 +57,15 @@ final class IOSZenUITests: GanymedeUITestCase {
         waitFor(sidebar, timeout: 10)
 
         XCTAssertTrue(typeShortcut("y", modifierFlags: [.command, .option]) {
-            !sidebar.exists || !sidebar.isHittable
+            !isHittableNow(sidebar)
         })
         app.typeKey("y", modifierFlags: [.command, .option])
-        XCTAssertTrue(waitUntil(timeout: 10) { sidebar.isHittable })
+        XCTAssertTrue(waitUntil(timeout: 10) { isHittableNow(sidebar) })
 
         // ⌃⌘Z was the item's own key, which the user's replaced.
         app.typeKey("z", modifierFlags: [.control, .command])
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
-        XCTAssertTrue(sidebar.isHittable, "⌃⌘Z is no longer Zen mode's key")
+        XCTAssertTrue(isHittableNow(sidebar), "⌃⌘Z is no longer Zen mode's key")
     }
 
     /// ⌥⌘T hides and shows the toolbar alone: the sidebar stays (#1173).
@@ -84,13 +84,13 @@ final class IOSZenUITests: GanymedeUITestCase {
         waitFor(toolbarItem, timeout: 10)
 
         XCTAssertTrue(typeShortcut("t", modifierFlags: [.command, .option]) {
-            !toolbarItem.exists || !toolbarItem.isHittable
+            !isHittableNow(toolbarItem)
         })
-        XCTAssertTrue(sidebar.isHittable, "only the toolbar goes")
+        XCTAssertTrue(isHittableNow(sidebar), "only the toolbar goes")
 
         app.typeKey("t", modifierFlags: [.command, .option])
-        XCTAssertTrue(waitUntil(timeout: 10) { toolbarItem.isHittable })
-        XCTAssertTrue(sidebar.isHittable)
+        XCTAssertTrue(waitUntil(timeout: 10) { isHittableNow(toolbarItem) })
+        XCTAssertTrue(isHittableNow(sidebar))
     }
 }
 #endif
