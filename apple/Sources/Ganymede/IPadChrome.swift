@@ -2040,8 +2040,8 @@ struct IPadCommands: Commands {
 /// active and a native key command wins before it. Pressing it again closes
 /// the overlay, as the page's `show-shortcuts` does. The page leaves the key
 /// alone once it lists this item (`appOwnsKey`), so the press runs once.
-/// Disabled until the page can take the command: one that hasn't loaded
-/// would queue it and open the overlay long after the press.
+/// A page that hasn't loaded ignores the press: it would queue the command
+/// and open the overlay long after it.
 private struct IPadKeyboardShortcutsButton: View {
     @FocusedValue(\.pageModel) private var page
 
@@ -2066,11 +2066,12 @@ private struct IPadKeyboardShortcutsButton: View {
             page.run("show-shortcuts")
         }
         .userMenuKey(IPadMenuCommands.keyboardShortcutsID, fixed: AppMenuShortcut.keyboardShortcuts)
-        // A focused page that hasn't loaded disables it. With none, the item
-        // stays enabled and the press finds the key window's page: the
-        // focused value can stay nil after a first launch (#1345), and a
-        // disabled item would drop the key.
-        .disabled(page.map { !$0.ready } ?? false)
+        // Never disabled: SwiftUI doesn't rebuild the iPad menu on every
+        // focused-value or `ready` change, so a state taken before the page
+        // loaded stays and the item drops the key for good (seen on CI,
+        // #1345). The action checks `ready` when pressed instead, and the
+        // focused value can stay nil after a first launch, so it falls back
+        // to the key window's page.
     }
 }
 
