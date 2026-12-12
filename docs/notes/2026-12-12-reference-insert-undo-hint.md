@@ -43,15 +43,29 @@ screen readers hear the reason too.
   (a non-empty string, else the default), applies it to the title and the
   line of existing and later buttons, and forgets it on the next call
   without one. `APIReferenceWebCoordinator` sets `insertUnavailable` when
-  `configure` gets no target, and pushes `setInsertEnabled(false, "Insert
-isn't available here yet")`; the `WKUserScript` stub records the reason
-  and hands it to each new bridge with the value. The Mac hides the line for
+  `configure` gets no target, and pushes
+  `setInsertEnabled(false, "Insert isn't available here yet")`; the
+  `WKUserScript` stub records the reason and hands it to each new bridge
+  with the value. The Mac hides the line for
   pointers, so there it is the title tooltip.
 - **e2e.** `e2e/reference-examples.spec.ts` fakes the app's
   `referenceExample` handler so Insert exists, then checks the line is in the
   DOM but hidden for a pointer and visible on touch. With the
   `@media (hover: hover)` rule deleted the pointer test fails (the line is
   visible); it passes with the rule.
+
+### Review round 2
+
+- **Reason hops tested.** A macOS live-page test in `APIReferenceTests.swift`
+  (`testInsertUnavailableReasonReachesTheBridgeThroughThePushAndTheStub`)
+  configures a coordinator with no `insertTarget` and records each bridge
+  call as `[value, reason]`: the first bridge, a live push and a replaced
+  bridge must all get the reason, and a later enable drops it. A
+  boolean-only push or a stub that drops `pending.reason` records
+  `[false, null]` and fails it (not run here: no Swift toolchain in the
+  cloud; CI compiles it).
+- **WebKit proof of the hint.** The touch/pointer check of the hint line
+  runs in WebKit as well. WebKit e2e run: see the PR body.
 
 ### Tests
 
