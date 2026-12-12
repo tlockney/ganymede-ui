@@ -20,6 +20,7 @@ import {
   waitForIdle,
   waitForReady,
   waitForServiceWorker,
+  watchServiceWorker,
 } from './helpers';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -126,6 +127,7 @@ test.describe('cross-origin isolated Pyodide interrupt', () => {
       return route.abort();
     });
 
+    await watchServiceWorker(page);
     await openPyodideNotebook(page, '/');
 
     // Confirm COOP/COEP isolation holds on first load and once Workbox's

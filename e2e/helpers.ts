@@ -117,21 +117,109 @@ export async function waitForReady(page: Page, timeout = 60_000) {
   });
 }
 
+const swRequests = new WeakMap<Page, string[]>();
+const SW_LOG = 'e2e-sw-log';
+
+/**
+ * Records what happens to the page's service worker as it happens, for
+ * `waitForServiceWorker`'s error: each `register` call and its outcome,
+ * each worker's state changes (`redundant` is a failed install), and
+ * same-origin requests that fail or answer 400 or more. Call it before the
+ * page's first `goto`. A failed first install leaves no registration, so
+ * the states at the end can't tell it from one that never started (#1331).
+ */
+export async function watchServiceWorker(page: Page) {
+  const requests: string[] = [];
+  swRequests.set(page, requests);
+  const sameOrigin = (url: string) => {
+    try {
+      return new URL(url).origin === new URL(page.url()).origin;
+    } catch {
+      return false;
+    }
+  };
+  const note = (line: string) => {
+    requests.push(line);
+    if (requests.length > 20) requests.shift();
+  };
+  page.context().on('requestfailed', req => {
+    if (sameOrigin(req.url())) note(`failed ${req.url()}: ${req.failure()?.errorText ?? ''}`);
+  });
+  page.context().on('response', res => {
+    if (res.status() >= 400 && sameOrigin(res.url())) note(`${res.status()} ${res.url()}`);
+  });
+  await page.addInitScript(key => {
+    if (!('serviceWorker' in navigator)) return;
+    const container = navigator.serviceWorker;
+    const log = (line: string) => {
+      try {
+        const lines = JSON.parse(sessionStorage.getItem(key) ?? '[]') as string[];
+        lines.push(`${Math.round(performance.now())}ms ${location.pathname} ${line}`);
+        sessionStorage.setItem(key, JSON.stringify(lines.slice(-40)));
+      } catch {
+        // No session storage: the error then has the states alone.
+      }
+    };
+    const track = (worker: ServiceWorker | null, label: string) => {
+      if (!worker) return;
+      log(`${label} ${worker.state}`);
+      worker.addEventListener('statechange', () => log(`${label} -> ${worker.state}`));
+    };
+    const register = container.register.bind(container);
+    container.register = async (...args: Parameters<ServiceWorkerContainer['register']>) => {
+      log(`register ${String(args[0])}`);
+      try {
+        const registration = await register(...args);
+        track(registration.installing, 'installing');
+        track(registration.waiting, 'waiting');
+        track(registration.active, 'active');
+        registration.addEventListener('updatefound', () =>
+          track(registration.installing, 'update installing'),
+        );
+        return registration;
+      } catch (error) {
+        log(`register rejected: ${String(error)}`);
+        throw error;
+      }
+    };
+    container.addEventListener('controllerchange', () => log('controllerchange'));
+  }, SW_LOG);
+}
+
+type ServiceWorkerSeen = {
+  supported: boolean;
+  controller?: string | null;
+  registrations?: {
+    scope: string;
+    installing: string | null;
+    waiting: string | null;
+    active: string | null;
+  }[];
+  log: string[];
+};
+
 /**
  * Waits until Workbox's service worker is active and, with `controlled`
  * (the default), controls the page. When it never gets there, the error
- * carries each registration's worker states, so a run that fails says
- * whether install failed, stalled or never started (#1331).
+ * carries each registration's worker states and, if `watchServiceWorker`
+ * ran before the page loaded, what happened to the worker and the failed
+ * same-origin requests along the way (#1331).
  */
 export async function waitForServiceWorker(
   page: Page,
   { controlled = true, timeout = 60_000 }: { controlled?: boolean; timeout?: number } = {},
 ) {
   const deadline = Date.now() + timeout;
-  let last: unknown;
+  let last: ServiceWorkerSeen = { supported: false, log: [] };
   for (;;) {
-    last = await page.evaluate(async () => {
-      if (!('serviceWorker' in navigator)) return { supported: false };
+    last = await page.evaluate(async key => {
+      let log: string[] = [];
+      try {
+        log = JSON.parse(sessionStorage.getItem(key) ?? '[]') as string[];
+      } catch {
+        // No session storage.
+      }
+      if (!('serviceWorker' in navigator)) return { supported: false, log };
       const registrations = await navigator.serviceWorker.getRegistrations();
       return {
         supported: true,
@@ -142,19 +230,17 @@ export async function waitForServiceWorker(
           waiting: r.waiting?.state ?? null,
           active: r.active?.state ?? null,
         })),
+        log,
       };
-    });
-    const state = last as {
-      controller?: string | null;
-      registrations?: { active: string | null }[];
-    };
-    const active = state.registrations?.some(r => r.active === 'activated') ?? false;
-    if (active && (!controlled || state.controller)) return;
+    }, SW_LOG);
+    const active = last.registrations?.some(r => r.active === 'activated') ?? false;
+    if (active && (!controlled || last.controller)) return;
     if (Date.now() > deadline) break;
     await page.waitForTimeout(250);
   }
+  const requests = swRequests.get(page) ?? ['(not watched)'];
   throw new Error(
-    `The service worker didn't ${controlled ? 'control the page' : 'activate'} in ${timeout}ms: ${JSON.stringify(last)}`,
+    `The service worker didn't ${controlled ? 'control the page' : 'activate'} in ${timeout}ms: ${JSON.stringify({ ...last, requests })}`,
   );
 }
 

@@ -12,6 +12,7 @@ import {
   removeFromServer,
   statusLine,
   waitForServiceWorker,
+  watchServiceWorker,
 } from './helpers';
 
 test.use({ serviceWorkers: 'allow' });
@@ -51,6 +52,7 @@ test('opens from the URL ganymede serve prints, runs a cell and saves', async ({
 // kept the Apple apps' kernel from starting (#518; since #557 their
 // kernel web view has its own store, which no worker controls).
 test('serves the kernel page, not the app, under the service worker', async ({ page }) => {
+  await watchServiceWorker(page);
   await page.goto(`${GANYMEDE_URL}/?token=${TOKEN}`);
   await waitForServiceWorker(page);
   for (const path of ['/kernel.html', `/kernel.html?token=${TOKEN}`]) {

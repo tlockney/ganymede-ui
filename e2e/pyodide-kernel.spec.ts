@@ -11,6 +11,7 @@ import {
   waitForIdle,
   waitForReady,
   waitForServiceWorker,
+  watchServiceWorker,
 } from './helpers';
 
 test.use({ serviceWorkers: 'allow' });
@@ -47,6 +48,7 @@ test('runs Python (Pyodide) offline: execute, input(), matplotlib, ipywidgets, D
     return route.abort();
   });
 
+  await watchServiceWorker(page);
   await page.goto('/');
   await useThisBrowser(page);
   await expect(page.getByRole('button', { name: /This browser/ })).toBeVisible({ timeout: 60_000 });

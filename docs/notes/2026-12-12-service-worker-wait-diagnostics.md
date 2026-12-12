@@ -7,9 +7,14 @@ Both passed on retry, and the traces couldn't be read, so nothing says
 whether the install failed on a precache fetch, stalled, or never started.
 
 The specs that wait for the worker now call `waitForServiceWorker` in
-`e2e/helpers.ts`: it polls for an activated worker (and, by default, a
-controller) and, when it times out, fails with each registration's
-`installing`, `waiting` and `active` states. A bare `ready` in a long
-test no longer spends the whole test timeout either: the wait ends at
-60s with that state in the error. The next failure's log should say which
-of the three it is.
+`e2e/helpers.ts`, which polls for an activated worker (and, by default, a
+controller) and fails at 60s rather than spending the whole test timeout.
+Its error has each registration's `installing`, `waiting` and `active`
+states. Those alone can't tell a failed first install from one that never
+started: with no older worker, a failed install drops the registration,
+so both show none. So `watchServiceWorker`, called before the page loads,
+also records each `register` call and its outcome, each worker's state
+changes (a failed install ends `redundant`), `controllerchange`, and
+same-origin requests that fail or answer 400 or more, and the error
+carries those too. `service-worker-wait.spec.ts` checks the error with
+service workers blocked.
