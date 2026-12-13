@@ -293,21 +293,19 @@ describe('VariablesPanel', () => {
       await waitFor(() => expect(copyBtn('arr')).toHaveTextContent('✓'));
     });
 
-    it('shows no Copied for a failed fetch, and the next click asks again', async () => {
+    it('copies the summary when the fetch finds no bundle, and the next click asks again', async () => {
       let fail = true;
       const { writeText, richCalls } = setup(() =>
         fail ? undefined : { data: { 'text/plain': FULL } },
       );
       await screen.findByRole('button', { name: 'Copy value of arr' });
       await userEvent.click(copyBtn('arr'));
-      await waitFor(() => expect(richCalls()).toBe(1));
-      await act(() => new Promise(r => setTimeout(r, 20)));
-      expect(writeText).not.toHaveBeenCalled();
-      expect(copyBtn('arr')).toHaveTextContent('⧉');
+      await waitFor(() => expect(copyBtn('arr')).toHaveTextContent('✓'));
+      expect(richCalls()).toBe(1);
+      expect(writeText).toHaveBeenLastCalledWith('Array(4)');
       fail = false;
       await userEvent.click(copyBtn('arr'));
-      await waitFor(() => expect(copyBtn('arr')).toHaveTextContent('✓'));
-      expect(writeText).toHaveBeenCalledWith(FULL);
+      await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(FULL));
       expect(richCalls()).toBe(2);
     });
 

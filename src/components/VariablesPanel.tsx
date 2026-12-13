@@ -179,7 +179,7 @@ export function VariablesPanel({
 
   // The whole text of an expandable row, by its evaluateName: one request per row per refresh
   // (#1336). The cache is dropped when the rows are replaced (a refresh) or the kernel changes;
-  // a failed fetch is forgotten so the next click asks again.
+  // a fetch that finds no bundle copies the summary and is forgotten, so the next click asks again.
   const nodeCopyRef = useRef<{
     kernel: DebugKernel | undefined;
     snapshot: number;
@@ -201,10 +201,9 @@ export function VariablesPanel({
       inspectName,
       node.value,
     ).then(({ text, found }) => {
-      if (!found) {
-        if (byName.get(inspectName) === promise) byName.delete(inspectName);
-        return null;
-      }
+      // As in the dialog: no bundle (a kernel without rich inspection, or a failed request)
+      // copies the summary, and is forgotten so the next click asks again.
+      if (!found && byName.get(inspectName) === promise) byName.delete(inspectName);
       return text;
     });
     byName.set(inspectName, promise);
