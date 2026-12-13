@@ -22,6 +22,7 @@ import {
   type VariablePageInfo,
   useVariables,
 } from '../lib/useVariables';
+import { fetchVariableCopyText, writeClipboard } from '../lib/variable-copy';
 
 type Props = {
   /** The notebook's running kernel; none before the first run. */
@@ -139,6 +140,7 @@ export function VariablesPanel({
     dismissEval,
     pinExpression,
     unpinExpression,
+    snapshot,
   } = useVariables(kernel, status, true);
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -147,26 +149,80 @@ export function VariablesPanel({
   const [historyCursor, setHistoryCursor] = useState<number | null>(null);
   const draftBeforeHistoryRef = useRef('');
 
-  useEffect(
-    () => () => {
+  const aliveRef = useRef(true);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
       if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
-    },
-    [],
-  );
+    };
+  }, []);
+
+  const showCopied = (key: string) => {
+    if (!aliveRef.current) return;
+    setCopiedKey(key);
+    if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedKey(cur => (cur === key ? null : cur));
+    }, 1400);
+  };
 
   const copyText = (text: string, key: string) => {
     const clipboard = navigator.clipboard;
     if (!clipboard?.writeText) return;
     void clipboard
       .writeText(text)
-      .then(() => {
-        setCopiedKey(key);
-        if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = window.setTimeout(() => {
-          setCopiedKey(cur => (cur === key ? null : cur));
-        }, 1400);
-      })
+      .then(() => showCopied(key))
       .catch(() => {});
+  };
+
+  // The whole text of an expandable row, by its evaluateName: one request per row per refresh
+  // (#1336). The cache is dropped when the rows are replaced (a refresh) or the kernel changes;
+  // a failed fetch is forgotten so the next click asks again.
+  const nodeCopyRef = useRef<{
+    kernel: DebugKernel | undefined;
+    snapshot: number;
+    byName: Map<string, Promise<string | null>>;
+  }>({ kernel: undefined, snapshot: -1, byName: new Map() });
+
+  const copyTextForNode = (node: VariableNode): Promise<string | null> => {
+    const inspectName = node.evaluateName?.trim() ?? '';
+    if (!kernel || !inspectName) return Promise.resolve(node.value);
+    const cache = nodeCopyRef.current;
+    if (cache.kernel !== kernel || cache.snapshot !== snapshot.current) {
+      nodeCopyRef.current = { kernel, snapshot: snapshot.current, byName: new Map() };
+    }
+    const { byName } = nodeCopyRef.current;
+    const cached = byName.get(inspectName);
+    if (cached) return cached;
+    const promise: Promise<string | null> = fetchVariableCopyText(
+      kernel,
+      inspectName,
+      node.value,
+    ).then(({ text, found }) => {
+      if (!found) {
+        if (byName.get(inspectName) === promise) byName.delete(inspectName);
+        return null;
+      }
+      return text;
+    });
+    byName.set(inspectName, promise);
+    return promise;
+  };
+
+  // A row's Copy puts its whole value on the clipboard (#1336): a row with children shows only
+  // a summary (`Array(4)`), so its text is fetched; `writeClipboard` keeps the write inside the
+  // click. "Copied" shows once the write has resolved.
+  const copyRowValue = (node: VariableNode, key: string) => {
+    if (!node.variablesReference || !node.evaluateName?.trim() || !kernel) {
+      copyText(node.value, key);
+      return;
+    }
+    void writeClipboard(null, () => copyTextForNode(node)).then(
+      () => showCopied(key),
+      () => {},
+    );
   };
 
   const renderRows = (
@@ -243,7 +299,7 @@ export function VariablesPanel({
                 aria-label={`Copy value of ${node.name}`}
                 onClick={e => {
                   e.stopPropagation();
-                  copyText(node.value, valCopyKey);
+                  copyRowValue(node, valCopyKey);
                 }}
               >
                 {copiedKey === valCopyKey ? '✓' : '⧉'}
