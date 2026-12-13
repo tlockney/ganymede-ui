@@ -2587,6 +2587,52 @@ describe('useVariables page step during a refresh', () => {
       expect(starts).toEqual([0, 0]);
     });
 
+    it('reloads a re-expanded node at its recorded page', async () => {
+      const { plan, starts, held, gate, kernel } = setup();
+      const { result, ready, refresh } = await openUnexpanded(kernel);
+      await act(async () => {
+        await result.current.pinExpression('arr');
+        await result.current.pinExpression('arr2');
+      });
+      const node = () => ready().pinned![0]!.node!;
+      await act(async () => {
+        await result.current.toggle(node());
+      });
+      await act(async () => {
+        await result.current.setPage(node(), 50);
+      });
+      expect(node().children?.[0]?.name).toBe('50');
+      // Collapsed: no children, but the page stays recorded.
+      await act(async () => {
+        await result.current.toggle(node());
+      });
+      refresh();
+      await waitFor(() => expect(node().children).toBeUndefined());
+      await settle();
+
+      const g = gate('arr2');
+      refresh();
+      await waitFor(() => expect(g.hits).toBe(1));
+      starts.length = 0;
+      plan.push('hold');
+      let step!: Promise<void>;
+      act(() => {
+        step = result.current.toggle(node());
+      });
+      expect(held).toHaveLength(1);
+      g.open();
+      await waitFor(() => expect(starts).toEqual([50, 50]));
+      await waitFor(() => expect(node().children?.[0]?.name).toBe('50'));
+
+      held[0]!.release();
+      await act(async () => {
+        await step;
+      });
+      await settle();
+      expect(node().children?.[0]?.name).toBe('50');
+      expect(starts).toEqual([50, 50]);
+    });
+
     it('does not load a node collapsed again before the refresh commits', async () => {
       const { plan, starts, held, gate, kernel } = setup();
       const { result, ready, refresh } = await openUnexpanded(kernel);
