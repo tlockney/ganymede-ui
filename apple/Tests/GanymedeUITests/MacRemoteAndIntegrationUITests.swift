@@ -499,11 +499,19 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertTrue(subPwd.hasSuffix("/sub"), "New Terminal should start in the notebook's folder, got \(subPwd)")
 
-        // The panel's + menu offers New Terminal and the machine's terminal.
+        // A click on the panel's + starts another machine shell; holding it
+        // opens its menu, which offers New Terminal and the machine's terminal.
         let plus = element("bottom-panel-new-terminal")
         waitFor(plus, timeout: 5)
         plus.click()
-        XCTAssertTrue(plus.menuItems["New Terminal"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            waitUntil(timeout: 10) {
+                self.element("bottom-panel").buttons.matching(NSPredicate(format: "label == 'Terminal on Lab Server'")).count >= 3
+            },
+            "A click on + should add a third Terminal on Lab Server tab"
+        )
+        plus.press(forDuration: 1.2)
+        XCTAssertTrue(plus.menuItems["New Terminal"].firstMatch.waitForExistence(timeout: 5), "Holding + should open its menu")
         XCTAssertTrue(plus.menuItems["Lab Server (Server)"].firstMatch.exists, "The + menu should offer Lab Server (Server)")
         app.typeKey(.escape, modifierFlags: [])
 
