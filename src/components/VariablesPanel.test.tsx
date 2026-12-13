@@ -261,21 +261,23 @@ describe('VariablesPanel', () => {
 
     it('asks again after a refresh', async () => {
       let version = 1;
-      const { writeText, richCalls, view, ui } = setup(() => ({
+      const { kernel, writeText, richCalls, view, ui } = setup(() => ({
         data: { 'text/plain': `v${version}` },
       }));
       await screen.findByRole('button', { name: 'Copy value of arr' });
       await userEvent.click(copyBtn('arr'));
       await waitFor(() => expect(writeText).toHaveBeenLastCalledWith('v1'));
       version = 2;
+      const listCalls = () =>
+        kernel.requestDebug.mock.calls.filter(c => c[0].command === 'inspectVariables').length;
+      const before = listCalls();
       view.rerender(ui('busy'));
       view.rerender(ui('idle'));
-      await waitFor(() => expect(richCalls()).toBe(1));
-      // The refresh commits after its debounce; Copy until the text changes.
-      await waitFor(async () => {
-        await userEvent.click(copyBtn('arr'));
-        expect(writeText).toHaveBeenLastCalledWith('v2');
-      });
+      // The refresh asks the kernel for the rows again; its answer replaces them.
+      await waitFor(() => expect(listCalls()).toBeGreaterThan(before));
+      await act(async () => {});
+      await userEvent.click(copyBtn('arr'));
+      await waitFor(() => expect(writeText).toHaveBeenLastCalledWith('v2'));
       expect(richCalls()).toBe(2);
     });
 
@@ -307,6 +309,139 @@ describe('VariablesPanel', () => {
       await userEvent.click(copyBtn('arr'));
       await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(FULL));
       expect(richCalls()).toBe(2);
+    });
+
+    describe('a string the kernel cut short', () => {
+      const LONG = 'x'.repeat(240);
+      const cutRows = () => ({
+        variables: [
+          {
+            name: 's',
+            value: `"${'x'.repeat(199)}…"`,
+            type: 'string',
+            variablesReference: 0,
+            evaluateName: 'ctx.s',
+          },
+          {
+            name: 'u',
+            value: `'${'y'.repeat(9)}…`,
+            type: 'string',
+            variablesReference: 0,
+            evaluateName: 'ctx.u',
+          },
+        ],
+      });
+
+      it('fetches and copies the full text of a leaf whose summary ends in an ellipsis', async () => {
+        const writeText = vi.fn(async (_text: string) => {});
+        Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+        const kernel = debugKernel({
+          inspectVariables: cutRows,
+          richInspectVariables: (a: Record<string, unknown>) => ({
+            data: { 'text/plain': a.variableName === 'ctx.u' ? 'yyyyyyyyyfull' : LONG },
+          }),
+        });
+        render(<VariablesPanel kernel={kernel} status="idle" onClose={() => {}} />);
+        await screen.findByRole('button', { name: 'Copy value of s' });
+        await userEvent.click(copyBtn('s'));
+        await waitFor(() => expect(copyBtn('s')).toHaveTextContent('✓'));
+        expect(writeText).toHaveBeenLastCalledWith(LONG);
+        // An unquoted summary that ends in the ellipsis is fetched as well.
+        await userEvent.click(copyBtn('u'));
+        await waitFor(() => expect(writeText).toHaveBeenLastCalledWith('yyyyyyyyyfull'));
+        const rich = kernel.requestDebug.mock.calls.filter(
+          c => c[0].command === 'richInspectVariables',
+        );
+        expect(rich).toHaveLength(2);
+      });
+    });
+
+    const heldFetch = () => {
+      let release!: () => void;
+      const held = new Promise<void>(resolve => (release = resolve));
+      const writeText = vi.fn(async (_text: string) => {});
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      const base = debugKernel({ inspectVariables: rows });
+      const kernel = {
+        ...base,
+        requestDebug: vi.fn((content: { command: string }) => {
+          const r = base.requestDebug(content as never) as { done: Promise<unknown> };
+          return content.command === 'richInspectVariables'
+            ? {
+                done: held.then(() => ({
+                  content: { success: true, body: { data: { 'text/plain': 'old' } } },
+                })),
+              }
+            : r;
+        }),
+      } as unknown as typeof base;
+      const ui = (status: string) => (
+        <VariablesPanel kernel={kernel} status={status} onClose={() => {}} />
+      );
+      const view = render(ui('idle'));
+      return { view, ui, kernel, writeText, release: () => release() };
+    };
+
+    it('writes nothing, and shows no Copied, when the rows were replaced while the fetch was out', async () => {
+      const { view, ui, kernel, writeText, release } = heldFetch();
+      await screen.findByRole('button', { name: 'Copy value of arr' });
+      await userEvent.click(copyBtn('arr'));
+      await waitFor(() =>
+        expect(
+          kernel.requestDebug.mock.calls.some(c => c[0].command === 'richInspectVariables'),
+        ).toBe(true),
+      );
+      const listCalls = () =>
+        kernel.requestDebug.mock.calls.filter(c => c[0].command === 'inspectVariables').length;
+      const before = listCalls();
+      view.rerender(ui('busy'));
+      view.rerender(ui('idle'));
+      await waitFor(() => expect(listCalls()).toBeGreaterThan(before));
+      await act(async () => new Promise(r => setTimeout(r, 400)));
+      await act(async () => release());
+      await act(async () => new Promise(r => setTimeout(r, 50)));
+      expect(writeText).not.toHaveBeenCalled();
+      expect(copyBtn('arr')).toHaveTextContent('⧉');
+    });
+
+    it('writes nothing when the panel unmounts while the fetch is out', async () => {
+      const { view, kernel, writeText, release } = heldFetch();
+      await screen.findByRole('button', { name: 'Copy value of arr' });
+      await userEvent.click(copyBtn('arr'));
+      await waitFor(() =>
+        expect(
+          kernel.requestDebug.mock.calls.some(c => c[0].command === 'richInspectVariables'),
+        ).toBe(true),
+      );
+      view.unmount();
+      await act(async () => release());
+      await act(async () => new Promise(r => setTimeout(r, 50)));
+      expect(writeText).not.toHaveBeenCalled();
+    });
+
+    it('sets no Copied timer when the panel unmounts while the write is out', async () => {
+      const { view, writeText } = setup();
+      let finish!: () => void;
+      writeText.mockImplementationOnce(
+        () => new Promise<void>(resolve => (finish = () => resolve())),
+      );
+      await screen.findByRole('button', { name: 'Copy value of arr' });
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await userEvent.click(copyBtn('arr'));
+        await waitFor(() => expect(writeText).toHaveBeenCalledWith(FULL));
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        view.unmount();
+        await act(async () => finish());
+        await act(async () => {
+          vi.advanceTimersByTime(100);
+        });
+        expect(vi.getTimerCount()).toBe(0);
+        expect(error).not.toHaveBeenCalled();
+      } finally {
+        error.mockRestore();
+        vi.useRealTimers();
+      }
     });
 
     it('clears the Copied timer on unmount', async () => {

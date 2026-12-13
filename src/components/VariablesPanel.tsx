@@ -177,8 +177,10 @@ export function VariablesPanel({
       .catch(() => {});
   };
 
-  // The whole text of an expandable row, by its evaluateName: one request per row per refresh
-  // (#1336). The cache is dropped when the rows are replaced (a refresh) or the kernel changes;
+  // The whole text of a row, by its evaluateName: one request per row per refresh (#1336). The
+  // cache is dropped when the rows are replaced (a refresh) or the kernel changes. The kernel is
+  // kept in the key although a kernel change also bumps `snapshot`: that bump runs in an effect
+  // after the render, so the key must not rely on it alone;
   // a fetch that finds no bundle copies the summary and is forgotten, so the next click asks again.
   const nodeCopyRef = useRef<{
     kernel: DebugKernel | undefined;
@@ -210,15 +212,30 @@ export function VariablesPanel({
     return promise;
   };
 
-  // A row's Copy puts its whole value on the clipboard (#1336): a row with children shows only
-  // a summary (`Array(4)`), so its text is fetched; `writeClipboard` keeps the write inside the
-  // click. "Copied" shows once the write has resolved.
+  // A row's Copy puts its whole value on the clipboard (#1336). Two kinds of row show only part of
+  // it: one with children (`Array(4)`) and a string the kernel cut at 200 characters, which ends
+  // in `…` (cdp-kernel's formatString emits `"text…"`, JSON-quoted). Both fetch their text by
+  // `evaluateName`; any other leaf copies `node.value` at once, with no request. `writeClipboard`
+  // keeps the write inside the click, and "Copied" shows once the write has resolved. The text is
+  // dropped (nothing is written, no "Copied") when the panel unmounted, the kernel changed or
+  // the rows were replaced while the fetch was out: it then belongs to a value no longer shown.
+  const kernelRef = useRef(kernel);
+  kernelRef.current = kernel;
   const copyRowValue = (node: VariableNode, key: string) => {
-    if (!node.variablesReference || !node.evaluateName?.trim() || !kernel) {
+    const cut = /…["']?$/.test(node.value);
+    if (!(node.variablesReference || cut) || !node.evaluateName?.trim() || !kernel) {
       copyText(node.value, key);
       return;
     }
-    void writeClipboard(null, () => copyTextForNode(node)).then(
+    const clickKernel = kernel;
+    const clickSnapshot = snapshot.current;
+    void writeClipboard(null, () =>
+      copyTextForNode(node).then(text =>
+        !aliveRef.current || kernelRef.current !== clickKernel || snapshot.current !== clickSnapshot
+          ? null
+          : text,
+      ),
+    ).then(
       () => showCopied(key),
       () => {},
     );
