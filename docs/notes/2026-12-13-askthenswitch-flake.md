@@ -15,16 +15,14 @@ save and let the command through. A test bug, not an app one: a person
 cannot ask a command inside that one-effect gap, and the app is
 right to ignore a controller for another notebook.
 
-**Fix.** `openMoons` also waits for the `Moons` title button, which the
-toolbar takes from the controller the app holds, before the `Edited`
-wait. No retries and no longer timeouts. The app is unchanged.
+**Fix.** `openMoons` also waits for the toolbar title (`.title`) to read
+`Moons` before the `Edited` wait. The title comes from the controller the
+app holds; the sidebar row's `Moons` button does not, so waiting on it
+(the first try) only narrowed the race. With the mock's `onController`
+delayed by 60 ms, the sidebar wait failed all four tests and the title
+wait passed them. No retries and no longer timeouts. The app is
+unchanged.
 
 **Runs** of `npx vitest run src/App.test.tsx -t "asked on the first server"`
-(the four askThenSwitch tests), 40 runs each:
-
-|                                 | Failing runs |
-| ------------------------------- | ------------ |
-| Before, idle machine            | 1 of 40      |
-| Before, 4 busy loops on 4 cores | 1 of 40      |
-| After, idle machine             | 0 of 40      |
-| After, 4 busy loops on 4 cores  | 0 of 40      |
+(the four askThenSwitch tests): before, 1 of 40 runs failed (idle) and 1 of
+40 under load; after, 0 of 30 runs failed.

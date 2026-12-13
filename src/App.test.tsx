@@ -7398,9 +7398,10 @@ describe('a backend that arrives while the first one still serves the page (#122
     // The pane shows Moons a render before its controller reaches the app.
     // Until then the app still holds Orbits' controller, whose path is not
     // the open one, so a command's save-first check sees nothing to save,
-    // and the toolbar still shows Orbits' "Edited". The title names the
-    // notebook of the controller the app holds.
-    await screen.findByRole('button', { name: 'Moons' });
+    // and the toolbar still shows Orbits' "Edited". The toolbar title names
+    // the notebook of the controller the app holds (not the sidebar row,
+    // which shows Moons as soon as it is open).
+    await screen.findByText('Moons', { selector: '.title' });
     await screen.findByRole('button', { name: /^Edited/ });
   };
 
