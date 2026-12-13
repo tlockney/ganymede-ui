@@ -212,10 +212,14 @@ export function VariablesPanel({
     return promise;
   };
 
-  // A row's Copy puts its whole value on the clipboard (#1336). Two kinds of row show only part of
-  // it: one with children (`Array(4)`) and a string the kernel cut at 200 characters, which ends
-  // in `…` (cdp-kernel's formatString emits `"text…"`, JSON-quoted). Both fetch their text by
-  // `evaluateName`; any other leaf copies `node.value` at once, with no request. `writeClipboard`
+  // A row's Copy puts the kernel's full text form on the clipboard, as the dialog's Copy does
+  // (#1336, #1304). For a string that is cdp-kernel's text/plain (Node util.inspect: single-quoted,
+  // joined with `+` when multi-line, itself cut past 10,000 characters). Two kinds of row show
+  // only part of it: one with children (`Array(4)`) and a string the kernel cut at 200 characters,
+  // which ends in `…` (cdp-kernel's formatString emits `"text…"`, JSON-quoted). Both fetch their
+  // text by `evaluateName`; any other leaf copies `node.value` at once, with no request. A short
+  // string that happens to end in `…` (e.g. "Loading…") also asks the kernel, which is harmless:
+  // the text it gets back is that string. `writeClipboard`
   // keeps the write inside the click, and "Copied" shows once the write has resolved. The text is
   // dropped (nothing is written, no "Copied") when the panel unmounted, the kernel changed or
   // the rows were replaced while the fetch was out: it then belongs to a value no longer shown.

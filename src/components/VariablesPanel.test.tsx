@@ -1,5 +1,6 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { VariablesPanel } from './VariablesPanel';
 import { pageRangeLabel, resetHideFunctionsForTests } from '../lib/variables';
@@ -417,6 +418,24 @@ describe('VariablesPanel', () => {
       await act(async () => release());
       await act(async () => new Promise(r => setTimeout(r, 50)));
       expect(writeText).not.toHaveBeenCalled();
+    });
+
+    it('shows Copied under StrictMode, which runs the mount effect twice (src/main.tsx)', async () => {
+      const writeText = vi.fn(async (_text: string) => {});
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      const kernel = debugKernel({
+        inspectVariables: rows,
+        richInspectVariables: () => ({ data: { 'text/plain': FULL } }),
+      });
+      render(
+        <StrictMode>
+          <VariablesPanel kernel={kernel} status="idle" onClose={() => {}} />
+        </StrictMode>,
+      );
+      await screen.findByRole('button', { name: 'Copy value of arr' });
+      await userEvent.click(copyBtn('arr'));
+      await waitFor(() => expect(copyBtn('arr')).toHaveTextContent('✓'));
+      expect(writeText).toHaveBeenCalledWith(FULL);
     });
 
     it('sets no Copied timer when the panel unmounts while the write is out', async () => {

@@ -38,7 +38,7 @@ export function writeClipboard(
 }
 
 /**
- * The whole value of the variable `inspectName` as plain text (#1304): fetches its rich bundle
+ * The kernel's full text form of the variable `inspectName`, as the dialog copies it (#1304): fetches its rich bundle
  * and takes the text Copy puts on the clipboard. `found` is false when the kernel returned no
  * bundle (unsupported or failed); `text` is then the plain `fallback`, so a caller can copy the
  * summary or treat it as a failure and ask again.
