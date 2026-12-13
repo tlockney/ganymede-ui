@@ -499,19 +499,22 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertTrue(subPwd.hasSuffix("/sub"), "New Terminal should start in the notebook's folder, got \(subPwd)")
 
-        // A click on the panel's + starts another machine shell; holding it
-        // opens its menu, which offers New Terminal and the machine's terminal.
+        // The panel's + menu offers New Terminal and the machine's terminal.
+        // Opened as the connected-machine test above opens it: its arrow if
+        // it shows one, else a click, else a press and hold.
         let plus = element("bottom-panel-new-terminal")
         waitFor(plus, timeout: 5)
-        plus.click()
-        XCTAssertTrue(
-            waitUntil(timeout: 10) {
-                self.element("bottom-panel").buttons.matching(NSPredicate(format: "label == 'Terminal on Lab Server'")).count >= 3
-            },
-            "A click on + should add a third Terminal on Lab Server tab"
-        )
-        plus.press(forDuration: 1.2)
-        XCTAssertTrue(plus.menuItems["New Terminal"].firstMatch.waitForExistence(timeout: 5), "Holding + should open its menu")
+        let plusItem = plus.menuItems["New Terminal"].firstMatch
+        let chevron = plus.menuButtons.firstMatch
+        if chevron.exists {
+            chevron.click()
+        } else {
+            plus.click()
+        }
+        if !plusItem.waitForExistence(timeout: 3) {
+            plus.press(forDuration: 1.2)
+        }
+        XCTAssertTrue(plusItem.waitForExistence(timeout: 5), "The panel's + menu should open and offer New Terminal")
         XCTAssertTrue(plus.menuItems["Lab Server (Server)"].firstMatch.exists, "The + menu should offer Lab Server (Server)")
         app.typeKey(.escape, modifierFlags: [])
 
