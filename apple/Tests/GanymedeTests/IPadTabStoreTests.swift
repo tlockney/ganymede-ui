@@ -1121,6 +1121,48 @@ final class IPadTabStoreTests: XCTestCase {
         XCTAssertEqual(store.referenceInsertTarget(), delta?.id)
     }
 
+    /// A sleeping notebook left in the journal stays out of Insert's reach
+    /// after a relaunch (#1211): the restored tab keeps `cachedEditsCells`,
+    /// and a saved set from an older build, which has none, still decodes.
+    func testRestoredTabKeepsWhetherItsNotebookTookEdits() throws {
+        let store = makeStore()
+        for (name, journal) in [("alpha", false), ("beta", true)] {
+            let path = "Ganymede/\(name).ipynb"
+            let id = store.openNotebook(path: path, place: .thisDevice)
+            let tab = store.session(id: id)?.pageTab
+            var state = makeState(path: path)
+            state.notebookOpen = true
+            state.journal = journal
+            tab?.page.update(state)
+            tab?.syncFromPageState()
+        }
+        _ = store.openReference(page: "api/cells")
+
+        let saved = try XCTUnwrap(IPadRestorableTabSet(saved: store.restorableTabSet.encoded()))
+        let relaunched = makeStore()
+        relaunched.restore(from: saved)
+        let restored = relaunched.allPageTabs
+        let alpha = try XCTUnwrap(restored.first { $0.target.notebookPath == "Ganymede/alpha.ipynb" })
+        let beta = try XCTUnwrap(restored.first { $0.target.notebookPath == "Ganymede/beta.ipynb" })
+        XCTAssertFalse(beta.isHydrated)
+        XCTAssertEqual(beta.cachedEditsCells, false)
+        XCTAssertFalse(beta.takesReferenceExample, "beta was left in the journal")
+        XCTAssertEqual(alpha.cachedEditsCells, true)
+        XCTAssertTrue(alpha.takesReferenceExample)
+        XCTAssertEqual(relaunched.referenceInsertTarget(), alpha.id)
+
+        // An older build's saved page tab has no editsCells: nil, as before.
+        let older = #"{"tabs":[{"page":{"target":"#
+            + String(decoding: try JSONEncoder().encode(IPadTabTarget.notebook(path: "Ganymede/old.ipynb", place: .thisDevice)), as: UTF8.self)
+            + #","language":"typescript"}}],"selectedIndex":0}"#
+        let decoded = try XCTUnwrap(IPadRestorableTabSet(saved: older))
+        guard case .page(_, _, let language, _, let editsCells) = try XCTUnwrap(decoded.tabs.first) else {
+            return XCTFail("a page tab")
+        }
+        XCTAssertEqual(language, "typescript")
+        XCTAssertNil(editsCells)
+    }
+
     /// Insert wakes a sleeping target behind the reference tab (#1211): it
     /// is hydrated, not selected, and the pool doesn't put it straight back
     /// to sleep to make room, even when every other live tab is dirty, or

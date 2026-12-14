@@ -30,6 +30,10 @@ waking tab whose notebook never opened) switched tabs and showed nothing.
   reference tab, and the insert waits for its notebook. The pool makes room
   by putting another tab to sleep (`evictIfNeeded(sparing:)`), never the one
   just woken, even when every other live tab is dirty or busy.
+- A restored iPad tab keeps whether its notebook took edits: the saved tab
+  set carries `cachedEditsCells` (`editsCells`, absent from older builds'
+  JSON), so a sleeping notebook left in the journal isn't Insert's target
+  again after a relaunch.
 
 ### Tests
 
@@ -45,6 +49,11 @@ waking tab whose notebook never opened) switched tabs and showed nothing.
   the one its request names, once.
 - `APIReferenceTests`: an Insert message's `request` parses, and a refusal
   names the request it answers.
+- `App.test.tsx`: `insert-snippet` inserts through the notebook shown once
+  the room is editable: a re-rendered notebook's new controller takes the
+  cell, and another notebook shown by then answers false with no cell.
+- `IPadTabStoreTests.testRestoredTabKeepsWhetherItsNotebookTookEdits`: a
+  restored journal notebook isn't a target; an older saved set decodes.
 - `IPadTabStoreTests.testWakingTheReferenceInsertTargetKeepsItLiveBehindTheReference`:
   the woken target is hydrated and not selected, and stays hydrated with
   four other live tabs that are all dirty, or all busy.

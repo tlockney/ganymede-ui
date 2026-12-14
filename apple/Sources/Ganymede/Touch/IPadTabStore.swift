@@ -175,7 +175,8 @@ final class IPadPageTabState: Identifiable {
         lastFocusedAt: Int = 0,
         cachedTitle: String? = nil,
         cachedLanguage: String? = nil,
-        cachedMachineName: String? = nil
+        cachedMachineName: String? = nil,
+        cachedEditsCells: Bool? = nil
     ) {
         self.id = id
         self.target = target
@@ -185,6 +186,7 @@ final class IPadPageTabState: Identifiable {
         self.cachedTitle = cachedTitle
         self.cachedLanguage = cachedLanguage
         self.cachedMachineName = cachedMachineName
+        self.cachedEditsCells = cachedEditsCells
         self.loadedPlace = target.place
         self.loadedTarget = target
         self.pendingOpenPath = target.notebookPath
@@ -498,7 +500,16 @@ struct IPadTabDescriptor: Identifiable, Equatable {
 /// `@SceneStorage("ipad.tabs")`.
 struct IPadRestorableTabSet: Codable, Equatable {
     enum SavedTab: Codable, Equatable {
-        case page(target: IPadTabTarget, title: String?, language: String?, machineName: String?)
+        /// `editsCells` is the tab's `cachedEditsCells` (#1211), so a
+        /// sleeping notebook left in the journal or read-only stays out of
+        /// Insert's reach after a relaunch; absent from older builds' JSON.
+        case page(
+            target: IPadTabTarget,
+            title: String?,
+            language: String?,
+            machineName: String?,
+            editsCells: Bool? = nil
+        )
         case editor(request: EditorRequest)
         /// The bundled API reference (#1160): the page and heading it showed.
         /// Nothing in it belongs to a place, so the tab reopens on this device.
@@ -1393,7 +1404,8 @@ final class IPadTabStore {
                     target: tab.target,
                     title: tab.page.state.title ?? tab.page.state.console?.name ?? tab.cachedTitle,
                     language: tab.page.state.kernelLanguage ?? tab.cachedLanguage,
-                    machineName: tab.cachedMachineName
+                    machineName: tab.cachedMachineName,
+                    editsCells: tab.cachedEditsCells
                 )
             case .editor(let tab):
                 return .editor(request: tab.request)
@@ -1416,7 +1428,7 @@ final class IPadTabStore {
         for (index, item) in saved.tabs.enumerated() {
             let isSelected = index == selectedIndex
             switch item {
-            case .page(let target, let title, let language, let machineName):
+            case .page(let target, let title, let language, let machineName, let editsCells):
                 let tab = IPadPageTabState(
                     target: target,
                     page: pageModelFactory(),
@@ -1424,7 +1436,8 @@ final class IPadTabStore {
                     lastFocusedAt: isSelected ? nextFocusStamp() : 0,
                     cachedTitle: title,
                     cachedLanguage: language,
-                    cachedMachineName: machineName
+                    cachedMachineName: machineName,
+                    cachedEditsCells: editsCells
                 )
                 restored.append(IPadTabSession(tab))
             case .editor(let request):
