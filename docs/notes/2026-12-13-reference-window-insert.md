@@ -27,3 +27,11 @@ when Insert runs.
 - `APIReferenceTests.testReferenceExampleWiringReachesTheCoordinator` checks
   that `APIReferenceWindow` hands the window's target and its show step to
   `APIReferenceView`.
+- `MacWorkspaceUITests.testReferenceWindowInsertGoesToANotebookWindowOpenedAfterIt`
+  (macOS UI): the reference window opens alone with Insert disabled; a
+  notebook window opened after it, with its notebook tab covered by a text
+  file, enables Insert, which brings that window to the front on the
+  notebook tab with the example's cell added.
+- `MacWorkspaceUITests.testReferenceWindowInsertGoesToTheFrontNotebookWindow`
+  (macOS UI): with two notebook windows, Insert goes to whichever is in
+  front.
