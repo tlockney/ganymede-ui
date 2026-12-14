@@ -301,14 +301,18 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
     @discardableResult
     private func bringToFront(_ window: XCUIElement) -> XCUIElement {
         let title = (try? window.snapshot())?.title ?? ""
-        // The title bar: clicks there move no tab and press no control.
-        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 10)).click()
+        // Window › its title: a window behind another can't be clicked.
+        let menu = app.menuBars.menuBarItems["Window"]
+        menu.click()
+        waitFor(menu.menuItems[title], timeout: 5).click()
         XCTAssertTrue(waitUntil(timeout: 10) { self.frontWindowTitle() == title }, "\(title) came in front")
         return window
     }
 
     private func insertButtons(in window: XCUIElement) -> XCUIElementQuery {
-        window.webViews.buttons.matching(NSPredicate(format: "label == 'Insert into notebook'"))
+        // A web page's button on macOS has its text as its title, not label.
+        window.webViews.buttons.matching(
+            NSPredicate(format: "title == 'Insert into notebook' OR label == 'Insert into notebook'"))
     }
 
     /// The first enabled Insert into notebook button on the reference page.
@@ -328,9 +332,10 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
         return (try? run.snapshot()) != nil
     }
 
-    /// The code cells' editors in `window`'s page.
+    /// The code cells' editors in `window`'s notebook page: the most in any
+    /// of its web views, as a tab that showed a text file keeps one too.
     private func codeCells(in window: XCUIElement) -> Int {
-        window.webViews.firstMatch.textViews.count
+        window.webViews.allElementsBoundByIndex.map { $0.textViews.count }.max() ?? 0
     }
 
     /// Whether a cell in `window` holds the code of the page's first
@@ -338,7 +343,7 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
     /// splits a line into spans, so the match is on one word.
     private func hasExampleCode(in window: XCUIElement) -> Bool {
         let code = NSPredicate(format: "label CONTAINS 'display' OR value CONTAINS 'display'")
-        return window.webViews.firstMatch.textViews.matching(code).firstMatch.exists
+        return window.webViews.textViews.matching(code).firstMatch.exists
     }
 }
 #endif
