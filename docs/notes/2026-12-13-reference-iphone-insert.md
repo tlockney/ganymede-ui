@@ -20,5 +20,13 @@ screen drops the screens above it, and a reference opened from the list
 - `APIReferenceTests.testPhoneReferenceWiresInsertToItsNotebook`: the
   `.reference` screen passes the target and the path step.
 
+- `IOSReferenceTabUITests.testPhoneInsertFromTheListsReferenceLandsInTheParkedNotebook`
+  (iPhone): a notebook opened from the list and left parked behind it takes
+  the Insert from the list's reference, and the notebook screen comes back
+  with one more cell holding the example's code.
+- `IOSReferenceTabUITests.testPhoneInsertFromAReferenceOverTheNotebookReturnsToIt`
+  (iPhone): the same from a reference pushed over the open notebook through
+  Settings › Help.
+
 The iOS tests run in CI; the helper and the wiring check also run in the
 macOS test target, which compiles `PhoneChromeState.swift`.
