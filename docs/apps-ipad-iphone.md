@@ -179,6 +179,16 @@ execution, server shell commands, or workspace file writes).
   scene, and variable and agent updates pause whenever the notebook or
   bottom panel fills the screen over the inspector.
 
+The inspector's Variables controls bar ends with **Expand All** and **Collapse All**
+buttons, which open or close every row the list shows and each pinned
+watch. Expand All loads each container's page, down three levels below the
+shown rows and at most 100 containers per press (press again to continue);
+neither button touches the expression result.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 ### Zen mode
 
 View › Enter Zen Mode (`⌃⌘Z`) and View › Hide Toolbar (`⌥⌘T`) in the iPadOS
@@ -302,7 +312,9 @@ Terminals and text files cover the screen.
   one at the reference's first page. Every example in the reference has a Copy
   button, which puts its code on the clipboard, and an Insert into notebook
   button, which adds a code cell below the active cell of the most recently
-  used awake TypeScript notebook tab in that scene and switches to it. Insert
+  used TypeScript notebook tab in that scene and switches to it, waking the
+  tab if the iPad has put it to sleep; the cell lands once its notebook has
+  opened. Insert
   is disabled when there is no such tab (the line beside the button says to
   open a TypeScript notebook), and in a second iPad window's reference sheet
   for now (#1211), where the line says Insert isn't available there yet. On
@@ -317,8 +329,10 @@ Terminals and text files cover the screen.
   docs and the apps guide in Safari.
 
   > [!NOTE]
-  > **Unreleased.** Insert on the iPhone is available only from a build of
-  > `main` (HEAD); in the latest release it is disabled there.
+  > **Unreleased.** Insert on the iPhone, and into a notebook tab the iPad
+  > has put to sleep, is available only from a build of `main` (HEAD); in
+  > the latest release Insert is disabled on the iPhone and skips sleeping
+  > iPad tabs.
 
   Help > Keyboard Shortcuts (⌥⌘/) in the iPad's menu bar opens the read-only
   list of every key (see [Keyboard shortcuts](shortcuts.md)), and the same

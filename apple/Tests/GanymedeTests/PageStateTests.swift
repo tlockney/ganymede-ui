@@ -337,6 +337,27 @@ final class PageStateTests: XCTestCase {
         XCTAssertNil(PageState(body: body)?.variables)
     }
 
+    func testReadsTheExpandAllState() throws {
+        var body: [String: Any] = [
+            "path": "Io.ipynb", "dirty": false, "status": "idle", "kernel": "cdp",
+            "kernelDisplayName": "TypeScript", "kernelMissing": false, "trusted": true,
+            "cellType": "code", "kernels": [Any](), "backend": NSNull(),
+            "variables": [
+                "state": "ready", "message": NSNull(), "rows": [Any](),
+                "canExpandAll": true, "canCollapseAll": false,
+            ],
+        ]
+        let present = try XCTUnwrap(PageState(body: body)?.variables)
+        XCTAssertEqual(present.canExpandAll, true)
+        XCTAssertEqual(present.canCollapseAll, false)
+
+        // An older page has neither; the inspector then leaves both buttons disabled.
+        body["variables"] = ["state": "ready", "message": NSNull(), "rows": [Any]()]
+        let absent = try XCTUnwrap(PageState(body: body)?.variables)
+        XCTAssertNil(absent.canExpandAll)
+        XCTAssertNil(absent.canCollapseAll)
+    }
+
     func testReadsPagedAndFocusedVariables() throws {
         let body: [String: Any] = [
             "path": "Io.ipynb", "dirty": false, "status": "idle", "kernel": "cdp",
@@ -684,6 +705,33 @@ final class PageStateTests: XCTestCase {
         let header = ro.flatMap { HeaderStatus.make(state: $0, savedOn: "This Mac", runsOn: "This Mac") }
         XCTAssertEqual(header?.save, "Read-only")
         XCTAssertEqual(header?.short, "Read-only · Runs on This Mac")
+    }
+
+    /// A page sets `path` as it starts opening a notebook, and says when
+    /// the notebook has opened (#1211): only then is a command held for the
+    /// notebook, such as the reference's Insert, settled.
+    func testANotebookHasOpenedOnceThePageSaysSo() {
+        var body: [String: Any] = [
+            "path": "Io.ipynb", "dirty": false, "status": "idle", "kernel": "cdp",
+            "kernelDisplayName": "TypeScript", "kernelMissing": false, "trusted": true,
+            "cellType": "code", "kernels": [Any](), "backend": NSNull(),
+        ]
+        // Absent from an older page: it never says it opened.
+        XCTAssertNil(PageState(body: body)?.notebookOpen)
+        XCTAssertEqual(PageState(body: body)?.notebookHasOpened, false)
+
+        body["notebookOpen"] = false
+        XCTAssertEqual(PageState(body: body)?.hasNotebook, true, "the path is set")
+        XCTAssertEqual(PageState(body: body)?.notebookHasOpened, false, "still opening")
+
+        body["notebookOpen"] = true
+        XCTAssertEqual(PageState(body: body)?.notebookHasOpened, true)
+        XCTAssertEqual(PageState(body: body)?.editsCells, true)
+
+        // Opened in the journal: opened, but taking no edits.
+        body["journal"] = true
+        XCTAssertEqual(PageState(body: body)?.notebookHasOpened, true)
+        XCTAssertEqual(PageState(body: body)?.editsCells, false)
     }
 
     /// A data file open in the page has no kernel or cells: the notebook
