@@ -163,16 +163,6 @@ letting you chat about the open notebook, inspect workspace files, review
 inline **Accept / Reject** proposals for cell edits, and approve kernel
 execution, server shell commands, or workspace file writes).
 
-The Variables controls bar ends with **Expand All** and **Collapse All**
-buttons, which open or close every row the list shows and each pinned
-watch. Expand All loads each container's page, down three levels below the
-shown rows and at most 100 containers per press (press again to continue);
-neither button touches the expression result.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 - **Landscape (wide):** opens as a trailing column beside the notebook
   whenever the scene is regular width, wider than tall, and has room for
   both the notebook and inspector (`>= 580` points in the detail area).
@@ -188,6 +178,16 @@ neither button touches the expression result.
   your choice to show it, its tab and its column width are kept per
   scene, and variable and agent updates pause whenever the notebook or
   bottom panel fills the screen over the inspector.
+
+The inspector's Variables controls bar ends with **Expand All** and **Collapse All**
+buttons, which open or close every row the list shows and each pinned
+watch. Expand All loads each container's page, down three levels below the
+shown rows and at most 100 containers per press (press again to continue);
+neither button touches the expression result.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
 
 ### Zen mode
 
