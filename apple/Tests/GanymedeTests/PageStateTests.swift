@@ -687,9 +687,9 @@ final class PageStateTests: XCTestCase {
     }
 
     /// A page sets `path` as it starts opening a notebook, and says when
-    /// the notebook has opened (#1211): only then, and while its cells can
-    /// be edited, does a command such as the reference's Insert land.
-    func testANotebookTakesEditsOnceItHasOpenedAndIsEditable() {
+    /// the notebook has opened (#1211): only then is a command held for the
+    /// notebook, such as the reference's Insert, settled.
+    func testANotebookHasOpenedOnceThePageSaysSo() {
         var body: [String: Any] = [
             "path": "Io.ipynb", "dirty": false, "status": "idle", "kernel": "cdp",
             "kernelDisplayName": "TypeScript", "kernelMissing": false, "trusted": true,
@@ -697,21 +697,20 @@ final class PageStateTests: XCTestCase {
         ]
         // Absent from an older page: it never says it opened.
         XCTAssertNil(PageState(body: body)?.notebookOpen)
-        XCTAssertEqual(PageState(body: body)?.notebookTakesEdits, false)
+        XCTAssertEqual(PageState(body: body)?.notebookHasOpened, false)
 
         body["notebookOpen"] = false
-        XCTAssertEqual(PageState(body: body)?.editsCells, true, "the path is set")
-        XCTAssertEqual(PageState(body: body)?.notebookTakesEdits, false, "still opening")
+        XCTAssertEqual(PageState(body: body)?.hasNotebook, true, "the path is set")
+        XCTAssertEqual(PageState(body: body)?.notebookHasOpened, false, "still opening")
 
         body["notebookOpen"] = true
-        XCTAssertEqual(PageState(body: body)?.notebookTakesEdits, true)
+        XCTAssertEqual(PageState(body: body)?.notebookHasOpened, true)
+        XCTAssertEqual(PageState(body: body)?.editsCells, true)
 
-        // Read-only while its room reconnects, or in the journal.
-        body["readOnly"] = true
-        XCTAssertEqual(PageState(body: body)?.notebookTakesEdits, false)
-        body["readOnly"] = false
+        // Opened in the journal: opened, but taking no edits.
         body["journal"] = true
-        XCTAssertEqual(PageState(body: body)?.notebookTakesEdits, false)
+        XCTAssertEqual(PageState(body: body)?.notebookHasOpened, true)
+        XCTAssertEqual(PageState(body: body)?.editsCells, false)
     }
 
     /// A data file open in the page has no kernel or cells: the notebook

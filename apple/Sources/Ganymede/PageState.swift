@@ -545,10 +545,12 @@ struct PageState: Decodable, Equatable {
     /// journal shows (#184, #724) or another server owns the notebook (#839).
     var editsCells: Bool { hasNotebook && journal != true && readOnly != true }
 
-    /// Whether a command can edit the notebook's cells now (#1211): it has
-    /// opened, which a page that has just set `path` may not have yet, and
-    /// its cells can be edited, which they can't while its room reconnects.
-    var notebookTakesEdits: Bool { editsCells && notebookOpen == true }
+    /// Whether the notebook at `path` has opened (#1211), which a page that
+    /// has just set `path` may not have yet. A command held for the notebook
+    /// (`PageModel.runWhenNotebookOpens`) is settled then: it runs if the
+    /// notebook's cells can be edited, and is dropped if it opened as the
+    /// journal or read-only.
+    var notebookHasOpened: Bool { hasNotebook && notebookOpen == true }
 
     /// Whether the API reference's Insert can add a cell here (#1186): the
     /// notebook edits cells, and its kernel runs TypeScript, the language
