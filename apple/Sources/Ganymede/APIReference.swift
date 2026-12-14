@@ -360,8 +360,8 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
             pushInsertEnabled()
         }
     }
-    /// True when this view has no notebook to insert into at all (the iPhone,
-    /// the Mac reference window, a second iPad scene's sheet), so the page
+    /// True when this view has no notebook to insert into at all (a second
+    /// iPad scene's sheet, the Mac reference window), so the page
     /// says Insert isn't available here rather than asking for a notebook.
     var insertUnavailable = false {
         didSet {
@@ -876,8 +876,8 @@ struct APIReferenceView: View {
     var token: Int = 0
     /// Where Insert into notebook goes (#1186): the page that takes the
     /// example's cell, or nil when no open notebook can. The Mac's reference
-    /// window, the iPhone's reference screens and a secondary iOS scene's
-    /// sheet have none, and Insert stays disabled there (#1211).
+    /// window and a secondary iOS scene's sheet have none, and Insert stays
+    /// disabled there (#1211); the iPhone's goes to the list's notebook.
     var insertTarget: (() -> PageModel?)? = nil
     /// Shows the notebook that took the insert, once the command is queued.
     var onInserted: (() -> Void)? = nil
