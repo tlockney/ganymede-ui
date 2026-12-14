@@ -228,6 +228,10 @@ Settings > Remotes.
   it to the front. Insert is disabled while no TypeScript notebook is open,
   and on the iPhone for now (#1211).
 
+  > [!NOTE]
+  > **Unreleased.** Insert from the reference's own window is available only
+  > from a build of `main` (HEAD); in the latest release it is disabled there.
+
 ## Kernels
 
 - Kernels come from the kernelspecs installed on the Mac, as with
