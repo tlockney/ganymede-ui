@@ -1175,6 +1175,29 @@ describe('exampleActions (#1186)', () => {
     expect(hint.textContent).toBe('Open a TypeScript notebook to insert');
   });
 
+  it('says so on the Insert button when the app refuses the insert (#1211)', () => {
+    vi.useFakeTimers();
+    try {
+      const host = example('<pre><code class="language-ts">go()\n</code></pre>');
+      exampleActions(host, vi.fn());
+      window.__ganymedeReference!.setInsertEnabled(true);
+      const insert = button(groups(host)[0]!, 'Insert into notebook');
+
+      insert.click();
+      window.__ganymedeReference!.insertRefused?.();
+      expect(insert.textContent).toBe('Couldn’t insert');
+
+      vi.advanceTimersByTime(COPY_RESET_MS);
+      expect(insert.textContent).toBe('Insert into notebook');
+
+      // With no Insert clicked yet there is nothing to mark.
+      window.__ganymedeReference!.insertRefused?.();
+      expect(insert.textContent).toBe('Insert into notebook');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('without an app offers Copy alone, writing the code to the clipboard', async () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });

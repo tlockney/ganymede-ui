@@ -466,6 +466,9 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
                 bridge.setInsertEnabled(pending.value, pending.reason);
               }
             },
+            insertRefused() {
+              if (bridge && typeof bridge.insertRefused === 'function') bridge.insertRefused();
+            },
           };
           Object.defineProperty(window, key, {
             configurable: true,
@@ -558,6 +561,7 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     func configure(
         insertEnabled: Bool,
         insertTarget: (() -> PageModel?)?,
+        prepareInsert: (() -> Void)? = nil,
         onInserted: (() -> Void)?
     ) {
         self.insertEnabled = insertEnabled
@@ -566,16 +570,30 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
             onInsert = { _, _ in }
             return
         }
-        onInsert = { code, language in
+        onInsert = { [weak self] code, language in
             guard let page = insertTarget() else { return }
-            // A sleeping iPad tab wakes after this and opens its notebook
-            // later, so the insert waits for the notebook (#1211).
-            page.runWhenNotebookOpens("insert-snippet", arg: APIReferenceExampleMessage.insertArgument(
-                code: code,
-                language: language
-            ))
-            onInserted?()
+            let arg = APIReferenceExampleMessage.insertArgument(code: code, language: language)
+            // A sleeping iPad tab wakes off screen and opens its notebook
+            // later, so the insert waits for the notebook; the view shows the
+            // notebook only if it took the example, and otherwise the page
+            // says it couldn't (#1211).
+            prepareInsert?()
+            Task { @MainActor in
+                if await page.commandWhenNotebookOpens("insert-snippet", arg: arg) {
+                    onInserted?()
+                } else {
+                    self?.insertRefused()
+                }
+            }
         }
+    }
+
+    /// Tells the page its last Insert was refused (#1211). Tests replace it.
+    var reportInsertRefused: (() -> Void)?
+
+    private func insertRefused() {
+        if let reportInsertRefused { return reportInsertRefused() }
+        webView?.evaluateJavaScript("window.__ganymedeReference?.insertRefused?.()", completionHandler: nil)
     }
 
     /// The web view is going away: the configuration's content controller
@@ -794,6 +812,7 @@ private struct APIReferenceWebView: NSViewRepresentable {
     let token: Int
     let insertEnabled: Bool
     let insertTarget: (() -> PageModel?)?
+    let prepareInsert: (() -> Void)?
     let onInserted: (() -> Void)?
     let onLocationChange: ((String?, String?) -> Void)?
 
@@ -806,6 +825,7 @@ private struct APIReferenceWebView: NSViewRepresentable {
         context.coordinator.configure(
             insertEnabled: insertEnabled,
             insertTarget: insertTarget,
+            prepareInsert: prepareInsert,
             onInserted: onInserted
         )
         context.coordinator.onLocationChange = onLocationChange
@@ -817,6 +837,7 @@ private struct APIReferenceWebView: NSViewRepresentable {
         context.coordinator.configure(
             insertEnabled: insertEnabled,
             insertTarget: insertTarget,
+            prepareInsert: prepareInsert,
             onInserted: onInserted
         )
         context.coordinator.onLocationChange = onLocationChange
@@ -834,6 +855,7 @@ private struct APIReferenceWebView: UIViewRepresentable {
     let token: Int
     let insertEnabled: Bool
     let insertTarget: (() -> PageModel?)?
+    let prepareInsert: (() -> Void)?
     let onInserted: (() -> Void)?
     let onLocationChange: ((String?, String?) -> Void)?
 
@@ -846,6 +868,7 @@ private struct APIReferenceWebView: UIViewRepresentable {
         context.coordinator.configure(
             insertEnabled: insertEnabled,
             insertTarget: insertTarget,
+            prepareInsert: prepareInsert,
             onInserted: onInserted
         )
         context.coordinator.onLocationChange = onLocationChange
@@ -857,6 +880,7 @@ private struct APIReferenceWebView: UIViewRepresentable {
         context.coordinator.configure(
             insertEnabled: insertEnabled,
             insertTarget: insertTarget,
+            prepareInsert: prepareInsert,
             onInserted: onInserted
         )
         context.coordinator.onLocationChange = onLocationChange
@@ -881,7 +905,10 @@ struct APIReferenceView: View {
     /// window, the iPhone's reference screens and a secondary iOS scene's
     /// sheet have none, and Insert stays disabled there (#1211).
     var insertTarget: (() -> PageModel?)? = nil
-    /// Shows the notebook that took the insert, once the command is queued.
+    /// Readies the target before the insert (#1211): the iPad wakes a
+    /// sleeping notebook tab without showing it.
+    var prepareInsert: (() -> Void)? = nil
+    /// Shows the notebook that took the insert, once it has (#1211).
     var onInserted: (() -> Void)? = nil
     /// Called with the page and heading the reference shows after each
     /// navigation inside it (#1180), so the owner can keep them. The URL it
@@ -905,6 +932,7 @@ struct APIReferenceView: View {
                     token: token,
                     insertEnabled: insertEnabled,
                     insertTarget: insertTarget,
+                    prepareInsert: prepareInsert,
                     onInserted: onInserted,
                     onLocationChange: onLocationChange
                 )

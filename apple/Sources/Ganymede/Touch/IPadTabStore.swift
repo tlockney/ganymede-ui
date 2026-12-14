@@ -247,7 +247,7 @@ final class IPadPageTabState: Identifiable {
     /// Whether the reference's Insert can go to this tab (#1186, #1211): a
     /// live notebook whose page takes the example, or a sleeping notebook
     /// whose remembered kernel language is TypeScript. Waking it opens the
-    /// notebook, and the insert waits for that (`runWhenNotebookOpens`).
+    /// notebook, and the insert waits for that (`commandWhenNotebookOpens`).
     var takesReferenceExample: Bool {
         if isHydrated { return page.state.takesReferenceExample }
         guard target.notebookPath != nil else { return false }
@@ -644,12 +644,31 @@ final class IPadTabStore {
         select(id)
     }
 
+    /// Wakes the reference's Insert target if the iPad put it to sleep
+    /// (#1211), without selecting it: its notebook loads behind the reference
+    /// tab, the insert waits for it, and the tab shows only if it took the
+    /// example.
+    func wakeReferenceInsertTarget() {
+        guard let id = referenceInsertTarget(),
+              let tab = allPageTabs.first(where: { $0.id == id }),
+              !tab.isHydrated
+        else { return }
+        hydrate(tab)
+        evictIfNeeded()
+    }
+
     /// The reference tab's example wiring (#1186), which `IPadTabHost` hands
     /// to `APIReferenceView`: Insert goes to the scene's most recently focused
-    /// TypeScript notebook tab, and the view then shows that notebook.
-    var referenceExampleInsertion: (insertTarget: () -> PageModel?, onInserted: () -> Void) {
+    /// TypeScript notebook tab, waking it first (#1211), and the view then
+    /// shows that notebook.
+    var referenceExampleInsertion: (
+        insertTarget: () -> PageModel?,
+        prepareInsert: () -> Void,
+        onInserted: () -> Void
+    ) {
         (
             insertTarget: { [weak self] in self?.referenceInsertPage() },
+            prepareInsert: { [weak self] in self?.wakeReferenceInsertTarget() },
             onInserted: { [weak self] in self?.showReferenceInsertedPage() }
         )
     }

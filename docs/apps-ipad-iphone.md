@@ -304,7 +304,8 @@ Terminals and text files cover the screen.
   button, which adds a code cell below the active cell of the most recently
   used TypeScript notebook tab in that scene and switches to it, waking the
   tab if the iPad has put it to sleep; the cell lands once its notebook has
-  opened. Insert
+  opened. If the notebook refuses the cell (the journal view, say), the
+  reference stays in front and the button reads "Couldn't insert". Insert
   is disabled when there is no such tab (the line beside the button says to
   open a TypeScript notebook), and in a second iPad window's reference sheet
   and on the iPhone for now (#1211), where the line says Insert isn't

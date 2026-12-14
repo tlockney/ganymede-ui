@@ -19,40 +19,65 @@ final class PageModelTests: XCTestCase {
 
     /// The reference's Insert into a waking iPad tab waits for the tab's
     /// notebook to open, not only for the page to connect (#1211): a
-    /// connected page that shows no notebook yet would refuse it.
-    func testACommandForTheNotebookWaitsUntilANotebookOpens() {
+    /// connected page that shows no notebook yet would refuse it. The answer
+    /// is the page's.
+    func testACommandForTheNotebookWaitsUntilANotebookOpens() async {
         let page = PageModel()
-        page.runWhenNotebookOpens("insert-snippet", arg: "{}")
-        XCTAssertEqual(page.pendingCount, 0)
-        XCTAssertEqual(page.awaitingNotebookCommands, [PageCommand.script("insert-snippet", arg: "{}")])
+        var calls: [String] = []
+        page.commandCall = { id, _ in calls.append(id); return true }
+
+        let answer = Task { await page.commandWhenNotebookOpens("insert-snippet", arg: "{}") }
+        await settle { page.awaitingNotebookCount == 1 }
+        XCTAssertEqual(page.awaitingNotebookCount, 1)
 
         page.update(connected)
         XCTAssertTrue(page.ready)
-        XCTAssertEqual(page.pendingCount, 0, "connected, but no notebook yet")
+        XCTAssertEqual(page.awaitingNotebookCount, 1, "connected, but no notebook yet")
+        XCTAssertTrue(calls.isEmpty)
 
         var open = connected
         open.path = "Ganymede/alpha.ipynb"
         page.update(open)
-        // Queued for the page (no web view here to run it on).
-        XCTAssertEqual(page.pendingCommands, [PageCommand.script("insert-snippet", arg: "{}")])
-        XCTAssertTrue(page.awaitingNotebookCommands.isEmpty)
+        let took = await answer.value
+        XCTAssertTrue(took)
+        XCTAssertEqual(calls, ["insert-snippet"])
+        XCTAssertEqual(page.awaitingNotebookCount, 0)
     }
 
-    func testACommandForTheNotebookRunsAtOnceWhenOneIsOpen() {
+    func testACommandForTheNotebookRunsAtOnceWhenOneIsOpenAndReportsARefusal() async {
         let page = PageModel()
         var open = connected
         open.path = "Ganymede/alpha.ipynb"
         page.update(open)
-        page.runWhenNotebookOpens("insert-snippet", arg: "{}")
-        XCTAssertEqual(page.pendingCommands, [PageCommand.script("insert-snippet", arg: "{}")])
-        XCTAssertTrue(page.awaitingNotebookCommands.isEmpty)
+        page.commandCall = { _, _ in false }
+        let took = await page.commandWhenNotebookOpens("insert-snippet", arg: "{}")
+        XCTAssertFalse(took, "the page's refusal comes back")
     }
 
-    func testForgettingThePageDropsCommandsWaitingForANotebook() {
+    func testForgettingThePageAnswersFalseForCommandsWaitingForANotebook() async {
         let page = PageModel()
-        page.runWhenNotebookOpens("insert-snippet", arg: "{}")
+        page.commandCall = { _, _ in true }
+        let answer = Task { await page.commandWhenNotebookOpens("insert-snippet", arg: "{}") }
+        await settle { page.awaitingNotebookCount == 1 }
         page.forgetPage()
-        XCTAssertTrue(page.awaitingNotebookCommands.isEmpty)
+        let took = await answer.value
+        XCTAssertFalse(took)
+        XCTAssertEqual(page.awaitingNotebookCount, 0)
+    }
+
+    func testANotebookThatNeverOpensAnswersFalseAfterTheTimeout() async {
+        let page = PageModel()
+        page.commandCall = { _, _ in true }
+        let took = await page.commandWhenNotebookOpens("insert-snippet", arg: "{}", timeout: .milliseconds(50))
+        XCTAssertFalse(took)
+        XCTAssertEqual(page.awaitingNotebookCount, 0)
+    }
+
+    /// Lets queued main-actor work run until `condition` holds (or 2 s pass).
+    private func settle(_ condition: () -> Bool) async {
+        for _ in 0..<200 where !condition() {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     func testAResetForTheStartThePageHasWaitsOnlyForItsNextState() {

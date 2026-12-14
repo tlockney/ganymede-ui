@@ -223,9 +223,16 @@ Settings > Remotes.
   browser. Every example in the reference has a Copy button, which puts its
   code on the clipboard, and an Insert into notebook button, which adds a code
   cell below the active cell of the most recently used TypeScript notebook tab
-  in that window and switches to it. Insert is disabled while no TypeScript
+  in that window and switches to it. If the notebook refuses the cell (the
+  journal view, say), the reference stays in front and the button reads
+  "Couldn't insert". Insert is disabled while no TypeScript
   notebook is open, in the reference's own window, and on the iPhone for now
   (#1211).
+
+  > [!NOTE]
+  > **Unreleased.** "Couldn't insert" is available only from a build of
+  > `main` (HEAD); in the latest release a refused insert still switches to
+  > the notebook.
 
 ## Kernels
 

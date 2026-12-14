@@ -265,6 +265,11 @@ interface ReferenceExampleBridge {
    * iPhone has no notebook to insert into at all).
    */
   setInsertEnabled(enabled: boolean, reason?: string): void;
+  /**
+   * The app's notebook refused the last Insert (#1211): the journal view, or
+   * no notebook open by the time a waking tab loaded.
+   */
+  insertRefused?(): void;
 }
 
 declare global {
@@ -320,6 +325,26 @@ function showInsertState(button: HTMLButtonElement, hint: HTMLElement, enabled: 
   }
 }
 
+/** The Insert button clicked last, which a refusal is about (#1211). */
+let lastInsert: { button: HTMLButtonElement; win: Window } | null = null;
+let refusedTimer: number | undefined;
+
+/**
+ * Says on the Insert button clicked last that the app's notebook refused it,
+ * for as long as Copy shows "Copied" (#1211).
+ */
+function insertRefused(): void {
+  const clicked = lastInsert;
+  lastInsert = null;
+  if (!clicked?.button.isConnected) return;
+  const { button, win } = clicked;
+  button.textContent = 'Couldn’t insert';
+  win.clearTimeout(refusedTimer);
+  refusedTimer = win.setTimeout(() => {
+    button.textContent = 'Insert into notebook';
+  }, COPY_RESET_MS);
+}
+
 function setInsertEnabled(enabled: boolean, reason?: string): void {
   insertEnabled = enabled;
   insertReason = typeof reason === 'string' && reason !== '' ? reason : undefined;
@@ -349,7 +374,7 @@ export function exampleActions(container: ParentNode & Node, post?: ReferenceExa
   // In the browser web app's frame, Insert goes to the page around it and
   // Copy stays on the clipboard (#1178).
   const insertPost = appPost ?? frameExamplePost(win);
-  win.__ganymedeReference = { setInsertEnabled };
+  win.__ganymedeReference = { setInsertEnabled, insertRefused };
 
   for (const codeEl of Array.from(container.querySelectorAll<HTMLElement>('pre > code'))) {
     const pre = codeEl.parentElement;
@@ -412,6 +437,7 @@ export function exampleActions(container: ParentNode & Node, post?: ReferenceExa
       showInsertState(insert, hint, insertEnabled);
       insertButtons.set(insert, hint);
       insert.addEventListener('click', () => {
+        lastInsert = { button: insert, win };
         insertPost({ action: 'insert', code, language });
       });
       actions.append(hint, insert);
