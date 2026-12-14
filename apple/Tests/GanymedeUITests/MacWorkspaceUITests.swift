@@ -265,13 +265,28 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
         XCTAssertTrue(hasExampleCode(in: alphaWindow), "alpha's new cell holds the example's code")
     }
 
-    /// Launches with `notebook`, closes its window (the app stays running),
-    /// and opens Help › API Reference, which then has its own window.
+    /// Launches with `notebook`, closes every window it shows (the app stays
+    /// running), and opens Help › API Reference, which then has its own
+    /// window. The notebook's page loads first, so the launch has finished
+    /// opening windows; then each window with a close button is closed in
+    /// turn until none comes back, and the failure names any left.
     private func openReferenceWindowAlone(launchingWith notebook: URL) throws -> XCUIElement {
         launchApp(openPath: notebook.lastPathComponent, windowSize: "1000x700")
         waitForNotebookOpen(timeout: 30)
-        app.windows.firstMatch.buttons[XCUIIdentifierCloseWindow].firstMatch.click()
-        XCTAssertTrue(waitUntil(timeout: 10) { self.app.windows.count == 0 }, "the notebook window closed")
+        waitFor(app.windows.firstMatch.webViews.firstMatch, timeout: 25)
+        let closable = { self.app.windows.containing(.button, identifier: XCUIIdentifierCloseWindow) }
+        for _ in 0..<5 {
+            if closable().count == 0 {
+                // None for a moment: done, unless one opens again.
+                if !waitUntil(timeout: 2, condition: { closable().count > 0 }) { break }
+            }
+            let open = closable().count
+            closable().firstMatch.buttons[XCUIIdentifierCloseWindow].firstMatch.click()
+            _ = waitUntil(timeout: 5) { closable().count < open }
+        }
+        XCTAssertEqual(
+            closable().count, 0,
+            "every window closed; left: \(app.windows.allElementsBoundByIndex.map(\.title))")
         app.menuBars.menuBarItems["Help"].click()
         app.menuBars.menuBarItems["Help"].menuItems["API Reference"].click()
         return waitFor(app.windows["API Reference"], timeout: 20)
