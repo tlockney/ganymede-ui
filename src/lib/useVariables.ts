@@ -14,6 +14,8 @@ import {
   canListVariables,
   childVariablesPage,
   evaluateReadOnly,
+  filterAndSortCollectionClient,
+  filterAndSortRootVariables,
   hideFunctionsEnabled,
   inspectVariables,
   inspectorCapabilities,
@@ -27,6 +29,10 @@ import { messageOf } from './problems';
 const MAX_PINNED = 12;
 const MAX_HISTORY = 50;
 const COLLECTION_FILTER_DEBOUNCE_MS = 150;
+/** Expand All makes this many levels below the shown rows visible (#1195). */
+export const EXPAND_ALL_DEPTH = 3;
+/** Expand All fetches at most this many containers per press (#1195). */
+export const EXPAND_ALL_BUDGET = 100;
 
 /** Pagination window for an expanded or focused container. */
 export type VariablePageInfo = {
@@ -314,6 +320,89 @@ function updateVariableTree(
   return { ...state, variables: withNode(state.variables, path, update) };
 }
 
+/**
+ * The rows the Variables inspector shows at depth 0 (#1195): at Globals, the
+ * root variables after the root filter and sort; when focused, the focused
+ * node's children, filtered and sorted client-side when the kernel can't.
+ * One function for the web panel, the native page state, and Expand All, so
+ * they can't drift. Pure.
+ */
+export function shownVariableNodes(state: ReadyVariablesState): {
+  focused: VariableNode | undefined;
+  nodes: VariableNode[];
+  hiddenFunctionCount?: number;
+  collectionClientFallback?: boolean;
+} {
+  const focusPath = state.focusPath ?? [];
+  const focused = focusPath.length > 0 ? nodeAt(state.variables, focusPath) : undefined;
+  const q = state.query;
+  if (focused) {
+    let nodes = focused.children ?? [];
+    let collectionClientFallback: boolean | undefined;
+    if (q) {
+      const clientFilter = !state.capabilities.filter && q.collectionFilter.trim().length > 0;
+      const clientSort = !state.capabilities.sort && q.collectionSortBy !== 'natural';
+      if (clientFilter || clientSort) {
+        nodes = filterAndSortCollectionClient(nodes, {
+          query: clientFilter ? q.collectionFilter : '',
+          sortBy: clientSort ? q.collectionSortBy : 'natural',
+          sortDir: q.collectionSortDir,
+        });
+        if (focused.page && focused.page.total > focused.page.count) {
+          collectionClientFallback = true;
+        }
+      }
+    }
+    return { focused, nodes, ...(collectionClientFallback ? { collectionClientFallback } : {}) };
+  }
+  if (q) {
+    const filtered = filterAndSortRootVariables(state.variables, {
+      query: q.rootFilter,
+      sort: q.rootSort,
+      hideFunctions: q.hideFunctions,
+    });
+    return { focused, nodes: filtered.items, hiddenFunctionCount: filtered.hiddenFunctionCount };
+  }
+  return { focused, nodes: state.variables };
+}
+
+/** The shown rows plus each pinned watch's root node: where Expand All starts (#1195). Pure. */
+export function expandAllRoots(
+  state: ReadyVariablesState,
+  shown: VariableNode[] = shownVariableNodes(state).nodes,
+): VariableNode[] {
+  const roots = [...shown];
+  for (const entry of state.pinned ?? []) if (entry.node) roots.push(entry.node);
+  return roots;
+}
+
+/**
+ * Whether Expand All and Collapse All would do anything (#1195): some shown
+ * row or pinned root is expandable and no run is going; some shown row, pinned
+ * root or a descendant of one is expanded. The eval result doesn't count. Pure.
+ */
+export function expandControls(
+  state: ReadyVariablesState,
+  expanded: (node: VariableNode) => boolean,
+  expandingAll: boolean,
+  shown?: VariableNode[],
+): { canExpandAll: boolean; canCollapseAll: boolean } {
+  const roots = expandAllRoots(state, shown);
+  const anyExpanded = (list: VariableNode[]): boolean =>
+    list.some(
+      node =>
+        (!!node.variablesReference && expanded(node)) ||
+        (!!node.children && anyExpanded(node.children)),
+    );
+  return {
+    canExpandAll: !expandingAll && roots.some(node => !!node.variablesReference),
+    canCollapseAll: anyExpanded(roots),
+  };
+}
+
+const isUnderEvalRoot = (k: string) =>
+  k === EVAL_PATH_ROOT || k.startsWith(`${EVAL_PATH_ROOT}\u0000`);
+
 const isStrictAncestorKey = (ancestorKey: string, targetKey: string | null): boolean =>
   targetKey !== null && targetKey.startsWith(`${ancestorKey}\u0000`);
 
@@ -359,6 +448,15 @@ export function useVariables(
   expandedRef.current = expanded;
 
   const [history, setHistory] = useState<string[]>([]);
+
+  // Expand All (#1195): `expandRunRef` names the run that may still act; a new
+  // run, Collapse All, or a kernel change moves it on and stops the old one.
+  const [expandingAll, setExpandingAll] = useState(false);
+  const expandRunRef = useRef(0);
+  const stopExpandAll = useCallback(() => {
+    expandRunRef.current++;
+    setExpandingAll(false);
+  }, []);
 
   const focusPathRef = useRef<string[]>([]);
   const capabilitiesRef = useRef<InspectorCapabilities>(NO_INSPECTOR_CAPABILITIES);
@@ -410,6 +508,7 @@ export function useVariables(
     if (lastKernelRef.current !== kernel) {
       lastKernelRef.current = kernel;
       cancelCollectionFilterTimer();
+      stopExpandAll();
       committedSnapRef.current++;
       queryVersionRef.current++;
       evalSeqRef.current++;
@@ -425,7 +524,7 @@ export function useVariables(
       filteredPathsRef.current.clear();
       pinSeqRef.current.clear();
     }
-  }, [kernel, cancelCollectionFilterTimer]);
+  }, [kernel, cancelCollectionFilterTimer, stopExpandAll]);
 
   const loadNodePage = useCallback(
     async (
@@ -433,8 +532,8 @@ export function useVariables(
       start: number,
       pageSize: number,
       explicitQueryOpts?: ServerQueryOpts,
-    ) => {
-      if (!kernel || !node.variablesReference) return;
+    ): Promise<VariableNode[] | undefined> => {
+      if (!kernel || !node.variablesReference) return undefined;
       const pk = key(node.path);
       const head = node.path[0];
       const snap = committedSnapRef.current;
@@ -461,7 +560,7 @@ export function useVariables(
       pagesRef.current.set(pk, { start, pageSize });
       try {
         const { children, page } = await fetchNodePage(kernel, node, start, pageSize, queryOpts);
-        if (isStale()) return;
+        if (isStale()) return undefined;
         pagesRef.current.set(pk, { start: page.start, pageSize: page.pageSize });
         if (queryOpts) filteredPathsRef.current.set(pk, node.path);
         else filteredPathsRef.current.delete(pk);
@@ -485,9 +584,11 @@ export function useVariables(
           );
         }
         setState(s => (s.kind === 'ready' ? updateVariableTree(s, node.path, commitNode) : s));
+        return children;
       } catch (e) {
-        if (isStale()) return;
+        if (isStale()) return undefined;
         setState({ kind: 'error', message: messageOf(e) });
+        return undefined;
       }
     },
     [kernel],
@@ -498,6 +599,7 @@ export function useVariables(
     const mine = ++generation.current;
     if (!kernel) {
       committedSnapRef.current++;
+      stopExpandAll();
       return setState({ kind: 'no-kernel' });
     }
     // Rows already shown stay until the new ones come.
@@ -506,6 +608,7 @@ export function useVariables(
       if (!(await canListVariables(kernel))) {
         if (mine === generation.current) {
           committedSnapRef.current++;
+          stopExpandAll();
           setState({ kind: 'unsupported' });
         }
         return;
@@ -694,6 +797,7 @@ export function useVariables(
 
       cancelCollectionFilterTimer();
       committedSnapRef.current++;
+      stopExpandAll();
       nodeSeqRef.current.clear();
       capabilitiesRef.current = capabilities;
       filteredPathsRef.current = nextFilteredPaths;
@@ -735,10 +839,11 @@ export function useVariables(
     } catch (e) {
       if (mine === generation.current) {
         committedSnapRef.current++;
+        stopExpandAll();
         setState({ kind: 'error', message: messageOf(e) });
       }
     }
-  }, [kernel, cancelCollectionFilterTimer, loadNodePage]);
+  }, [kernel, cancelCollectionFilterTimer, loadNodePage, stopExpandAll]);
 
   // On showing, on a new kernel, and when a run ends (the kernel goes idle).
   useEffect(() => {
@@ -748,6 +853,7 @@ export function useVariables(
       cancelCollectionFilterTimer();
       generation.current++;
       committedSnapRef.current++;
+      stopExpandAll();
       setState(s => (s.kind === 'loading' ? s : { kind: 'loading' }));
       return;
     }
@@ -755,13 +861,14 @@ export function useVariables(
       cancelCollectionFilterTimer();
       generation.current++;
       committedSnapRef.current++;
+      stopExpandAll();
       setState({ kind: 'no-kernel' });
       return;
     }
     if (status && status !== 'idle') return;
     const timer = setTimeout(() => void load(), 150);
     return () => clearTimeout(timer);
-  }, [active, kernel, status, load, cancelCollectionFilterTimer]);
+  }, [active, kernel, status, load, cancelCollectionFilterTimer, stopExpandAll]);
 
   const toggle = useCallback(
     async (node: VariableNode) => {
@@ -782,6 +889,57 @@ export function useVariables(
     },
     [kernel, loadNodePage],
   );
+
+  const expandAll = useCallback(async () => {
+    const start = stateRef.current;
+    if (start.kind !== 'ready' || !kernel) return;
+    const run = ++expandRunRef.current;
+    const snap = committedSnapRef.current;
+    const alive = () => run === expandRunRef.current && snap === committedSnapRef.current;
+    setExpandingAll(true);
+    try {
+      let fetches = 0;
+      let level = expandAllRoots(start);
+      for (let depth = 0; depth < EXPAND_ALL_DEPTH && level.length > 0; depth++) {
+        const next: VariableNode[] = [];
+        for (const node of level) {
+          if (!alive()) return;
+          if (!node.variablesReference) continue;
+          let children = node.children;
+          if (!children && fetches >= EXPAND_ALL_BUDGET) continue;
+          const pk = key(node.path);
+          if (!expandedRef.current.has(pk)) {
+            const nextExpanded = new Set(expandedRef.current);
+            nextExpanded.add(pk);
+            expandedRef.current = nextExpanded;
+            setExpanded(nextExpanded);
+          }
+          if (!children) {
+            fetches++;
+            const stored = pagesRef.current.get(pk);
+            children = await loadNodePage(
+              node,
+              stored?.start ?? 0,
+              stored?.pageSize ?? DEFAULT_PAGE_SIZE,
+            );
+            if (!children || !alive()) return;
+          }
+          next.push(...children);
+        }
+        level = next;
+      }
+    } finally {
+      if (run === expandRunRef.current) setExpandingAll(false);
+    }
+  }, [kernel, loadNodePage]);
+
+  const collapseAll = useCallback(() => {
+    stopExpandAll();
+    const kept = new Set([...expandedRef.current].filter(isUnderEvalRoot));
+    if (kept.size === expandedRef.current.size) return;
+    expandedRef.current = kept;
+    setExpanded(kept);
+  }, [stopExpandAll]);
 
   const setPage = useCallback(
     async (node: VariableNode, start: number, pageSize?: number) => {
@@ -1066,6 +1224,9 @@ export function useVariables(
     expanded: isExpanded,
     history,
     toggle,
+    expandAll,
+    collapseAll,
+    expandingAll,
     setPage,
     focus,
     setRootFilter,

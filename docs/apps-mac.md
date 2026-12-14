@@ -350,6 +350,16 @@ read again after each run from a kernel that speaks the debugger protocol or
 advertises `variable_inspector` (such as `cdp-kernel`'s Node, Deno, and
 `variable_inspector`-enabled targets, the in-app TypeScript kernel,
 `ipykernel`, and in-app Python via Pyodide).
+Two buttons at the end of the Variables controls bar, **Expand All** and
+**Collapse All**, open or close every row the list shows and each pinned
+watch: Expand All loads each container's page, down three levels below the
+shown rows and at most 100 containers per press (press again to continue),
+and Collapse All closes them all. Neither touches the expression result.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 Drag its left edge to resize it. The window keeps whether it shows, its
 tab and its width. Command Palette's **Show or Hide Variables** and
 **Show or Hide Agent** toggle the native inspector on their tabs instead
