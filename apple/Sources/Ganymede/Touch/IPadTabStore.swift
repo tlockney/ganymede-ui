@@ -244,6 +244,16 @@ final class IPadPageTabState: Identifiable {
         }
     }
 
+    /// Whether the reference's Insert can go to this tab (#1186, #1211): a
+    /// live notebook whose page takes the example, or a sleeping notebook
+    /// whose remembered kernel language is TypeScript. Waking it opens the
+    /// notebook, and the insert waits for that (`runWhenNotebookOpens`).
+    var takesReferenceExample: Bool {
+        if isHydrated { return page.state.takesReferenceExample }
+        guard target.notebookPath != nil else { return false }
+        return PageState.isReferenceExampleLanguage(cachedLanguage)
+    }
+
     /// Releases the live `WKWebView` while keeping the tab and its metadata in
     /// the strip so tapping it later reloads cleanly.
     func hibernate() {
@@ -616,7 +626,7 @@ final class IPadTabStore {
     /// there is none — Insert stays disabled.
     func referenceInsertTarget() -> UUID? {
         allPageTabs
-            .filter { $0.page.state.takesReferenceExample }
+            .filter(\.takesReferenceExample)
             .max(by: { $0.lastFocusedAt < $1.lastFocusedAt })?
             .id
     }

@@ -549,7 +549,14 @@ struct PageState: Decodable, Equatable {
     /// takes none.
     var takesReferenceExample: Bool {
         guard editsCells else { return false }
-        guard let language = kernelLanguage?
+        return Self.isReferenceExampleLanguage(kernelLanguage)
+    }
+
+    /// Whether a kernel language runs the reference's examples (#1186):
+    /// TypeScript. Also asked of a sleeping iPad tab's remembered language
+    /// (#1211).
+    static func isReferenceExampleLanguage(_ language: String?) -> Bool {
+        guard let language = language?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         else { return false }

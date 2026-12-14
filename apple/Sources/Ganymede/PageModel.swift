@@ -64,6 +64,13 @@ final class PageModel {
     /// The queued command scripts waiting for the page (for tests).
     var pendingCommands: [String] { pending }
 
+    /// Commands that need the page's notebook open, not only the page
+    /// connected (#1211): an Insert queued for a sleeping iPad tab before the
+    /// tab wakes and opens its notebook.
+    @ObservationIgnored private var awaitingNotebook: [String] = []
+    /// The queued command scripts waiting for a notebook (for tests).
+    var awaitingNotebookCommands: [String] { awaitingNotebook }
+
     /// Views that want the kernels' memory (#241).
     @ObservationIgnored private var memoryWatch = MemoryWatch()
     /// Number of views currently watching memory (for tests).
@@ -82,6 +89,11 @@ final class PageModel {
             if let arg = memoryWatch.onReload, !pending.contains(PageCommand.script("watch-memory", arg: arg)) {
                 pending.append(PageCommand.script("watch-memory", arg: arg))
             }
+            flush()
+        }
+        if ready, state.hasNotebook, !awaitingNotebook.isEmpty {
+            pending.append(contentsOf: awaitingNotebook)
+            awaitingNotebook = []
             flush()
         }
     }
@@ -103,6 +115,18 @@ final class PageModel {
     func run(_ id: String, arg: String? = nil) {
         pending.append(PageCommand.script(id, arg: arg))
         flush()
+    }
+
+    /// Runs a command that acts on the open notebook (#1211), such as the
+    /// reference's `insert-snippet`: at once when the page shows one, else
+    /// once a notebook opens. `ready` only says the page is connected, which
+    /// a waking iPad tab is before its notebook has loaded.
+    func runWhenNotebookOpens(_ id: String, arg: String? = nil) {
+        if ready, state.hasNotebook {
+            run(id, arg: arg)
+        } else {
+            awaitingNotebook.append(PageCommand.script(id, arg: arg))
+        }
     }
 
     /// Asks the page to list the server's kernels again (#350); nothing
@@ -132,6 +156,7 @@ final class PageModel {
         agent.resetState()
         ready = false
         pending = []
+        awaitingNotebook = []
         started = nil
         pageStart = -1
     }

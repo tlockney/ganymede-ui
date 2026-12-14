@@ -1051,6 +1051,34 @@ final class IPadTabStoreTests: XCTestCase {
         XCTAssertEqual(store.referenceInsertTarget(), beta)
     }
 
+    /// A sleeping notebook tab still takes the reference's Insert (#1211): its
+    /// remembered kernel language counts, so the most recently focused
+    /// TypeScript notebook wins whether or not its web view was released.
+    func testReferenceInsertTargetCountsSleepingTypeScriptNotebooks() {
+        let store = makeStore()
+        let alpha = store.openNotebook(path: "Ganymede/alpha.ipynb", place: .thisDevice)
+        store.session(id: alpha)?.pageTab?.page.update(makeState(path: "Ganymede/alpha.ipynb"))
+        let beta = store.openNotebook(path: "Ganymede/beta.ipynb", place: .thisDevice)
+        store.session(id: beta)?.pageTab?.page.update(makeState(path: "Ganymede/beta.ipynb"))
+        _ = store.openReference(page: "api/cells")
+
+        // Beta was focused last; asleep, it is still the target, rather than
+        // the older live alpha.
+        store.session(id: beta)?.pageTab?.hibernate()
+        XCTAssertFalse(store.session(id: beta)?.pageTab?.isHydrated ?? true)
+        XCTAssertEqual(store.referenceInsertTarget(), beta)
+        XCTAssertTrue(store.referenceInsertPage() === store.session(id: beta)?.pageTab?.page)
+
+        // A sleeping notebook whose kernel isn't TypeScript takes none.
+        store.session(id: beta)?.pageTab?.cachedLanguage = "python"
+        XCTAssertEqual(store.referenceInsertTarget(), alpha)
+
+        // Nor does a sleeping tab with no notebook.
+        store.session(id: alpha)?.pageTab?.hibernate()
+        store.session(id: alpha)?.pageTab?.target = .blank(place: .thisDevice, folder: nil)
+        XCTAssertNil(store.referenceInsertTarget())
+    }
+
     func testReferenceInsertTargetIsNilWithNoNotebook() {
         let store = makeStore()
         // The initial blank start tab has no notebook.
