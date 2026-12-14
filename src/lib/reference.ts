@@ -196,6 +196,8 @@ export interface ReferenceExampleMessage {
   readonly action: 'copy' | 'insert';
   readonly code: string;
   readonly language: string;
+  /** Which Insert click this is, for the app's refusal to name (#1211). */
+  readonly request?: number;
 }
 
 export type ReferenceExamplePost = (message: ReferenceExampleMessage) => void;
@@ -266,10 +268,11 @@ interface ReferenceExampleBridge {
    */
   setInsertEnabled(enabled: boolean, reason?: string): void;
   /**
-   * The app's notebook refused the last Insert (#1211): the journal view, or
-   * no notebook open by the time a waking tab loaded.
+   * The app's notebook refused the Insert numbered `request` (#1211): the
+   * journal view, a room that didn't come back in time, or no notebook open
+   * by the time a waking tab loaded. Without `request`, the last Insert.
    */
-  insertRefused?(): void;
+  insertRefused?(request?: number): void;
 }
 
 declare global {
@@ -325,17 +328,36 @@ function showInsertState(button: HTMLButtonElement, hint: HTMLElement, enabled: 
   }
 }
 
-/** The Insert button clicked last, which a refusal is about (#1211). */
-let lastInsert: { button: HTMLButtonElement; win: Window } | null = null;
+/**
+ * The Insert clicks the app may still answer, by request number (#1211):
+ * with two in flight, a refusal names the click it is about. The oldest go
+ * past `MAX_INSERT_REQUESTS`, as an answered click is never told so.
+ */
+const insertRequests = new Map<number, { button: HTMLButtonElement; win: Window }>();
+const MAX_INSERT_REQUESTS = 20;
+let nextInsertRequest = 1;
 let refusedTimer: number | undefined;
 
+/** Numbers an Insert click on `button`, for a refusal to name. */
+function insertRequest(button: HTMLButtonElement, win: Window): number {
+  const request = nextInsertRequest++;
+  insertRequests.set(request, { button, win });
+  for (const old of insertRequests.keys()) {
+    if (insertRequests.size <= MAX_INSERT_REQUESTS) break;
+    insertRequests.delete(old);
+  }
+  return request;
+}
+
 /**
- * Says on the Insert button clicked last that the app's notebook refused it,
- * for as long as Copy shows "Copied" (#1211).
+ * Says on the Insert button of click `request` (the last one, without it)
+ * that the app's notebook refused it, for as long as Copy shows "Copied"
+ * (#1211).
  */
-function insertRefused(): void {
-  const clicked = lastInsert;
-  lastInsert = null;
+function insertRefused(request?: number): void {
+  const key = request ?? Array.from(insertRequests.keys()).pop();
+  const clicked = key === undefined ? undefined : insertRequests.get(key);
+  if (key !== undefined) insertRequests.delete(key);
   if (!clicked?.button.isConnected) return;
   const { button, win } = clicked;
   button.textContent = 'Couldn’t insert';
@@ -437,8 +459,8 @@ export function exampleActions(container: ParentNode & Node, post?: ReferenceExa
       showInsertState(insert, hint, insertEnabled);
       insertButtons.set(insert, hint);
       insert.addEventListener('click', () => {
-        lastInsert = { button: insert, win };
-        insertPost({ action: 'insert', code, language });
+        const request = insertRequest(insert, win);
+        insertPost({ action: 'insert', code, language, request });
       });
       actions.append(hint, insert);
     }

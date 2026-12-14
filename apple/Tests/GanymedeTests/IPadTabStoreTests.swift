@@ -1121,6 +1121,40 @@ final class IPadTabStoreTests: XCTestCase {
         XCTAssertEqual(store.referenceInsertTarget(), delta?.id)
     }
 
+    /// Insert wakes a sleeping target behind the reference tab (#1211): it
+    /// is hydrated, not selected, and the pool doesn't put it straight back
+    /// to sleep to make room, even when every other live tab is dirty, or
+    /// busy.
+    func testWakingTheReferenceInsertTargetKeepsItLiveBehindTheReference() {
+        for (label, other) in [
+            ("dirty", { (s: inout PageState) in s.dirty = true }),
+            ("busy", { (s: inout PageState) in s.status = "busy" }),
+        ] {
+            let store = makeStore(maxLiveWebViews: 4)
+            let target = store.openNotebook(path: "Ganymede/target.ipynb", place: .thisDevice)
+            guard let targetTab = store.session(id: target)?.pageTab else { return XCTFail("no target tab") }
+            var open = makeState(path: "Ganymede/target.ipynb")
+            open.notebookOpen = true
+            targetTab.page.update(open)
+            targetTab.syncFromPageState()
+            for name in ["a", "b", "c", "d"] {
+                let path = "Ganymede/\(name).ipynb"
+                let id = store.openNotebook(path: path, place: .thisDevice)
+                var state = makeState(path: path, language: "python")
+                other(&state)
+                store.session(id: id)?.pageTab?.page.update(state)
+            }
+            XCTAssertFalse(targetTab.isHydrated, "\(label): the target went to sleep")
+            _ = store.openReference(page: "api/cells")
+            let reference = store.selectedID
+            XCTAssertEqual(store.referenceInsertTarget(), target, label)
+
+            store.wakeReferenceInsertTarget()
+            XCTAssertTrue(targetTab.isHydrated, "\(label): the woken target stays live")
+            XCTAssertEqual(store.selectedID, reference, "\(label): the reference stays selected")
+        }
+    }
+
     func testReferenceInsertTargetIsNilWithNoNotebook() {
         let store = makeStore()
         // The initial blank start tab has no notebook.

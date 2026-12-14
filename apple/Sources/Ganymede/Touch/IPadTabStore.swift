@@ -660,14 +660,15 @@ final class IPadTabStore {
     /// Wakes the reference's Insert target if the iPad put it to sleep
     /// (#1211), without selecting it: its notebook loads behind the reference
     /// tab, the insert waits for it, and the tab shows only if it took the
-    /// example.
+    /// example. The pool makes room by putting another tab to sleep, never
+    /// the one just woken, even when every other live tab is dirty or busy.
     func wakeReferenceInsertTarget() {
         guard let id = referenceInsertTarget(),
               let tab = allPageTabs.first(where: { $0.id == id }),
               !tab.isHydrated
         else { return }
         hydrate(tab)
-        evictIfNeeded()
+        evictIfNeeded(sparing: id)
     }
 
     /// The reference tab's example wiring (#1186), which `IPadTabHost` hands
@@ -1057,12 +1058,13 @@ final class IPadTabStore {
     // MARK: - LRU WebView Pool & Memory Pressure
 
     /// Hibernates background page tabs so no more than `maxLiveWebViews` stay
-    /// hydrated. Never evicts the selected tab or tabs with unsaved edits;
-    /// evicts idle tabs before busy tabs in oldest-focused order.
-    func evictIfNeeded() {
+    /// hydrated. Never evicts the selected tab, `sparing` (a tab woken in
+    /// the background, #1211) or tabs with unsaved edits; evicts idle tabs
+    /// before busy tabs in oldest-focused order.
+    func evictIfNeeded(sparing: UUID? = nil) {
         while hydratedCount > maxLiveWebViews {
             let candidates = livePageTabs.filter { tab in
-                tab.id != selectedID && !tab.page.state.dirty
+                tab.id != selectedID && tab.id != sparing && !tab.page.state.dirty
             }
             guard let victim = candidates.min(by: { lhs, rhs in
                 let lhsBusy = lhs.page.state.isBusy
