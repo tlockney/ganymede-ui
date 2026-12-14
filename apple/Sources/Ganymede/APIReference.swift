@@ -365,8 +365,8 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
             pushInsertEnabled()
         }
     }
-    /// True when this view has no notebook to insert into at all (the iPhone,
-    /// the Mac reference window, a second iPad scene's sheet), so the page
+    /// True when this view has no notebook to insert into at all (a second
+    /// iPad scene's sheet), so the page
     /// says Insert isn't available here rather than asking for a notebook.
     var insertUnavailable = false {
         didSet {
@@ -908,9 +908,10 @@ struct APIReferenceView: View {
     /// the view already shows.
     var token: Int = 0
     /// Where Insert into notebook goes (#1186): the page that takes the
-    /// example's cell, or nil when no open notebook can. The Mac's reference
-    /// window, the iPhone's reference screens and a secondary iOS scene's
-    /// sheet have none, and Insert stays disabled there (#1211).
+    /// example's cell, or nil when no open notebook can. A second iPad
+    /// scene's sheet has none, and Insert stays disabled there (#1211); the
+    /// Mac's reference window goes to a notebook window, and the iPhone's to
+    /// the list's notebook.
     var insertTarget: (() -> PageModel?)? = nil
     /// Readies the target before the insert (#1211): the iPad wakes a
     /// sleeping notebook tab without showing it.
@@ -1003,13 +1004,18 @@ enum APIReferenceOpener {
     }
 }
 
-/// Dedicated macOS window for Help › API Reference (#423).
+/// Dedicated macOS window for Help › API Reference (#423). It has no tabs,
+/// so Insert goes to the frontmost notebook window with a TypeScript notebook
+/// (#1211).
 struct APIReferenceWindow: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appTheme) private var appTheme
 
     var body: some View {
-        APIReferenceView()
+        APIReferenceView(
+            insertTarget: { WorkspaceTabs.referenceWindowInsertion()?.controller.referenceInsertPage() },
+            onInserted: { WorkspaceTabs.showReferenceWindowInsertion() }
+        )
             .frame(minWidth: 560, minHeight: 420)
             .navigationTitle(APIReferenceResources.title)
             .toolbarBackground(appTheme.color(.windowBackground, for: colorScheme), for: .windowToolbar)
