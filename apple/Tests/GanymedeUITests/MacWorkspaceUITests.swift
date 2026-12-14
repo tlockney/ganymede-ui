@@ -333,10 +333,11 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
         window.webViews.firstMatch.textViews.count
     }
 
-    /// Whether a cell in `window` holds a reference example's code, which
-    /// calls the `jupyter` API; the fixtures' cells don't.
+    /// Whether a cell in `window` holds the code of the page's first
+    /// example, `jupyter.display`'s; the fixtures' cells don't. CodeMirror
+    /// splits a line into spans, so the match is on one word.
     private func hasExampleCode(in window: XCUIElement) -> Bool {
-        let code = NSPredicate(format: "label CONTAINS 'jupyter.' OR value CONTAINS 'jupyter.'")
+        let code = NSPredicate(format: "label CONTAINS 'display' OR value CONTAINS 'display'")
         return window.webViews.firstMatch.textViews.matching(code).firstMatch.exists
     }
 }
