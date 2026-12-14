@@ -18,10 +18,9 @@ final class PageModelTests: XCTestCase {
     }
 
     /// The reference's Insert into a waking iPad tab waits for the tab's
-    /// notebook to open and take edits, not only for the page to connect
-    /// (#1211): a connected page that shows no notebook yet, or is still
-    /// opening the one at its path, or whose room is reconnecting, would
-    /// refuse it. The answer is the page's.
+    /// notebook to open, not only for the page to connect (#1211): a
+    /// connected page that shows no notebook yet, or is still opening the
+    /// one at its path, would refuse it. The answer is the page's.
     func testACommandForTheNotebookWaitsUntilANotebookOpens() async {
         let page = PageModel()
         var calls: [String] = []
@@ -43,20 +42,44 @@ final class PageModelTests: XCTestCase {
         XCTAssertEqual(page.awaitingNotebookCount, 1, "the page has the path, but its notebook is still opening")
         XCTAssertTrue(calls.isEmpty)
 
-        var reconnecting = opening
-        reconnecting.notebookOpen = true
-        reconnecting.readOnly = true
-        page.update(reconnecting)
-        XCTAssertEqual(page.awaitingNotebookCount, 1, "open, but read-only while its room reconnects")
-        XCTAssertTrue(calls.isEmpty)
-
-        var open = reconnecting
-        open.readOnly = false
+        var open = opening
+        open.notebookOpen = true
         page.update(open)
         let took = await answer.value
         XCTAssertTrue(took)
         XCTAssertEqual(calls, ["insert-snippet"])
         XCTAssertEqual(page.awaitingNotebookCount, 0)
+    }
+
+    /// A woken notebook that opens as the journal, or read-only (#839),
+    /// takes no edits: the held command answers false then, and doesn't
+    /// land when the notebook is switched to editable cells later (#1211).
+    func testACommandForTheNotebookAnswersFalseWhenItOpensTakingNoEdits() async {
+        for (label, takesNoEdits) in [
+            ("journal", { (s: inout PageState) in s.journal = true }),
+            ("read-only", { (s: inout PageState) in s.readOnly = true }),
+        ] {
+            let page = PageModel()
+            var calls: [String] = []
+            page.commandCall = { id, _ in calls.append(id); return true }
+            let answer = Task { await page.commandWhenNotebookOpens("insert-snippet", arg: "{}") }
+            await settle { page.awaitingNotebookCount == 1 }
+
+            var opened = connected
+            opened.path = "Ganymede/alpha.ipynb"
+            opened.notebookOpen = true
+            takesNoEdits(&opened)
+            page.update(opened)
+            let took = await answer.value
+            XCTAssertFalse(took, label)
+            XCTAssertEqual(page.awaitingNotebookCount, 0, label)
+
+            var editable = connected
+            editable.path = "Ganymede/alpha.ipynb"
+            editable.notebookOpen = true
+            page.update(editable)
+            XCTAssertTrue(calls.isEmpty, "\(label), then editable: the insert doesn't land")
+        }
     }
 
     func testACommandForTheNotebookRunsAtOnceWhenOneIsOpenAndReportsARefusal() async {

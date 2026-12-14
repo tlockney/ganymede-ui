@@ -1540,7 +1540,13 @@ export function App() {
         return true;
       case 'insert-snippet': {
         const snippet = referenceSnippet(arg);
-        return snippet ? c.insert('code', snippet.code) : false;
+        if (!snippet) return false;
+        // A woken page's room may still be syncing, or reconnecting: wait
+        // for it rather than refuse, up to a limit (#1211).
+        if (!(await c.untilEditable())) return false;
+        // The notebook shown now, which may have rendered again meanwhile.
+        const now = shownRef.current;
+        return now?.path === c.path ? now.insert('code', snippet.code) : false;
       }
       case 'cell-type':
         if (arg !== 'code' && arg !== 'markdown' && arg !== 'raw') return false;

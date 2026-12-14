@@ -27,9 +27,19 @@ disabled or went to an older live notebook instead of the one used last.
 - A woken page posts its first ready state with `path` already set while
   the notebook is still opening, so `hasNotebook` alone flushed the insert
   too early and the page refused it (the UI Tests failure). The page state
-  carries `notebookOpen` now, and `PageState.notebookTakesEdits` (open and
-  its cells editable, so not while its room reconnects) is what
-  `runWhenNotebookOpens` waits for.
+  carries `notebookOpen` now, and `runWhenNotebookOpens` waits for
+  `PageState.notebookHasOpened`. It waits for that one open only: a woken
+  notebook that opens as the journal or read-only (#839) drops the held
+  command, so it can't land unseen after a later Open as Notebook.
+- The page's `insert-snippet` waits for the notebook's room to be live
+  (`NotebookController.untilEditable`, up to `EDITABLE_WAIT_MS`, 10 s)
+  rather than refuse at once: a woken page's room can still be syncing, or
+  reconnecting, when its notebook has opened. After the limit it answers
+  false, as it does at once in the journal or read-only.
+- A sleeping tab whose notebook was left in the journal or read-only is not
+  an Insert target: `IPadPageTabState.cachedEditsCells` keeps what the
+  notebook last showed across hibernation, as a notebook reopens in the
+  view it was left in.
 - `--uitest-max-live-webviews N` lets a UI test put a tab to sleep by
   opening one more.
 
@@ -51,6 +61,12 @@ disabled or went to an older live notebook instead of the one used last.
 - `IOSReferenceTabUITests.testIPadWokenNotebookReconnectsAndTakesEdits`
   (iPad): a notebook woken from sleep shows no "Reconnecting" banner after
   40 seconds and takes a new code cell.
-- `PageStateTests.testANotebookTakesEditsOnceItHasOpenedAndIsEditable`, and
-  `PageModelTests` holds a command while the notebook opens and while its
-  room reconnects.
+- `PageStateTests.testANotebookHasOpenedOnceThePageSaysSo`;
+  `PageModelTests` holds a command while the notebook opens, and drops it
+  when the notebook opens as the journal or read-only, so switching to the
+  notebook afterwards adds no cell.
+- `IPadTabStoreTests.testReferenceInsertTargetSkipsASleepingNotebookLeftInTheJournalOrReadOnly`.
+- `NotebookPane.test.tsx`: `untilEditable` is true at once with a live
+  room, waits for a reconnecting one, answers false after its limit and at
+  once in the journal; `App.test.tsx`: `insert-snippet` answers false with
+  no cell when the room doesn't come back.

@@ -64,11 +64,12 @@ final class PageModel {
     /// The queued command scripts waiting for the page (for tests).
     var pendingCommands: [String] { pending }
 
-    /// Commands that need the page's notebook open and taking edits, not
-    /// only the page connected (#1211): an Insert for a sleeping iPad tab,
-    /// sent before the tab wakes and opens its notebook. Each runs when the
-    /// notebook takes edits, or answers false if the page is forgotten or the
-    /// wait times out first.
+    /// Commands that need the page's notebook open, not only the page
+    /// connected (#1211): an Insert for a sleeping iPad tab, sent before the
+    /// tab wakes and opens its notebook. They wait for that one open only:
+    /// each runs when it opens taking edits, and answers false if it opens
+    /// as the journal or read-only, or the page is forgotten or the wait
+    /// times out first.
     @ObservationIgnored private var awaitingNotebook: [AwaitingCommand] = []
     /// How many commands wait for a notebook (for tests).
     var awaitingNotebookCount: Int { awaitingNotebook.count }
@@ -102,9 +103,16 @@ final class PageModel {
             }
             flush()
         }
-        if ready, state.notebookTakesEdits, !awaitingNotebook.isEmpty {
+        if ready, state.notebookHasOpened, !awaitingNotebook.isEmpty {
             let waiting = awaitingNotebook
             awaitingNotebook = []
+            // A notebook that opened as the journal or read-only (#839) takes
+            // no edits: answer false now rather than hold the commands until a
+            // later Open as Notebook, long after the Insert was asked for.
+            guard state.editsCells else {
+                for command in waiting { command.drop() }
+                return
+            }
             for command in waiting { command.run() }
         }
     }
@@ -130,18 +138,19 @@ final class PageModel {
 
     /// Runs a command that acts on the open notebook, such as the reference's
     /// `insert-snippet`, and answers whether the page took it (#1211): at once
-    /// when the page's notebook takes edits, else once it does. `ready` only
-    /// says the page is connected, which a waking iPad tab is before its
-    /// notebook has opened, and a page sets `path` as it starts to open it;
-    /// the notebook also takes no edits while its room reconnects
-    /// (`PageState.notebookTakesEdits`). False when the page refuses, is
-    /// forgotten first, or its notebook takes no edits within `timeout`.
+    /// when the page's notebook has opened, else when it next does
+    /// (`PageState.notebookHasOpened`). `ready` only says the page is
+    /// connected, which a waking iPad tab is before its notebook has opened,
+    /// and a page sets `path` as it starts to open it. False when the page
+    /// refuses (in the journal, read-only, or its room not live in time), or
+    /// the notebook opens taking no edits, or the page is forgotten first, or
+    /// no notebook opens within `timeout`.
     func commandWhenNotebookOpens(
         _ id: String,
         arg: String? = nil,
         timeout: Duration = .seconds(30)
     ) async -> Bool {
-        if ready, state.notebookTakesEdits { return await command(id, arg: arg) }
+        if ready, state.notebookHasOpened { return await command(id, arg: arg) }
         return await withCheckedContinuation { done in
             let once = AnswerOnce(done)
             let entry = AwaitingCommand(
