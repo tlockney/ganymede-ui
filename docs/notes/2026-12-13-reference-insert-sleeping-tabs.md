@@ -24,6 +24,12 @@ disabled or went to an older live notebook instead of the one used last.
   reference now uses `PageModel.runWhenNotebookOpens`, which runs at once
   when the page shows a notebook and otherwise holds the command until a
   state with a notebook arrives. `forgetPage()` drops what it holds.
+- A woken page posts its first ready state with `path` already set while
+  the notebook is still opening, so `hasNotebook` alone flushed the insert
+  too early and the page refused it (the UI Tests failure). The page state
+  carries `notebookOpen` now, and `PageState.notebookTakesEdits` (open and
+  its cells editable, so not while its room reconnects) is what
+  `runWhenNotebookOpens` waits for.
 - `--uitest-max-live-webviews N` lets a UI test put a tab to sleep by
   opening one more.
 
@@ -42,3 +48,9 @@ disabled or went to an older live notebook instead of the one used last.
   (iPad, run by the UI Tests workflow): with one live web view, a CSV tab
   puts the notebook to sleep, the reference's Insert wakes it, and the
   example's code shows in the notebook after its own text.
+- `IOSReferenceTabUITests.testIPadWokenNotebookReconnectsAndTakesEdits`
+  (iPad): a notebook woken from sleep shows no "Reconnecting" banner after
+  40 seconds and takes a new code cell.
+- `PageStateTests.testANotebookTakesEditsOnceItHasOpenedAndIsEditable`, and
+  `PageModelTests` holds a command while the notebook opens and while its
+  room reconnects.

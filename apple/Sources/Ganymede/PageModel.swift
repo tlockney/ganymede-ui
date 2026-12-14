@@ -64,10 +64,11 @@ final class PageModel {
     /// The queued command scripts waiting for the page (for tests).
     var pendingCommands: [String] { pending }
 
-    /// Commands that need the page's notebook open, not only the page
-    /// connected (#1211): an Insert for a sleeping iPad tab, sent before the
-    /// tab wakes and opens its notebook. Each runs when a notebook opens, or
-    /// answers false if the page is forgotten or the wait times out first.
+    /// Commands that need the page's notebook open and taking edits, not
+    /// only the page connected (#1211): an Insert for a sleeping iPad tab,
+    /// sent before the tab wakes and opens its notebook. Each runs when the
+    /// notebook takes edits, or answers false if the page is forgotten or the
+    /// wait times out first.
     @ObservationIgnored private var awaitingNotebook: [AwaitingCommand] = []
     /// How many commands wait for a notebook (for tests).
     var awaitingNotebookCount: Int { awaitingNotebook.count }
@@ -101,7 +102,7 @@ final class PageModel {
             }
             flush()
         }
-        if ready, state.hasNotebook, !awaitingNotebook.isEmpty {
+        if ready, state.notebookTakesEdits, !awaitingNotebook.isEmpty {
             let waiting = awaitingNotebook
             awaitingNotebook = []
             for command in waiting { command.run() }
@@ -129,16 +130,18 @@ final class PageModel {
 
     /// Runs a command that acts on the open notebook, such as the reference's
     /// `insert-snippet`, and answers whether the page took it (#1211): at once
-    /// when the page shows a notebook, else once one opens. `ready` only says
-    /// the page is connected, which a waking iPad tab is before its notebook
-    /// has loaded. False when the page refuses, is forgotten first, or shows
-    /// no notebook within `timeout`.
+    /// when the page's notebook takes edits, else once it does. `ready` only
+    /// says the page is connected, which a waking iPad tab is before its
+    /// notebook has opened, and a page sets `path` as it starts to open it;
+    /// the notebook also takes no edits while its room reconnects
+    /// (`PageState.notebookTakesEdits`). False when the page refuses, is
+    /// forgotten first, or its notebook takes no edits within `timeout`.
     func commandWhenNotebookOpens(
         _ id: String,
         arg: String? = nil,
         timeout: Duration = .seconds(30)
     ) async -> Bool {
-        if ready, state.hasNotebook { return await command(id, arg: arg) }
+        if ready, state.notebookTakesEdits { return await command(id, arg: arg) }
         return await withCheckedContinuation { done in
             let once = AnswerOnce(done)
             let entry = AwaitingCommand(

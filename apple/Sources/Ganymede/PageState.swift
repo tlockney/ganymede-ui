@@ -464,6 +464,9 @@ struct PageState: Decodable, Equatable {
     var activeCell: Int?
     /// Total number of cells in the open notebook (#913); absent from older pages.
     var cellCount: Int?
+    /// Whether the notebook at `path` has opened (#1211): false while it is
+    /// still opening, when `path` is already set; absent from older pages.
+    var notebookOpen: Bool?
     /// Count of code cells with a non-null execution count (#913); absent from older pages.
     var ranCellCount: Int?
     /// Whether the open notebook shows as a journal (#184); absent from a
@@ -541,6 +544,11 @@ struct PageState: Decodable, Equatable {
     /// Whether the notebook's cells can be edited or run: not while the
     /// journal shows (#184, #724) or another server owns the notebook (#839).
     var editsCells: Bool { hasNotebook && journal != true && readOnly != true }
+
+    /// Whether a command can edit the notebook's cells now (#1211): it has
+    /// opened, which a page that has just set `path` may not have yet, and
+    /// its cells can be edited, which they can't while its room reconnects.
+    var notebookTakesEdits: Bool { editsCells && notebookOpen == true }
 
     /// Whether the API reference's Insert can add a cell here (#1186): the
     /// notebook edits cells, and its kernel runs TypeScript, the language

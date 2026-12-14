@@ -1060,6 +1060,7 @@ final class APIReferenceTests: XCTestCase {
         var open = PageState()
         open.backend = PageState.Backend(label: "Ganymede", detail: "local server")
         open.path = "Ganymede/alpha.ipynb"
+        open.notebookOpen = true
         page.update(open)
         var sent: [(String, String?)] = []
         var answer = true

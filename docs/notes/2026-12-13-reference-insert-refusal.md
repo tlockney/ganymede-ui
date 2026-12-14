@@ -10,9 +10,10 @@ waking tab whose notebook never opened) switched tabs and showed nothing.
 - `PageModel.commandWhenNotebookOpens(_:arg:timeout:)` replaces
   `runWhenNotebookOpens`. It runs the command through `callAsyncJavaScript`
   (`window.ganymede.command`, which answers true or false) at once when the
-  page shows a notebook, or once one opens, and returns the page's answer.
-  It answers false when the page is forgotten first or no notebook opens
-  within the timeout (30 s). `commandCall` lets tests stand in for the page.
+  page's notebook takes edits (`PageState.notebookTakesEdits`, from #1370:
+  open, and not read-only while its room reconnects), or once it does, and
+  returns the page's answer. It answers false when the page is forgotten
+  first or the notebook takes no edits within the timeout (30 s). `commandCall` lets tests stand in for the page.
 - The reference's coordinator awaits that answer: on true it shows the
   notebook (`onInserted`), on false it stays on the reference and calls the
   page's `window.__ganymedeReference.insertRefused()`, which reads "Couldn't
@@ -25,13 +26,14 @@ waking tab whose notebook never opened) switched tabs and showed nothing.
 
 ### Tests
 
-- `PageModelTests`: the command waits past `ready` for a notebook and
-  returns the page's answer; a refusal comes back as false; forgetting the
+- `PageModelTests`: the command waits past `ready`, past a notebook still
+  opening and past a reconnecting room, and returns the page's answer; a refusal comes back as false; forgetting the
   page and the timeout answer false.
 - `APIReferenceTests.testConfiguredInsertRunsInsertSnippetOnTheTargetsPage`:
   the target is readied first, the notebook shows only on true, and false
   reports the refusal instead.
 - `reference.test.ts`: `insertRefused()` marks the last clicked Insert and
   resets after `COPY_RESET_MS`.
-- The iPad UI test from #1370 (sleeping tab, insert lands once the notebook
-  opens) covers the woken-off-screen path; CI runs it.
+- The iPad UI tests from #1370 (sleeping tab, insert lands once the notebook
+  opens; a woken notebook reconnects and takes edits) cover the
+  woken-off-screen path; CI runs them.

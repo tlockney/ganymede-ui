@@ -18,9 +18,10 @@ final class PageModelTests: XCTestCase {
     }
 
     /// The reference's Insert into a waking iPad tab waits for the tab's
-    /// notebook to open, not only for the page to connect (#1211): a
-    /// connected page that shows no notebook yet would refuse it. The answer
-    /// is the page's.
+    /// notebook to open and take edits, not only for the page to connect
+    /// (#1211): a connected page that shows no notebook yet, or is still
+    /// opening the one at its path, or whose room is reconnecting, would
+    /// refuse it. The answer is the page's.
     func testACommandForTheNotebookWaitsUntilANotebookOpens() async {
         let page = PageModel()
         var calls: [String] = []
@@ -35,8 +36,22 @@ final class PageModelTests: XCTestCase {
         XCTAssertEqual(page.awaitingNotebookCount, 1, "connected, but no notebook yet")
         XCTAssertTrue(calls.isEmpty)
 
-        var open = connected
-        open.path = "Ganymede/alpha.ipynb"
+        var opening = connected
+        opening.path = "Ganymede/alpha.ipynb"
+        opening.notebookOpen = false
+        page.update(opening)
+        XCTAssertEqual(page.awaitingNotebookCount, 1, "the page has the path, but its notebook is still opening")
+        XCTAssertTrue(calls.isEmpty)
+
+        var reconnecting = opening
+        reconnecting.notebookOpen = true
+        reconnecting.readOnly = true
+        page.update(reconnecting)
+        XCTAssertEqual(page.awaitingNotebookCount, 1, "open, but read-only while its room reconnects")
+        XCTAssertTrue(calls.isEmpty)
+
+        var open = reconnecting
+        open.readOnly = false
         page.update(open)
         let took = await answer.value
         XCTAssertTrue(took)
@@ -48,6 +63,7 @@ final class PageModelTests: XCTestCase {
         let page = PageModel()
         var open = connected
         open.path = "Ganymede/alpha.ipynb"
+        open.notebookOpen = true
         page.update(open)
         page.commandCall = { _, _ in false }
         let took = await page.commandWhenNotebookOpens("insert-snippet", arg: "{}")
