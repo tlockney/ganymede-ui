@@ -554,7 +554,7 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
     /// ends its shell on the machine, and the kernel popover's Kernel Log is
     /// dimmed there.
     func testMachineTerminalMovesToATabAndBackAndClosingEndsItsShell() throws {
-        try writeRemoteNotebook(relativePath: "sub/move.ipynb", cells: [codeCell("console.log('move');")])
+        try writeRemoteNotebook(relativePath: "sub/move.ipynb", cells: [codeCell("console.log('move-' + 'ran');")])
 
         launchApp(
             remoteURL: remoteURLString,
@@ -573,11 +573,17 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         waitForActiveNotebook("move")
         waitForNotebookOpen(timeout: 25)
 
-        // The kernel popover's Kernel Log is dimmed on a machine.
+        // The kernel popover's Kernel Log is dimmed on a machine. The button is
+        // also dimmed while the kernel has no id, so run the cell first: once
+        // its output shows, the kernel has one, and only the machine window
+        // (no panel for the popover) can dim the button.
+        element("run-button").click()
+        waitForTextInWebView("move-ran", timeout: 30)
         let chip = element("kernel-chip")
         waitForEnabled(chip, timeout: 15)
         chip.click()
         waitFor(element("kernel-popover"), timeout: 5)
+        XCTAssertTrue(element("kernel-popover-restart").isEnabled, "The kernel should be running before the Kernel Log check")
         let logButton = waitFor(element("kernel-log-button"), timeout: 5)
         XCTAssertFalse(logButton.isEnabled, "The kernel popover's Kernel Log should be dimmed in a machine window")
         app.typeKey(.escape, modifierFlags: [])
