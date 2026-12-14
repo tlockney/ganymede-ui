@@ -570,7 +570,7 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
             guard let page = insertTarget() else { return }
             // A sleeping iPad tab wakes after this and opens its notebook
             // later, so the insert waits for the notebook (#1211).
-            page.runWhenNotebookOpens("insert-snippet", arg: APIReferenceExampleMessage.insertArgument(
+            page.run("insert-snippet", arg: APIReferenceExampleMessage.insertArgument(
                 code: code,
                 language: language
             ))
