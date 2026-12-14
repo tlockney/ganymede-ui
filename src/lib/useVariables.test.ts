@@ -10,6 +10,7 @@ import {
   pinSucceeded,
   useVariables,
   type PinResult,
+  type VariableNode,
 } from './useVariables';
 
 afterEach(() => {
@@ -2680,7 +2681,8 @@ describe('useVariables Expand All and Collapse All (#1195)', () => {
 
   // A kernel whose containers are `children[ref]`. `fetched` lists the
   // `variables` requests in order; `holdNext(ref)` stalls the next one until
-  // released and answers it with `stale` members instead.
+  // released; it answers with the same members as an unheld one, so a walk that
+  // went on after the release would have more to fetch and open.
   const treeKernel = (
     roots: V[],
     children: Record<number, V[]>,
@@ -2711,7 +2713,7 @@ describe('useVariables Expand All and Collapse All (#1195)', () => {
         fetched.push(ref);
         const hold = held.get(ref);
         held.delete(ref);
-        const members = hold ? [{ name: 'stale' }] : (children[ref] ?? []);
+        const members = children[ref] ?? [];
         inflight++;
         maxInflight = Math.max(maxInflight, inflight);
         const answer = { content: { success: true, body: { variables: members.map(variable) } } };
@@ -2905,6 +2907,17 @@ describe('useVariables Expand All and Collapse All (#1195)', () => {
   });
 
   describe('stale runs (row 6)', () => {
+    const settle = () =>
+      act(async () => {
+        await new Promise(r => setTimeout(r, 50));
+      });
+
+    // Whether `path` is expanded, even if no row shows it (the row may not exist).
+    const keyOpen = (
+      result: { current: { expanded: (n: VariableNode) => boolean } },
+      ...path: string[]
+    ) => result.current.expanded({ name: path.at(-1)!, path } as VariableNode);
+
     const startRun = async () => {
       const t = treeKernel(...chain());
       const opened = await open(t.kernel);
@@ -2929,10 +2942,12 @@ describe('useVariables Expand All and Collapse All (#1195)', () => {
         release();
         await run();
       });
+      await settle();
       expect(t.fetched).toHaveLength(before);
       expect(t.fetched).not.toContain(3);
       expect(at('a', 'b')?.children?.map(c => c.name)).toEqual(['c']);
       expect(isOpen('a', 'b', 'c')).toBe(false);
+      expect(keyOpen(result, 'a', 'b', 'c')).toBe(false);
       expect(result.current.expandingAll).toBe(false);
     });
 
@@ -2950,10 +2965,29 @@ describe('useVariables Expand All and Collapse All (#1195)', () => {
         release();
         await run();
       });
+      await settle();
       expect(t.fetched).toEqual([1, 2]);
       expect(other.fetched).toEqual([]);
+      expect(keyOpen(result, 'a')).toBe(false);
+      expect(keyOpen(result, 'a', 'b')).toBe(false);
+      expect(keyOpen(result, 'a', 'b', 'c')).toBe(false);
       expect(result.current.expandingAll).toBe(false);
       expect(result.current.state).toMatchObject({ variables: [{ name: 'z' }] });
+    });
+
+    it('a kernel change clears the flag at once, before the new kernel has loaded', async () => {
+      const { result, rerender } = await startRun();
+      // The new kernel never answers, so no load commit can clear the flag.
+      const stalled = {
+        requestDebug: vi.fn(() => ({ done: new Promise(() => undefined) })),
+        info: Promise.resolve({ debugger: true }),
+      } as unknown as DebugKernel;
+      await act(async () => {
+        rerender({ k: stalled, status: 'idle' });
+      });
+      expect(result.current.expandingAll).toBe(false);
+      // Still the old rows: the new kernel's load hasn't committed.
+      expect(result.current.state).toMatchObject({ variables: [{ name: 'a' }, { name: 'n' }] });
     });
 
     it('Collapse All mid-run stops the walk', async () => {
@@ -2964,28 +2998,77 @@ describe('useVariables Expand All and Collapse All (#1195)', () => {
         release();
         await run();
       });
+      await settle();
       expect(t.fetched).toEqual([1, 2]);
       expect(isOpen('a')).toBe(false);
       expect(isOpen('a', 'b')).toBe(false);
+      expect(keyOpen(result, 'a', 'b', 'c')).toBe(false);
+      expect(result.current.expandingAll).toBe(false);
+    });
+
+    it('a focus change mid-run stops the walk', async () => {
+      const { t, result, at, release, run } = await startRun();
+      await act(async () => {
+        await result.current.focus(['a'], at('a'));
+      });
+      expect(result.current.expandingAll).toBe(false);
+      await act(async () => {
+        release();
+        await run();
+      });
+      await settle();
+      expect(t.fetched).toEqual([1, 2]);
+      expect(keyOpen(result, 'a', 'b', 'c')).toBe(false);
+      expect(result.current.expandingAll).toBe(false);
+    });
+
+    it.each([
+      ['a root filter', (r: ReturnType<typeof useVariables>) => r.setRootFilter('a')],
+      ['a root sort', (r: ReturnType<typeof useVariables>) => r.setRootSort('name-desc')],
+      ['a collection filter', (r: ReturnType<typeof useVariables>) => r.setCollectionFilter('c')],
+      [
+        'a collection sort',
+        (r: ReturnType<typeof useVariables>) => r.setCollectionSort('key', 'desc'),
+      ],
+      ['hiding functions', (r: ReturnType<typeof useVariables>) => r.setHideFunctions(false)],
+    ])('%s mid-run stops the walk', async (_name, change) => {
+      const { t, result, release, run } = await startRun();
+      act(() => change(result.current));
+      expect(result.current.expandingAll).toBe(false);
+      await act(async () => {
+        release();
+        await run();
+      });
+      await settle();
+      expect(t.fetched).toEqual([1, 2]);
+      expect(keyOpen(result, 'a', 'b', 'c')).toBe(false);
       expect(result.current.expandingAll).toBe(false);
     });
 
     it('a new press supersedes the old run, whose end doesn’t clear the flag', async () => {
       const { t, result, release, run } = await startRun();
-      const releaseSecond = t.holdNext(3);
+      // The second run asks for b's members again and waits for them.
+      const releaseSecond = t.holdNext(2);
       let second!: Promise<void>;
       act(() => {
         second = result.current.expandAll();
       });
+      await waitFor(() => expect(t.fetched).toEqual([1, 2, 2]));
       await act(async () => {
         release();
         await run();
       });
+      await settle();
+      // The first run, released, adds no key and asks for nothing; the second still waits.
+      expect(t.fetched).toEqual([1, 2, 2]);
+      expect(keyOpen(result, 'a', 'b', 'c')).toBe(false);
       expect(result.current.expandingAll).toBe(true);
       await act(async () => {
         releaseSecond();
         await second;
       });
+      expect(t.fetched).toEqual([1, 2, 2, 3]);
+      expect(keyOpen(result, 'a', 'b', 'c')).toBe(true);
       expect(result.current.expandingAll).toBe(false);
     });
   });

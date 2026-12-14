@@ -344,20 +344,18 @@ final class PageStateTests: XCTestCase {
             "cellType": "code", "kernels": [Any](), "backend": NSNull(),
             "variables": [
                 "state": "ready", "message": NSNull(), "rows": [Any](),
-                "canExpandAll": true, "canCollapseAll": false, "expandingAll": true,
+                "canExpandAll": true, "canCollapseAll": false,
             ],
         ]
         let present = try XCTUnwrap(PageState(body: body)?.variables)
         XCTAssertEqual(present.canExpandAll, true)
         XCTAssertEqual(present.canCollapseAll, false)
-        XCTAssertEqual(present.expandingAll, true)
 
-        // An older page has none of them; the inspector then leaves both buttons disabled.
+        // An older page has neither; the inspector then leaves both buttons disabled.
         body["variables"] = ["state": "ready", "message": NSNull(), "rows": [Any]()]
         let absent = try XCTUnwrap(PageState(body: body)?.variables)
         XCTAssertNil(absent.canExpandAll)
         XCTAssertNil(absent.canCollapseAll)
-        XCTAssertNil(absent.expandingAll)
     }
 
     func testReadsPagedAndFocusedVariables() throws {

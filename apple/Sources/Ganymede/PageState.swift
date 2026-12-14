@@ -340,12 +340,11 @@ struct PageState: Decodable, Equatable {
         /// Pinned watch expressions (#1087).
         var pinned: [Pinned]? = nil
         /// A shown row or pinned watch can be expanded and Expand All isn't running (#1195).
-        /// Absent from an older page, which leaves the buttons disabled.
+        /// Absent from an older page, which leaves the buttons disabled. The page
+        /// sends `expandingAll` too; nothing here reads it.
         var canExpandAll: Bool? = nil
         /// A shown row, a descendant, or a pinned tree has an expanded row (#1195).
         var canCollapseAll: Bool? = nil
-        /// Expand All is running (#1195).
-        var expandingAll: Bool? = nil
     }
 
     /// Encodes a variable path as JSON, for `toggle-variable` and `focus-variable` (#1085).

@@ -519,7 +519,7 @@ export type PageVariables = {
   canExpandAll?: boolean;
   /** A shown row, a descendant, or a pinned tree has an expanded row (#1195). */
   canCollapseAll?: boolean;
-  /** Expand All is running; present only then (#1195). */
+  /** Expand All is running; present only then (#1195). The native apps don't read it: `canExpandAll` already accounts for it. */
   expandingAll?: boolean;
 };
 

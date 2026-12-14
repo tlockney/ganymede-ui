@@ -450,7 +450,8 @@ export function useVariables(
   const [history, setHistory] = useState<string[]>([]);
 
   // Expand All (#1195): `expandRunRef` names the run that may still act; a new
-  // run, Collapse All, or a kernel change moves it on and stops the old one.
+  // run, Collapse All, a kernel change, a focus change or any query change moves
+  // it on and stops the old one.
   const [expandingAll, setExpandingAll] = useState(false);
   const expandRunRef = useRef(0);
   const stopExpandAll = useCallback(() => {
@@ -496,11 +497,12 @@ export function useVariables(
     () =>
       subscribeHideFunctions(hide => {
         if (queryRef.current.hideFunctions === hide) return;
+        stopExpandAll();
         const nextQuery = { ...queryRef.current, hideFunctions: hide };
         queryRef.current = nextQuery;
         setState(s => (s.kind === 'ready' ? { ...s, query: nextQuery } : s));
       }),
-    [],
+    [stopExpandAll],
   );
 
   // Reset per-kernel UI state when switching notebooks or after a kernel restart.
@@ -963,6 +965,7 @@ export function useVariables(
       focusPathRef.current = path;
       let nextQuery = queryRef.current;
       if (focusChanged) {
+        stopExpandAll();
         queryVersionRef.current++;
         nextQuery = {
           ...queryRef.current,
@@ -1023,20 +1026,28 @@ export function useVariables(
       const stored = pagesRef.current.get(pk);
       await loadNodePage(target, stored?.start ?? 0, stored?.pageSize ?? DEFAULT_PAGE_SIZE);
     },
-    [loadNodePage, cancelCollectionFilterTimer],
+    [loadNodePage, cancelCollectionFilterTimer, stopExpandAll],
   );
 
-  const setRootFilter = useCallback((rootFilter: string) => {
-    const nextQuery = { ...queryRef.current, rootFilter };
-    queryRef.current = nextQuery;
-    setState(s => (s.kind === 'ready' ? { ...s, query: nextQuery } : s));
-  }, []);
+  const setRootFilter = useCallback(
+    (rootFilter: string) => {
+      stopExpandAll();
+      const nextQuery = { ...queryRef.current, rootFilter };
+      queryRef.current = nextQuery;
+      setState(s => (s.kind === 'ready' ? { ...s, query: nextQuery } : s));
+    },
+    [stopExpandAll],
+  );
 
-  const setRootSort = useCallback((rootSort: RootSort) => {
-    const nextQuery = { ...queryRef.current, rootSort };
-    queryRef.current = nextQuery;
-    setState(s => (s.kind === 'ready' ? { ...s, query: nextQuery } : s));
-  }, []);
+  const setRootSort = useCallback(
+    (rootSort: RootSort) => {
+      stopExpandAll();
+      const nextQuery = { ...queryRef.current, rootSort };
+      queryRef.current = nextQuery;
+      setState(s => (s.kind === 'ready' ? { ...s, query: nextQuery } : s));
+    },
+    [stopExpandAll],
+  );
 
   const setHideFunctions = useCallback((hide: boolean) => {
     setHideFunctionsEnabled(hide);
@@ -1057,6 +1068,7 @@ export function useVariables(
 
   const setCollectionFilter = useCallback(
     (collectionFilter: string) => {
+      stopExpandAll();
       cancelCollectionFilterTimer();
       queryVersionRef.current++;
       const nextQuery = { ...queryRef.current, collectionFilter };
@@ -1068,11 +1080,12 @@ export function useVariables(
         fetchFocusedWithCurrentQuery();
       }, COLLECTION_FILTER_DEBOUNCE_MS);
     },
-    [cancelCollectionFilterTimer, fetchFocusedWithCurrentQuery],
+    [cancelCollectionFilterTimer, fetchFocusedWithCurrentQuery, stopExpandAll],
   );
 
   const setCollectionSort = useCallback(
     (collectionSortBy: CollectionSortBy, collectionSortDir: SortDir = 'asc') => {
+      stopExpandAll();
       cancelCollectionFilterTimer();
       queryVersionRef.current++;
       const nextQuery = { ...queryRef.current, collectionSortBy, collectionSortDir };
@@ -1081,7 +1094,7 @@ export function useVariables(
       if (!capabilitiesRef.current.sort || !focusPathRef.current.length) return;
       fetchFocusedWithCurrentQuery();
     },
-    [cancelCollectionFilterTimer, fetchFocusedWithCurrentQuery],
+    [cancelCollectionFilterTimer, fetchFocusedWithCurrentQuery, stopExpandAll],
   );
 
   const evaluate = useCallback(
