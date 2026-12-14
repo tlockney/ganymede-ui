@@ -1976,6 +1976,7 @@ export function App() {
       cellType: shown?.cellType ?? null,
       activeCell: shown?.activeCell ?? null,
       cellCount: shown?.cellCount ?? 0,
+      notebookOpen: !!shown,
       ranCellCount: shown?.ranCellCount ?? 0,
       journal: shown?.journal ?? false,
       isJournal: shown?.isJournal ?? false,

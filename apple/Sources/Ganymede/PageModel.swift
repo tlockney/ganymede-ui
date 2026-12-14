@@ -64,9 +64,9 @@ final class PageModel {
     /// The queued command scripts waiting for the page (for tests).
     var pendingCommands: [String] { pending }
 
-    /// Commands that need the page's notebook open, not only the page
-    /// connected (#1211): an Insert queued for a sleeping iPad tab before the
-    /// tab wakes and opens its notebook.
+    /// Commands that need the page's notebook open and taking edits, not
+    /// only the page connected (#1211): an Insert queued for a sleeping iPad
+    /// tab before the tab wakes and opens its notebook.
     @ObservationIgnored private var awaitingNotebook: [String] = []
     /// The queued command scripts waiting for a notebook (for tests).
     var awaitingNotebookCommands: [String] { awaitingNotebook }
@@ -91,7 +91,7 @@ final class PageModel {
             }
             flush()
         }
-        if ready, state.hasNotebook, !awaitingNotebook.isEmpty {
+        if ready, state.notebookTakesEdits, !awaitingNotebook.isEmpty {
             pending.append(contentsOf: awaitingNotebook)
             awaitingNotebook = []
             flush()
@@ -117,12 +117,14 @@ final class PageModel {
         flush()
     }
 
-    /// Runs a command that acts on the open notebook (#1211), such as the
-    /// reference's `insert-snippet`: at once when the page shows one, else
-    /// once a notebook opens. `ready` only says the page is connected, which
-    /// a waking iPad tab is before its notebook has loaded.
+    /// Runs a command that edits the open notebook (#1211), such as the
+    /// reference's `insert-snippet`: at once when the page's notebook takes
+    /// edits, else once it does. `ready` only says the page is connected,
+    /// which a waking iPad tab is before its notebook has opened, and a page
+    /// sets `path` as it starts to open it; the notebook also takes no edits
+    /// while its room reconnects (`PageState.notebookTakesEdits`).
     func runWhenNotebookOpens(_ id: String, arg: String? = nil) {
-        if ready, state.hasNotebook {
+        if ready, state.notebookTakesEdits {
             run(id, arg: arg)
         } else {
             awaitingNotebook.append(PageCommand.script(id, arg: arg))

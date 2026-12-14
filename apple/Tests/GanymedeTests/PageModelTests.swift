@@ -18,8 +18,10 @@ final class PageModelTests: XCTestCase {
     }
 
     /// The reference's Insert into a waking iPad tab waits for the tab's
-    /// notebook to open, not only for the page to connect (#1211): a
-    /// connected page that shows no notebook yet would refuse it.
+    /// notebook to open and take edits, not only for the page to connect
+    /// (#1211): a connected page that shows no notebook yet, or is still
+    /// opening the one at its path, or whose room is reconnecting, would
+    /// refuse it.
     func testACommandForTheNotebookWaitsUntilANotebookOpens() {
         let page = PageModel()
         page.runWhenNotebookOpens("insert-snippet", arg: "{}")
@@ -30,8 +32,20 @@ final class PageModelTests: XCTestCase {
         XCTAssertTrue(page.ready)
         XCTAssertEqual(page.pendingCount, 0, "connected, but no notebook yet")
 
-        var open = connected
-        open.path = "Ganymede/alpha.ipynb"
+        var opening = connected
+        opening.path = "Ganymede/alpha.ipynb"
+        opening.notebookOpen = false
+        page.update(opening)
+        XCTAssertEqual(page.pendingCount, 0, "the page has the path, but its notebook is still opening")
+
+        var reconnecting = opening
+        reconnecting.notebookOpen = true
+        reconnecting.readOnly = true
+        page.update(reconnecting)
+        XCTAssertEqual(page.pendingCount, 0, "open, but read-only while its room reconnects")
+
+        var open = reconnecting
+        open.readOnly = false
         page.update(open)
         // Queued for the page (no web view here to run it on).
         XCTAssertEqual(page.pendingCommands, [PageCommand.script("insert-snippet", arg: "{}")])
@@ -42,6 +56,7 @@ final class PageModelTests: XCTestCase {
         let page = PageModel()
         var open = connected
         open.path = "Ganymede/alpha.ipynb"
+        open.notebookOpen = true
         page.update(open)
         page.runWhenNotebookOpens("insert-snippet", arg: "{}")
         XCTAssertEqual(page.pendingCommands, [PageCommand.script("insert-snippet", arg: "{}")])

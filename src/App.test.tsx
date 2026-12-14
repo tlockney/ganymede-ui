@@ -879,6 +879,8 @@ describe('App', () => {
         outline: [{ level: 1, text: 'Io', cell: 2, ran: true }],
         activeCell: 2,
         cellCount: 14,
+        // The notebook has opened, so commands can act on it (#1211).
+        notebookOpen: true,
         ranCellCount: 12,
         notebookFind: {
           query: 'volcano',
