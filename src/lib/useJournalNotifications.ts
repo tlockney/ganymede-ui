@@ -100,7 +100,7 @@ export function useJournalNotifications(input: {
     if (decision.notify) {
       notified.current.add(decision.key);
       deliverNotification({
-        id: `${where.path}#${decision.key}`,
+        id: `${where.server}#${where.path}#${decision.key}`,
         title: heading,
         body,
         path: where.path,

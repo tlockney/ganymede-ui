@@ -55,6 +55,11 @@ something, or finishes (Thomas, 2026-11-20).
   The asking line, not the first line, is the body; `@scope/pkg` is not a
   mention; "Notify when the agent asks" in Settings is written only when
   changed.
+- Round 3 (review): recorded steps and cells written by the notebook's own
+  code (`agent.by: 'kernel'`) are not asks (`classifyProvenance`); fences
+  follow CommonMark (up to 3 spaces of indent, no backtick in a backtick
+  opener's info string, closer length and nothing after it); the
+  notification id carries the server, `server#path#key`.
 - "In view" is `visibilityState` and the window's activity. In a web view
   `document.hasFocus()` follows the first responder, so the app says
   (`window-active` command from `PageModel`, on window key/app active on

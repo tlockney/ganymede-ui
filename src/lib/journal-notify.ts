@@ -9,30 +9,28 @@
  * opt-in per journal; never for the journal the person is looking at.
  */
 
-import { sourceOf, type JournalCellData } from './journal';
+import { classifyProvenance, sourceOf, type JournalCellData } from './journal';
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  !!v && typeof v === 'object' && !Array.isArray(v);
-
-/** Whether `cell` carries agent provenance (`metadata.ganymede.agent`). */
-function writtenByAgent(cell: JournalCellData): boolean {
-  const ganymede = isRecord(cell.metadata) ? cell.metadata.ganymede : undefined;
-  return isRecord(ganymede) && isRecord(ganymede.agent);
-}
-
-/** The non-blank lines of Markdown outside fenced code, trimmed. */
+/**
+ * The non-blank lines of Markdown outside fenced code, trimmed. Fences follow
+ * CommonMark: up to three spaces of indent, a run of 3+ backticks or tildes
+ * (a backtick opener's info string has no backtick), closed by a run of the
+ * same character at least as long with nothing but whitespace after it.
+ */
 function proseLines(markdown: string): string[] {
   const out: string[] = [];
-  let fence: string | undefined;
+  let fence: { ch: string; len: number } | undefined;
   for (const raw of markdown.split(/\r\n|\r|\n/)) {
-    const line = raw.trim();
-    const mark = /^(```|~~~)/.exec(line)?.[1];
+    const run = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(raw);
+    const ch = run?.[1]![0];
     if (fence) {
-      if (mark === fence) fence = undefined;
-    } else if (mark) {
-      fence = mark;
-    } else if (line !== '') {
-      out.push(line);
+      if (run && ch === fence.ch && run[1]!.length >= fence.len && run[2]!.trim() === '') {
+        fence = undefined;
+      }
+    } else if (run && !(ch === '`' && run[2]!.includes('`'))) {
+      fence = { ch: ch!, len: run[1]!.length };
+    } else if (raw.trim() !== '') {
+      out.push(raw.trim());
     }
   }
   return out;
@@ -65,7 +63,13 @@ function askingLine(cell: JournalCellData): string | undefined {
  * the person's own `@agent`). Fenced code is ignored.
  */
 export function isAgentAsk(cell: JournalCellData): boolean {
-  if (cell.cell_type !== 'markdown' || !writtenByAgent(cell)) return false;
+  if (cell.cell_type !== 'markdown') return false;
+  const { kind, by } = classifyProvenance(cell);
+  if (kind === 'person') return false;
+  // A recorded step is never an ask, fenced or not (the server leaves one
+  // unfenced when its source has a fence of its own); nor is a cell the
+  // notebook's own code wrote through the host API (`by: 'kernel'`).
+  if (kind === 'recorded' || by === 'kernel') return false;
   return askingLine(cell) !== undefined;
 }
 

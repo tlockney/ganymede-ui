@@ -67,7 +67,7 @@ afterEach(() => {
 
 describe('the agent finishing', () => {
   const finished = {
-    id: 'Trend.ipynb#finished:1',
+    id: 'http://s#Trend.ipynb#finished:1',
     title: 'Trend',
     body: 'The agent’s session ended.',
     path: 'Trend.ipynb',
@@ -145,7 +145,7 @@ describe('seen is seen', () => {
     // The same cell comes round again, with another after it.
     m.cells([ask('c1'), ask('c2')]);
     expect(post).toHaveBeenCalledTimes(1);
-    expect(post.mock.calls[0]![0]).toMatchObject({ id: 'Trend.ipynb#c2' });
+    expect(post.mock.calls[0]![0]).toMatchObject({ id: 'http://s#Trend.ipynb#c2' });
   });
 
   it('does not notify later for an ask that arrived with the setting off', () => {

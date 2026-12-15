@@ -1444,7 +1444,7 @@ describe('JournalView notifications (#1391)', () => {
     });
     await waitFor(() => expect(post).toHaveBeenCalledOnce());
     expect(post).toHaveBeenCalledWith({
-      id: 'Trend.ipynb#new',
+      id: 'http://s#Trend.ipynb#new',
       title: 'Agent asks in Trend',
       body: 'Which file should I use?',
       path: 'Trend.ipynb',

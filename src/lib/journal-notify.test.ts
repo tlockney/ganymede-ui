@@ -36,6 +36,53 @@ describe('isAgentAsk', () => {
   });
 });
 
+describe('isAgentAsk, recorded steps and fence lengths', () => {
+  const text = 'Asked whether the units are right?\n```py\nx = 1\n```';
+  it('never notifies for a recorded step, fenced or not', () => {
+    const meta = (mode: string) => ({ ganymede: { agent: { by: 'claude-code', mode } } });
+    const cell = (mode: string): JournalCellData => ({
+      id: 'r',
+      cell_type: 'markdown',
+      source: 'Asked whether the units are right?',
+      metadata: meta(mode),
+    });
+    expect(isAgentAsk({ ...cell('recorded'), source: text })).toBe(false);
+    expect(isAgentAsk(cell('recorded'))).toBe(false);
+    expect(isAgentAsk(cell('note'))).toBe(true);
+    expect(isAgentAsk(ask('n', 'Asked whether the units are right?'))).toBe(true);
+  });
+
+  it('closes a fence only on a run as long as the opening one', () => {
+    expect(isAgentAsk(ask('a', '````text\nRan:\n```python\nok?\n```\n````'))).toBe(false);
+    expect(isAgentAsk(ask('a', '~~~text\nRan:\n~~~~\n~~~\nok?'))).toBe(false);
+    expect(isAgentAsk(ask('a', '~~~\ncode\n```\nok?\n~~~'))).toBe(false);
+    expect(isAgentAsk(ask('a', '```\ncode\n```\nOk?'))).toBe(true);
+    // A shorter run does not close it.
+    expect(isAgentAsk(ask('a', '````\n```\nok?\n````'))).toBe(false);
+    // A closer has nothing but whitespace after it.
+    expect(isAgentAsk(ask('a', '```\ncode\n```py\nok?\n```'))).toBe(false);
+  });
+
+  it('is not a cell the notebook’s own code wrote', () => {
+    const kernel: JournalCellData = {
+      ...ask('k', 'Done. Which file?'),
+      metadata: { ganymede: { agent: { by: 'kernel', mode: 'note' } } },
+    };
+    expect(isAgentAsk(kernel)).toBe(false);
+    expect(isAgentAsk(ask('k', 'Done. Which file?'))).toBe(true);
+  });
+
+  it('follows CommonMark for the indent and the info string of a fence', () => {
+    // Up to three spaces of indent make a fence; four make an indented code line.
+    expect(isAgentAsk(ask('a', '   ```\nok?\n   ```\nDone.'))).toBe(false);
+    expect(isAgentAsk(ask('a', '    ```\nok?'))).toBe(true);
+    expect(isAgentAsk(ask('a', '```\ncode\n    ```\nok?'))).toBe(false);
+    // A backtick opener whose info string has a backtick is inline code, not a fence.
+    expect(isAgentAsk(ask('a', '```not a fence```\nok?'))).toBe(true);
+    expect(isAgentAsk(ask('a', '~~~ has ` backtick\nok?\n~~~'))).toBe(false);
+  });
+});
+
 describe('isAgentAsk, fenced code', () => {
   it('ignores an @decorator inside a ``` fence', () => {
     expect(isAgentAsk(ask('a', 'Ran it:\n```python\n@cache\ndef f(): ...\n```\nDone.'))).toBe(
