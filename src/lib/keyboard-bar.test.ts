@@ -4,6 +4,10 @@ import type { Notebook } from '@jupyterlab/notebook';
 import {
   BAR_KEYS,
   type BarKey,
+  type Mod,
+  barKeys,
+  chordFor,
+  interceptTyped,
   editingTarget,
   heightWithoutKeyboard,
   keepCaretAbove,
@@ -82,7 +86,8 @@ describe('keyboard bar', () => {
 
   it('has Run, Esc, Tab, the arrows and symbols', () => {
     const labels = BAR_KEYS.map(k => k.label);
-    expect(labels.slice(0, 7)).toEqual(['Run', 'esc', 'tab', '←', '↑', '↓', '→']);
+    expect(labels.slice(0, 3)).toEqual(['Run', 'esc', 'tab']);
+    expect(labels.slice(5, 9)).toEqual(['←', '↑', '↓', '→']);
     expect(labels).toContain('(');
     expect(new Set(labels).size).toBe(labels.length);
   });
@@ -210,5 +215,169 @@ describe('keyboard bar', () => {
     typeText({ editor: view, replaceSelection }, ')');
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect(replaceSelection).not.toHaveBeenCalled();
+  });
+
+  describe('modifier keys (#1378)', () => {
+    const labels = (mac: boolean) => barKeys(mac).map(k => k.label);
+
+    it('has ⌃ ⌥ ⌘ after tab on an Apple platform, ctrl and alt elsewhere', () => {
+      expect(labels(true).slice(0, 6)).toEqual(['Run', 'esc', 'tab', '⌃', '⌥', '⌘']);
+      expect(labels(false).slice(0, 5)).toEqual(['Run', 'esc', 'tab', 'ctrl', 'alt']);
+      // Lumino ignores metaKey off a Mac, so no meta there.
+      expect(barKeys(false).some(k => k.kind === 'modifier' && k.mod === 'meta')).toBe(false);
+      expect(barKeys(true).flatMap(k => (k.kind === 'modifier' ? [k.mod] : []))).toEqual([
+        'ctrl',
+        'alt',
+        'meta',
+      ]);
+      for (const mac of [true, false]) expect(new Set(labels(mac)).size).toBe(labels(mac).length);
+    });
+
+    it.each([
+      ['a', { key: 'a', code: 'KeyA', shiftKey: false }, 65],
+      ['A', { key: 'A', code: 'KeyA', shiftKey: true }, 65],
+      ['z', { key: 'z', code: 'KeyZ', shiftKey: false }, 90],
+      ['0', { key: '0', code: 'Digit0', shiftKey: false }, 48],
+      ['9', { key: '9', code: 'Digit9', shiftKey: false }, 57],
+      [' ', { key: ' ', code: 'Space', shiftKey: false }, 32],
+      ['/', { key: '/', code: 'Slash', shiftKey: false }, 191],
+      ['?', { key: '?', code: 'Slash', shiftKey: true }, 191],
+      ['(', { key: '(', code: 'Digit9', shiftKey: true }, 57],
+      [')', { key: ')', code: 'Digit0', shiftKey: true }, 48],
+      ['!', { key: '!', code: 'Digit1', shiftKey: true }, 49],
+      [';', { key: ';', code: 'Semicolon', shiftKey: false }, 186],
+      [':', { key: ':', code: 'Semicolon', shiftKey: true }, 186],
+      ['=', { key: '=', code: 'Equal', shiftKey: false }, 187],
+      ['+', { key: '+', code: 'Equal', shiftKey: true }, 187],
+      ['_', { key: '_', code: 'Minus', shiftKey: true }, 189],
+      ['`', { key: '`', code: 'Backquote', shiftKey: false }, 192],
+      ['~', { key: '~', code: 'Backquote', shiftKey: true }, 192],
+      ['{', { key: '{', code: 'BracketLeft', shiftKey: true }, 219],
+      ['|', { key: '|', code: 'Backslash', shiftKey: true }, 220],
+      ['}', { key: '}', code: 'BracketRight', shiftKey: true }, 221],
+      ['"', { key: '"', code: 'Quote', shiftKey: true }, 222],
+      ['<', { key: '<', code: 'Comma', shiftKey: true }, 188],
+      ['>', { key: '>', code: 'Period', shiftKey: true }, 190],
+    ])('maps %s to its US key', (char, init, keyCode) => {
+      const chord = chordFor(char, new Set<Mod>(['alt', 'meta']));
+      expect(chord?.init).toMatchObject({ ...init, altKey: true, metaKey: true, ctrlKey: false });
+      expect(chord?.keyCode).toBe(keyCode);
+    });
+
+    it('has no chord for a character without a key of its own', () => {
+      expect(chordFor('é')).toBeUndefined();
+      expect(chordFor('€')).toBeUndefined();
+      expect(chordFor('ab')).toBeUndefined();
+      expect(chordFor('')).toBeUndefined();
+    });
+
+    it('sends a bar key with the latched modifiers and types nothing', () => {
+      const { notebook, replaceSelection } = editingNotebook();
+      const seen: KeyboardEvent[] = [];
+      const onKey = (e: KeyboardEvent) => seen.push(e);
+      document.addEventListener('keydown', onKey, true);
+      const mods = new Set<Mod>(['ctrl', 'meta']);
+      pressBarKey(notebook, {} as CommandRegistry, byLabel('tab'), mods);
+      pressBarKey(notebook, {} as CommandRegistry, byLabel('/'), mods);
+      document.removeEventListener('keydown', onKey, true);
+      expect(seen.map(e => [e.key, e.keyCode, e.which, e.ctrlKey, e.altKey, e.metaKey])).toEqual([
+        ['Tab', 9, 9, true, false, true],
+        ['/', 191, 191, true, false, true],
+      ]);
+      expect(replaceSelection).not.toHaveBeenCalled();
+    });
+
+    it('types a symbol as before without modifiers, and still sends keys plain', () => {
+      const { notebook, replaceSelection } = editingNotebook();
+      const seen: KeyboardEvent[] = [];
+      const onKey = (e: KeyboardEvent) => seen.push(e);
+      document.addEventListener('keydown', onKey, true);
+      pressBarKey(notebook, {} as CommandRegistry, byLabel('('), new Set());
+      pressBarKey(notebook, {} as CommandRegistry, byLabel('tab'), new Set());
+      document.removeEventListener('keydown', onKey, true);
+      expect(replaceSelection).toHaveBeenCalledWith('(');
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatchObject({ key: 'Tab', ctrlKey: false, altKey: false, metaKey: false });
+    });
+
+    it('runs a command as before with modifiers latched', () => {
+      const { notebook } = editingNotebook();
+      const commands = { execute: vi.fn(async () => {}) } as unknown as CommandRegistry;
+      pressBarKey(notebook, commands, byLabel('Run'), new Set<Mod>(['meta']));
+      expect(commands.execute).toHaveBeenCalledWith('run-and-advance');
+    });
+
+    it('reaches a Lumino binding, as a hardware chord does', () => {
+      const { notebook, input } = editingNotebook();
+      input.className = 'cell-editor';
+      const commands = new CommandRegistry();
+      const run = vi.fn();
+      commands.addCommand('shortcuts:show', { execute: run });
+      // jsdom is not a Mac, so Accel is Ctrl.
+      commands.addKeyBinding({
+        keys: ['Ctrl Alt /'],
+        selector: '.cell-editor',
+        command: 'shortcuts:show',
+      });
+      const onKey = (e: KeyboardEvent) => commands.processKeydownEvent(e);
+      document.addEventListener('keydown', onKey, true);
+      pressBarKey(notebook, commands, byLabel('/'), new Set<Mod>(['ctrl', 'alt']));
+      document.removeEventListener('keydown', onKey, true);
+      expect(run).toHaveBeenCalledTimes(1);
+    });
+
+    describe('typed on the on-screen keyboard', () => {
+      const mods = new Set<Mod>(['meta']);
+      const keydown = (init: object = {}) => ({
+        type: 'keydown',
+        isTrusted: true,
+        key: 'a',
+        ...init,
+      });
+
+      it('sends a typed character as a chord', () => {
+        expect(interceptTyped(keydown(), mods)).toEqual({ action: 'chord', char: 'a' });
+        expect(interceptTyped(keydown({ key: '?' }), mods)).toEqual({ action: 'chord', char: '?' });
+      });
+
+      it('reads the character from beforeinput when the keydown carries none', () => {
+        expect(interceptTyped(keydown({ key: 'Unidentified' }), mods)).toEqual({
+          action: 'ignore',
+        });
+        const input = {
+          type: 'beforeinput',
+          isTrusted: true,
+          inputType: 'insertText',
+          data: '/',
+        };
+        expect(interceptTyped(input, mods)).toEqual({ action: 'chord', char: '/' });
+        // Not a typed character: a deletion, a paste, a composition, a pair.
+        expect(interceptTyped({ ...input, inputType: 'deleteContentBackward' }, mods)).toEqual({
+          action: 'ignore',
+        });
+        expect(interceptTyped({ ...input, data: null }, mods)).toEqual({ action: 'ignore' });
+      });
+
+      it('lets a character with no key through and releases', () => {
+        expect(interceptTyped(keydown({ key: 'é' }), mods)).toEqual({ action: 'release' });
+        const input = { type: 'beforeinput', isTrusted: true, inputType: 'insertText', data: 'é' };
+        expect(interceptTyped(input, mods)).toEqual({ action: 'release' });
+        expect(interceptTyped({ ...input, data: 'ab' }, mods)).toEqual({ action: 'release' });
+      });
+
+      it('ignores our own chords, hardware chords, other keys and no latch', () => {
+        expect(interceptTyped(keydown({ isTrusted: false }), mods)).toEqual({ action: 'ignore' });
+        expect(interceptTyped(keydown({ metaKey: true }), mods)).toEqual({ action: 'ignore' });
+        expect(interceptTyped(keydown({ ctrlKey: true }), mods)).toEqual({ action: 'ignore' });
+        expect(interceptTyped(keydown({ altKey: true }), mods)).toEqual({ action: 'ignore' });
+        expect(interceptTyped(keydown({ key: 'Enter' }), mods)).toEqual({ action: 'ignore' });
+        expect(interceptTyped({ type: 'keyup', isTrusted: true, key: 'a' }, mods)).toEqual({
+          action: 'ignore',
+        });
+        expect(interceptTyped(keydown(), new Set())).toEqual({ action: 'ignore' });
+        const input = { type: 'beforeinput', isTrusted: false, inputType: 'insertText', data: 'a' };
+        expect(interceptTyped(input, mods)).toEqual({ action: 'ignore' });
+      });
+    });
   });
 });

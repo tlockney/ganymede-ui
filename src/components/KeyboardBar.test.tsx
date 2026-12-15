@@ -5,6 +5,7 @@ import type { CommandRegistry } from '@lumino/commands';
 import type { Notebook } from '@jupyterlab/notebook';
 import { Signal } from '@lumino/signaling';
 import { resetHeights } from '../lib/keyboard-bar';
+import { IS_APPLE } from '../lib/apple-keys';
 import { TOUCH_QUERY } from '../lib/useNarrow';
 import { KeyboardBar } from './KeyboardBar';
 
@@ -110,5 +111,88 @@ describe('KeyboardBar', () => {
     const { input } = setup();
     await keyboardComesUp(input);
     expect(screen.queryByRole('toolbar')).toBeNull();
+  });
+
+  describe('modifier keys (#1378)', () => {
+    // jsdom is not an Apple platform, so the bar has ctrl and alt.
+    const ctrl = () => screen.getByRole('button', { name: 'Control' });
+    const alt = () => screen.getByRole('button', { name: 'Alt' });
+
+    /** The keydowns the editor gets, as [key, keyCode, ctrl, alt, meta]. */
+    function listen(input: HTMLElement) {
+      const seen: (string | number | boolean)[][] = [];
+      const onKey = (e: KeyboardEvent) =>
+        seen.push([e.key, e.keyCode, e.ctrlKey, e.altKey, e.metaKey]);
+      input.addEventListener('keydown', onKey);
+      return seen;
+    }
+
+    it('is not an Apple platform here', () => {
+      expect(IS_APPLE).toBe(false);
+    });
+
+    it('latches on a tap and releases on another', async () => {
+      const { input } = setup();
+      await keyboardComesUp(input);
+      expect(ctrl()).toHaveAttribute('aria-pressed', 'false');
+      expect(screen.getByRole('button', { name: 'Run the cell' })).not.toHaveAttribute(
+        'aria-pressed',
+      );
+      await userEvent.click(ctrl());
+      expect(ctrl()).toHaveAttribute('aria-pressed', 'true');
+      await userEvent.click(alt());
+      expect(alt()).toHaveAttribute('aria-pressed', 'true');
+      expect(ctrl()).toHaveAttribute('aria-pressed', 'true');
+      await userEvent.click(ctrl());
+      expect(ctrl()).toHaveAttribute('aria-pressed', 'false');
+      expect(alt()).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    it('sends the next bar key as one chord and releases', async () => {
+      const { input } = setup();
+      await keyboardComesUp(input);
+      const seen = listen(input);
+      await userEvent.click(ctrl());
+      await userEvent.click(alt());
+      await userEvent.click(screen.getByRole('button', { name: '/' }));
+      expect(seen).toEqual([['/', 191, true, true, false]]);
+      expect(ctrl()).toHaveAttribute('aria-pressed', 'false');
+      expect(alt()).toHaveAttribute('aria-pressed', 'false');
+      // The next key is plain.
+      await userEvent.click(screen.getByRole('button', { name: 'Tab' }));
+      expect(seen[1]).toEqual(['Tab', 9, false, false, false]);
+    });
+
+    it('releases when Run is tapped, which runs as usual', async () => {
+      const { input, commands } = setup();
+      await keyboardComesUp(input);
+      await userEvent.click(ctrl());
+      await userEvent.click(screen.getByRole('button', { name: 'Run the cell' }));
+      expect(commands.execute).toHaveBeenCalledWith('run-and-advance');
+      expect(ctrl()).toHaveAttribute('aria-pressed', 'false');
+    });
+
+    it('releases when the bar hides', async () => {
+      const { input } = setup();
+      await keyboardComesUp(input);
+      await userEvent.click(ctrl());
+      input.blur();
+      await settle();
+      expect(screen.queryByRole('toolbar')).toBeNull();
+      await keyboardComesUp(input);
+      expect(ctrl()).toHaveAttribute('aria-pressed', 'false');
+    });
+
+    it('leaves its own untrusted keydowns alone while latched', async () => {
+      const { input } = setup();
+      await keyboardComesUp(input);
+      const seen = listen(input);
+      await userEvent.click(ctrl());
+      // A trusted event can't be made in jsdom, so this is ignored as one
+      // of our own: the latch stays, and nothing is sent.
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+      expect(seen).toEqual([]);
+      expect(ctrl()).toHaveAttribute('aria-pressed', 'true');
+    });
   });
 });

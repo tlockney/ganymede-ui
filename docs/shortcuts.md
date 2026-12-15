@@ -88,6 +88,21 @@ symbols code needs most. tab, esc and the arrows do what the keys do: tab
 completes or indents, esc leaves edit mode. Swipe the bar sideways for
 more symbols.
 
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+After tab, the bar has modifier keys: ⌃ ⌥ ⌘ on an iPhone or iPad, ctrl
+and alt elsewhere. Tap one to latch it (it shows pressed) and tap it again
+to release it; several can be latched. The next key, whether a key on the
+bar or a character you type on the on-screen keyboard, goes with them as a
+chord, as if you held them on a hardware keyboard, and then they release.
+For example, tap ⌥ and ⌘, then `/`, to open Keyboard Shortcuts from a cell.
+Run and esc act as usual and release them, and so do a character the bar
+can't send as a key (`é`, say) and the bar hiding. On the iPhone the page
+now uses ⌘ for its keys, as it does on a Mac and iPad, so a hardware
+keyboard's ⌘ works there too.
+
 On a touch screen, code in cells is 16 pixels, larger than elsewhere, so
 that iOS doesn't zoom in when you start editing a cell.
 
