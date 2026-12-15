@@ -176,7 +176,7 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         // Three live web views, one in the tree: the selected tab's.
         XCTAssertTrue(
             waitUntil(timeout: 15) { self.app.webViews.count == 1 },
-            "only the selected tab's web view is reachable, found \(app.webViews.count)")
+            "only the selected tab's web view is reachable, found \(app.webViews.count): \(webViewReport())")
 
         // Selecting another tab swaps which one it is, and the count holds.
         let alphaTab = element("ipad-tab-strip").buttons.matching(NSPredicate(format: "label CONTAINS[c] 'alpha'")).firstMatch
@@ -205,6 +205,12 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         XCTAssertTrue(
             waitUntil(timeout: 15) { self.app.webViews.count == 1 },
             "back on a notebook, found \(app.webViews.count) web views")
+    }
+
+    private func webViewReport() -> String {
+        app.webViews.allElementsBoundByIndex.map {
+            "[\($0.frame) hittable=\($0.isHittable) id=\($0.identifier) label=\($0.label.prefix(30)) children=\($0.descendants(matching: .any).count)]"
+        }.joined(separator: " ")
     }
 
     func testIPhoneSwipeBackPreservesPageAndKernelAndOutlineSheetScrolls() throws {
