@@ -32,7 +32,7 @@ banner now says why.
   as the app's own timers matter to the connection).
 - `.banner-retry`: a larger target on coarse pointers, and a hover fill from
   `currentColor`, so it shows on the dark journal banner.
-- Follow-up: the native sidebar captions in Swift (`NativeChrome.swift`,
+- Follow-up #1427: the native sidebar captions in Swift (`NativeChrome.swift`,
   `IPadChrome.swift`) still say "Reconnecting" only.
 - Stacking: the pane's floating notices ("connection lost", "kernel died",
   device prompt, save errors) used to cover the banner's Retry. `TopBanners`
