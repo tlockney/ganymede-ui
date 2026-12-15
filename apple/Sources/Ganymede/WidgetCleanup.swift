@@ -88,6 +88,18 @@ enum WidgetCleanup {
         return PublishedWidgets(store: resolvedStore).removeAll()
     }
 
+    /// The Notebook Widgets switch changed. Off clears everything published;
+    /// on leaves the store alone. Either way `reload` runs so placed widgets
+    /// pick up the new state at once (#494).
+    static func switchChanged(
+        enabled: Bool,
+        store: WidgetStore? = nil,
+        reload: () -> Void
+    ) {
+        if !enabled { switchedOff(store: store) }
+        reload()
+    }
+
     /// Removes only App Group background-refresh copies (used when
     /// `DeviceBridge` already removed `PublishedWidgets`).
     @discardableResult

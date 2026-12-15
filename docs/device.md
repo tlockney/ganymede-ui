@@ -284,8 +284,9 @@ and interrupting the cell closes it with `cancelled`.
 
 `device.has('widget.update')` stays true while Settings › Device ›
 Notebook Widgets is off, and `device.widget.update` then fails
-`unavailable`: catch that error rather than testing `has`. Turning the
-switch off also clears everything notebooks published.
+`unavailable`: catch that error rather than testing `has`.
+
+Turning the switch off also clears everything notebooks published.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in

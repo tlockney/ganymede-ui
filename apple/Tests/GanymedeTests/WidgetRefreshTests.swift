@@ -221,6 +221,22 @@ final class WidgetRefreshTests: XCTestCase {
         XCTAssertEqual(WidgetCleanup.switchedOff(store: store), 0, "nothing left to clear")
     }
 
+    func testSwitchChangedOffClearsSeededStoreAndReloadsOnLeavesItAlone() throws {
+        let (defaults, _) = try makeDefaults()
+        let store = UserDefaultsWidgetStore(defaults: defaults, widgetKind: nil, reloadsTimelines: false)
+        try publish(store, notebook: "shortcuts/a.ipynb", kind: "k", title: "A")
+        try publish(store, notebook: "shortcuts/b.ipynb", kind: "k", title: "B")
+
+        var reloads = 0
+        WidgetCleanup.switchChanged(enabled: true, store: store) { reloads += 1 }
+        XCTAssertEqual(store.load().count, 2, "switching on leaves published widgets alone")
+        XCTAssertEqual(reloads, 1)
+
+        WidgetCleanup.switchChanged(enabled: false, store: store) { reloads += 1 }
+        XCTAssertEqual(store.load(), [])
+        XCTAssertEqual(reloads, 2)
+    }
+
     func testWidgetCleanupDoesNotClimbOnUnstandardizedDotDotURLs() throws {
         let (defaults, _) = try makeDefaults()
         let store = UserDefaultsWidgetStore(defaults: defaults, widgetKind: nil, reloadsTimelines: false)
@@ -738,6 +754,25 @@ final class WidgetRefreshTests: XCTestCase {
         XCTAssertTrue(toggledOff.ranBackgroundRefresh)
         XCTAssertEqual(toggledOff.state, .off)
         XCTAssertEqual(toggledOff.policy, .never)
+
+        // A run that publishes and loses the race with the switch-off must not
+        // leave its content behind.
+        defaults.set(true, forKey: AppGroup.widgetsKey)
+        let raced = await WidgetRefresher.resolveTimeline(
+            defaults: defaults,
+            selection: selection,
+            refreshInBackground: true,
+            interval: .hourly,
+            notebooks: copies,
+            run: { _, path, suite in
+                let raceStore = UserDefaultsWidgetStore(defaults: suite, widgetKind: nil, reloadsTimelines: false)
+                try? self.publish(raceStore, notebook: path, kind: "today", title: "Late")
+                suite.set(false, forKey: AppGroup.widgetsKey)
+                return ScriptResult()
+            }
+        )
+        XCTAssertEqual(raced.state, .off)
+        XCTAssertEqual(store.load(), [], "content published during the racing run is cleared")
     }
 
     func testResolveTimelineEnforcesAlwaysOnlyLedgerAndPreservesCachedWidgetOnError() async throws {

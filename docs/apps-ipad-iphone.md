@@ -433,7 +433,7 @@ Terminals and text files cover the screen.
   refresh does not run. Turning it off also clears everything notebooks
   published (the background-refresh copies stay), so widgets show the off
   state, and turning it on starts with nothing published. Because
-  `device.has('widget')` stays true while the switch is off, a notebook
+  `device.has('widget.update')` stays true while the switch is off, a notebook
   that must know whether widgets work should catch the `unavailable`
   error from `device.widget.update` rather than test `device.has`.
 

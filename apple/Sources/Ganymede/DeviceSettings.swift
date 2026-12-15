@@ -1034,8 +1034,9 @@ struct WidgetSettings: View {
                 .onChange(of: enabled) {
                     // Off forgets what was published (#494); the reload makes
                     // placed widgets show the off state at once.
-                    if !enabled { WidgetCleanup.switchedOff() }
-                    WidgetCenter.shared.reloadTimelines(ofKind: AppGroup.widgetKind)
+                    WidgetCleanup.switchChanged(enabled: enabled) {
+                        WidgetCenter.shared.reloadTimelines(ofKind: AppGroup.widgetKind)
+                    }
                 }
             if enabled {
                 ForEach(notebooks) { notebook in
