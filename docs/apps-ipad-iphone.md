@@ -438,8 +438,9 @@ Terminals and text files cover the screen.
   error from `device.widget.update` rather than test `device.has`.
 
   > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release.
+  > **Unreleased.** Clearing what notebooks published when the switch
+  > turns off, and starting empty when it turns on, come only from a build
+  > of `main` (HEAD); the latest release keeps what was published.
 
 - **Notebook Access…** (Kernel menu on the Mac, the ⋯ menu on the iPad
   and iPhone, and the Command Palette) sets what a notebook's cells may

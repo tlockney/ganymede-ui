@@ -289,8 +289,9 @@ Notebook Widgets is off, and `device.widget.update` then fails
 Turning the switch off also clears everything notebooks published.
 
 > [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
+> **Unreleased.** Clearing on switch-off comes only from a build of `main`
+> (HEAD); the latest release keeps what was published. The rest of this
+> section is in the latest release.
 
 `writeImage` takes PNG, JPEG, GIF, HEIC or TIFF bytes (a `Uint8Array`,
 `ArrayBuffer` or `Blob`). Haptics are there only on an iPhone: iPads and
