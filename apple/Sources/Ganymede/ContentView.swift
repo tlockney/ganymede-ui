@@ -154,6 +154,8 @@ struct ContentView: View {
     @State private var columns = SidebarColumns.automatic
     /// Scene-level iPad sidebar keyboard shortcut (`⌘4`, `⌘⇧F`) dispatched from `iPadRoot` (#1073).
     @State private var iPadSidebarAction: IPadSidebarAction?
+    /// The palette's request for a sidebar tab on the Mac (#1193).
+    @State private var sidebarTabRequest: IPadSidebarAction?
     /// The iPhone's page, kept while the folder list shows (#209). A store
     /// is for one place: `switchPlace` makes another.
     @State private var phonePage = WebViewStore(place: .thisDevice, sharesName: true, usesDevice: false)
@@ -1472,8 +1474,26 @@ struct ContentView: View {
             // a tab without a notebook (#729).
             guard inspector.available else { return }
             inspector.toggle()
-        default: break
+        default:
+            // A navigator tab (#1193), as its key shows it.
+            if let tab = NavigatorTabCommands.tab(for: view, in: NavigatorTab.tabs(for: activePlace)) {
+                showNavigatorTab(tab)
+            }
         }
+    }
+
+    /// Brings the sidebar back when it is folded or an area fills over it, as
+    /// the sidebar's own keys do (#879).
+    private func showSidebarColumn() {
+        layout.restore()
+        sidebarShown = true
+    }
+
+    /// Shows the sidebar's `tab` (#1193): the sidebar first, then the request
+    /// `NavigatorSidebar` takes, which it also takes on mounting.
+    private func showNavigatorTab(_ tab: NavigatorTab) {
+        showSidebarColumn()
+        sidebarTabRequest = IPadSidebarAction(tab: tab, focusFind: false)
     }
 
     /// Shows or hides the sidebar as the split view's binding setter does
@@ -1664,10 +1684,9 @@ struct ContentView: View {
                     },
                     // The column the sidebar's keys bring back (#879): the
                     // window folds it, or an area fills over it.
-                    showSidebar: {
-                        layout.restore()
-                        sidebarShown = true
-                    },
+                    showSidebar: showSidebarColumn,
+                    tabRequest: sidebarTabRequest,
+                    onConsumeTabRequest: { sidebarTabRequest = nil },
                     onOpenNotebook: openNotebookFromSidebar,
                     onNewNotebook: newNotebookFromSidebar,
                     onOpenReference: { page, anchor in
@@ -2956,7 +2975,8 @@ struct ContentView: View {
         currentPageModel.run("app-commands", arg: AppCommandList.json(
             IPadMenuCommands.sentItems(
                 app: iPadAppCommandState, menu: iPadMenuState, userKeys: UserMenuKeyStore.shared.keys,
-                phone: isPhone)))
+                phone: isPhone,
+                sidebarTabs: isIPadTabbed ? NavigatorTab.tabs(for: currentPlace) : [])))
     }
 
     /// What the iPad menu's commands in the page's palette depend on (#1167).
@@ -2982,6 +3002,13 @@ struct ContentView: View {
         case "app-commands":
             // The page asks for a fresh list when its palette opens (#1167).
             sendAppCommands()
+        case _ where NavigatorTabCommands.tab(for: id, in: NavigatorTab.tabs(for: currentPlace)) != nil:
+            // A navigator tab (#1193), as its key shows it: the sidebar
+            // column first when it is hidden. Only a tabbed sidebar has them.
+            guard isIPadTabbed, sizeClass != .compact,
+                let tab = NavigatorTabCommands.tab(for: id, in: NavigatorTab.tabs(for: currentPlace))
+            else { break }
+            triggerIPadSidebar(tab, focusFind: false)
         default:
             guard id.hasPrefix("menu:") else { break }
             // After this WebKit callback returns, as on the Mac: Close Tab
