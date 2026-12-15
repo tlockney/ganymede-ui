@@ -104,6 +104,9 @@ enum AgentCodeHighlighter {
                 }
             }
         }
+        // Neither pinned grammar parses `using` declarations (see
+        // `addingUsingDeclarations`), so they are colored from the text.
+        if isScript { spans = addingUsingDeclarations(to: spans, code: code) }
         // An empty result is cached too, so a fence with nothing to color
         // is not parsed again on every re-render.
         cache[key] = spans
@@ -137,6 +140,103 @@ enum AgentCodeHighlighter {
         bindingQueries[language] = .some(query)
         return query
     }
+
+    /// `using r = res()`, `await using r = res()` and `for (using x of xs)`:
+    /// the optional `await`, `using`, the bound name, and what follows it.
+    /// Not after `.` or a name character, so `x.using = 1` and `abusing x =`
+    /// don't match.
+    private static let usingDeclaration = try? NSRegularExpression(
+        pattern: #"(?<![\p{L}\p{N}_$.])(?:(await)[ \t]+)?(using)[ \t]+([\p{L}_$][\p{L}\p{N}_$]*)[ \t]*(=(?![=>])|(?:of|in)(?![\p{L}\p{N}_$]))"#)
+    /// The end of the text before a `(` that opens a `for` head.
+    private static let forHeadStart = try? NSRegularExpression(pattern: #"\bfor\s*(?:await\s*)?\(\s*$"#)
+    /// Capture heads whose text is never code.
+    private static let nonCodeHeads: Set<String> = ["string", "character", "comment", "escape", "regex"]
+
+    /// Colors `using` / `await using` declarations like a cell. Lezer
+    /// (`@lezer/javascript`, JS and TS alike) tags `using` and `await` as
+    /// keywords and the bound name `t.definition(t.variableName)`, but
+    /// tree-sitter-javascript 0.23.1 reads `using r = res()` as an assignment
+    /// with an error node, and tree-sitter-typescript 0.23.2 (its latest
+    /// release) drops the `using` token, so the queries color them wrongly or
+    /// not at all (#1163). tree-sitter-javascript 0.25 parses them, but
+    /// TypeScript fences have no grammar that does.
+    ///
+    /// So the text is scanned for `using <name> =` (and `of` / `in` inside a
+    /// `for` head) where a statement starts: the start of the code or of a
+    /// line, or after `;`, `{` or `}`, or right after `for (`. A call
+    /// (`using(x)`), an assignment (`using = 1`), a member (`using.foo`,
+    /// `x.using`) or a declared name (`let using = 1`) has no name after
+    /// `using`, so it doesn't match, as in a cell. A match inside a string,
+    /// template or comment (by the captures already made) is skipped. The
+    /// captures the grammar made for the matched tokens are dropped, so the
+    /// new ones replace them. Only the first declarator is handled.
+    static func addingUsingDeclarations(
+        to spans: [AgentCodeHighlightSpan],
+        code: String
+    ) -> [AgentCodeHighlightSpan] {
+        guard code.contains("using"), let regex = usingDeclaration, let forHead = forHeadStart else { return spans }
+        let text = code as NSString
+        var result = spans
+        for match in regex.matches(in: code, range: NSRange(location: 0, length: text.length)) {
+            let awaitRange = match.range(at: 1)
+            let usingRange = match.range(at: 2)
+            let nameRange = match.range(at: 3)
+            let start = match.range.location
+            guard usingRange.location != NSNotFound, nameRange.location != NSNotFound else { continue }
+            // Where a statement starts, or a `for` head.
+            var index = start
+            while index > 0, [0x20, 0x09].contains(text.character(at: index - 1)) { index -= 1 }
+            var atStatement = index == 0
+            var inForHead = false
+            if index > 0 {
+                switch text.character(at: index - 1) {
+                case 0x0A, 0x0D, 0x3B, 0x7B, 0x7D: // newline, `;`, `{`, `}`
+                    atStatement = true
+                case 0x28: // `(`
+                    let from = max(0, index - 64)
+                    let before = text.substring(with: NSRange(location: from, length: index - from))
+                    inForHead = forHead.firstMatch(
+                        in: before, range: NSRange(location: 0, length: (before as NSString).length)) != nil
+                    atStatement = inForHead
+                default:
+                    break
+                }
+            }
+            guard atStatement else { continue }
+            // `of` / `in` end a declaration only in a `for` head.
+            if text.substring(with: match.range(at: 4)) != "=", !inForHead { continue }
+            // Inside a string, template or comment.
+            let position = usingRange.location
+            let inNonCode = spans.contains { span in
+                guard let head = span.name.split(separator: ".").first, nonCodeHeads.contains(String(head)) else {
+                    return false
+                }
+                return span.range.location <= position && position < span.range.location + span.range.length
+            }
+            if inNonCode { continue }
+
+            var targets: [(range: NSRange, name: String)] = [(usingRange, "keyword"), (nameRange, "definition")]
+            if awaitRange.location != NSNotFound { targets.insert((awaitRange, "keyword"), at: 0) }
+            let extentStart = targets[0].range.location
+            let extentEnd = nameRange.location + nameRange.length
+            // Drop what the grammar made of these tokens, so the old colors
+            // are replaced, not layered under the new ones.
+            result.removeAll { span in
+                span.range.location >= extentStart
+                    && span.range.location + span.range.length <= extentEnd
+                    && targets.contains { NSIntersectionRange($0.range, span.range).length > 0 }
+            }
+            for target in targets {
+                result.append(
+                    AgentCodeHighlightSpan(range: target.range, name: target.name, pattern: usingPatternOffset))
+            }
+        }
+        return result
+    }
+
+    /// The pattern index of the `using` spans: after the highlights'
+    /// patterns and the second query's.
+    private static let usingPatternOffset = 2_000
 
     /// The parent's field (`name`, `parameter`, `pattern` or `key`) that
     /// `node` fills, if any: enough to tell a declaration's name from its
