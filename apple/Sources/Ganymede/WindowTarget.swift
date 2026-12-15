@@ -405,6 +405,16 @@ final class OpenRequests {
         fallbackOpenWindow = open
     }
 
+    /// Opens `target` in a window or tab now (a link, #1385); queued when
+    /// no window can open it yet.
+    func open(_ target: WindowTarget) {
+        if let openWindow = openWindow ?? fallbackOpenWindow {
+            openWindow(target)
+        } else if !pending.contains(target) {
+            pending.append(target)
+        }
+    }
+
     /// Adds the file URLs among `urls`, each once.
     func add(_ urls: [URL]) {
         var added = pending

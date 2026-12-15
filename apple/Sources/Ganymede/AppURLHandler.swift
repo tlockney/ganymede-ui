@@ -68,6 +68,15 @@ enum AppURLHandler {
             IntentServer.open(url)
             return []
 
+        case .openRemote(let link):
+            // Only a machine the person connected; a link adds none (#1385).
+            guard let remote = RemoteLink.match(link, in: model.remotes),
+                  let target = WindowTarget.machine(remote.id.uuidString, path: link.path, isFolder: false)
+            else { throw AppURLError.noMachine(link.server) }
+            NSApp.activate()
+            WorkspaceTabs.openTarget(model.routeLocalTarget(target)) { model.openRequests.open($0) }
+            return []
+
         case .openInFolder:
             throw AppURLError.folderLinkNotOnMac
 

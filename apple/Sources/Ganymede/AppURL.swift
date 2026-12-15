@@ -9,6 +9,7 @@ import Observation
 ///
 ///     ganymede://open?path=…
 ///     ganymede://open?folder=<name>&file=<path in that folder>
+///     ganymede://open?server=<server base URL>&path=<API path on that server>
 ///     ganymede://new?dir=…[&name=…][&template=…]
 ///     ganymede://run?path=…[&cell=id|tag][&restart=0][&timeout=600]
 ///     ganymede://run?path=…&p.NAME=VALUE…|&params=<JSON object>[&timeout=600]
@@ -23,6 +24,9 @@ import Observation
 struct AppURL: Equatable {
     enum Command: Equatable {
         case open(path: String)
+        /// A notebook on the connected machine whose server URL is the
+        /// link's `server` (#1385); `RemoteLink.match` finds the machine.
+        case openRemote(RemoteLink)
         /// `file` is relative to the granted folder named `folder` (#640).
         case openInFolder(folder: String, file: String)
         case new(dir: String, name: String?, template: String?)
@@ -145,8 +149,12 @@ struct AppURL: Equatable {
 
         switch route {
         case "open":
+            // `server` makes `path` an API path on that machine's server
+            // (#1385), even when empty: it never falls back to a disk path.
+            if let server = query["server"] {
+                command = .openRemote(try RemoteLink(server: server, path: try required("path")))
             // `path` wins when a link has both forms.
-            if let path = value("path") {
+            } else if let path = value("path") {
                 command = .open(path: path)
             } else if let folder = value("folder") {
                 command = .openInFolder(folder: folder, file: try required("file"))
@@ -320,6 +328,8 @@ enum AppURLError: LocalizedError, Equatable {
     case unexpectedParameter(String)
     case cellWithParameters
     case cancelled
+    /// No connected machine has the server URL a link names (#1385).
+    case noMachine(String)
     /// A `folder=` link reached the Mac, which opens files by `path=` (#640).
     case folderLinkNotOnMac
     /// A route iPad and iPhone don't do (#640): `run` and `new`.
@@ -334,6 +344,7 @@ enum AppURLError: LocalizedError, Equatable {
         case .unexpectedParameter(let name): "“\(name)” isn’t a parameter of this URL."
         case .cellWithParameters: "A run with parameters runs the whole notebook; leave out “cell”."
         case .cancelled: "The run was cancelled."
+        case .noMachine(let server): "No connected machine uses \(server). Add it in Machines to open this notebook."
         case .folderLinkNotOnMac: "Links with a folder open on iPad and iPhone. On the Mac, a link names the notebook with path=."
         case .macOnly(let route): "“\(route)” links work only on the Mac."
         }

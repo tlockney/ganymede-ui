@@ -128,6 +128,35 @@ link, 3 cancelled) and `errorMessage`, and `x-cancel` is opened when
 you answer Cancel. In Shortcuts, the Open X-Callback URL action does
 this and gives the answer to the next action.
 
+### Opening a notebook on a connected machine
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+`ganymede://open?server=<server base URL>&path=<API path>` opens a
+notebook that lives on a connected machine, on the Mac, iPad and iPhone.
+`server` is the machine's server URL, as in Settings › Machines, and
+`path` is the notebook's path on that server, relative to its root
+(`notes/a.ipynb`; one leading `/` is fine). Encode both as query values:
+`ganymede://open?server=https%3A%2F%2Fbox.example.com%3A8443&path=notes%2Fa.ipynb`.
+The link opens in the window or tab of the machine whose server URL is
+the same, compared after normalising: scheme and host ignore case, the
+default port (80 for `http`, 443 for `https`) may be left out, and a
+trailing `/` doesn't matter. The base path must match too, and `http` is
+not `https`. With several matches, the first in the order Settings
+lists the machines wins. A machine with an SSH tunnel and no server URL
+has no address to match.
+
+A link never adds a machine or changes one's credentials. When no
+connected machine uses the server, the app says "No connected machine
+uses <server>. Add it in Machines to open this notebook." and opens
+nothing. A `server` that isn't an `http` or `https` URL with a host (or
+that carries a user name or password), and a `path` that is empty, ends in
+`/`, climbs with `..` or has a `\`, are refused the same way. With `server`,
+`path` is never a file on this device, and `folder` and `file` are
+ignored. `open?path=` without `server` works as before.
+
 The iPad and iPhone app opens `ganymede://open` links too, in two forms:
 `ganymede://open?path=…` and
 `ganymede://open?folder=<name>&file=<path in that folder>`, where `name`

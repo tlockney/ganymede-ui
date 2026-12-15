@@ -46,6 +46,40 @@ final class AppURLTests: XCTestCase {
         XCTAssertEqual(try parse("ganymede://open?path=/a.ipynb&file=b.ipynb").command, .open(path: "/a.ipynb"))
     }
 
+    func testOpenOnAServer() throws {
+        let url = try parse(
+            "ganymede://open?server=https%3A%2F%2Fbox.example.com%3A8443%2Flab&path=My%20Notes%2Fa%20%26%20b.ipynb"
+        )
+        let link = try RemoteLink(server: "https://box.example.com:8443/lab", path: "My Notes/a & b.ipynb")
+        XCTAssertEqual(url.command, .openRemote(link))
+        XCTAssertEqual(link.path, "My Notes/a & b.ipynb")
+        XCTAssertFalse(url.runsCode)
+        XCTAssertEqual(
+            try parse("ganymede://x-callback-url/open?server=http://h&path=/a.ipynb").command,
+            .openRemote(try RemoteLink(server: "http://h", path: "a.ipynb"))
+        )
+    }
+
+    func testServerMakesPathAnAPathNeverADiskPath() throws {
+        // With `server`, `path` and `folder` never open a file on this device.
+        let link = try RemoteLink(server: "http://h", path: "a.ipynb")
+        XCTAssertEqual(try parse("ganymede://open?server=http://h&path=a.ipynb&folder=V&file=b").command, .openRemote(link))
+        XCTAssertEqual(error("ganymede://open?server=http://h&folder=V&file=b.ipynb"), .missing("path"))
+        XCTAssertEqual(error("ganymede://open?server=http://h"), .missing("path"))
+        // Without `server`, as before.
+        XCTAssertEqual(try parse("ganymede://open?path=/a.ipynb").command, .open(path: "/a.ipynb"))
+    }
+
+    func testBadServerLinks() {
+        XCTAssertEqual(error("ganymede://open?server=ftp://h&path=a.ipynb"), .noMachine("ftp://h"))
+        XCTAssertEqual(error("ganymede://open?server=file:///tmp&path=a.ipynb"), .noMachine("file:///tmp"))
+        XCTAssertEqual(error("ganymede://open?server=https://u:p@h&path=a.ipynb"), .noMachine("https://u:p@h"))
+        XCTAssertEqual(error("ganymede://open?server=https:///x&path=a.ipynb"), .noMachine("https:///x"))
+        XCTAssertEqual(error("ganymede://open?server=&path=a.ipynb"), .badValue("server", ""))
+        XCTAssertEqual(error("ganymede://open?server=http://h&path=../a.ipynb"), .badValue("path", "../a.ipynb"))
+        XCTAssertEqual(error("ganymede://open?server=http://h&path=a%2F..%2Fb.ipynb"), .badValue("path", "a/../b.ipynb"))
+    }
+
     func testFolderLinksAreForIPadAndIPhone() {
         XCTAssertEqual(
             AppURLError.folderLinkNotOnMac.errorDescription,

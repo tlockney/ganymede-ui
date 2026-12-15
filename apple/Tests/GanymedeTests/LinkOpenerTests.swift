@@ -84,6 +84,53 @@ final class LinkOpenerTests: XCTestCase {
         XCTAssertFalse(LinkOpener.isShortcutsCallback(try XCTUnwrap(URL(string: "ganymede://run?path=/device-callback"))))
     }
 
+    // MARK: Machines (#1385)
+
+    @MainActor
+    func testServerLinkOpensOnTheMatchingMachine() throws {
+        let f = try fixture(granting: false)
+        let other = Remote(name: "Other", serverURL: "https://other.example.com")
+        let box = Remote(name: "Box", serverURL: "https://box.example.com/lab")
+        var opened: [(String, String)] = []
+        f.opener.handle(
+            try link("open", ["server": "https://BOX.example.com:443/lab/", "path": "/n/a b.ipynb"]),
+            root: f.root, served: f.root, openFiles: { [] },
+            remotes: [other, box], openMachine: { opened.append(($0.name, $1)) }
+        ) { _ in XCTFail("opened on this device") }
+        XCTAssertEqual(opened.map(\.0), ["Box"])
+        XCTAssertEqual(opened.map(\.1), ["n/a b.ipynb"])
+        XCTAssertNil(f.opener.notice)
+        XCTAssertNil(f.opener.pending)
+    }
+
+    @MainActor
+    func testServerLinkWithNoMachineSaysSoAndOpensNothing() throws {
+        let f = try fixture(granting: false)
+        let box = Remote(name: "Box", serverURL: "https://box.example.com")
+        f.opener.handle(
+            try link("open", ["server": "http://box.example.com", "path": "a.ipynb"]),
+            root: f.root, served: f.root, openFiles: { [] },
+            remotes: [box], openMachine: { _, _ in XCTFail("opened") }
+        ) { _ in XCTFail("opened on this device") }
+        XCTAssertEqual(
+            f.opener.notice?.message,
+            "No connected machine uses http://box.example.com. Add it in Machines to open this notebook."
+        )
+        XCTAssertNil(f.opener.pending)
+    }
+
+    @MainActor
+    func testServerLinkWithBadPathOpensNothing() throws {
+        let f = try fixture(granting: false)
+        let box = Remote(name: "Box", serverURL: "https://box.example.com")
+        f.opener.handle(
+            try link("open", ["server": "https://box.example.com", "path": "../etc/x"]),
+            root: f.root, served: f.root, openFiles: { [] },
+            remotes: [box], openMachine: { _, _ in XCTFail("opened") }
+        ) { _ in XCTFail("opened on this device") }
+        XCTAssertNotNil(f.opener.notice)
+    }
+
     // MARK: Opening
 
     @MainActor
