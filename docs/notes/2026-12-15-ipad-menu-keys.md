@@ -36,11 +36,24 @@ focused-value change, so an item built disabled stays disabled.
   test runs the fallbacks every time rather than only on a first launch
   after install.
 
+- **Reading the menu in XCUITest.** Holding ⌘ (`XCUIElement.perform(withKeyModifiers:)`)
+  shows nothing XCUITest can read, and `app.menuBars` is empty. On iPadOS 26
+  a swipe down from the top centre of the screen shows the menu bar, which
+  SpringBoard draws: its menus are `springboard.buttons["View"]`, and an
+  item's label ends with its key without modifiers, `Show Inspector, , 0`.
+  `IOSMenuUITests` opens menus that way, checks the View items' keys and
+  chooses Cell › Run All Cells.
+- **⇧⌘↩ on the simulator.** Typed with `typeKey` twelve times after launch,
+  ⇧⌘↩ never reached Run All Cells' action (a `-UITesting` log of what page
+  commands find, `menu-commands.log` in the test root, stayed empty), while
+  ⌃⌘Z and ⌥⌘T in the same runs did. Choosing the item from the menu bar runs
+  it. Key delivery is #1217's subject, so the test chooses the item.
+
 Not done: `iPadTabCommands` (New Tab, Close Tab, tab cycling) is a focused
 value too, and Close Tab is left out of the menu while it is nil, so ⌘W
 after a first launch may still reach Close Window. Worth its own issue.
 
-Tests: `IOSMenuUITests` (Run All Cells right after launch, with and without
-the hook; reading the View menu's keys), `IOSZenUITests` (new test with the
+Tests: `IOSMenuUITests` (Cell › Run All Cells from the menu bar right after
+launch, with and without the hook; the View menu's keys), `IOSZenUITests` (new test with the
 hook), `IOSCloseTabKeyUITests` (⌘W with Close Tab on ⌥⌘W), and unit tests
 for `closeKeyIsFree` and the launch flag.
