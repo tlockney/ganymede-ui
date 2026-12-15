@@ -124,8 +124,8 @@ share (Settings, Shortcuts, links, files), and Tailscale SSH.
   All ⇧⌘↩, Interrupt ⌘., Find ⌘F, Show/Hide Inspector ⌥⌘0, Settings ⌘,.
   ⌘W closes the active tab and never the window: on the last tab it
   leaves the blank start tab, and on the blank start tab alone it does
-  nothing. This holds while ⌘W is Close Tab's key; give Close Tab another
-  key in Settings › Shortcuts and ⌘W is the system's Close Window again.
+  nothing. Give Close Tab another key in Settings › Shortcuts and ⌘W
+  does nothing, unless you give it to another command.
 
 - On the iPad, the Command Palette also lists the iPad menu's commands that
   it doesn't list itself, such as New Tab, Close Tab, Select Next Tab,
