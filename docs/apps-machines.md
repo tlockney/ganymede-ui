@@ -101,9 +101,12 @@ password:
   When the sheet's page would go to Google's sign-in
   (`accounts.google.com`), the sheet stops it before it loads and says:
   "Google doesn't allow signing in inside apps. Open the Hub's Token page in
-  your browser, create a token, and paste it here." **Open Token Page**
-  opens the Hub's Token page in your default browser, and **Paste a Token**
-  closes the sheet, back at the remote's token field. No token is made. On a Hub with `subdomain_host` set, which serves each
+  your browser, create a token, then use Paste a Token to paste it into the
+  remote." **Open Token Page** opens the Hub's Token page in your default
+  browser, and **Paste a Token** closes the sheet, back at the remote's token
+  field. No token is kept.
+
+  On a Hub with `subdomain_host` set, which serves each
   user's server on a host of its own, paste a token too: the Hub's sign-in
   and Token page can be on another host than the server URL, and the sheet
   then doesn't make a token. It may stay on "Sign in; Ganymede then asks

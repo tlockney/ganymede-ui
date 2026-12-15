@@ -506,7 +506,7 @@ struct HubSignInState: Equatable {
 
     /// What the sheet tells the person in `googleRefused`.
     static let googleRefusedMessage =
-        "Google doesn't allow signing in inside apps. Open the Hub's Token page in your browser, create a token, and paste it here."
+        "Google doesn't allow signing in inside apps. Open the Hub's Token page in your browser, create a token, then use Paste a Token to paste it into the remote."
 
     /// The apps' App Transport Security allows plain http only to local
     /// addresses, so a web view can't load an http Hub elsewhere.

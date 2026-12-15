@@ -1,6 +1,10 @@
 import JavaScriptCore
 import XCTest
 
+#if os(macOS)
+    import WebKit
+#endif
+
 /// The JupyterHub sign-in's pure logic (#1271), and the minting script run in
 /// JavaScriptCore against a stub `fetch`. The controller's decisions are pure
 /// functions tested here; the web view flow and the real-Hub checks are lines
@@ -1466,6 +1470,8 @@ final class HubSignInTests: XCTestCase {
             state.mintFinished(.token("t", id: "i", user: "u"), generation: 1), .discard(id: "i", user: "u"))
         XCTAssertEqual(state.mintFinished(.failed(status: 500, message: ""), generation: 1), .none)
         XCTAssertEqual(state.phase, .googleRefused)
+        XCTAssertFalse(state.timedOut(generation: 1), "the 30 second timer of the replaced mint does nothing")
+        XCTAssertEqual(state.phase, .googleRefused)
         // It made a token, so Cancel sweeps.
         XCTAssertTrue(state.sweepsOnCancel(onHub: true))
     }
@@ -1477,4 +1483,25 @@ final class HubSignInTests: XCTestCase {
         XCTAssertTrue(state.navigationAllowed(to: google, isMainFrame: true))
         XCTAssertNotEqual(state.phase, .googleRefused)
     }
+
+    #if os(macOS)
+        /// The controller's `decidePolicyFor navigationAction`: a page whose
+        /// script sends the main frame to Google's sign-in is cancelled and
+        /// the sheet shows `googleRefused`. The navigation is cancelled before
+        /// any request, so nothing contacts Google. macOS only: an iOS test
+        /// host has no window for a web view to run scripts in.
+        @MainActor
+        func testControllerCancelsAScriptNavigationToGoogle() async throws {
+            let server = try hub("https://hub.example/user/alice/")
+            let controller = HubSignInController(server: server)
+            let page = "<html><body><script>location = 'https://accounts.google.com/x';</script></body></html>"
+            controller.webView.loadHTMLString(page, baseURL: server.tokenPageURL)
+            let deadline = Date().addingTimeInterval(20)
+            while controller.phase != .googleRefused, Date() < deadline {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            XCTAssertEqual(controller.phase, .googleRefused)
+            controller.cancel()
+        }
+    #endif
 }

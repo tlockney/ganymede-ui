@@ -15,5 +15,8 @@ change the user agent (against Google's policy).
   seen on redirects), so the Google page never loads. `HubSignInView` shows
   the message, **Open Token Page** (`openURL`) and **Paste a Token**, which
   closes the sheet to the remote's own token field (no second field).
-- Swift can't build in the container; reviewed by reading. The by-hand check
-  with a Google-backed Hub stays on #1199.
+- Swift can't build in the container; reviewed by reading. A macOS-only
+  controller test (`testControllerCancelsAScriptNavigationToGoogle`) drives a
+  real `WKWebView` whose page script navigates to Google and waits for
+  `.googleRefused`: it covers the `decidePolicyFor` wiring (the navigation is
+  cancelled, so nothing contacts Google).
