@@ -152,3 +152,23 @@ describe('docs/device.md method table links', () => {
     expect(seenMethods).toEqual(Object.keys(SUPPORT));
   });
 });
+
+describe('every cell-api/device link in docs/device.md', () => {
+  it('points at a heading in packages/device/docs/reference.md, so a renamed method fails', () => {
+    const slugs = new Set(referenceAnchors(referenceDoc).values());
+    const hrefs = [
+      ...deviceDoc.matchAll(
+        /\]\((https:\/\/ganymede-server\.com\/docs\/cell-api\/device[^)\s]*)\)/g,
+      ),
+    ].map(m => m[1]);
+    expect(hrefs.length).toBeGreaterThan(Object.keys(SUPPORT).length);
+    for (const href of hrefs) {
+      const [base, slug] = href.split('#');
+      if (slug === undefined) {
+        expect(base, `unexpected page link ${href}`).toBe(REFERENCE_URL);
+        continue;
+      }
+      expect(slugs.has(slug), `${href}: #${slug} is not a heading in reference.md`).toBe(true);
+    }
+  });
+});
