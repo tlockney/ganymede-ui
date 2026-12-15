@@ -4,7 +4,7 @@ Charts from altair or any kernel that emits `application/vnd.vegalite.v5+json`,
 `.v6+json`, `application/vnd.vega.v5+json` or `.v6+json` now draw in the
 notebook and the journal (both use the base rendermime in
 `src/lib/jupyterlab.ts`). The expanded view has no chart target, so it
-doesn't draw them.
+doesn't draw them; follow-up ganymede-ui#1399.
 
 - `src/lib/vega-output.ts` compiles the spec with the app's vega 6.4.0 and
   vega-lite 6.5.0, draws it to an SVG string and shows that through the
@@ -30,9 +30,19 @@ doesn't draw them.
   copy beside them (about 800 kB more in `dist`, only fetched when a chart
   draws). Sharing one copy would mean routing the page through the kernel's
   module URLs; not done here.
-- An untrusted output may not fetch: the loader's `load` (data URLs) and
-  `sanitize` (image marks) reject. Vega swallows a data failure into an empty
-  dataset, so the tests check that nothing calls `fetch`.
+- An untrusted output may not fetch: the loader's `sanitize` rejects, and
+  every data URL and image mark goes through it. Vega swallows a data failure
+  into an empty dataset, so the tests check that nothing calls `fetch`. A
+  trusted output resolves a relative data URL through the rendermime resolver
+  (resolveUrl, then getDownloadUrl), as `@jupyterlab/vega5-extension` does.
+- cdp-kernel's `jupyter.chart(spec, {spec: true})` sends the SVG and the
+  Vega-Lite spec together, and this renderer outranks SVG. So when the bundle
+  has `image/svg+xml` and the spec has a data URL that can't load (untrusted
+  output, or the fetch fails), the kernel's SVG is shown. With no SVG, an
+  untrusted chart shows a note under it: "Data not loaded: this notebook
+  isn't trusted."
+- Test gap: jsdom can't load images, so the image-mark test checks the SVG
+  has an empty image href for an untrusted output, with no trusted control.
 - A generation counter makes the newest `renderModel` win when two overlap,
   and a dispose before the chart resolves does nothing.
 - Tests: `src/lib/vega-output.test.ts` (vitest + jsdom) draws an altair-shaped

@@ -8,7 +8,11 @@ import type { IRenderMime } from '@jupyterlab/rendermime-interfaces';
 const { createRendermime } = await import('./jupyterlab');
 const { VEGA_LITE_MIMES, VEGA_MIMES } = await import('./vega-output');
 
-const rendermime = createRendermime('Io.ipynb', {} as unknown as Contents.IManager);
+const contents = {
+  driveName: () => '',
+  getDownloadUrl: async (path: string) => `http://127.0.0.1:1/files/${path}?download=1`,
+} as unknown as Contents.IManager;
+const rendermime = createRendermime('Io.ipynb', contents);
 const renderers: IRenderMime.IRenderer[] = [];
 const V5 = 'application/vnd.vegalite.v5+json';
 
@@ -124,7 +128,8 @@ describe('Vega-Lite and Vega output', () => {
     const blocked = vi.fn(() => {
       throw new EvalError('Code generation from strings disallowed');
     });
-    // Constructing a Function (also via `Function.prototype.constructor`) throws.
+    // Calling or constructing `Function` throws. (Not `(() => {}).constructor`,
+    // which is the real Function and isn't intercepted; vega uses `new Function`.)
     globalThis.Function = new Proxy(RealFunction, { construct: blocked, apply: blocked });
     try {
       const node = await render(V5, spec);
@@ -146,11 +151,6 @@ describe('Vega-Lite and Vega output', () => {
   });
 
   it('does not load an image mark for an untrusted output', async () => {
-    const fetched: string[] = [];
-    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
-      fetched.push(String(url));
-      return new Response('x');
-    });
     const spec = {
       width: 50,
       height: 50,
@@ -161,9 +161,13 @@ describe('Vega-Lite and Vega output', () => {
         },
       ],
     };
-    await render('application/vnd.vega.v5+json', spec, false);
-    expect(fetched).toEqual([]);
-    fetch.mockRestore();
+    const { vegaToSVG } = await import('./vega-output');
+    // `sanitize` is what an image mark's URL goes through; rejecting it leaves
+    // an empty image href in the SVG (jsdom can't load images, so there is no
+    // trusted counterpart to compare with).
+    const svg = await vegaToSVG('application/vnd.vega.v5+json', spec, false);
+    expect(svg).toContain('xlink:href=""');
+    expect(svg).not.toContain('pic.png');
   });
 
   it('clears the error when a good spec follows a bad one on the same renderer', async () => {
@@ -219,5 +223,152 @@ describe('Vega-Lite and Vega output', () => {
     expect(renderer.node.querySelector('img')!.src).toBe(src);
     expect(renderer.node.querySelectorAll('img')).toHaveLength(1);
     fetch.mockRestore();
+  });
+
+  it('draws a Vega spec with an axis in the theme text color', async () => {
+    const { vegaToSVG } = await import('./vega-output');
+    const svg = await vegaToSVG(
+      'application/vnd.vega.v5+json',
+      {
+        width: 100,
+        height: 50,
+        scales: [{ name: 'x', type: 'linear', domain: [0, 10], range: 'width' }],
+        axes: [{ orient: 'bottom', scale: 'x', title: 'X' }],
+      },
+      true,
+    );
+    expect(svg).toContain('currentColor');
+  });
+
+  it('does nothing when disposed before the chart fails', async () => {
+    const renderer = rendermime.createRenderer(V5);
+    document.body.appendChild(renderer.node);
+    const pending = renderer.renderModel(
+      new MimeModel({ data: { [V5]: { mark: 'nope' } as never }, trusted: true }),
+    );
+    renderer.dispose();
+    await expect(pending).resolves.toBeUndefined();
+    expect(renderer.node.querySelector('.jp-RenderedVega-error')).toBeNull();
+    renderer.node.remove();
+  });
+
+  it('ignores an older render that fails after a newer one', async () => {
+    let fail!: () => void;
+    const gate = new Promise<void>((_, reject) => (fail = () => reject(new Error('late'))));
+    gate.catch(() => {});
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      await gate;
+      return new Response('[]');
+    });
+    const renderer = rendermime.createRenderer(V5);
+    renderers.push(renderer);
+    document.body.appendChild(renderer.node);
+    const model = (value: unknown) =>
+      new MimeModel({ data: { [V5]: value as never }, trusted: true });
+    // The older render's data load fails after the newer one drew; with a bad
+    // spec that fails late instead, its error must not replace the chart.
+    const older = renderer.renderModel(
+      model({ ...altair, data: { url: 'http://127.0.0.1:1/slow.json' }, datasets: undefined }),
+    );
+    await renderer.renderModel(model(altair));
+    fail();
+    await older;
+    expect(renderer.node.querySelector('.jp-RenderedVega-error')).toBeNull();
+    expect(renderer.node.querySelector('img')!.closest('[hidden]')).toBeNull();
+    fetch.mockRestore();
+  });
+
+  it('shows one error line for two bad specs in a row', async () => {
+    const renderer = rendermime.createRenderer(V5);
+    renderers.push(renderer);
+    document.body.appendChild(renderer.node);
+    const model = (value: unknown) =>
+      new MimeModel({ data: { [V5]: value as never }, trusted: true });
+    await renderer.renderModel(model({ mark: 'nope' }));
+    await renderer.renderModel(model({ mark: 'nada' }));
+    expect(renderer.node.querySelectorAll('.jp-RenderedVega-error')).toHaveLength(1);
+  });
+
+  it('hides the chart when a bad spec follows a good one', async () => {
+    const renderer = rendermime.createRenderer(V5);
+    renderers.push(renderer);
+    document.body.appendChild(renderer.node);
+    const model = (value: unknown) =>
+      new MimeModel({ data: { [V5]: value as never }, trusted: true });
+    await renderer.renderModel(model(altair));
+    expect(renderer.node.querySelector('img')!.closest('[hidden]')).toBeNull();
+    await renderer.renderModel(model({ mark: 'nope' }));
+    expect(renderer.node.querySelector('img')!.closest('[hidden]')).not.toBeNull();
+    expect(renderer.node.querySelectorAll('.jp-RenderedVega-error')).toHaveLength(1);
+  });
+
+  it('disposes the inner SVG renderer, so no theme watcher is left', async () => {
+    const { ImageSVG } = await import('./output-frames');
+    const dispose = vi.spyOn(ImageSVG.prototype, 'dispose');
+    const renderer = rendermime.createRenderer(V5);
+    await renderer.renderModel(new MimeModel({ data: { [V5]: altair as never }, trusted: true }));
+    renderer.dispose();
+    expect(dispose).toHaveBeenCalledTimes(1);
+    dispose.mockRestore();
+  });
+
+  describe('data URLs', () => {
+    const urlSpec = { ...altair, data: { url: 'data.json' }, datasets: undefined };
+    const kernelSVG =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><title>kernel-svg</title><rect width="10" height="10"/></svg>';
+    const imgSVG = (node: HTMLElement) => {
+      const src = node.querySelector('img')!.src;
+      return src.startsWith('data:') ? decodeURIComponent(src) : src;
+    };
+
+    async function renderBundle(trusted: boolean, spec: unknown, svg?: string, reg = rendermime) {
+      const renderer = reg.createRenderer(V5);
+      renderers.push(renderer);
+      document.body.appendChild(renderer.node);
+      const data: Record<string, unknown> = { [V5]: spec };
+      if (svg) data['image/svg+xml'] = svg;
+      await renderer.renderModel(new MimeModel({ data: data as never, trusted }));
+      return renderer.node;
+    }
+
+    it('fetches a relative URL at the resolver download URL', async () => {
+      const reg = createRendermime('sub/Io.ipynb', contents);
+      const fetched: string[] = [];
+      const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+        fetched.push(String(url));
+        return new Response('[{"a":"x","b":1}]');
+      });
+      const node = await renderBundle(true, urlSpec, undefined, reg);
+      expect(fetched).toEqual(['http://127.0.0.1:1/files/sub/data.json?download=1']);
+      expect(node.textContent).not.toContain('Cannot draw');
+      fetch.mockRestore();
+    });
+
+    it("shows the kernel's SVG for an untrusted spec with a data URL", async () => {
+      const fetch = vi.spyOn(globalThis, 'fetch');
+      const node = await renderBundle(false, urlSpec, kernelSVG);
+      expect(imgSVG(node)).toContain('kernel-svg');
+      expect(node.querySelector('.jp-RenderedVega-note')).toBeNull();
+      expect(fetch).not.toHaveBeenCalled();
+      fetch.mockRestore();
+    });
+
+    it("shows the kernel's SVG when a trusted data URL can't load", async () => {
+      const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
+      const node = await renderBundle(true, urlSpec, kernelSVG);
+      expect(imgSVG(node)).toContain('kernel-svg');
+      fetch.mockRestore();
+    });
+
+    it('keeps the chart when the bundle has no SVG, with a note when untrusted', async () => {
+      const node = await renderBundle(false, urlSpec);
+      expect(node.querySelector('img')).not.toBeNull();
+      expect(node.querySelector('.jp-RenderedVega-note')!.textContent).toBe(
+        "Data not loaded: this notebook isn't trusted.",
+      );
+      const trustedNode = await renderBundle(true, altair, kernelSVG);
+      expect(imgSVG(trustedNode)).not.toContain('kernel-svg');
+      expect(trustedNode.querySelector('.jp-RenderedVega-note')).toBeNull();
+    });
   });
 });

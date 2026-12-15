@@ -11,7 +11,11 @@
  * so it follows the theme's text color and runs no script. Both libraries are
  * imported on the first chart, not at startup, and nothing is fetched from a
  * CDN. A spec that loads data from a URL (`data.url`) fetches it only when the
- * output is trusted.
+ * output is trusted; a relative URL resolves against the notebook's folder
+ * through the rendermime resolver, as `@jupyterlab/vega5-extension` does. When
+ * the data can't load (untrusted, or the fetch fails) and the bundle also has
+ * the kernel's own `image/svg+xml` (cdp-kernel's `jupyter.chart(spec,
+ * {spec: true})` sends both), that SVG is shown instead of an empty chart.
  *
  * Expressions run in vega-interpreter's AST interpreter, never through
  * `new Function`: Quick Look's preview.html has a CSP without
@@ -61,11 +65,33 @@ function parseSpec(value: unknown): Record<string, unknown> {
   return spec as Record<string, unknown>;
 }
 
+/** Whether a spec loads data from a URL: a `data` entry with a `url`, at any depth. */
+export function specLoadsUrl(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(specLoadsUrl);
+  if (!node || typeof node !== 'object') return false;
+  for (const [key, child] of Object.entries(node)) {
+    if (key === 'data') {
+      const entries = Array.isArray(child) ? child : [child];
+      if (entries.some(e => e && typeof e === 'object' && 'url' in e)) return true;
+    }
+    if (specLoadsUrl(child)) return true;
+  }
+  return false;
+}
+
+export interface VegaDrawOptions {
+  /** The notebook's resolver, for relative data URLs (trusted outputs only). */
+  resolver?: IRenderMime.IResolver | null;
+  /** Called when a data load fails (Vega itself swallows it into an empty dataset). */
+  onDataError?: (error: unknown) => void;
+}
+
 /** `spec` drawn as an SVG string. */
 export async function vegaToSVG(
   mimeType: string,
   value: unknown,
   trusted: boolean,
+  options: VegaDrawOptions = {},
 ): Promise<string> {
   const spec = parseSpec(value);
   const [vega, vegaLite, { expressionInterpreter }] = await Promise.all([
@@ -80,14 +106,30 @@ export async function vegaToSVG(
   const runtime = vega.parse(vegaSpec as never, lite ? undefined : (config as never), {
     ast: true,
   } as never);
-  // An untrusted output may not make the app fetch anything: no data, and
-  // no image marks (`sanitize` is what an image mark's URL goes through).
   const loader = vega.loader();
-  if (!trusted) {
-    const refuse = () => Promise.reject(new Error('Loading data needs a trusted notebook.'));
-    loader.load = refuse;
-    loader.sanitize = refuse;
+  const sanitize = loader.sanitize.bind(loader);
+  const load = loader.load.bind(loader);
+  if (trusted) {
+    const { resolver } = options;
+    loader.sanitize = async (uri, opts) => {
+      if (resolver?.isLocal?.(uri)) {
+        uri = await resolver.getDownloadUrl(await resolver.resolveUrl(uri));
+      }
+      return sanitize(uri, opts);
+    };
+  } else {
+    // An untrusted output may not make the app fetch anything. Every load,
+    // data or image mark, goes through `sanitize`, so rejecting there blocks both.
+    loader.sanitize = () => Promise.reject(new Error('Loading data needs a trusted notebook.'));
   }
+  loader.load = async (uri, opts) => {
+    try {
+      return await load(uri, opts);
+    } catch (err) {
+      options.onDataError?.(err);
+      throw err;
+    }
+  };
   const view = new vega.View(runtime, {
     renderer: 'none',
     loader,
@@ -105,12 +147,14 @@ export async function vegaToSVG(
 export class RenderedVega extends Widget implements IRenderMime.IRenderer {
   readonly mimeType: string;
   private _svg: ImageSVG;
+  private _resolver: IRenderMime.IResolver | null;
   /** Counts renderModel calls so an older, slower one can't overwrite a newer. */
   private _generation = 0;
 
   constructor(options: IRenderMime.IRendererOptions) {
     super();
     this.mimeType = options.mimeType;
+    this._resolver = options.resolver;
     this.addClass('jp-RenderedVega');
     this._svg = new ImageSVG({ ...options, mimeType: 'image/svg+xml' });
     this.node.appendChild(this._svg.node);
@@ -119,21 +163,55 @@ export class RenderedVega extends Widget implements IRenderMime.IRenderer {
   async renderModel(model: IRenderMime.IMimeModel): Promise<void> {
     const generation = ++this._generation;
     const current = () => !this.isDisposed && generation === this._generation;
+    const drawSVG = (svg: string) =>
+      this._svg.renderModel(new MimeModel({ data: { 'image/svg+xml': svg }, trusted: true }));
     try {
-      const svg = await vegaToSVG(this.mimeType, model.data[this.mimeType], model.trusted);
+      const value = model.data[this.mimeType];
+      const kernelSVG = model.data['image/svg+xml'];
+      const fallback = typeof kernelSVG === 'string' && kernelSVG ? kernelSVG : null;
+      const loadsUrl = specLoadsUrl(parseSpec(value));
+      const untrustedData = !model.trusted && loadsUrl;
+      let dataFailed = false;
+      let svg: string | null = null;
+      // The kernel's SVG has the data in it; an untrusted spec can't load its own.
+      if (!(untrustedData && fallback)) {
+        svg = await vegaToSVG(this.mimeType, value, model.trusted, {
+          resolver: this._resolver,
+          onDataError: () => (dataFailed = true),
+        });
+      }
       if (!current()) return;
-      this.node.querySelector('.jp-RenderedVega-error')?.remove();
+      this._clear();
       this._svg.node.hidden = false;
-      await this._svg.renderModel(new MimeModel({ data: { 'image/svg+xml': svg }, trusted: true }));
+      if (svg === null || (dataFailed && fallback)) {
+        await drawSVG(fallback!);
+        return;
+      }
+      await drawSVG(svg);
+      if (untrustedData)
+        this._show('jp-RenderedVega-note', "Data not loaded: this notebook isn't trusted.");
     } catch (err) {
       if (!current()) return;
       this._svg.node.hidden = true;
-      this.node.querySelector('.jp-RenderedVega-error')?.remove();
-      const error = document.createElement('pre');
-      error.className = 'jp-RenderedVega-error';
-      error.textContent = `Cannot draw this chart: ${err instanceof Error ? err.message : String(err)}`;
-      this.node.appendChild(error);
+      this._clear();
+      this._show(
+        'jp-RenderedVega-error',
+        `Cannot draw this chart: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
+  }
+
+  private _clear(): void {
+    this.node
+      .querySelectorAll('.jp-RenderedVega-error, .jp-RenderedVega-note')
+      .forEach(n => n.remove());
+  }
+
+  private _show(className: string, text: string): void {
+    const el = document.createElement('pre');
+    el.className = className;
+    el.textContent = text;
+    this.node.appendChild(el);
   }
 
   override dispose(): void {

@@ -105,5 +105,14 @@ test('a Vega-Lite display draws offline in the dark theme', async ({ page }) => 
   expect(
     await chart.first().evaluate(img => (img as HTMLImageElement).naturalWidth),
   ).toBeGreaterThan(0);
+  // The SVG's text color is the dark theme's light text, not black.
+  const svgText = await chart
+    .first()
+    .evaluate(async img => (await fetch((img as HTMLImageElement).src)).text());
+  const color = /<svg[^>]*\scolor="([^"]+)"/.exec(svgText)?.[1] ?? '';
+  // The app's text variable is a hex color (#f5f5f7 in the dark theme).
+  const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color);
+  expect(hex, `color="${color}"`).not.toBeNull();
+  expect(Math.min(...hex!.slice(1).map(h => parseInt(h, 16)))).toBeGreaterThan(128);
   expect(away).toEqual([]);
 });
