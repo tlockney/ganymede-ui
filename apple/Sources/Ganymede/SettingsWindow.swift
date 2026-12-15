@@ -553,12 +553,11 @@ private struct TailnetSettings: View {
             }
             Toggle("Share on my tailnet", isOn: Binding(
                 get: { model.tailnetShare },
-                set: {
-                    model.setTailnet(share: $0, allow: allow)
+                set: { requestTailnet(share: $0, allow: allow, applied: {
                     if !UITestHarness.isActive {
                         ServiceControlCLI.postStatusChangedNotification()
                     }
-                }
+                }) }
             ))
             .disabled(model.backgroundOwnsTailnet || (!model.tailnetShare && allow.isEmpty))
             if !model.backgroundOwnsTailnet && !model.tailnetShare && allow.isEmpty {
@@ -611,12 +610,30 @@ private struct TailnetSettings: View {
 
     private func apply() {
         let list = allow
-        model.setTailnet(share: model.tailnetShare && !list.isEmpty, allow: list)
-        if model.tailnetConfigError == nil {
-            allowText = list.joined(separator: ", ")
-            if !UITestHarness.isActive {
-                ServiceControlCLI.postStatusChangedNotification()
+        requestTailnet(share: model.tailnetShare && !list.isEmpty, allow: list, applied: {
+            if model.tailnetConfigError == nil {
+                allowText = list.joined(separator: ", ")
+                if !UITestHarness.isActive {
+                    ServiceControlCLI.postStatusChangedNotification()
+                }
             }
+        })
+    }
+
+    /// `setTailnet`, after asking when it turns sharing off while other
+    /// devices are connected (#1384); `applied` runs once it has been
+    /// called. Cancelling leaves sharing on, and the toggle shows it.
+    private func requestTailnet(share: Bool, allow: [String], applied: @escaping @MainActor () -> Void) {
+        guard model.tailnetShare, !share else {
+            model.setTailnet(share: share, allow: allow)
+            applied()
+            return
+        }
+        Task { @MainActor in
+            guard await RemoteConnectionGuard.confirm(.turnOffSharing, endpoint: model.localServer)
+            else { return }
+            model.setTailnet(share: share, allow: allow)
+            applied()
         }
     }
 }

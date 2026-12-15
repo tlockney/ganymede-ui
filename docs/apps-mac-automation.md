@@ -441,6 +441,16 @@ this Mac, so any program on the Mac could send one too: share only from a
 Mac you alone use. MCP still needs its token. The details are in
 Ganymede's [security notes](https://ganymede-server.com/docs/security#tailnet-identity).
 
+Turning sharing off, like quitting, disconnects every device using this
+Mac's notebooks and stops their kernels, so while any are connected the app
+first asks, with **Turn Off** and **Cancel** (Cancel is the default). It
+doesn't ask when nobody else is connected, or when the server doesn't
+report connections.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 ## Remotes on your tailnet
 
 A remote can leave its token empty when it is a Ganymede server that lets

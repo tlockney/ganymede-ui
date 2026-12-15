@@ -483,8 +483,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Asks to save notebooks and text files with unsaved edits first.
-    /// Then stops the server off the main thread, so the app's own kernels
+    /// Asks to save notebooks and text files with unsaved edits first, then
+    /// whether to quit while other devices use this Mac's notebooks. Then stops the server off the main thread, so the app's own kernels
     /// can answer their shutdown (ganymede#266).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         quitting = true
@@ -493,6 +493,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if PageDocument.hasUnsaved || EditorDocument.hasUnsaved {
                 quit = await PageDocument.confirmQuit()
                 if quit { quit = await EditorDocument.confirmQuit() }
+            }
+            // Last, so it asks only once nothing else has cancelled the
+            // quit: other devices connected to the app's server lose their
+            // work when it stops (#1384).
+            if quit {
+                quit = await RemoteConnectionGuard.confirm(
+                    .quit, endpoint: AppModel.shared.localServer)
             }
             if !quit {
                 quitting = false

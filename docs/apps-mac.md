@@ -65,7 +65,16 @@ links, the command line tool and the background server.
   first; its kernel keeps running).
 - Downloads from the page (links with a `download` attribute, files an
   output offers) ask where to save, starting in Downloads.
-- Quitting shuts every kernel down.
+- Quitting shuts every kernel down. When other devices are using this
+  Mac's notebooks, for example over your tailnet, Quit first asks "N devices
+  are using this Mac's notebooks", with Quit and Cancel (Cancel is the
+  default, since quitting ends their work). With nobody else connected, or
+  against a Ganymede server that doesn't report connections, it quits
+  without asking.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
 
 ## Sidebar
 
