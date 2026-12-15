@@ -9,6 +9,11 @@
  * In a browser there is no handler, so the page answers with web APIs
  * instead (ganymede-device's `browserForward`). Most of those need a click,
  * so it shows a prompt (`DevicePrompt`) and runs the call from the click.
+ *
+ * Every prompt and dialog offers "Mute <host> for this session" (#1222):
+ * the host's calls already waiting fail `unavailable`, its prompts and
+ * dialogs close, and its kernels are turned away until the page reloads
+ * (`device-mute.ts`).
  */
 import type { ISessionContext } from '@jupyterlab/apputils';
 import type { Kernel } from '@jupyterlab/services';
@@ -28,6 +33,7 @@ import {
   type DialogRequest,
   type DialogResult,
 } from '@tlockney/ganymede-device/browser';
+import { type DeviceHost, type DeviceMutes, deviceMutes, mutedMessage } from './device-mute';
 
 export interface AttachDeviceOptions {
   /** Answers nothing: a kernel on another machine gets no `device` of this one. */
@@ -44,8 +50,42 @@ export interface AttachDeviceOptions {
    * page outside the app omits `ui.*` from its capabilities.
    */
   dialog?: DialogHandler;
-  /** Answers one kernel connection; `answerDevice` by default. `forward` is the browser fallback's, outside the app. */
-  answer?: (kernel: KernelConnectionLike, forward?: Forward) => DeviceAnswerer;
+  /**
+   * The server the session's kernels run on (#1222). With one, the page
+   * turns its kernels away while `mutes` has it muted, and a mute fails
+   * their waiting calls `unavailable`.
+   */
+  host?: DeviceHost;
+  /** The page's muted hosts; `deviceMutes` by default. */
+  mutes?: DeviceMutes;
+  /**
+   * Answers one kernel connection; `answerDevice` by default. `forward` is
+   * the browser fallback's, outside the app; `accept` is false while the
+   * host is muted.
+   */
+  answer?: (
+    kernel: KernelConnectionLike,
+    forward?: Forward,
+    accept?: () => boolean,
+  ) => DeviceAnswerer;
+}
+
+/** A prompt's or dialog's "Mute <host> for this session" (#1222). */
+export interface MuteAction {
+  /** The host's name, for the button. */
+  name: string;
+  /** Mutes the host: this prompt or dialog closes with the host's others. */
+  mute(): void;
+}
+
+/** "Mute mini.local:8888 for this session" */
+export function muteLabel(name: string): string {
+  return `Mute ${name} for this session`;
+}
+
+/** The `MuteAction` for `host` in `mutes`, which prompts and dialogs take. */
+export function muteAction(host: DeviceHost, mutes: DeviceMutes = deviceMutes): MuteAction {
+  return { name: host.name, mute: () => mutes.mute(host) };
 }
 
 /** A prompt the pane shows for a call that needs a click. */
@@ -62,6 +102,8 @@ export interface DevicePromptState {
    * write would copy, or what a share would send (#389).
    */
   preview?: string;
+  /** Mutes the host the asking kernel runs on (#1222). */
+  mute?: MuteAction;
   /** Runs the call; the button's click handler calls it. */
   accept(): void;
   dismiss(): void;
@@ -78,6 +120,8 @@ export interface DeviceDialogState {
    * several notebooks open knows which one it is (#389).
    */
   asker?: string;
+  /** Mutes the host the asking kernel runs on (#1222). */
+  mute?: MuteAction;
   /** Finishes the dialog with the person's answer (or null/false on cancel). */
   resolve(result: DialogResult): void;
 }
@@ -120,11 +164,13 @@ export function previewText(detail: string | undefined, max = PREVIEW_LENGTH): s
 /**
  * A `Click` that shows each prompt through `show` (the pane's state
  * setter) and takes it down when answered, dismissed or cancelled.
- * `asker` names what is asking, read when each prompt shows.
+ * `asker` names what is asking, read when each prompt shows, and `mute`,
+ * when given, is the prompt's mute button (#1222).
  */
 export function promptClick(
   show: (update: (current: DevicePromptState | undefined) => DevicePromptState | undefined) => void,
   asker?: () => string | undefined,
+  mute?: MuteAction,
 ): Click {
   return (request, run) =>
     new Promise((resolve, reject) => {
@@ -133,6 +179,7 @@ export function promptClick(
         label: request.label,
         asker: asker?.(),
         preview: previewText(request.detail),
+        mute,
         accept() {
           close();
           // In the click's handler, before any await: the browser's user
@@ -224,11 +271,13 @@ export function clampDate(date: Date, min?: Date, max?: Date): Date {
 /**
  * A `DialogHandler` that shows each `ui.*` dialog through `show` (the pane's
  * state setter) and takes it down when answered, dismissed or cancelled.
- * `asker` names what is asking, read when each dialog shows.
+ * `asker` names what is asking, read when each dialog shows, and `mute`,
+ * when given, is the dialog's mute button (#1222).
  */
 export function promptDialog(
   show: (update: (current: DeviceDialogState | undefined) => DeviceDialogState | undefined) => void,
   asker?: () => string | undefined,
+  mute?: MuteAction,
 ): DialogHandler {
   return request =>
     new Promise<DialogResult>((resolve, reject) => {
@@ -248,6 +297,7 @@ export function promptDialog(
         id: ++nextDialogId,
         request,
         asker: asker?.(),
+        mute,
         resolve(result) {
           if (settled) return;
           settled = true;
@@ -261,7 +311,11 @@ export function promptDialog(
     });
 }
 
-/** Answers `connectDevice` from the session's kernel, following it as it changes. */
+/**
+ * Answers `connectDevice` from the session's kernel, following it as it
+ * changes. With `options.host`, a muted host's kernels are turned away,
+ * and muting it fails the calls they have waiting `unavailable` (#1222).
+ */
 export function attachDevice(
   session: ISessionContext,
   options: AttachDeviceOptions = {},
@@ -270,11 +324,21 @@ export function attachDevice(
   const inApp = options.available ?? (() => canAnswer());
   const answer =
     options.answer ??
-    ((kernel: KernelConnectionLike, forward?: Forward) =>
-      answerDevice(kernel, forward ? { forward } : {}));
+    ((kernel: KernelConnectionLike, forward?: Forward, accept?: () => boolean) =>
+      answerDevice(kernel, { ...(forward && { forward }), ...(accept && { accept }) }));
+  const { host } = options;
+  const mutes = options.mutes ?? deviceMutes;
+  const accept = host ? () => !mutes.isMuted(host.key) : undefined;
   let kernel: Kernel.IKernelConnection | null = null;
   let answerer: DeviceAnswerer | undefined;
   let disposed = false;
+  // Every kernel of the host at once, this one among them.
+  const unsubscribe = host
+    ? mutes.subscribe((muted, on) => {
+        if (on && muted.key === host.key)
+          answerer?.rejectPending('unavailable', mutedMessage(host));
+      })
+    : undefined;
   const update = () => {
     const next = session.session?.kernel ?? null;
     if (next === kernel) return;
@@ -286,6 +350,7 @@ export function attachDevice(
       answerer = answer(
         kernel,
         inApp() ? undefined : browserForward({ click: options.click, dialog: options.dialog }),
+        accept,
       );
   };
   update();
@@ -298,6 +363,7 @@ export function attachDevice(
       if (disposed) return;
       disposed = true;
       session.kernelChanged.disconnect(update);
+      unsubscribe?.();
       answerer?.dispose();
       answerer = undefined;
     },
