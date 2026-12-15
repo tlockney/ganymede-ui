@@ -44,6 +44,10 @@ enum UITestHarness {
         /// Keys for the app's commands, as the page's `app-command-keys`
         /// message would have set them (#1169): command id to Lumino keystroke.
         let userMenuKeys: [String: String]
+        /// `--uitest-no-focused-menu-values`: the iPad scene publishes no
+        /// focused page or Zen toggles to the menus, as after a first launch
+        /// (#1348), so a test runs the menu's fallbacks every time.
+        var withholdsFocusedMenuValues = false
         let suiteName: String
 
         var configDirectory: URL {
@@ -108,9 +112,13 @@ enum UITestHarness {
             // `--uitest-menu-keys '{"toggle-zen":"Accel Alt Y"}'`: the keys the
             // person would have set in Settings › Shortcuts.
             userMenuKeys: UserMenuKeys.decode(value(after: "--uitest-menu-keys").map { Data($0.utf8) }),
+            withholdsFocusedMenuValues: arguments.contains("--uitest-no-focused-menu-values"),
             suiteName: "com.ganymede-server.Ganymede.uitesting.\(digest)"
         )
     }
+
+    /// Whether the iPad scene withholds its focused menu values (#1348).
+    static var withholdsFocusedMenuValues: Bool { active?.withholdsFocusedMenuValues == true }
 
     private static func shortDigest(of string: String) -> String {
         let digest = SHA256.hash(data: Data(string.utf8))
