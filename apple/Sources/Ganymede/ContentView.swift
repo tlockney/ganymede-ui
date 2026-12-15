@@ -2655,6 +2655,7 @@ struct ContentView: View {
             ? (sidebarScope.map { FolderEntry.serverPath($0.folder) } ?? "")
             : MountedFolders.appFolderName
         return IPadTabCommands(
+            id: windowID,
             canClose: iPadTabStore.canCloseActiveTab,
             canCycle: iPadTabStore.sessions.count > 1,
             canCreateConsole: currentPlace.isThisDevice,
