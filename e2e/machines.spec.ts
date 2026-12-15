@@ -243,12 +243,15 @@ test("says the machine's server isn't running after 30 s away, and Retry reconne
     `${NAME}'s server isn't running. The notebook is read-only until it's back.Retry`,
     { timeout: 45_000 },
   );
-  await expect(banner.getByRole('button', { name: 'Retry' })).toBeVisible();
-
-  proxy.setDown(false);
+  // Retry while the machine is still away: an attempt that fails leaves the
+  // banner as it was. Clicked before the machine is back, since the reconnect
+  // loop can win the race and take the banner (and its button) away first.
   await dismissNotice(page);
   await banner.getByRole('button', { name: 'Retry' }).click();
-  await expect(banner).toHaveCount(0, { timeout: 15_000 });
+  await expect(banner).toContainText("isn't running");
+
+  proxy.setDown(false);
+  await expect(banner).toHaveCount(0, { timeout: 30_000 });
   await page.locator('.jp-Cell').nth(2).click();
   await page.keyboard.press('Escape');
   await page.keyboard.press('b');
@@ -272,8 +275,12 @@ test("says the machine's server isn't running at once when it shuts down (#1383)
   );
   await expect(banner).not.toContainText('Reconnecting');
 
-  proxy.setDown(false);
+  // As above: Retry while still away keeps the stopped banner, then it goes
+  // when the machine is back.
   await dismissNotice(page);
   await banner.getByRole('button', { name: 'Retry' }).click();
-  await expect(banner).toHaveCount(0, { timeout: 15_000 });
+  await expect(banner).toContainText("isn't running");
+
+  proxy.setDown(false);
+  await expect(banner).toHaveCount(0, { timeout: 30_000 });
 });
