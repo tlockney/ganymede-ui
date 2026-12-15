@@ -1,6 +1,6 @@
 ## 2026-12-15, iPad hardware keys in command mode and after a notebook opens (#1347)
 
-On the iPad, the notebook's command-mode keys (A, B, J, K, M, D D, `?`, H,
+On the iPad, the notebook's command-mode keys (A, B, J, K, M, X, `?`, H,
 Shift+Enter) never reached the page, and right after a notebook opened no
 key reached it until something was tapped. Closes #1347 and #1217.
 
@@ -26,6 +26,10 @@ key reached it until something was tapped. Closes #1347 and #1217.
     (`_seenHardwareKeyDownInNonEditableElement`).
   - The first ⌥⌘T of the second launch arrived as a bare `t`, as #1218
     found: the modifier loss after a launch is the system's, not this.
+  - In the first seconds after a launch Shift went too: `?` arrived as a
+    bare `/` (#1218), so the tests type `?` again until the overlay shows.
+    And a `typeKey` can take over a second on CI, longer than Lumino waits
+    for a chord's second key, so the tests use X, not D D.
 - **Fix, app.** The page's iOS web view is `PageWebView`, a `WKWebView`
   whose `pressesBegan` hands each press (not a modifier alone) to the page's
   `window.__ganymedeHardwareKey` as a `keydown` description (`HardwareKey`:
@@ -49,7 +53,7 @@ key reached it until something was tapped. Closes #1347 and #1217.
 - **Tests.** `IOSShortcutsOverlayUITests` now closes the overlay with Esc
   (⌘.) and opens it again (#1248). `IOSKeyDeliveryUITests`: right after a notebook opens, with no
   tap, `B` inserts a cell and `?` opens the overlay; in command mode after a
-  tap, B and A insert cells, K and D D delete the Markdown cell, J and D D
+  tap, B and A insert cells, K and X cut the Markdown cell, J and X cut
   delete the next, and `?` and H open the overlay. Unit tests:
   `HardwareKeysTests` (the HID usage to `keydown` table) and
   hardware-keys.test.ts (dispatch, focus, dropping, Lumino bindings).

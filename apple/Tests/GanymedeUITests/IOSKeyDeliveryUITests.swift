@@ -35,8 +35,10 @@ final class IOSKeyDeliveryUITests: GanymedeUITestCase {
 
     /// #1217: right after a notebook opens, with nothing tapped, a key goes
     /// to the notebook. Before, nothing was first responder, so the press
-    /// reached neither the page nor anything else. Each key is typed once:
-    /// keys without ⌘, ⌃ or ⌥ aren't lost after a launch as those are (#1218).
+    /// reached neither the page nor anything else. B is typed once: a key
+    /// with no modifier isn't changed after a launch as ⌘, ⌃, ⌥ and ⇧ ones
+    /// can be (#1218). It also checks the page runs the press once: on CI
+    /// WebKit passed that first press to the page too, after the app's.
     func testIPadKeysWorkRightAfterANotebookOpensWithNoTap() throws {
         try XCTSkipUnless(isPad, "iPad-only keyboard test")
         try openNotebook("first-key.ipynb", prose: "First key prose", code: "console.log('first-key');")
@@ -49,18 +51,20 @@ final class IOSKeyDeliveryUITests: GanymedeUITestCase {
             waitUntil(timeout: 10) { editorCount == before + 1 },
             "B right after the notebook opened didn't insert a cell: \(editorCount) editors")
 
-        // ?: the keyboard shortcuts overlay.
+        // ?: the keyboard shortcuts overlay. Shift is a modifier, and in the
+        // first seconds after a launch the simulator can drop it (#1218; on
+        // CI `?` arrived as a bare `/`, which does nothing), so it's typed
+        // again until the overlay shows.
         let overlay = shortcutsOverlay
         XCTAssertFalse(overlay.exists)
-        app.typeKey("?", modifierFlags: [])
-        waitFor(overlay, timeout: 10)
+        XCTAssertTrue(typeShortcut("?", modifierFlags: [], retries: 12) { overlay.exists })
         // Closed by its menu key, which can be lost after a launch (#1218).
         XCTAssertTrue(typeShortcut("/", modifierFlags: [.command, .option], retries: 12) { !overlay.exists })
     }
 
     /// #1347: in command mode after a tap on a cell, the notebook's own keys
-    /// reach the page: B and A insert cells, K and J move between them, D D
-    /// deletes one, and `?` and H open the shortcuts overlay.
+    /// reach the page: B and A insert cells, K and J move between them, X
+    /// cuts one, and `?` and H open the shortcuts overlay.
     func testIPadCommandModeKeysReachThePage() throws {
         try XCTSkipUnless(isPad, "iPad-only keyboard test")
         try openNotebook("command-keys.ipynb", prose: "Command prose", code: "console.log('command-keys');")
@@ -75,18 +79,18 @@ final class IOSKeyDeliveryUITests: GanymedeUITestCase {
         XCTAssertTrue(waitUntil(timeout: 10) { editorCount == before + 2 }, "A didn't insert a cell above")
 
         // Cells: the Markdown cell, A's (active), B's, the code cell. K up
-        // to the Markdown cell and D D deletes it: its text goes.
+        // to the Markdown cell and X cuts it: its text goes. (Not D D: on CI
+        // a `typeKey` can take over a second, longer than the page waits for
+        // a chord's second key.)
         let prose = webText("Command prose")
         app.typeKey("k", modifierFlags: [])
-        app.typeKey("d", modifierFlags: [])
-        app.typeKey("d", modifierFlags: [])
+        app.typeKey("x", modifierFlags: [])
         waitForDisappear(prose, timeout: 10)
-        XCTAssertEqual(editorCount, before + 2, "D D deleted a code cell, not the Markdown cell K went to")
-        // A's cell is active now; J down to B's, and D D deletes it.
+        XCTAssertEqual(editorCount, before + 2, "X cut a code cell, not the Markdown cell K went to")
+        // A's cell is active now; J down to B's, and X cuts it.
         app.typeKey("j", modifierFlags: [])
-        app.typeKey("d", modifierFlags: [])
-        app.typeKey("d", modifierFlags: [])
-        XCTAssertTrue(waitUntil(timeout: 10) { editorCount == before + 1 }, "J then D D didn't delete a cell")
+        app.typeKey("x", modifierFlags: [])
+        XCTAssertTrue(waitUntil(timeout: 10) { editorCount == before + 1 }, "J then X didn't cut a cell")
 
         let overlay = shortcutsOverlay
         XCTAssertFalse(overlay.exists)
