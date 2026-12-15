@@ -29,6 +29,26 @@ final class IOSCloseTabKeyUITests: GanymedeUITestCase {
         XCTAssertTrue(app.windows.firstMatch.exists)
     }
 
+    /// ⌃Tab (Select Next Tab) is disabled on the lone start tab and enabled
+    /// once ⌘T opens a second one, so the menu item follows `canCycle` of the
+    /// focused scene's commands (#1164).
+    func testIPadSelectNextTabEnablesWithASecondTab() throws {
+        try XCTSkipUnless(isPad, "iPad-only tab key test")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp()
+        let tabs = elements("ipad-tab")
+        try openSecondTab(tabs)
+        let selectedBefore = (0..<tabs.count).map { tabs.element(boundBy: $0).isSelected }
+        XCTAssertEqual(selectedBefore.filter { $0 }.count, 1, "one tab is selected")
+
+        app.typeKey("\t", modifierFlags: .control)
+        XCTAssertTrue(waitUntil(timeout: 10) {
+            (0..<tabs.count).map { tabs.element(boundBy: $0).isSelected } != selectedBefore
+        }, "⌃Tab selects the other tab")
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     /// With a notebook open: ⌘W closes the new tab, then the notebook's tab
     /// (leaving the blank start tab), then does nothing.
     func testIPadCloseTabKeyWithANotebook() throws {

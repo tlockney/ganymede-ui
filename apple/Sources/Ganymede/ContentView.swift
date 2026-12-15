@@ -2651,9 +2651,9 @@ struct ContentView: View {
 
     /// Focused scene tab commands for `IPadCommands` (`⌘T`, `⌘W`, `⌃Tab`, etc.).
     private var iPadTabCommandsValue: IPadTabCommands {
-        let folder = currentPlace.isMachine
-            ? (sidebarScope.map { FolderEntry.serverPath($0.folder) } ?? "")
-            : MountedFolders.appFolderName
+        // The closures read live state when the menu runs them: `==` ignores
+        // them, so SwiftUI may keep an older value (#1164), and anything
+        // computed here in the body would be stale by then.
         return IPadTabCommands(
             id: windowID,
             canClose: iPadTabStore.canCloseActiveTab,
@@ -2668,6 +2668,9 @@ struct ContentView: View {
                 )
             },
             newNotebook: {
+                let folder = currentPlace.isMachine
+                    ? (sidebarScope.map { FolderEntry.serverPath($0.folder) } ?? "")
+                    : MountedFolders.appFolderName
                 workspaceLayout.noteContentOpened()
                 iPadTabStore.openNewNotebook(
                     in: folder,
