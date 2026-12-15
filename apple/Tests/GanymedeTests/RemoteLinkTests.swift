@@ -154,6 +154,7 @@ final class RemoteLinkTests: XCTestCase {
 
     // MARK: Opening: the Mac's window, iPad's tab, iPhone's page
 
+    #if os(macOS)
     func testTheMacOpensTheMatchingMachinesFile() throws {
         let other = remote("Other", "https://other.example.com")
         let box = remote("Box", "https://box.example.com/lab")
@@ -165,6 +166,7 @@ final class RemoteLinkTests: XCTestCase {
         XCTAssertNil(RemoteLink.windowTarget(for: link, in: [other]))
         XCTAssertNil(RemoteLink.windowTarget(for: link, in: []))
     }
+    #endif
 
     func testIPadOpensATabOfTheMachinesPlace() throws {
         let box = remote("Box", "https://box.example.com")

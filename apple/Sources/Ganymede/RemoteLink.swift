@@ -124,6 +124,7 @@ struct MachineOpening: Equatable {
     }
 }
 
+#if os(macOS)
 extension RemoteLink {
     /// The Mac's window or tab for `link`: the matching machine's notebook
     /// (`.machineFile`, path from the machine's root); nil when no machine
@@ -133,3 +134,4 @@ extension RemoteLink {
         return WindowTarget.machine(remote.id.uuidString, path: link.path, isFolder: false)
     }
 }
+#endif
