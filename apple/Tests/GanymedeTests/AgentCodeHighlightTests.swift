@@ -621,8 +621,16 @@ final class AgentCodeHighlightTests: XCTestCase {
                 XCTAssertEqual(color(of: "using \(name)", in: attributed), palette.keyword.color, "using \(name) \(language)")
             }
         }
-        // The `/* c */` step uses the comment's own span, so a `*/` that
-        // ends a string stays what it was.
+        // The `/* c */` step steps over the comment's own span: with only
+        // that span, `using` after it starts a statement.
+        let afterComment = "/* a */ using sb6 = y;"
+        XCTAssertEqual(
+            AgentCodeHighlighter.addingUsingDeclarations(
+                to: [AgentCodeHighlightSpan(range: NSRange(location: 0, length: 7), name: "comment", pattern: 0)],
+                code: afterComment
+            ).filter { $0.name == "definition" }.map(\.range),
+            [NSRange(location: 14, length: 3)])
+        // A `*/` inside a string is no comment's end.
         let inString = "const s = \"x */ using sb5 = y\""
         XCTAssertEqual(
             AgentCodeHighlighter.addingUsingDeclarations(
@@ -644,6 +652,10 @@ final class AgentCodeHighlightTests: XCTestCase {
         }
         let spans = AgentCodeHighlighter.addingUsingDeclarations(to: [], code: "for (using uxof of ys) {}")
         XCTAssertEqual(spans.filter { $0.name == "definition" }.map(\.range), [NSRange(location: 11, length: 4)])
+        // With no space, `of` can't be split off a name: `xof ys` declares
+        // nothing (without the space rule the name would be `x`).
+        let glued = AgentCodeHighlighter.addingUsingDeclarations(to: [], code: "for (using xof ys) {}")
+        XCTAssertEqual(glued.filter { $0.name == "definition" }.count, 0)
     }
 
     func testUsingDeclarationSpansReplaceTheGrammarsCaptures() {
