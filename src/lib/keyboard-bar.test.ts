@@ -8,6 +8,8 @@ import {
   barKeys,
   chordFor,
   interceptTyped,
+  namedChord,
+  sendChord,
   editingTarget,
   heightWithoutKeyboard,
   keepCaretAbove,
@@ -287,6 +289,23 @@ describe('keyboard bar', () => {
       expect(replaceSelection).not.toHaveBeenCalled();
     });
 
+    it('sends a character or a named key, and false for neither', () => {
+      const { notebook } = editingNotebook();
+      const seen: KeyboardEvent[] = [];
+      const onKey = (e: KeyboardEvent) => seen.push(e);
+      document.addEventListener('keydown', onKey, true);
+      const mods = new Set<Mod>(['meta']);
+      expect(sendChord(notebook, 'Enter', mods)).toBe(true);
+      expect(sendChord(notebook, 'a', mods)).toBe(true);
+      expect(sendChord(notebook, 'é', mods)).toBe(false);
+      expect(sendChord(notebook, 'F5', mods)).toBe(false);
+      document.removeEventListener('keydown', onKey, true);
+      expect(seen.map(e => [e.key, e.keyCode, e.metaKey])).toEqual([
+        ['Enter', 13, true],
+        ['a', 65, true],
+      ]);
+    });
+
     it('types a symbol as before without modifiers, and still sends keys plain', () => {
       const { notebook, replaceSelection } = editingNotebook();
       const seen: KeyboardEvent[] = [];
@@ -326,6 +345,38 @@ describe('keyboard bar', () => {
       expect(run).toHaveBeenCalledTimes(1);
     });
 
+    describe('named keys', () => {
+      it.each([
+        ['Enter', 13],
+        ['Backspace', 8],
+        ['Delete', 46],
+        ['Tab', 9],
+        ['Escape', 27],
+        ['ArrowLeft', 37],
+        ['ArrowUp', 38],
+        ['ArrowRight', 39],
+        ['ArrowDown', 40],
+      ])('%s is key code %i, with the modifiers', (key, keyCode) => {
+        const chord = namedChord(key, new Set<Mod>(['meta', 'alt']));
+        expect(chord?.keyCode).toBe(keyCode);
+        expect(chord?.init).toMatchObject({
+          key,
+          code: key,
+          metaKey: true,
+          altKey: true,
+          ctrlKey: false,
+        });
+        // chordFor, and so sendChord, take the same names.
+        expect(chordFor(key, ['meta'])?.keyCode).toBe(keyCode);
+      });
+
+      it('has no chord for a key the bar cannot send', () => {
+        expect(namedChord('F5')).toBeUndefined();
+        expect(namedChord('toString')).toBeUndefined();
+        expect(chordFor('Home')).toBeUndefined();
+      });
+    });
+
     describe('typed on the on-screen keyboard', () => {
       const mods = new Set<Mod>(['meta']);
       const keydown = (init: object = {}) => ({
@@ -334,49 +385,93 @@ describe('keyboard bar', () => {
         key: 'a',
         ...init,
       });
+      const beforeinput = (init: object = {}) => ({
+        type: 'beforeinput',
+        isTrusted: true,
+        inputType: 'insertText',
+        data: '/',
+        ...init,
+      });
+      const ignore = { action: 'ignore' };
+      const release = { action: 'release' };
 
       it('sends a typed character as a chord', () => {
-        expect(interceptTyped(keydown(), mods)).toEqual({ action: 'chord', char: 'a' });
-        expect(interceptTyped(keydown({ key: '?' }), mods)).toEqual({ action: 'chord', char: '?' });
+        expect(interceptTyped(keydown(), mods)).toEqual({ action: 'chord', key: 'a' });
+        expect(interceptTyped(keydown({ key: '?' }), mods)).toEqual({ action: 'chord', key: '?' });
+      });
+
+      it.each(['Enter', 'Backspace', 'Delete', 'Tab', 'Escape', 'ArrowLeft', 'ArrowDown'])(
+        'sends the named key %s as a chord',
+        key => {
+          expect(interceptTyped(keydown({ key }), mods)).toEqual({ action: 'chord', key });
+        },
+      );
+
+      it('ignores a modifier key alone', () => {
+        for (const key of ['Shift', 'Meta', 'Control', 'Alt', 'CapsLock']) {
+          expect(interceptTyped(keydown({ key }), mods)).toEqual(ignore);
+        }
+      });
+
+      it('leaves a composing keyboard’s keydown to the beforeinput after it', () => {
+        expect(interceptTyped(keydown({ key: 'Unidentified' }), mods)).toEqual(ignore);
+        expect(interceptTyped(keydown({ key: 'Process' }), mods)).toEqual(ignore);
+        expect(interceptTyped(keydown({ key: 'a', keyCode: 229 }), mods)).toEqual(ignore);
+      });
+
+      it('releases on any other multi-character key', () => {
+        expect(interceptTyped(keydown({ key: 'F5' }), mods)).toEqual(release);
+        expect(interceptTyped(keydown({ key: 'Home' }), mods)).toEqual(release);
+        expect(interceptTyped(keydown({ key: 'Dead' }), mods)).toEqual(release);
       });
 
       it('reads the character from beforeinput when the keydown carries none', () => {
-        expect(interceptTyped(keydown({ key: 'Unidentified' }), mods)).toEqual({
-          action: 'ignore',
-        });
-        const input = {
-          type: 'beforeinput',
-          isTrusted: true,
-          inputType: 'insertText',
-          data: '/',
-        };
-        expect(interceptTyped(input, mods)).toEqual({ action: 'chord', char: '/' });
-        // Not a typed character: a deletion, a paste, a composition, a pair.
-        expect(interceptTyped({ ...input, inputType: 'deleteContentBackward' }, mods)).toEqual({
-          action: 'ignore',
-        });
-        expect(interceptTyped({ ...input, data: null }, mods)).toEqual({ action: 'ignore' });
+        expect(interceptTyped(beforeinput(), mods)).toEqual({ action: 'chord', key: '/' });
+        expect(interceptTyped(beforeinput({ data: null }), mods)).toEqual(ignore);
+      });
+
+      it('turns the beforeinput for Return and delete into the named key', () => {
+        const key = (inputType: string) => interceptTyped(beforeinput({ inputType }), mods);
+        expect(key('insertParagraph')).toEqual({ action: 'chord', key: 'Enter' });
+        expect(key('insertLineBreak')).toEqual({ action: 'chord', key: 'Enter' });
+        expect(key('deleteContentBackward')).toEqual({ action: 'chord', key: 'Backspace' });
+        expect(key('deleteContentForward')).toEqual({ action: 'chord', key: 'Delete' });
+      });
+
+      it('releases on text the keyboard replaced, composed or pasted', () => {
+        for (const inputType of [
+          'insertReplacementText',
+          'insertCompositionText',
+          'insertFromPaste',
+          'deleteWordBackward',
+        ]) {
+          expect(interceptTyped(beforeinput({ inputType }), mods)).toEqual(release);
+        }
       });
 
       it('lets a character with no key through and releases', () => {
-        expect(interceptTyped(keydown({ key: 'é' }), mods)).toEqual({ action: 'release' });
-        const input = { type: 'beforeinput', isTrusted: true, inputType: 'insertText', data: 'é' };
-        expect(interceptTyped(input, mods)).toEqual({ action: 'release' });
-        expect(interceptTyped({ ...input, data: 'ab' }, mods)).toEqual({ action: 'release' });
+        expect(interceptTyped(keydown({ key: 'é' }), mods)).toEqual(release);
+        expect(interceptTyped(beforeinput({ data: 'é' }), mods)).toEqual(release);
+        expect(interceptTyped(beforeinput({ data: 'ab' }), mods)).toEqual(release);
       });
 
-      it('ignores our own chords, hardware chords, other keys and no latch', () => {
-        expect(interceptTyped(keydown({ isTrusted: false }), mods)).toEqual({ action: 'ignore' });
-        expect(interceptTyped(keydown({ metaKey: true }), mods)).toEqual({ action: 'ignore' });
-        expect(interceptTyped(keydown({ ctrlKey: true }), mods)).toEqual({ action: 'ignore' });
-        expect(interceptTyped(keydown({ altKey: true }), mods)).toEqual({ action: 'ignore' });
-        expect(interceptTyped(keydown({ key: 'Enter' }), mods)).toEqual({ action: 'ignore' });
-        expect(interceptTyped({ type: 'keyup', isTrusted: true, key: 'a' }, mods)).toEqual({
-          action: 'ignore',
-        });
-        expect(interceptTyped(keydown(), new Set())).toEqual({ action: 'ignore' });
-        const input = { type: 'beforeinput', isTrusted: false, inputType: 'insertText', data: 'a' };
-        expect(interceptTyped(input, mods)).toEqual({ action: 'ignore' });
+      it('ignores our own chords, hardware chords, other events and no latch', () => {
+        expect(interceptTyped(keydown({ isTrusted: false }), mods)).toEqual(ignore);
+        expect(interceptTyped(keydown({ metaKey: true }), mods)).toEqual(ignore);
+        expect(interceptTyped(keydown({ ctrlKey: true }), mods)).toEqual(ignore);
+        expect(interceptTyped(keydown({ altKey: true }), mods)).toEqual(ignore);
+        expect(interceptTyped(keydown({ key: 'Enter', metaKey: true }), mods)).toEqual(ignore);
+        expect(interceptTyped({ type: 'keyup', isTrusted: true, key: 'a' }, mods)).toEqual(ignore);
+        expect(interceptTyped(keydown(), new Set())).toEqual(ignore);
+        expect(interceptTyped(beforeinput({ isTrusted: false }), mods)).toEqual(ignore);
+        expect(
+          interceptTyped(beforeinput({ inputType: 'insertParagraph', isTrusted: false }), mods),
+        ).toEqual(ignore);
+      });
+
+      it('takes a stand-in for the trust check', () => {
+        const event = { type: 'keydown', isTrusted: false, key: 'a' };
+        expect(interceptTyped(event, mods, () => true)).toEqual({ action: 'chord', key: 'a' });
       });
     });
   });

@@ -218,9 +218,47 @@ const SHIFTED_PUNCTUATION: Record<string, string> = {
 };
 
 /**
+ * The named keys the bar can send, and so the on-screen keyboard's too:
+ * key (also its `code`), key code. The one table for `namedChord`.
+ */
+const NAMED: Record<string, number> = {
+  Enter: 13,
+  Backspace: 8,
+  Delete: 46,
+  Tab: 9,
+  Escape: 27,
+  ArrowLeft: 37,
+  ArrowUp: 38,
+  ArrowRight: 39,
+  ArrowDown: 40,
+};
+
+/** The keydown for the named key `key` with `mods` held, or undefined if the bar can't send it. */
+export function namedChord(
+  key: string,
+  mods: ReadonlySet<Mod> | readonly Mod[] = [],
+): Chord | undefined {
+  if (!Object.hasOwn(NAMED, key)) return undefined;
+  const held = new Set(mods);
+  return {
+    init: {
+      key,
+      code: key,
+      ctrlKey: held.has('ctrl'),
+      altKey: held.has('alt'),
+      metaKey: held.has('meta'),
+      bubbles: true,
+      cancelable: true,
+    },
+    keyCode: NAMED[key],
+  };
+}
+
+/**
  * The keydown a hardware keyboard sends for `char` with `mods` held (a US
  * layout), or undefined for a character with no key of its own there, such
- * as `é`. Lumino matches a key by `keyCode` through its `EN_US` layout, so
+ * as `é`. A name longer than a character (`Enter`) is a named key: see
+ * `namedChord`. Lumino matches a key by `keyCode` through its `EN_US` layout, so
  * the code is the key's, not the character's; a shifted character is its
  * base key with Shift, and `key` stays the character, as a hardware press
  * reports it.
@@ -234,7 +272,7 @@ export function chordFor(
   let keyCode: number;
   let shiftKey = false;
   let base = char;
-  if (char.length !== 1) return undefined;
+  if (char.length !== 1) return namedChord(char, held);
   if (SHIFTED.includes(char)) {
     base = String((SHIFTED.indexOf(char) + 1) % 10);
     shiftKey = true;
@@ -283,32 +321,54 @@ function dispatchChord(target: HTMLElement, chord: Chord) {
   target.dispatchEvent(event);
 }
 
-/** Sends `char` with `mods` to the editing cell as a chord; false if it has no key. */
-export function sendChord(notebook: Notebook, char: string, mods: ReadonlySet<Mod>): boolean {
-  const chord = chordFor(char, mods);
+/**
+ * Sends `key`, a character or a named key (`Enter`), with `mods` to the
+ * editing cell as a chord; false if it has no key or no cell is edited.
+ */
+export function sendChord(notebook: Notebook, key: string, mods: ReadonlySet<Mod>): boolean {
+  const chord = chordFor(key, mods);
   const target = editingTarget(notebook);
   if (!chord || !target) return false;
   dispatchChord(target, chord);
   return true;
 }
 
+/** Keys that change a modifier or lock and type nothing. */
+const MODIFIER_KEYS = new Set(['Shift', 'Meta', 'Control', 'Alt', 'CapsLock']);
+
+/** What a beforeinput that deletes or breaks a line is, as a key. */
+const INPUT_KEYS: Record<string, string> = {
+  insertParagraph: 'Enter',
+  insertLineBreak: 'Enter',
+  deleteContentBackward: 'Backspace',
+  deleteContentForward: 'Delete',
+};
+
+/** Whether `event` came from the person; a test can stand in for it. */
+const isTrustedEvent = (event: { isTrusted: boolean }) => event.isTrusted;
+
 /**
- * What to do with a character typed on the on-screen keyboard while a
- * modifier is latched (#1378): `chord` to send it as a chord, `release` to
- * let it type and release the modifiers (it has no key of its own), or
- * `ignore` for an event that is not a typed character or is our own.
+ * What to do with a key typed on the on-screen keyboard while a modifier
+ * is latched (#1378): `chord` to send `key` (a character, or a named key
+ * such as `Enter`) as a chord, `release` to let it through and release the
+ * modifiers (it has no key of its own, or it is text the keyboard
+ * composed), or `ignore` for an event that is not typed or is our own.
  *
  * `keydown` and `beforeinput` are both read because iOS sometimes sends a
- * keydown with keyCode 229 and no `key`, so only `beforeinput` has the
- * character. Our own constructed events (not trusted) are ignored, or a
- * chord would be intercepted again; a keydown that already has ctrl, alt
- * or meta is a hardware chord and goes through.
+ * keydown with keyCode 229 and no useful `key`, so only `beforeinput` says
+ * what was typed. Return, delete and the like arrive as named keys on a
+ * keydown, or as `insertParagraph` or `deleteContentBackward`. Our own
+ * constructed events (not trusted) are ignored, or a chord would be
+ * intercepted again; a keydown that already has ctrl, alt or meta is a
+ * hardware chord and goes through. `isTrusted` is a parameter for tests,
+ * which can't make a trusted event.
  */
 export function interceptTyped(
   event: {
     type: string;
     isTrusted: boolean;
     key?: string;
+    keyCode?: number;
     inputType?: string;
     data?: string | null;
     ctrlKey?: boolean;
@@ -316,20 +376,30 @@ export function interceptTyped(
     metaKey?: boolean;
   },
   mods: ReadonlySet<Mod>,
-): { action: 'chord'; char: string } | { action: 'release' } | { action: 'ignore' } {
-  if (!event.isTrusted || mods.size === 0) return { action: 'ignore' };
-  let char: string | undefined;
+  isTrusted: (event: { isTrusted: boolean }) => boolean = isTrustedEvent,
+): { action: 'chord'; key: string } | { action: 'release' } | { action: 'ignore' } {
+  if (!isTrusted(event) || mods.size === 0) return { action: 'ignore' };
+  const release = { action: 'release' } as const;
+  const ignore = { action: 'ignore' } as const;
   if (event.type === 'keydown') {
-    if (event.ctrlKey || event.altKey || event.metaKey) return { action: 'ignore' };
-    if (event.key?.length !== 1) return { action: 'ignore' };
-    char = event.key;
-  } else if (event.type === 'beforeinput') {
-    if (event.inputType !== 'insertText' || !event.data) return { action: 'ignore' };
-    char = event.data;
-  } else {
-    return { action: 'ignore' };
+    const key = event.key;
+    if (event.ctrlKey || event.altKey || event.metaKey) return ignore;
+    if (!key || MODIFIER_KEYS.has(key)) return ignore;
+    // A composing keyboard: the beforeinput that follows has the text.
+    if (key === 'Unidentified' || key === 'Process' || event.keyCode === 229) return ignore;
+    return chordFor(key) ? { action: 'chord', key } : release;
   }
-  return chordFor(char) ? { action: 'chord', char } : { action: 'release' };
+  if (event.type === 'beforeinput') {
+    const type = event.inputType;
+    if (type === 'insertText') {
+      if (!event.data) return ignore;
+      return chordFor(event.data) ? { action: 'chord', key: event.data } : release;
+    }
+    if (type && Object.hasOwn(INPUT_KEYS, type)) return { action: 'chord', key: INPUT_KEYS[type] };
+    // A replacement, a composition, a paste: not ours to turn into a key.
+    return release;
+  }
+  return ignore;
 }
 
 /**

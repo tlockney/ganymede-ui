@@ -61,7 +61,7 @@ the apps open it from their Reference tab and Help menu.
 Show Sidebar and Hide Sidebar, and Show Inspector and Hide Inspector, open
 and close the sidebar and the inspector, labelled by whatever they would do
 next. In a browser they are the page's own panels, on `Ctrl+Alt+S` and
-`Ctrl+Alt+0` (`⌃⌥S` and `⌃⌥0` in a Mac browser), and they work while you
+`Ctrl+Alt+0` (`⌃⌥S` and `⌃⌥0` in Safari or a browser on a Mac, iPad or iPhone), and they work while you
 edit a cell too. In the Mac and iPad apps the sidebar and inspector are the
 apps' own, so the palette lists the app's View commands in their place:
 `⌃⌘S` and `⌥⌘0`, as the app's menus write them. The iPhone keeps the page's
@@ -94,14 +94,21 @@ more symbols.
 
 After tab, the bar has modifier keys: ⌃ ⌥ ⌘ on an iPhone or iPad, ctrl
 and alt elsewhere. Tap one to latch it (it shows pressed) and tap it again
-to release it; several can be latched. The next key, whether a key on the
-bar or a character you type on the on-screen keyboard, goes with them as a
-chord, as if you held them on a hardware keyboard, and then they release.
-For example, tap ⌥ and ⌘, then `/`, to open Keyboard Shortcuts from a cell.
-Run and esc act as usual and release them, and so do a character the bar
-can't send as a key (`é`, say) and the bar hiding. On the iPhone the page
-now uses ⌘ for its keys, as it does on a Mac and iPad, so a hardware
-keyboard's ⌘ works there too.
+to release it; several can be latched. The next key on the bar goes with
+them as a chord, and then they release. On an iPhone or iPad, a key you
+type on the on-screen keyboard goes with them too, including Return and
+delete. For example, tap ⌥ and ⌘, then `/`, to open Keyboard Shortcuts from
+a cell. The page's shortcuts and the editor's respond to the chord, but
+the system's own do not: ⌘C, ⌘X and ⌘V don't copy, cut or paste, and ⌥
+doesn't type its special characters. Use the on-screen keyboard's own
+menus for those. Run and esc act as usual and release them, and so do
+text the keyboard composes or replaces (autocorrect, a suggestion, a
+character with no key of its own such as `é`), a key the bar can't send
+and the bar hiding, the active cell changing, or leaving edit mode. On
+other platforms, don't count on a typed letter going with ctrl or alt:
+Android keyboards compose text, which releases them. On the iPhone the
+page now uses ⌘ for its keys, as it does on a Mac and iPad, so a
+hardware keyboard's ⌘ works there too.
 
 On a touch screen, code in cells is 16 pixels, larger than elsewhere, so
 that iOS doesn't zoom in when you start editing a cell.

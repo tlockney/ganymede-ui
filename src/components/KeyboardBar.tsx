@@ -4,8 +4,10 @@
  *
  * The modifiers (#1378) are latched here: a tap toggles one, and the next
  * key, from the bar or the on-screen keyboard, goes with them and releases
- * them. They also release when the bar hides, so a ⌘ tapped and forgotten
- * doesn't turn the next editing session's first key into a chord.
+ * them. They also release when the bar hides, the active cell changes or
+ * the notebook leaves edit mode, so a ⌘ tapped and forgotten doesn't turn
+ * the next key, in another cell or session, into a chord. A key typed that
+ * the bar can't send (text the keyboard composes) types and releases too.
  */
 import { useEffect, useState } from 'react';
 import type { CommandRegistry } from '@lumino/commands';
@@ -52,6 +54,20 @@ export function KeyboardBar({
     if (bottom === undefined) setMods(latched => (latched.size ? new Set() : latched));
   }, [bottom]);
 
+  // Another cell, or no longer editing: nothing stays latched for it.
+  useEffect(() => {
+    const release = () => setMods(latched => (latched.size ? new Set() : latched));
+    const onState = () => {
+      if (notebook.mode !== 'edit') release();
+    };
+    notebook.activeCellChanged.connect(release);
+    notebook.stateChanged.connect(onState);
+    return () => {
+      notebook.activeCellChanged.disconnect(release);
+      notebook.stateChanged.disconnect(onState);
+    };
+  }, [notebook]);
+
   // Characters typed on the on-screen keyboard go with the latched
   // modifiers. On the window in the capture phase, which runs before the
   // notebook's own capture listener on the document, so Lumino sees the
@@ -61,10 +77,10 @@ export function KeyboardBar({
     const intercept = (event: Event) => {
       const found = interceptTyped(event as KeyboardEvent & InputEvent, mods);
       if (found.action === 'ignore') return;
-      if (found.action === 'chord') {
+      // Only a key that was sent replaces the original: otherwise it types.
+      if (found.action === 'chord' && sendChord(notebook, found.key, mods)) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        sendChord(notebook, found.char, mods);
       }
       setMods(new Set());
     };

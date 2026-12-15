@@ -9,6 +9,18 @@ import { IS_APPLE } from '../lib/apple-keys';
 import { TOUCH_QUERY } from '../lib/useNarrow';
 import { KeyboardBar } from './KeyboardBar';
 
+// jsdom can't make a trusted event, so the events a test marks stand in for
+// them. The window listeners and `interceptTyped` are the real ones.
+const trusted = vi.hoisted(() => new WeakSet<object>());
+vi.mock('../lib/keyboard-bar', async importOriginal => {
+  const actual = await importOriginal<typeof import('../lib/keyboard-bar')>();
+  return {
+    ...actual,
+    interceptTyped: (event: Parameters<typeof actual.interceptTyped>[0], mods: never) =>
+      actual.interceptTyped(event, mods, e => trusted.has(e)),
+  };
+});
+
 class FakeViewport extends EventTarget {
   height = 800;
   offsetTop = 0;
@@ -45,11 +57,16 @@ function setup() {
     mode: 'edit',
     activeCell: { editor: { host, replaceSelection: vi.fn() } },
     stateChanged: new Signal({}),
+    activeCellChanged: new Signal({}),
   } as unknown as Notebook;
   const commands = { execute: vi.fn(async () => {}) } as unknown as CommandRegistry;
   render(<KeyboardBar notebook={notebook} commands={commands} />);
-  return { notebook, commands, input };
+  return { notebook, commands, input, host };
 }
+
+/** Emits a signal the fake notebook owns. */
+const emit = (signal: unknown, args: unknown) =>
+  act(() => (signal as Signal<unknown, unknown>).emit(args));
 
 const settle = () => act(() => new Promise(r => setTimeout(r, 5)));
 
@@ -188,11 +205,137 @@ describe('KeyboardBar', () => {
       await keyboardComesUp(input);
       const seen = listen(input);
       await userEvent.click(ctrl());
-      // A trusted event can't be made in jsdom, so this is ignored as one
-      // of our own: the latch stays, and nothing is sent.
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
-      expect(seen).toEqual([]);
+      // Not marked trusted, so ignored as one of our own: the event reaches
+      // the editor as it is, the latch stays, and nothing else is sent.
+      const own = new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true });
+      input.dispatchEvent(own);
+      expect(seen).toEqual([['a', 0, false, false, false]]);
+      expect(own.defaultPrevented).toBe(false);
       expect(ctrl()).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    describe('typed on the on-screen keyboard', () => {
+      async function latchedCtrl() {
+        // ctrl, as the bar has no ⌘ here; the wiring is the same for each.
+        const ready = setup();
+        await keyboardComesUp(ready.input);
+        await userEvent.click(ctrl());
+        return ready;
+      }
+
+      const typedKey = (target: HTMLElement, key: string) => {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+        trusted.add(event);
+        act(() => {
+          target.dispatchEvent(event);
+        });
+        return event;
+      };
+      const typedInput = (target: HTMLElement, inputType: string, data: string | null) => {
+        const event = new InputEvent('beforeinput', {
+          inputType,
+          data,
+          bubbles: true,
+          cancelable: true,
+        });
+        trusted.add(event);
+        act(() => {
+          target.dispatchEvent(event);
+        });
+        return event;
+      };
+
+      it('sends a typed key as a chord, replaces the original and releases', async () => {
+        const { input } = await latchedCtrl();
+        const seen = listen(input);
+        const original = typedKey(input, 'a');
+        expect(seen).toEqual([['a', 65, true, false, false]]);
+        expect(original.defaultPrevented).toBe(true);
+        expect(ctrl()).toHaveAttribute('aria-pressed', 'false');
+        // Released: the next one is left alone.
+        const next = typedKey(input, 'b');
+        expect(next.defaultPrevented).toBe(false);
+        expect(seen).toHaveLength(2);
+        expect(seen[1]).toEqual(['b', 0, false, false, false]);
+      });
+
+      it('sends a typed beforeinput as a chord and releases', async () => {
+        const { input } = await latchedCtrl();
+        const seen = listen(input);
+        const original = typedInput(input, 'insertText', '/');
+        expect(seen).toEqual([['/', 191, true, false, false]]);
+        expect(original.defaultPrevented).toBe(true);
+        expect(ctrl()).toHaveAttribute('aria-pressed', 'false');
+      });
+
+      it('sends Return as a chord with key code 13 and releases', async () => {
+        const { input } = await latchedCtrl();
+        const seen = listen(input);
+        const original = typedKey(input, 'Enter');
+        expect(seen).toEqual([['Enter', 13, true, false, false]]);
+        expect(original.defaultPrevented).toBe(true);
+        expect(ctrl()).toHaveAttribute('aria-pressed', 'false');
+      });
+
+      it('sends the beforeinput for Return and delete as their keys', async () => {
+        const { input } = await latchedCtrl();
+        const seen = listen(input);
+        typedInput(input, 'insertParagraph', null);
+        expect(seen).toEqual([['Enter', 13, true, false, false]]);
+        await userEvent.click(ctrl());
+        typedInput(input, 'deleteContentBackward', null);
+        expect(seen[1]).toEqual(['Backspace', 8, true, false, false]);
+      });
+
+      it('lets text the keyboard composed type, and releases', async () => {
+        const { input } = await latchedCtrl();
+        const seen = listen(input);
+        const original = typedInput(input, 'insertReplacementText', 'the');
+        expect(original.defaultPrevented).toBe(false);
+        expect(seen).toEqual([]);
+        expect(ctrl()).toHaveAttribute('aria-pressed', 'false');
+      });
+
+      it('ignores a modifier key alone and keeps the latch', async () => {
+        const { input } = await latchedCtrl();
+        const seen = listen(input);
+        const shift = typedKey(input, 'Shift');
+        expect(shift.defaultPrevented).toBe(false);
+        expect(seen).toEqual([['Shift', 0, false, false, false]]);
+        expect(ctrl()).toHaveAttribute('aria-pressed', 'true');
+      });
+
+      it('types a character the editor is not edited for, and releases', async () => {
+        const { input, notebook } = await latchedCtrl();
+        // No cell is edited by the time the key arrives: sendChord says no,
+        // so the key is not swallowed.
+        (notebook as unknown as { mode: string }).mode = 'command';
+        const original = typedKey(input, 'a');
+        expect(original.defaultPrevented).toBe(false);
+        expect(ctrl()).toHaveAttribute('aria-pressed', 'false');
+      });
+    });
+
+    describe('release', () => {
+      it('when the active cell changes', async () => {
+        const { input, notebook } = setup();
+        await keyboardComesUp(input);
+        await userEvent.click(ctrl());
+        expect(ctrl()).toHaveAttribute('aria-pressed', 'true');
+        emit(notebook.activeCellChanged, null);
+        expect(ctrl()).toHaveAttribute('aria-pressed', 'false');
+      });
+
+      it('when the notebook leaves edit mode, but not on other changes', async () => {
+        const { input, notebook } = setup();
+        await keyboardComesUp(input);
+        await userEvent.click(ctrl());
+        emit(notebook.stateChanged, { name: 'dirty' });
+        expect(ctrl()).toHaveAttribute('aria-pressed', 'true');
+        (notebook as unknown as { mode: string }).mode = 'command';
+        emit(notebook.stateChanged, { name: 'mode' });
+        expect(ctrl()).toHaveAttribute('aria-pressed', 'false');
+      });
     });
   });
 });

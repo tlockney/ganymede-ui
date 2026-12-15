@@ -28,26 +28,44 @@ mods)` gives the keydown a US keyboard sends for a character: Lumino's
   is constructed and dispatched on the editor, so it bubbles through the
   notebook's Lumino listener, CodeMirror and the page's window listener as
   a hardware chord does; no shortcut is special-cased.
-- Characters typed on the on-screen keyboard while a modifier is latched:
+- Keys typed on the on-screen keyboard while a modifier is latched:
   `KeyboardBar` adds window capture listeners (they run before the
-  notebook's document-capture one). `interceptTyped` decides. A trusted
-  `keydown` with one character and no ctrl/alt/meta already set is stopped
-  and re-sent as a chord. iOS can also send a keydown with keyCode 229 and
-  no `key`, so a `beforeinput` of `insertText` with one character is
-  intercepted the same way. A character with no key of its own types, and
-  releases the modifiers. Untrusted events (our own chords) are ignored,
-  so they aren't intercepted again.
-- Latched modifiers release after any non-modifier key, and when the bar
-  hides. Run and esc run their commands and release.
+  notebook's document-capture one). `interceptTyped` decides, and
+  `sendChord` sends; only when it sent does the original get
+  `preventDefault` and `stopImmediatePropagation`, so a key with no cell
+  to go to still types. The latch always releases after an intercepted
+  event that isn't `ignore`. A trusted `keydown` with no ctrl/alt/meta
+  already set is turned into a chord for a character with a key of its
+  own and for a named key (`Enter` 13, `Backspace` 8, `Delete` 46, `Tab`
+  9, `Escape` 27, the arrows 37-40), which `chordFor` finds through
+  `namedChord` and one table. A modifier key alone (`Shift`, `Meta`,
+  `Control`, `Alt`, `CapsLock`) is ignored, and so is a keydown whose
+  `key` is `Unidentified` or `Process` or whose keyCode is 229: iOS sends
+  those, and the `beforeinput` that follows decides. Any other
+  multi-character key (an F key) releases. `beforeinput`: `insertText`
+  with one character is a chord; `insertParagraph` and `insertLineBreak`
+  are Enter, `deleteContentBackward` is Backspace and
+  `deleteContentForward` is Delete; any other input type
+  (`insertReplacementText`, `insertCompositionText`, a paste) and a
+  character with no key of its own type and release. Untrusted events
+  (our own chords) are ignored, so they aren't intercepted again.
+- Latched modifiers release after any non-modifier key, when the bar
+  hides, when the active cell changes (`notebook.activeCellChanged`) and
+  when the notebook leaves edit mode. Run and esc run their commands and
+  release.
 - Tests: `keyboard-bar.test.ts` (bar per platform, the `chordFor` table,
   `pressBarKey` with and without modifiers, a chord reaching a Lumino
-  `Ctrl Alt /` binding, `interceptTyped`), `KeyboardBar.test.tsx` (latch,
-  chord and release, Run, hiding), `apple-keys.test.ts` (iPhone, iPad,
+  `Ctrl Alt /` binding, `namedChord`, `interceptTyped` for each case),
+  `KeyboardBar.test.tsx` (latch, chord and release, Run, hiding, release on
+  a cell change and on leaving edit mode, and the real window listeners:
+  keydown, beforeinput, Return, composed text, with the trust check
+  standing in for a trusted event), `apple-keys.test.ts` (iPhone, iPad,
   iPod and Mac set the flag, Linux doesn't). A test in `shortcuts.test.ts`
   that imported `shortcuts` as a Mac now restores `Platform.IS_MAC`, since
   the import sets it.
 - Not tested here: the by-hand iPhone check (in a cell, tap ⌥ ⌘ then `/`;
   Keyboard Shortcuts opens), which goes on #1206. jsdom can't make trusted
-  events, so the window listeners are covered through `interceptTyped`.
+  events, so the component test marks its events as trusted through a
+  partial mock of `interceptTyped`'s trust check.
 - `docs/shortcuts.md`, "On a touch screen", describes the keys, with an
   "Unreleased" note.
