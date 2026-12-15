@@ -204,6 +204,23 @@ final class WidgetRefreshTests: XCTestCase {
         XCTAssertEqual(copies.list(), [])
     }
 
+    func testSwitchingOffClearsPublishedWidgetsAndKeepsRefreshCopies() throws {
+        let (defaults, _) = try makeDefaults()
+        let store = UserDefaultsWidgetStore(defaults: defaults, widgetKind: nil, reloadsTimelines: false)
+        let copies = WidgetNotebooks(folder: folder.appendingPathComponent("Widgets", isDirectory: true))
+        let a = try writeNotebook("A.ipynb", code: "return 1")
+        try publish(store, notebook: a.standardizedFileURL.path, kind: "today", title: "A")
+        try publish(store, notebook: a.standardizedFileURL.path, kind: "week", title: "A2")
+        try publish(store, notebook: "shortcuts/pseudo.ipynb", kind: "k", title: "S")
+        _ = try copies.add(a)
+
+        XCTAssertEqual(WidgetCleanup.switchedOff(store: store), 3)
+        XCTAssertEqual(store.load(), [])
+        XCTAssertEqual(WidgetState.published(in: defaults), [])
+        XCTAssertEqual(copies.list().count, 1, "background-refresh copies are setup, not published content")
+        XCTAssertEqual(WidgetCleanup.switchedOff(store: store), 0, "nothing left to clear")
+    }
+
     func testWidgetCleanupDoesNotClimbOnUnstandardizedDotDotURLs() throws {
         let (defaults, _) = try makeDefaults()
         let store = UserDefaultsWidgetStore(defaults: defaults, widgetKind: nil, reloadsTimelines: false)

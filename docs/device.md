@@ -282,6 +282,15 @@ and interrupting the cell closes it with `cancelled`.
 
 <!-- device-table:end -->
 
+`device.has('widget.update')` stays true while Settings › Device ›
+Notebook Widgets is off, and `device.widget.update` then fails
+`unavailable`: catch that error rather than testing `has`. Turning the
+switch off also clears everything notebooks published.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 `writeImage` takes PNG, JPEG, GIF, HEIC or TIFF bytes (a `Uint8Array`,
 `ArrayBuffer` or `Blob`). Haptics are there only on an iPhone: iPads and
 Macs have no Taptic Engine, so `device.has('haptics.impact')` is false
