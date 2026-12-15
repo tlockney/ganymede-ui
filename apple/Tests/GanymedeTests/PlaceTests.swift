@@ -94,7 +94,7 @@ final class PlaceTests: XCTestCase {
         XCTAssertEqual(
             Set(Place.Capability.allCases.filter { machine.allows($0, PlaceSettings(sharesName: true)) }
                 .map { "\($0)" }),
-            ["settings", "nativeChrome", "agentKeys", "openFile", "personName"])
+            ["settings", "nativeChrome", "agentKeys", "openFile", "personName", "notify"])
         for capability in Place.Capability.allCases where capability != .personName {
             XCTAssertEqual(
                 machine.allows(capability, PlaceSettings(sharesName: true)),
@@ -128,7 +128,7 @@ final class PlaceTests: XCTestCase {
         XCTAssertEqual(
             Set(Place.Capability.allCases.filter { machine.allows($0, onlyDevice) }
                 .map { "\($0)" }),
-            ["settings", "nativeChrome", "agentKeys", "openFile", "deviceRemote"])
+            ["settings", "nativeChrome", "agentKeys", "openFile", "deviceRemote", "notify"])
         for capability in Place.Capability.allCases where capability != .deviceRemote {
             XCTAssertEqual(
                 machine.allows(capability, onlyDevice),
