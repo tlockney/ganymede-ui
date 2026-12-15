@@ -8,15 +8,18 @@ Part of #782 (decision 1).
   including tailnet devices that reach the app through `tailscale serve`
   (admitted by tailnet identity although the proxy forwards them from
   loopback); a connection from this Mac, an SSH port forward included,
-  counts as local. `applicationShouldTerminate` asks after the
-  unsaved-edit prompts, so a cancel there skips it.
+  counts as local. `applicationShouldTerminate` asks before the
+  unsaved-edit prompts, which may save and close windows, so a Cancel here
+  leaves everything as it was.
 - Settings > Tailnet asks before anything that restarts the server and so
   disconnects them: turning sharing off (the toggle, or emptying the login
   list) and, while sharing stays on, changing the login list. The choice is
   the pure `tailnetAction(wasSharing:share:allow:currentAllow:backgroundOwnsTailnet:)`;
   nothing is asked when the background server owns tailnet serving, since
-  the app restarts nothing then. A change made while a question is open is
-  ignored, and the answer is dropped if sharing was turned off meanwhile.
+  the app restarts nothing then. `TailnetChangeGate` asks about one change
+  at a time: a change made while the status is fetched or a question is
+  open is dropped, and the answer is dropped if sharing was turned off
+  meanwhile.
 - Prompts: "N devices are using this Mac's notebooks." plus the
   consequence ("Quitting disconnects them and stops their kernels.",
   "Turning off sharing ...", "Changing who can connect restarts sharing and
@@ -34,5 +37,10 @@ Part of #782 (decision 1).
 - Logic is in pure functions and `confirm` takes `fetch` and `ask`
   closures, with XCTests (`RemoteConnectionGuardTests`): field missing, 0,
   1, many, non-integer, malformed JSON, the request, which tailnet changes
-  ask, Escape, and that `confirm` asks only when the count is above 0.
+  ask, Escape, that `confirm` asks only when the count is above 0, the
+  gate (applies at once without a question, on yes only, drops a change
+  made while asking and an answer after sharing went off), and source
+  scans that the quit and Settings call sites use them, quit asking
+  before the unsaved-edit prompts. By hand: ui#1205 (a second device
+  over the tailnet).
   Not built or run here (no Swift on this Linux box).

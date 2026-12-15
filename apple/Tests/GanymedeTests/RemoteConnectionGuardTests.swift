@@ -150,5 +150,111 @@ final class RemoteConnectionGuardTests: XCTestCase {
         let ok = await RemoteConnectionGuard.confirm(.quit, endpoint: nil)
         XCTAssertTrue(ok)
     }
+
+    // MARK: TailnetChangeGate and call sites (#1384)
+
+    @MainActor
+    func testGateAppliesAtOnceWhenNoQuestionIsNeeded() {
+        let gate = TailnetChangeGate()
+        var applied = 0
+        var asked = 0
+        let task = gate.request(
+            nil, stillSharing: { true },
+            confirm: { _ in asked += 1; return false },
+            apply: { applied += 1 })
+        XCTAssertNil(task)
+        XCTAssertEqual(applied, 1)
+        XCTAssertEqual(asked, 0)
+        XCTAssertFalse(gate.asking)
+    }
+
+    @MainActor
+    func testGateAppliesOnlyOnYes() async {
+        for answer in [true, false] {
+            let gate = TailnetChangeGate()
+            var applied = 0
+            var asked: [RemoteConnectionGuard.Action] = []
+            let task = gate.request(
+                .changeLogins, stillSharing: { true },
+                confirm: { asked.append($0); return answer },
+                apply: { applied += 1 })
+            XCTAssertTrue(gate.asking)
+            await task?.value
+            XCTAssertEqual(asked, [.changeLogins])
+            XCTAssertEqual(applied, answer ? 1 : 0)
+            XCTAssertFalse(gate.asking)
+        }
+    }
+
+    @MainActor
+    func testGateDropsAChangeMadeWhileAsking() async {
+        let gate = TailnetChangeGate()
+        var applied: [String] = []
+        var second: Task<Void, Never>?
+        var secondReturned = false
+        let task = gate.request(
+            .turnOffSharing, stillSharing: { true },
+            confirm: { _ in
+                // A second change arrives while the first is asked about.
+                second = gate.request(
+                    .changeLogins, stillSharing: { true },
+                    confirm: { _ in true },
+                    apply: { applied.append("second") })
+                secondReturned = true
+                return true
+            },
+            apply: { applied.append("first") })
+        await task?.value
+        XCTAssertTrue(secondReturned)
+        XCTAssertNil(second)
+        XCTAssertEqual(applied, ["first"])
+        XCTAssertFalse(gate.asking)
+    }
+
+    @MainActor
+    func testGateDropsTheAnswerWhenSharingWentOffMeanwhile() async {
+        let gate = TailnetChangeGate()
+        var applied = 0
+        let task = gate.request(
+            .changeLogins, stillSharing: { false },
+            confirm: { _ in true },
+            apply: { applied += 1 })
+        await task?.value
+        XCTAssertEqual(applied, 0)
+        XCTAssertFalse(gate.asking)
+    }
+
+    private func source(_ relativePath: String) throws -> String {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()  // GanymedeTests
+            .deletingLastPathComponent()  // Tests
+            .deletingLastPathComponent()  // apple
+            .appendingPathComponent("Sources/Ganymede", isDirectory: true)
+        return try String(contentsOf: sources.appendingPathComponent(relativePath), encoding: .utf8)
+    }
+
+    /// The pure functions above only matter if the app calls them: Quit
+    /// asks first, before the unsaved-edit prompts can save and close
+    /// windows, and Settings > Tailnet goes through the gate.
+    func testQuitAsksAboutDevicesBeforeUnsavedPrompts() throws {
+        let app = try source("GanymedeApp.swift")
+        let start = try XCTUnwrap(app.range(of: "func applicationShouldTerminate("))
+        let body = app[start.upperBound...]
+        let ask = try XCTUnwrap(body.range(of: "RemoteConnectionGuard.confirm("))
+        XCTAssertTrue(body[ask.upperBound...].hasPrefix("\n                .quit, endpoint: AppModel.shared.localServer)"))
+        let unsaved = try XCTUnwrap(body.range(of: "PageDocument.confirmQuit()"))
+        XCTAssertLessThan(ask.lowerBound, unsaved.lowerBound)
+    }
+
+    func testTailnetSettingsGoThroughTheGate() throws {
+        let settings = try source("SettingsWindow.swift")
+        let start = try XCTUnwrap(settings.range(of: "private func requestTailnet("))
+        let body = settings[start.upperBound...]
+        XCTAssertNotNil(body.range(of: "RemoteConnectionGuard.tailnetAction("))
+        XCTAssertNotNil(body.range(of: "tailnetGate.request("))
+        XCTAssertNotNil(body.range(of: "RemoteConnectionGuard.confirm("))
+        XCTAssertNotNil(body.range(of: "stillSharing: { model.tailnetShare }"))
+        XCTAssertNotNil(settings.range(of: "set: { requestTailnet("))
+    }
 }
 #endif

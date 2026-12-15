@@ -541,8 +541,8 @@ private struct TailnetSettings: View {
     @State private var allowText = ""
     /// The login this Mac is signed in to Tailscale as, once known.
     @State private var ownLogin: String?
-    /// A question about ending other devices' work is open (#1384).
-    @State private var asking = false
+    /// Asks one at a time about changes that end other devices' work (#1384).
+    @State private var tailnetGate = TailnetChangeGate()
 
     private var allow: [String] { AppTailnet.allowList(allowText) }
 
@@ -627,25 +627,17 @@ private struct TailnetSettings: View {
     /// list (#1384). `applied` runs once it has been called. Cancelling
     /// leaves sharing as it was, and the toggle shows it.
     private func requestTailnet(share: Bool, allow: [String], applied: @escaping @MainActor () -> Void) {
-        guard let action = RemoteConnectionGuard.tailnetAction(
+        let action = RemoteConnectionGuard.tailnetAction(
             wasSharing: model.tailnetShare, share: share, allow: allow,
             currentAllow: model.tailnetAllow, backgroundOwnsTailnet: model.backgroundOwnsTailnet)
-        else {
-            model.setTailnet(share: share, allow: allow)
-            applied()
-            return
-        }
-        // A second change while the first is being asked about waits for it.
-        guard !asking else { return }
-        asking = true
-        Task { @MainActor in
-            defer { asking = false }
-            guard await RemoteConnectionGuard.confirm(action, endpoint: model.localServer),
-                  model.tailnetShare  // not turned off meanwhile
-            else { return }
-            model.setTailnet(share: share, allow: allow)
-            applied()
-        }
+        tailnetGate.request(
+            action,
+            stillSharing: { model.tailnetShare },
+            confirm: { await RemoteConnectionGuard.confirm($0, endpoint: model.localServer) },
+            apply: {
+                model.setTailnet(share: share, allow: allow)
+                applied()
+            })
     }
 }
 

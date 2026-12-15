@@ -140,4 +140,37 @@ enum RemoteConnectionGuard {
         return alert.runModal() == .alertFirstButtonReturn
     }
 }
+
+/// Settings > Tailnet's changes that would restart the server, asked about
+/// one at a time (#1384). A view holds one.
+@MainActor
+final class TailnetChangeGate {
+    /// True from the status fetch until the answer.
+    private(set) var asking = false
+
+    /// Calls `apply` at once when `action` is nil (no question needed).
+    /// Otherwise asks through `confirm` and calls `apply` on a yes, unless
+    /// `stillSharing` says sharing was turned off meanwhile. A change made
+    /// while one is being fetched or asked about is dropped. Returns the
+    /// task that asks, for tests to await.
+    @discardableResult
+    func request(
+        _ action: RemoteConnectionGuard.Action?,
+        stillSharing: @escaping @MainActor () -> Bool,
+        confirm: @escaping @MainActor (RemoteConnectionGuard.Action) async -> Bool,
+        apply: @escaping @MainActor () -> Void
+    ) -> Task<Void, Never>? {
+        guard let action else {
+            apply()
+            return nil
+        }
+        guard !asking else { return nil }
+        asking = true
+        return Task { @MainActor in
+            defer { self.asking = false }
+            guard await confirm(action), stillSharing() else { return }
+            apply()
+        }
+    }
+}
 #endif

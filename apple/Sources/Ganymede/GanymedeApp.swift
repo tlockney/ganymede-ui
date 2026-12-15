@@ -489,17 +489,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         quitting = true
         Task { @MainActor in
-            var quit = true
-            if PageDocument.hasUnsaved || EditorDocument.hasUnsaved {
+            // First, before the unsaved-edit prompts save and close windows,
+            // so a Cancel here leaves everything as it was: other devices
+            // connected to the app's server lose their work when it stops
+            // (#1384).
+            var quit = await RemoteConnectionGuard.confirm(
+                .quit, endpoint: AppModel.shared.localServer)
+            if quit, PageDocument.hasUnsaved || EditorDocument.hasUnsaved {
                 quit = await PageDocument.confirmQuit()
                 if quit { quit = await EditorDocument.confirmQuit() }
-            }
-            // Last, so it asks only once nothing else has cancelled the
-            // quit: other devices connected to the app's server lose their
-            // work when it stops (#1384).
-            if quit {
-                quit = await RemoteConnectionGuard.confirm(
-                    .quit, endpoint: AppModel.shared.localServer)
             }
             if !quit {
                 quitting = false
