@@ -17,7 +17,7 @@ export const PREVIEW_LENGTH = 80;
 // Control and format characters: they don't show, and the bidi ones
 // reorder what follows them. The zero-width joiner stays, so joined
 // emoji keep their shape.
-const HIDDEN = /(?!‍)[\p{Cc}\p{Cf}]/gu;
+const HIDDEN = /(?!\u200d)[\p{Cc}\p{Cf}]/gu;
 
 /**
  * `detail` on one line, at most `max` characters, ending in "…" when

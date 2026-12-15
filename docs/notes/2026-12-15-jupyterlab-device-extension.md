@@ -28,13 +28,35 @@ Design calls:
   always searches), `--labextensions-path`, or Jupyter's data dir. A
   wheel on PyPI would let `pip` and `ganymede lab extension install`
   install it; that waits for publishing the device package (#567).
-- **Session match is answerDevice's.** Each notebook panel has its own
+- **Session match is answerDevice's.** Each open notebook has its own
   kernel connection, whose `clientId` is the session id of every
-  execute request it sends, so `answerDevice` per panel answers only
-  announces from cells that panel ran: another tab or another client
-  gets no answer from it. `src/attach.ts`
-  follows the panel's kernel as it changes, as the app's
-  `attachDevice` does. Consoles don't answer; nothing asked for them.
+  execute request it sends, so `answerDevice` per notebook answers only
+  announces from cells that notebook ran: another tab or another client
+  gets no answer from it. `src/attach.ts` follows the notebook's kernel
+  as it changes, as the app's `attachDevice` does. Consoles don't
+  answer; nothing asked for them.
+- **One attachment per notebook, not per view.** File > New View for
+  Notebook opens a second panel on the same session context, and so
+  the same kernel connection, which keeps one callback per comm target:
+  attaching per panel let the second view's registration replace the
+  first's, and closing it removed the target, leaving the first view
+  answering nothing. `shareDevice` attaches once per session context,
+  counted by the views using it, and lets go when the last closes or
+  the context is disposed. Prompts name the notebook by the session's
+  name (its file name, following renames), which outlives any view.
+- **Aborts reject, not dispose.** JupyterLab shows one dialog at a time
+  and queues the rest on a shared launch queue. A cancelled call's
+  dialog is taken down with `Dialog.reject()`: disposing it rejects its
+  place in the queue, and with it every dialog queued behind, so
+  another notebook's waiting prompt answered cancel without showing. A
+  dialog cancelled while still queued answers at once instead of
+  waiting its turn.
+- **Kept apart from the app's `attachDevice`.** `src/attach.ts` repeats
+  the kernel-following loop of `src/lib/device-remote.ts`'s
+  `attachDevice` rather than sharing it from the device package: that
+  function is being reworked for muting (#1222), and this one now adds
+  sharing between views and the context's `disposed`, which the app
+  doesn't need. Folding them together can follow once #1222 lands.
 - **Dialogs are JupyterLab's.** The click-through prompt is a `Dialog`
   with the call's button and Dismiss. The call runs from a capture-phase
   listener on the dialog's node, added before the dialog's own, for the
@@ -62,7 +84,15 @@ removed); without the extension calls fail `unavailable`; alert, prompt
 (Enter), actionSheet, pickDate and a cancelled prompt; Enter on the
 prompt runs the call (fails without the keydown listener) and Dismiss
 answers `cancelled`; an interrupt with `jupyter.signal` takes the
-dialog down. CI's new `jupyterlab` job runs them on ubuntu when
+dialog down. Added after review: closing a New View of the notebook
+leaves the original answering (fails when each view attaches); a
+cancelled dialog lets another notebook's dialog queued behind it show
+and answer (fails with `dispose()`); a destructive confirm's OK has
+`jp-mod-warn` and Enter answers false; pickDate's OK stays disabled for
+a date past `max`, before `min`, or empty; and the prompt runs on an
+Enter sent to the dialog's own node but not on a composing Enter.
+`attachDevice`'s unit tests cover the context's `disposed`, and
+`shareDevice`'s the views' counting. CI's new `jupyterlab` job runs them on ubuntu when
 `scripts/ci-changes.sh` says the extension, the device package's sources
 or CI changed.
 

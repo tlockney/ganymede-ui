@@ -81,7 +81,9 @@ that folder.
 - `src/index.ts`: the plugin. For each notebook it answers the
   notebook's kernel with `answerDevice` and `browserForward` from
   `@tlockney/ganymede-device`.
-- `src/attach.ts`: follows a notebook's kernel as it changes.
+- `src/attach.ts`: follows a notebook's kernel as it changes, once for
+  all of the notebook's views (File > New View for Notebook), which
+  share one kernel connection.
 - `src/dialogs.ts`: the click-through prompt and the `ui.*` dialogs,
   drawn with JupyterLab's `Dialog`. The prompt runs the call inside the
   click (or Enter) that accepts it, so the browser's user activation

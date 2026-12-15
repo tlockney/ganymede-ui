@@ -28,9 +28,9 @@ test("previewText keeps one short line that reads as what is copied", () => {
   assert.ok(long.endsWith("…"));
   assert.equal(previewText("😀".repeat(10), 5), "😀😀😀😀…");
   assert.equal(previewText("  \n "), " ");
-  assert.equal(previewText("pay ‮evil‬ now\u0007"), "pay evil now");
-  assert.equal(previewText("pay\u{E0041}\u{E0042}x ​⁠y"), "payx y");
-  assert.equal(previewText("👩‍💻"), "👩‍💻");
+  assert.equal(previewText("pay \u202Eevil\u202C now\u0007"), "pay evil now");
+  assert.equal(previewText("pay\u{E0041}\u{E0042}x \u200B\u2060y"), "payx y");
+  assert.equal(previewText("👩\u200D💻"), "👩\u200D💻");
 });
 
 test("date inputs format and parse in local time, and refuse days that don't exist", () => {

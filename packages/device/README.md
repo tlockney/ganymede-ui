@@ -57,7 +57,8 @@ connected-machine windows in ganymede-ui#880). A notebook page in a
 browser can answer the same calls with web APIs and modal dialogs
 (`/browser`), as ganymede-ui's does outside the app (ganymede-ui#384,
 `#568`), and so can JupyterLab with the extension in
-`packages/jupyterlab-device` ([In JupyterLab](#in-jupyterlab)). Publishing the package separately is deferred (ganymede-ui#567).
+`packages/jupyterlab-device` ([In JupyterLab](#in-jupyterlab)).
+Publishing the package separately is deferred (ganymede-ui#567).
 
 ## Layout
 

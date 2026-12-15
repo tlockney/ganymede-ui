@@ -12,13 +12,19 @@ import type { JupyterFrontEnd, JupyterFrontEndPlugin } from '@jupyterlab/applica
 import { INotebookTracker, type NotebookPanel } from '@jupyterlab/notebook';
 import { browserForward } from '@tlockney/ganymede-device/browser';
 import { answerDevice } from '@tlockney/ganymede-device/frontend';
-import { attachDevice } from './attach.ts';
+import { shareDevice } from './attach.ts';
 import { clickPrompt, dialogPrompt } from './dialogs.ts';
 
-/** Starts answering for `panel`'s kernel until the panel closes. */
+/**
+ * Starts answering for `panel`'s kernel until the panel closes. Every view
+ * of one notebook shares its session context, and one attachment.
+ */
 function watch(panel: NotebookPanel): void {
-  const asker = () => panel.title.label || undefined;
-  const attached = attachDevice(panel.sessionContext, kernel =>
+  const session = panel.sessionContext;
+  // The session's name is the notebook's file name, and follows a rename;
+  // unlike a panel's title, it outlives the view that attached.
+  const asker = () => session.name || undefined;
+  const attached = shareDevice(session, kernel =>
     answerDevice(kernel, {
       forward: browserForward({ click: clickPrompt(asker), dialog: dialogPrompt(asker) }),
     }),

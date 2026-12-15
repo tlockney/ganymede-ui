@@ -4,10 +4,11 @@
 // prompt for the clipboard and JupyterLab dialogs for `ui.*`. Only the
 // tab whose cell ran answers, and without the extension calls fail
 // `unavailable`.
-import { resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type BrowserContext, expect, type Page, test } from '@playwright/test';
-import { KERNEL, TOKEN, WITH_URL, WITHOUT_URL } from './env.ts';
+import { KERNEL, ROOT_DIR, TOKEN, WITH_URL, WITHOUT_URL } from './env.ts';
 
 // The kernel imports the device package's built remote module from this checkout.
 const REMOTE = pathToFileURL(
@@ -88,7 +89,7 @@ async function run(page: Page, code: string) {
   await page.keyboard.press('Shift+Enter');
 }
 
-const output = (page: Page, text: string) =>
+const output = (page: Page, text: string | RegExp) =>
   page.locator(`${PANEL} .jp-OutputArea-output`).filter({ hasText: text });
 
 const cell = (tail: string) =>
@@ -305,4 +306,184 @@ test('a cancelled call takes its dialog down', async ({ page }) => {
   await expect(page.locator(DIALOG)).toHaveCount(0);
   // The interrupt ends the cell itself too.
   await expect(output(page, 'Execution interrupted')).toBeVisible({ timeout: 60_000 });
+});
+
+// Every view of a notebook shares its kernel connection, which keeps one
+// callback per comm target: closing a second view must leave the first
+// answering (the views share one attachment).
+test('closing a second view of the notebook leaves the first answering', async ({ page }) => {
+  const name = await createNotebook(WITH_URL);
+  await open(page, WITH_URL, name);
+  await page.getByRole('menuitem', { name: 'File' }).click();
+  await page.getByRole('menuitem', { name: 'New View for Notebook' }).click();
+  await expect(page.locator(PANEL)).toHaveCount(2);
+  // The new view is the current one; File > Close Tab closes it.
+  await page.getByRole('menuitem', { name: 'File' }).click();
+  await page.getByRole('menuitem', { name: /^Close Tab/ }).click();
+  await expect(page.locator(PANEL)).toHaveCount(1);
+
+  await run(
+    page,
+    cell('const ok = await device.ui.confirm("Still here?"); ["result", ok].join(" ")'),
+  );
+  const confirm = page.locator(DIALOG).filter({ hasText: 'Still here?' });
+  await expect(confirm).toBeVisible({ timeout: 60_000 });
+  await confirm.getByRole('button', { name: 'OK' }).click();
+  await expect(output(page, 'result true')).toBeVisible({ timeout: 60_000 });
+});
+
+// JupyterLab shows one dialog at a time, queueing the rest. A call
+// cancelled while its dialog shows must leave the queue cleanly, so the
+// dialog queued behind it (here another notebook's) shows and answers,
+// rather than every queued dialog answering cancel unseen.
+test('a cancelled dialog lets the one queued behind it show', async ({ page }) => {
+  const first = await createNotebook(WITH_URL);
+  const second = await createNotebook(WITH_URL);
+  const go = join(ROOT_DIR, `${second}.go`);
+  await open(page, WITH_URL, first);
+  // Open the second notebook beside it, from the file browser.
+  await page.locator('.jp-DirListing-item', { hasText: second }).dblclick();
+  await expect(page.locator(`${PANEL} .jp-Cell`).first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator(`${PANEL} [data-status="idle"]`).first()).toBeAttached({
+    timeout: 60_000,
+  });
+  // The second asks once the test says so: after the first's dialog shows.
+  await run(
+    page,
+    cell(
+      'const { existsSync } = await import("node:fs"); ' +
+        `while (!existsSync(${JSON.stringify(go)})) await new Promise(r => setTimeout(r, 100)); ` +
+        'const asked = device.ui.confirm("Second?"); console.log("asked second"); ' +
+        '["result", await asked].join(" ")',
+    ),
+  );
+  await page.locator('.lm-DockPanel-tabBar .lm-TabBar-tab', { hasText: first }).click();
+  await run(
+    page,
+    cell(
+      'const code = await device.ui.confirm("First?", { signal: jupyter.signal })' +
+        '.then(v => String(v), e => e.code); ["result", code].join(" ")',
+    ),
+  );
+  const firstDialog = page.locator(DIALOG).filter({ hasText: 'First?' });
+  const secondDialog = page.locator(DIALOG).filter({ hasText: 'Second?' });
+  await expect(firstDialog).toBeVisible({ timeout: 60_000 });
+  writeFileSync(go, '');
+  // The second's call has reached the page, and its dialog waits in the queue.
+  await expect(
+    page.locator('.jp-OutputArea-output').filter({ hasText: 'asked second' }),
+  ).toBeAttached({ timeout: 60_000 });
+  await expect(secondDialog).toHaveCount(0);
+
+  // Interrupting the first's kernel cancels its call; the second shows.
+  const [session] = await sessions(WITH_URL, first);
+  const res = await fetch(`${WITH_URL}/api/kernels/${session.kernel.id}/interrupt?token=${TOKEN}`, {
+    method: 'POST',
+  });
+  expect(res.ok).toBe(true);
+  await expect(firstDialog).toHaveCount(0);
+  await expect(secondDialog).toBeVisible();
+  await secondDialog.getByRole('button', { name: 'OK' }).click();
+  await expect(page.locator(DIALOG)).toHaveCount(0);
+  await page.locator('.lm-DockPanel-tabBar .lm-TabBar-tab', { hasText: second }).click();
+  await expect(output(page, 'result true')).toBeVisible({ timeout: 60_000 });
+});
+
+test('a destructive confirm warns, and Enter answers false', async ({ page }) => {
+  const name = await createNotebook(WITH_URL);
+  await open(page, WITH_URL, name);
+  await run(
+    page,
+    cell(
+      'const ok = await device.ui.confirm("Delete it?", { okLabel: "Delete", destructive: true }); ' +
+        '["result", ok].join(" ")',
+    ),
+  );
+  const confirm = page.locator(DIALOG).filter({ hasText: 'Delete it?' });
+  const del = confirm.getByRole('button', { name: 'Delete' });
+  await expect(del).toHaveClass(/jp-mod-warn/, { timeout: 60_000 });
+  // Cancel is the default button, so it has the focus and Enter takes it.
+  await expect(confirm.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(output(page, 'result false')).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator(DIALOG)).toHaveCount(0);
+});
+
+test('pickDate keeps OK off until the date is given and in range', async ({ page }) => {
+  const name = await createNotebook(WITH_URL);
+  await open(page, WITH_URL, name);
+  await run(
+    page,
+    cell(
+      'const d = await device.ui.pickDate({ mode: "date", title: "Pick one", ' +
+        'value: new Date(2026, 0, 15), min: new Date(2026, 0, 10), max: new Date(2026, 0, 20) }); ' +
+        '["result", `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`].join(" ")',
+    ),
+  );
+  const picker = page.locator(DIALOG).filter({ hasText: 'Pick one' });
+  const input = picker.locator('input');
+  const ok = picker.getByRole('button', { name: 'OK' });
+  await expect(input).toHaveValue('2026-01-15', { timeout: 60_000 });
+  await expect(input).toHaveAttribute('min', '2026-01-10');
+  await expect(input).toHaveAttribute('max', '2026-01-20');
+  await expect(ok).toBeEnabled();
+  // Past max, before min, and empty all block OK.
+  await input.fill('2026-01-25');
+  await expect(ok).toBeDisabled();
+  await input.fill('2026-01-05');
+  await expect(ok).toBeDisabled();
+  await input.fill('');
+  await expect(ok).toBeDisabled();
+  await input.fill('2026-01-18');
+  await expect(ok).toBeEnabled();
+  await ok.click();
+  await expect(output(page, 'result 2026-1-18')).toBeVisible({ timeout: 60_000 });
+});
+
+// The prompt runs the call on an Enter sent to the dialog itself, as
+// JupyterLab's acceptDialog() does, but not on one that ends an IME
+// composition.
+test('the prompt runs on Enter at the dialog, not on a composing Enter', async ({
+  page,
+  context,
+  browserName,
+}) => {
+  await grantClipboard(context, browserName);
+  await page.addInitScript(recordCopies);
+  const name = await createNotebook(WITH_URL);
+  await open(page, WITH_URL, name);
+  await run(
+    page,
+    cell(
+      'const code = await device.clipboard.writeText("composing").then(() => "copied", e => e.code); ' +
+        'await device.clipboard.writeText("at the dialog"); ' +
+        '["result", code].join(" ")',
+    ),
+  );
+  const composing = page.locator(DIALOG).filter({ hasText: '“composing”' });
+  await expect(composing).toBeVisible({ timeout: 60_000 });
+  // A composing Enter is ignored by the prompt; JupyterLab's dialog still
+  // takes it as Enter and closes, so the call is dismissed, not run.
+  await composing.evaluate(node =>
+    node.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  const atDialog = page.locator(DIALOG).filter({ hasText: '“at the dialog”' });
+  await expect(atDialog).toBeVisible({ timeout: 60_000 });
+  // Focus the dialog itself, so a real Enter's target is the dialog's node.
+  await atDialog.evaluate(node => {
+    (node as HTMLElement).tabIndex = -1;
+    (node as HTMLElement).focus();
+  });
+  await expect(atDialog).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(output(page, 'result cancelled')).toBeVisible({ timeout: 60_000 });
+  const copies = await page.evaluate(() => (window as unknown as { copies: unknown[] }).copies);
+  expect(copies).toEqual([{ text: 'at the dialog', active: true }]);
 });
