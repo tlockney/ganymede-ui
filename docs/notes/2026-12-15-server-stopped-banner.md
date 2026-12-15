@@ -34,6 +34,16 @@ banner now says why.
   `currentColor`, so it shows on the dark journal banner.
 - Follow-up: the native sidebar captions in Swift (`NativeChrome.swift`,
   `IPadChrome.swift`) still say "Reconnecting" only.
-- Follow-up: the pane's "connection lost" and "kernel died" notices float
-  over the top of the pane and cover the banner's Retry button; the e2e
-  dismisses the notice first. Worth moving the notices below the banners.
+- Stacking: the pane's floating notices ("connection lost", "kernel died",
+  device prompt, save errors) used to cover the banner's Retry. `TopBanners`
+  (`src/components/TopBanners.tsx`) wraps the pane's banners and publishes
+  their height as `--top-banners-h` on its parent; `.pane-notice` adds it to
+  its `top`, so the notices sit below the banners. The 30 s e2e runs a
+  cell first (the kernel's "connection lost" notice needs a connected
+  kernel), then waits for the notice and checks `elementFromPoint` at
+  Retry's centre before clicking it.
+- e2e: `mount-proxy.ts` counts machine websocket upgrades (`upgrades()`);
+  "Retry while still away" waits for one more after the click. The count
+  also rises with the backoff retry (up to 2.5 s apart), so a Retry that did
+  nothing could still pass now and then; a touch-screen test checks the
+  coarse-pointer Retry height (at least 32 px).

@@ -1706,7 +1706,9 @@ button {
 
 .pane-notice {
   position: absolute;
-  top: calc(var(--toolbar-h) + 8px);
+  /* Below the pane's top banners (--top-banners-h, set by TopBanners), so a
+   * notice never covers a button in one, such as Retry (#1383). */
+  top: calc(var(--toolbar-h) + var(--top-banners-h, 0px) + 8px);
   left: 50%;
   z-index: 10;
   display: flex;

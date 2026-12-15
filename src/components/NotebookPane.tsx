@@ -110,6 +110,7 @@ import {
 } from '../lib/state-reset';
 import { type RunStatus, attachRunStatus } from '../lib/run-status';
 import { ProblemNotice } from './ProblemNotice';
+import { TopBanners } from './TopBanners';
 import { RecoveryBanner } from './RecoveryBanner';
 import { RecoverySheet } from './RecoverySheet';
 import {
@@ -3165,7 +3166,7 @@ export function NotebookPane({
   return (
     <>
       {((roomOffline && !journal) || (readOnly && !journal) || bannerAttention) && (
-        <div className="pane-top-banners">
+        <TopBanners>
           {roomOffline && !journal ? (
             <div className="machine-banner" role="status">
               {serverStopped ? (
@@ -3240,7 +3241,7 @@ export function NotebookPane({
               }}
             />
           )}
-        </div>
+        </TopBanners>
       )}
       {/* The Apple apps draw no toolbar, so the page says what the notebook
        * is above its first cell, as the toolbar's eyebrow does (#867). */}

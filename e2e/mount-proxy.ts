@@ -28,6 +28,11 @@ export type MountProxy = {
    * close frame, code 1001 with the reason `server shutting down`.
    */
   shutdown(): void;
+  /**
+   * How many websocket upgrades the machine has been asked for, refused ones
+   * included: a reconnect attempt shows here even while the machine is away.
+   */
+  upgrades(): number;
   /** The machine's own last answer to `api/collaboration/rooms`, before `rooms` replaced it. */
   machineRooms(): { status: number; body: unknown } | undefined;
   stop(): Promise<void>;
@@ -85,6 +90,7 @@ export function routeAllowed(rest: string): 'ok' | 'malformed' | 'not-allowed' {
 export async function startMountProxy(o: Options): Promise<MountProxy> {
   const prefix = `/machines/${o.machineId}/`;
   let down = false;
+  let upgrades = 0;
   let machineRooms: { status: number; body: unknown } | undefined;
   const sockets = new Set<Socket>();
   /** The page's side of the machine's sockets, which a close frame goes down. */
@@ -155,6 +161,7 @@ export async function startMountProxy(o: Options): Promise<MountProxy> {
 
   server.on('upgrade', (req: IncomingMessage, client: Socket, head: Buffer) => {
     const path = mounted(req.url ?? '');
+    if (path !== undefined) upgrades += 1;
     if (path !== undefined && (down || routeAllowed(path.slice(1)) !== 'ok')) {
       client.destroy();
       return;
@@ -205,6 +212,7 @@ export async function startMountProxy(o: Options): Promise<MountProxy> {
       for (const s of clients) s.end(frame);
       for (const s of sockets) if (!clients.has(s)) s.destroy();
     },
+    upgrades: () => upgrades,
     machineRooms: () => machineRooms,
     stop: () =>
       new Promise<void>(resolve => {

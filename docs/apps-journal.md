@@ -70,8 +70,10 @@ place by cell, and the ways above still work.
   reconnecting banner until the connection returns. On a connected machine,
   the journal view shows one banner (the notebook view's banner stands
   down). After 30 seconds without an answer, or at once when the server
-  says it is shutting down, the banner reads "The server isn't running."
-  with **Retry**.
+  says it is shutting down, the banner reads "_machine_'s server isn't
+  running. The journal is read-only until it's back." with **Retry**
+  (on a connected machine; a server opened directly says "The server isn't
+  running.").
 
   > [!NOTE]
   > **Unreleased.** Available only from a build of `main` (HEAD), not in
