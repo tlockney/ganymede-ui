@@ -609,5 +609,121 @@ final class MenuBarDiscoveryTests: XCTestCase {
         let wrongOwnerFS = SystemMenuBarFileSystem(expectedUID: getuid() &+ 1)
         XCTAssertNil(wrongOwnerFS.privateCompanionFile(at: valid))
     }
+
+    // MARK: A background server left over from before an update (#1424)
+
+    private struct FakeJobProbe: BackgroundServerJobProbe {
+        var pid: Int32?
+        var start: Date?
+        var helper: Date?
+        func jobPID() -> Int32? { pid }
+        func startDate(of pid: Int32) -> Date? { start }
+        func helperCreationDate() -> Date? { helper }
+    }
+
+    /// Job 5001 runs v0.20.0 and fails the path and signature checks, as an
+    /// old process does once the app's bundle was replaced; the bundled tool
+    /// is v0.21.0. 5002 is another live server.
+    private func staleSetup(jobPID: Int32?, jobVersion: String = "0.20.0") throws -> (FakeProbe, FakeJobProbe) {
+        try writeInfo(pid: 5001, port: 62026, rootDir: "/Users/me", token: "old", version: jobVersion)
+        try writeInfo(pid: 5002, port: 8891, rootDir: "/Users/me/src/fremont", version: jobVersion)
+        var probe = FakeProbe()
+        probe.bundledVersion = "0.21.0"
+        probe.running = [5001, 5002]
+        probe.paths = [5001: "/Users/me/.Trash/Ganymede.app/Contents/Helpers/ganymede", 5002: "/opt/homebrew/bin/ganymede"]
+        probe.listeners = [5001: [("127.0.0.1", 62026)], 5002: [("127.0.0.1", 8891)]]
+        probe.parentPIDs = [5001: 1, 5002: 500]
+        return (probe, FakeJobProbe(pid: jobPID))
+    }
+
+    func testTheJobsStaleServerIsThePrimaryBackgroundServerNotAnOtherServer() throws {
+        let (probe, job) = try staleSetup(jobPID: 5001)
+        let result = MenuBarServerDiscovery(probe: probe, jobProbe: job)
+            .scan(in: directory, homeDirectory: home)
+
+        let primary = try XCTUnwrap(result.primaryBackground)
+        XCTAssertEqual(primary.pid, 5001)
+        XCTAssertEqual(primary.kind, .primaryBackground)
+        XCTAssertFalse(primary.isVerifiedBundled)
+        XCTAssertTrue(primary.isVersionMismatched)
+        XCTAssertEqual(primary.token, "old")
+        XCTAssertEqual(primary.stale?.reason, .versionChanged)
+        XCTAssertEqual(primary.stale?.runningVersion, "0.20.0")
+        XCTAssertEqual(primary.stale?.bundledVersion, "0.21.0")
+        // Only the other server stays in Other Servers.
+        XCTAssertEqual(result.otherServers.map(\.pid), [5002])
+        XCTAssertNil(result.otherServers.first?.stale)
+        XCTAssertEqual(result.allServers.map(\.pid), [5001, 5002])
+    }
+
+    func testAServerThatIsNotTheJobsStaysInOtherServers() throws {
+        let (probe, _) = try staleSetup(jobPID: nil)
+        // The job runs a process with no info file here.
+        let result = MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe(pid: 9999))
+            .scan(in: directory, homeDirectory: home)
+        XCTAssertNil(result.primaryBackground)
+        XCTAssertEqual(Set(result.otherServers.map(\.pid)), [5001, 5002])
+
+        // No job at all.
+        let none = MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe(pid: nil))
+            .scan(in: directory, homeDirectory: home)
+        XCTAssertNil(none.primaryBackground)
+        XCTAssertEqual(none.otherServers.count, 2)
+    }
+
+    func testTheJobsServerOfTheCurrentVersionStaysInOtherServers() throws {
+        let (probe, job) = try staleSetup(jobPID: 5001, jobVersion: "0.21.0")
+        let result = MenuBarServerDiscovery(probe: probe, jobProbe: job)
+            .scan(in: directory, homeDirectory: home)
+        XCTAssertNil(result.primaryBackground)
+        XCTAssertEqual(result.otherServers.count, 2)
+    }
+
+    func testASameVersionRebuildIsStaleByTheHelpersCreationTime() throws {
+        let (probe, _) = try staleSetup(jobPID: 5001, jobVersion: "0.21.0")
+        let started = Date(timeIntervalSince1970: 2_000_000)
+        let job = FakeJobProbe(pid: 5001, start: started, helper: started.addingTimeInterval(120))
+        let result = MenuBarServerDiscovery(probe: probe, jobProbe: job)
+            .scan(in: directory, homeDirectory: home)
+        XCTAssertEqual(result.primaryBackground?.pid, 5001)
+        XCTAssertEqual(result.primaryBackground?.stale?.reason, .helperReplaced)
+    }
+
+    func testAVerifiedPrimaryLeavesTheJobUnasked() throws {
+        // The job probe answers a stale pid, but a verified primary exists.
+        try writeInfo(pid: 5003, port: 8888, rootDir: "/Users/me", version: "0.21.0")
+        var probe = FakeProbe()
+        probe.bundledVersion = "0.21.0"
+        probe.running = [5003]
+        probe.paths = [5003: helperPath]
+        probe.signatures = [5003: (team, helper)]
+        probe.listeners = [5003: [("127.0.0.1", 8888)]]
+        probe.parentPIDs = [5003: 1]
+        let result = MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe(pid: 5003))
+            .scan(in: directory, homeDirectory: home)
+        XCTAssertEqual(result.primaryBackground?.pid, 5003)
+        XCTAssertTrue(result.primaryBackground?.isVerifiedBundled == true)
+        XCTAssertNil(result.primaryBackground?.stale)
+    }
+
+    func testTheMainAppsLookupReadsOnlyTheJobsInfoFile() throws {
+        let (probe, job) = try staleSetup(jobPID: 5001)
+        let found = MenuBarServerDiscovery(probe: probe, jobProbe: job).staleBackgroundServer(in: directory)
+        XCTAssertEqual(found?.pid, 5001)
+        XCTAssertEqual(found?.token, "old")
+        XCTAssertEqual(found?.url.absoluteString, "http://127.0.0.1:62026/")
+
+        // A job whose server isn't listening on a loopback address gets nothing.
+        var notListening = probe
+        notListening.listeners = [:]
+        XCTAssertNil(MenuBarServerDiscovery(probe: notListening, jobProbe: job).staleBackgroundServer(in: directory))
+        // A job that isn't running gets nothing.
+        XCTAssertNil(MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe(pid: nil)).staleBackgroundServer(in: directory))
+        // A job whose info file is group-readable gets nothing.
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o644],
+            ofItemAtPath: directory.appendingPathComponent("jpserver-5001.json").path)
+        XCTAssertNil(MenuBarServerDiscovery(probe: probe, jobProbe: job).staleBackgroundServer(in: directory))
+    }
 }
 #endif

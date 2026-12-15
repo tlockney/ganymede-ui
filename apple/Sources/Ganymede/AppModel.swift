@@ -319,6 +319,11 @@ final class AppModel {
         thisMacChecks.onServersChanged = { [weak self] in
             self?.syncMachines(refreshTrust: false)
         }
+        // A background server left over from before an update is restarted
+        // when no kernel runs on it, else the person is asked (#1424).
+        thisMacChecks.askToRestart = { stale, kernelCount in
+            StaleServerPrompt.ask(stale, kernelCount: kernelCount)
+        }
         #else
         modelBox.model = self
         loadInitialMounts(appFolder: appFolder)

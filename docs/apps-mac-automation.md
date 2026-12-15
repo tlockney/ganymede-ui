@@ -221,10 +221,30 @@ button), or any error returned when registering or unregistering the agent.
 The server takes its settings from `ganymede.toml` and writes its random
 token only to `jpserver-<pid>.json` (mode `0600`) in your Jupyter runtime
 directory — no token is stored in the LaunchAgent plist or Keychain. When
-the app starts or checks this Mac's servers, it compares a running
-background server's version against its bundled tool and sends `SIGTERM`
-only to a process verified by its path, code signature and loopback socket
-so `launchd` restarts it on the updated binary. When a verified background
+the app starts or checks this Mac's servers, it asks `launchd` for the
+background server job's process (`launchctl print
+gui/<uid>/com.ganymede-server.Ganymede.server`) rather than verifying the
+process, because after an update replaces the app the old process no longer
+passes the path and signature checks. That process is out of date when its
+`ganymede_version` differs from the bundled tool's, or when it started before
+the bundled tool file was created (a rebuild with the same version). The app
+restarts an out-of-date server at once when no kernels run on it. When
+kernels run on it, or the app can't list them, it asks once per process,
+**Restart Now** or **Later**; restarting stops the kernels and clears their
+variables, and saved notebooks are not affected. **Later** leaves the server
+running. The menu bar shows an out-of-date server as **Background Server ·
+Update Ready**, with **Restart to Update (v0.20.0 → v0.21.0)** (or just
+**Restart to Update** for a rebuild) in place of **Restart Server**, which
+asks for the usual confirmation when kernels are running. It no longer appears
+under **Other Servers**.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. The latest release sends `SIGTERM` to a verified
+> background server of another version without asking, and misses one that
+> fails the verification after an update.
+
+When a verified background
 server advertises `kernel_providers_socket` in its `jpserver-<pid>.json`
 (`[kernel_providers] enabled = true` in `ganymede.toml`), the Mac app
 connects over that Unix domain socket, authenticates with the server's
@@ -279,7 +299,8 @@ servers are active, and a plain outline icon when all servers are stopped.
   window when none is visible, or launches `Ganymede.app`.
 - **Settings…** opens Ganymede's Settings window (`ganymede://settings`).
 - **Background Server** reports status and provides **Start Server**,
-  **Restart Server**, **Stop Server** (prompting for confirmation whenever one
+  **Restart Server** (**Restart to Update** when the running server is out of
+  date, see above), **Stop Server** (prompting for confirmation whenever one
   or more kernels are running on it), **Open Login Items…** (when approval is
   needed), **View Server Log**, and live MCP/Tailnet summary lines (read from
   `GET /api/status` when the running background server reports them, falling

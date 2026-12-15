@@ -1,0 +1,16 @@
+## 2026-12-15, restart the background server after an app update (#1424)
+
+After a Sparkle update the background server LaunchAgent kept running the old version. The menu bar showed **Background Server · Starting…** and listed the old server under **Other Servers** (2026-12-14: v0.20.0 after updating to v0.21.0), and each update left one more.
+
+**Why the old fix missed it.** `ThisMacChecks.restartMismatched` sent `SIGTERM` to a server that `ThisMacVerifier` had verified (executable path, code signature, loopback socket) and whose version differed. Once the update replaces the bundle, the running process's code is gone or has moved, so it fails the path or signature check. It is never "mismatched", so it is never restarted. It also stopped kernels without asking, and a same-version rebuild (main builds share a version across builds) was not detected, since only the version string was compared.
+
+**What changed.**
+
+- Detection asks launchd, not the process: `launchctl print gui/<uid>/com.ganymede-server.Ganymede.server` (2 s timeout) gives the job's pid (`LaunchctlPrint.pid`). The process is the job's only if its `jpserver-<pid>.json` passes the same file hygiene as a scan's and the server is running and listening on a trusted loopback address; its token goes nowhere else.
+- `BackgroundServerStaleness.evaluate`: stale when its `ganymede_version` differs from the bundled tool's (`versionChanged`), else when it started more than 1 s before the bundled `ganymede` file was created (`helperReplaced`, the birth time from `stat`, the start time from `proc_pidinfo`). An unknown date or bundled version never makes a server stale by itself.
+- Menu bar: with no verified primary, the job's stale server is the primary background server (not in Other Servers), with its kernels listed. The header reads **Background Server · Update Ready**, the first item is **Restart to Update (v0.20.0 → v0.21.0)** (or **Restart to Update**), and the tooltip says "update ready". The item is the existing restart, with its confirmation when kernels run. `launchctl` runs once per scan, and only when the scan found no verified primary.
+- Main app: `ThisMacChecks` no longer signals anything. When the LaunchAgent is enabled it asks the world for the stale job, once per stale pid per app run (a pid that is no longer stale is forgotten, so a reused pid is new). It counts kernels (`GET /api/kernels`, 3 s, `Authorization: token`). None: restart at once. Some, or no answer: an alert, **Restart Now** or **Later**. **Later** changes nothing and the menu bar keeps offering the restart. The restart is `ServiceControlCLI.restartServerIfEnabled()`, as Settings uses. UI tests answer Later without an alert.
+
+Kernel handoff to a new server process is deferred: the server stops its kernels when it exits, and a successor would need each kernel's process, ZMQ connection and keys, sessions, rooms documents and in-app provider registrations (tlockney/ganymede#1149).
+
+Tests: `BackgroundServerJobTests` (parser, staleness, decision), `MenuBarDiscoveryTests`, `MenuBarHelperTests` (menu), `ThisMacChecksTests` (restart or ask, once per pid, background off, kernel count, prompt text). Not run in the container (Swift does not build there); CI builds and runs them.
