@@ -177,7 +177,9 @@ test('goes read-only with a banner while the machine is away, and editable when 
   await openNotebook(page, NOTEBOOK);
   const cells = page.locator('.jp-Cell');
   const before = await cells.count();
-  const banner = page.getByRole('status').filter({ hasText: 'went offline · Reconnecting…' });
+  // Not the text-filtered locator for the end: after 30 s the text turns to
+  // "isn't running" and a filter on the old text would match nothing (#1383).
+  const banner = page.locator('.machine-banner');
   await expect(banner).toHaveCount(0);
 
   proxy.setDown(true);
@@ -214,4 +216,64 @@ test('goes read-only with a banner while the machine is away, and editable when 
   await expect(cells).toHaveCount(before + 1);
   // Put the notebook back as it was, so the file stays as the fixture had it.
   writeFileSync(join(ROOT2, NOTEBOOK), readFileSync(join(ROOT2, JOURNAL)));
+});
+
+/** The "connection lost" and "kernel died" notices float over the banner's Retry. */
+async function dismissNotice(page: import('@playwright/test').Page) {
+  await page
+    .locator('.pane-notice-dismiss')
+    .click({ timeout: 2_000 })
+    .catch(() => {});
+}
+
+test("says the machine's server isn't running after 30 s away, and Retry reconnects (#1383)", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await openMachineWindow(page);
+  await openNotebook(page, NOTEBOOK);
+  const cells = page.locator('.jp-Cell');
+  const before = await cells.count();
+  const banner = page.locator('.machine-banner');
+
+  proxy.setDown(true);
+  // A dropped connection sends no shutdown close, so it reads Reconnecting… first.
+  await expect(banner).toHaveText(`${NAME} went offline · Reconnecting…`);
+  await expect(banner).toHaveText(
+    `${NAME}'s server isn't running. The notebook is read-only until it's back.Retry`,
+    { timeout: 45_000 },
+  );
+  await expect(banner.getByRole('button', { name: 'Retry' })).toBeVisible();
+
+  proxy.setDown(false);
+  await dismissNotice(page);
+  await banner.getByRole('button', { name: 'Retry' }).click();
+  await expect(banner).toHaveCount(0, { timeout: 15_000 });
+  await page.locator('.jp-Cell').nth(2).click();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('b');
+  await expect(cells).toHaveCount(before + 1);
+  writeFileSync(join(ROOT2, NOTEBOOK), readFileSync(join(ROOT2, JOURNAL)));
+});
+
+test("says the machine's server isn't running at once when it shuts down (#1383)", async ({
+  page,
+}) => {
+  await openMachineWindow(page);
+  await openNotebook(page, NOTEBOOK);
+  const banner = page.locator('.machine-banner');
+  await expect(banner).toHaveCount(0);
+
+  // The server's 1001 close, not a dropped connection: no 30 s wait.
+  proxy.shutdown();
+  await expect(banner).toHaveText(
+    `${NAME}'s server isn't running. The notebook is read-only until it's back.Retry`,
+    { timeout: 5_000 },
+  );
+  await expect(banner).not.toContainText('Reconnecting');
+
+  proxy.setDown(false);
+  await dismissNotice(page);
+  await banner.getByRole('button', { name: 'Retry' }).click();
+  await expect(banner).toHaveCount(0, { timeout: 15_000 });
 });

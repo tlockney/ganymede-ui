@@ -17,10 +17,23 @@ banner now says why.
 - Banner: "_machine_'s server isn't running." (no name: "The server isn't
   running.") and "read-only until it's back", with Retry. No warning about
   unsaved edits: they were saved through the room.
-- The immediate path needs a Ganymede release with ganymede#1135 (the
-  shutdown close); no release has it. The 30 s fallback covers older
-  servers and crashes.
-- The existing e2e (`machines.spec.ts`, machine away) still passes as is: a
-  proxy that drops connections sends no 1001, so it shows "Reconnecting…"
-  for its first 30 s. The shutdown path is covered by unit tests, as the
-  e2e proxy can't send a 1001 close.
+- The immediate path needs a Ganymede server with ganymede#1135 (the
+  `1001` close with reason `server shutting down`), which v0.21.0 doesn't
+  have. Without it, and after a crash, the banner turns after 30 s.
+- A room closed for good (4404 deleted, refused, restarted) never shows
+  "isn't running" or Retry: `NotebookRoom.closed` gates the hook, and
+  `reconnect()` opens nothing for a closed or disposed room.
+- One banner: in the journal view the pane's machine banner stands down and
+  the JournalView's banner (which now takes `machineName`) is the only one.
+- Tests: unit tests for the room, the hook, both panes and the wiring; e2e
+  in `machines.spec.ts` for both paths. `mount-proxy.ts` gained
+  `shutdown()`, which writes a 1001 close frame to each machine socket and
+  then keeps the machine down; the 30 s path waits for real (no fake clock,
+  as the app's own timers matter to the connection).
+- `.banner-retry`: a larger target on coarse pointers, and a hover fill from
+  `currentColor`, so it shows on the dark journal banner.
+- Follow-up: the native sidebar captions in Swift (`NativeChrome.swift`,
+  `IPadChrome.swift`) still say "Reconnecting" only.
+- Follow-up: the pane's "connection lost" and "kernel died" notices float
+  over the top of the pane and cover the banner's Retry button; the e2e
+  dismisses the notice first. Worth moving the notices below the banners.

@@ -312,6 +312,11 @@ export class NotebookRoom {
     };
   }
 
+  /** Whether the room is closed for good (deleted, refused, restarted): no retry brings it back. */
+  get closed(): boolean {
+    return !!this.closedFor;
+  }
+
   /** Whether the server said it is shutting down and hasn't come back since. */
   get serverStopped(): boolean {
     return this.stoppedByServer;

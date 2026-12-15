@@ -5842,7 +5842,15 @@ button {
 }
 
 .banner-retry:hover {
-  background: rgb(0 0 0 / 10%);
+  /* currentColor follows the banner's text, so it shows on dark and light. */
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}
+
+@media (pointer: coarse) {
+  .banner-retry {
+    min-height: 32px;
+    padding: 4px 14px;
+  }
 }
 
 .pane-top-banners .machine-banner,

@@ -3027,7 +3027,10 @@ export function NotebookPane({
     };
   }, [open, services]);
 
-  const { stopped: serverStopped, retry: retryRoom } = useServerStopped(open?.room, roomOffline);
+  const { stopped: serverStopped, retry: retryRoom } = useServerStopped(
+    open?.room,
+    roomOffline && !roomClosedState,
+  );
   const cantEdit = roomOffline || readOnly;
   const guardRef = useRef<ReturnType<typeof createReadOnlyGuard>>(undefined);
   useEffect(() => {
@@ -3161,11 +3164,9 @@ export function NotebookPane({
   }
   return (
     <>
-      {((roomOffline && (machineName || !journal)) ||
-        (readOnly && !journal) ||
-        bannerAttention) && (
+      {((roomOffline && !journal) || (readOnly && !journal) || bannerAttention) && (
         <div className="pane-top-banners">
-          {roomOffline && (machineName || !journal) ? (
+          {roomOffline && !journal ? (
             <div className="machine-banner" role="status">
               {serverStopped ? (
                 <>

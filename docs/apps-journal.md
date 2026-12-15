@@ -67,7 +67,16 @@ place by cell, and the ways above still work.
   says.
 - **Reconnecting…**: when a notebook's room connection drops or is
   resyncing, both the journal view and the notebook view go read-only with a
-  reconnecting banner until the connection returns.
+  reconnecting banner until the connection returns. On a connected machine,
+  the journal view shows one banner (the notebook view's banner stands
+  down). After 30 seconds without an answer, or at once when the server
+  says it is shutting down, the banner reads "The server isn't running."
+  with **Retry**.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release. The shutdown message needs a Ganymede server with
+  > ganymede#1135, which v0.21.0 doesn't have.
 
 ## Where it opens, and following live
 

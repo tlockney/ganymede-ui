@@ -13,7 +13,7 @@ import { entry, fakeBackend, fakeServices } from '../test/fakes';
 import type { NotebookController } from './NotebookPane';
 import { declareDevice } from '../lib/kernel-relay';
 import { attachDevice } from '../lib/device-remote';
-import { NotebookRoom } from '../lib/room';
+import { NotebookRoom, type RoomClosed } from '../lib/room';
 import { attachCellControls } from '../lib/cell-controls';
 import type { BackendConfig } from '../lib/backends';
 import type { KernelPlaces } from '../lib/kernel-place';
@@ -4594,6 +4594,7 @@ describe('NotebookPane room reconnecting read-only (#702)', () => {
         cb(live);
         return () => void listeners.delete(cb);
       },
+      closed: false,
       serverStopped: false,
       onServerStopped(cb: () => void) {
         stoppedListeners.add(cb);
@@ -4606,7 +4607,11 @@ describe('NotebookPane room reconnecting read-only (#702)', () => {
       live = next;
       listeners.forEach(cb => cb(next));
     };
-    vi.spyOn(NotebookRoom, 'join').mockResolvedValue(room as unknown as NotebookRoom);
+    let onClosed: ((why: RoomClosed) => void) | undefined;
+    vi.spyOn(NotebookRoom, 'join').mockImplementation(async (o: { onClosed?: typeof onClosed }) => {
+      onClosed = o.onClosed;
+      return room as unknown as NotebookRoom;
+    });
     serverSettings = ServerConnection.makeSettings({ baseUrl: 'http://127.0.0.1:1/' });
     const view = setup(
       vi.fn(async () => ({ path: 'moons/Io.ipynb', content })),
@@ -4619,7 +4624,12 @@ describe('NotebookPane room reconnecting read-only (#702)', () => {
       room.serverStopped = true;
       stoppedListeners.forEach(cb => cb());
     };
-    return { ...view, model, setLive, room, stop };
+    const closeForGood = (why: RoomClosed) => {
+      room.closed = true;
+      setLive(false);
+      act(() => onClosed?.(why));
+    };
+    return { ...view, model, setLive, room, stop, closeForGood };
   }
 
   afterEach(() => vi.restoreAllMocks());
@@ -4711,6 +4721,43 @@ describe('NotebookPane room reconnecting read-only (#702)', () => {
     act(() => setLive(true));
     await waitFor(() => expect(document.querySelector('.machine-banner')).not.toBeInTheDocument());
     expect(model.readOnly).toBe(false);
+  });
+
+  it('never says the server is stopped for a room closed for good, even after 30 s (#1383)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { closeForGood, stop } = await joinWithLive({
+        kind: 'ganymede',
+        url: '',
+        token: '',
+        machine: 'm1',
+        machineName: 'Studio',
+      });
+      closeForGood({ kind: 'deleted' });
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      act(() => stop());
+      expect(screen.queryByText(/server isn't running/)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("names the machine in the journal view's one banner, with one Retry (#1383)", async () => {
+    const { latest, setLive, stop } = await joinWithLive({
+      kind: 'ganymede',
+      url: '',
+      token: '',
+      machine: 'm1',
+      machineName: 'Studio',
+    });
+    act(() => latest()!.toggleJournal());
+    act(() => setLive(false));
+    act(() => stop());
+    expect(await screen.findByText(/Studio's server isn't running\./)).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+    expect(document.querySelector('.machine-banner')).not.toBeInTheDocument();
+    expect(document.querySelectorAll('.journal-banner')).toHaveLength(1);
   });
 
   it('turns to stopped after 30 s unreachable, with no machine name', async () => {

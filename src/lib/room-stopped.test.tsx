@@ -6,6 +6,7 @@ import { SERVER_STOPPED_AFTER_MS, useServerStopped } from './room-stopped';
 function fakeRoom(serverStopped = false) {
   const listeners = new Set<() => void>();
   return {
+    closed: false,
     serverStopped,
     onServerStopped: vi.fn((cb: () => void) => {
       listeners.add(cb);
@@ -36,6 +37,19 @@ describe('useServerStopped (#1383)', () => {
     expect(result.current.stopped).toBe(false);
     act(() => room.stop());
     expect(result.current.stopped).toBe(true);
+  });
+
+  it('is never stopped for a room closed for good, at once or after 30 s', () => {
+    const room = fakeRoom(true);
+    room.closed = true;
+    const { result } = renderHook(() => useServerStopped(room, true));
+    expect(result.current.stopped).toBe(false);
+    const later = fakeRoom();
+    const { result: second } = renderHook(() => useServerStopped(later, true));
+    // It closes for good while the clock runs.
+    later.closed = true;
+    act(() => void vi.advanceTimersByTime(SERVER_STOPPED_AFTER_MS));
+    expect(second.current.stopped).toBe(false);
   });
 
   it('is reconnecting, then stopped after 30 s of being down', () => {

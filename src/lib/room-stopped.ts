@@ -9,7 +9,9 @@ import type { NotebookRoom } from './room';
  */
 export const SERVER_STOPPED_AFTER_MS = 30_000;
 
-type StoppedRoom = Partial<Pick<NotebookRoom, 'serverStopped' | 'onServerStopped' | 'reconnect'>>;
+type StoppedRoom = Partial<
+  Pick<NotebookRoom, 'closed' | 'serverStopped' | 'onServerStopped' | 'reconnect'>
+>;
 
 /**
  * Whether a room that is down looks stopped rather than reconnecting: the
@@ -32,12 +34,13 @@ export function useServerStopped(
     }
     setStopped(room.serverStopped === true);
     const off = room.onServerStopped?.(() => setStopped(true));
-    const timer = setTimeout(() => setStopped(true), afterMs);
+    // A room closed for good never comes back, so it is never "stopped".
+    const timer = setTimeout(() => setStopped(room.closed !== true), afterMs);
     return () => {
       clearTimeout(timer);
       off?.();
     };
   }, [room, offline, afterMs]);
   const retry = useCallback(() => room?.reconnect?.(), [room]);
-  return { stopped: offline && stopped, retry };
+  return { stopped: offline && stopped && room?.closed !== true, retry };
 }

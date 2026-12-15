@@ -503,6 +503,35 @@ describe('NotebookRoom connection', () => {
     }
   });
 
+  it('reconnect() opens no socket after the room closed for good or was disposed (#1383)', async () => {
+    const { join } = joining();
+    const ws = await socket();
+    ws.open();
+    ws.sync();
+    const room = (await join)!;
+    ws.serverClose(4404, 'deleted');
+    expect(room.closed).toBe(true);
+    const sockets = FakeSocket.all.length;
+    room.reconnect();
+    expect(FakeSocket.all).toHaveLength(sockets);
+    room.dispose();
+    room.reconnect();
+    expect(FakeSocket.all).toHaveLength(sockets);
+  });
+
+  it('reconnect() opens no socket after dispose() (#1383)', async () => {
+    const { join } = joining();
+    const ws = await socket();
+    ws.open();
+    ws.sync();
+    const room = (await join)!;
+    ws.serverClose(1006);
+    room.dispose();
+    const sockets = FakeSocket.all.length;
+    room.reconnect();
+    expect(FakeSocket.all).toHaveLength(sockets);
+  });
+
   it('is not live once the server closed the room for good (#184)', async () => {
     const { join } = joining();
     const ws = await socket();
