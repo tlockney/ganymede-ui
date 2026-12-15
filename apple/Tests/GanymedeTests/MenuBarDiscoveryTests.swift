@@ -137,7 +137,7 @@ final class MenuBarDiscoveryTests: XCTestCase {
             1003: [("127.0.0.1", 8890)],
         ]
 
-        let result = MenuBarServerDiscovery(probe: probe).scan(in: directory, homeDirectory: home)
+        let result = MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe()).scan(in: directory, homeDirectory: home)
         XCTAssertNil(result.primaryBackground)
         XCTAssertEqual(result.otherServers, [])
 
@@ -214,7 +214,7 @@ final class MenuBarDiscoveryTests: XCTestCase {
             2013: [("127.0.0.1", 1)],
         ]
 
-        let result = MenuBarServerDiscovery(probe: probe).scan(in: directory, homeDirectory: home)
+        let result = MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe()).scan(in: directory, homeDirectory: home)
         XCTAssertNil(result.primaryBackground)
         XCTAssertEqual(result.otherServers, [])
 
@@ -252,7 +252,7 @@ final class MenuBarDiscoveryTests: XCTestCase {
         ]
         probe.parentPIDs = [3001: 1, 3002: 500]
 
-        let result = MenuBarServerDiscovery(probe: probe).scan(
+        let result = MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe()).scan(
             in: directory, preferredRoot: URL(fileURLWithPath: "/Users/me/src/fremont"), homeDirectory: home
         )
         XCTAssertEqual(result.primaryBackground?.pid, 3001)
@@ -304,7 +304,7 @@ final class MenuBarDiscoveryTests: XCTestCase {
         ]
         probe.parentPIDs = [4001: 1, 4002: 500, 4003: 500, 4004: 1]
 
-        let result = MenuBarServerDiscovery(probe: probe).scan(in: directory, homeDirectory: home)
+        let result = MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe()).scan(in: directory, homeDirectory: home)
 
         XCTAssertEqual(result.primaryBackground?.pid, 4001)
         XCTAssertEqual(result.mismatchedBundled.map(\.pid), [4004])
@@ -341,7 +341,7 @@ final class MenuBarDiscoveryTests: XCTestCase {
         probe.listeners = [5001: [("127.0.0.1", 8891)]]
         probe.parentPIDs = [5001: 777] // User shell, not launchd (1)
 
-        let result = MenuBarServerDiscovery(probe: probe).scan(in: directory, homeDirectory: home)
+        let result = MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe()).scan(in: directory, homeDirectory: home)
         XCTAssertNil(result.primaryBackground)
         XCTAssertEqual(result.otherServers.map(\.pid), [5001])
     }
@@ -356,7 +356,7 @@ final class MenuBarDiscoveryTests: XCTestCase {
         probe.listeners = [6001: [("127.0.0.1", 8888)]]
         // parentPIDs left empty -> returns nil
 
-        let result = MenuBarServerDiscovery(probe: probe).scan(in: directory, homeDirectory: home)
+        let result = MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe()).scan(in: directory, homeDirectory: home)
         XCTAssertEqual(result.primaryBackground?.pid, 6001)
         XCTAssertEqual(result.otherServers, [])
     }
@@ -372,7 +372,7 @@ final class MenuBarDiscoveryTests: XCTestCase {
         probe.running = [7001]
         probe.listeners = [7001: [("::1", 8895)]]
 
-        let result = MenuBarServerDiscovery(probe: probe).scan(in: directory, homeDirectory: home)
+        let result = MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe()).scan(in: directory, homeDirectory: home)
         XCTAssertNil(result.primaryBackground)
         XCTAssertEqual(result.otherServers.map(\.pid), [7001])
         XCTAssertEqual(result.otherServers.first?.endpoint.token, "")
@@ -554,7 +554,7 @@ final class MenuBarDiscoveryTests: XCTestCase {
             base: base,
             infoFilesCounter: counter
         )
-        let result = MenuBarServerDiscovery(probe: probe, fileSystem: fakeFS)
+        let result = MenuBarServerDiscovery(probe: probe, fileSystem: fakeFS, jobProbe: FakeJobProbe())
             .scan(in: virtualDir, homeDirectory: home)
 
         XCTAssertEqual(result.primaryBackground?.pid, 8001)
@@ -612,13 +612,42 @@ final class MenuBarDiscoveryTests: XCTestCase {
 
     // MARK: A background server left over from before an update (#1424)
 
-    private struct FakeJobProbe: BackgroundServerJobProbe {
-        var pid: Int32?
-        var start: Date?
-        var helper: Date?
-        func jobPID() -> Int32? { pid }
+    /// Answers a job (none by default) and counts how often it was asked, so
+    /// the tests that must not run `launchctl` don't, and say when the job
+    /// was asked for.
+    private final class FakeJobProbe: BackgroundServerJobProbe, @unchecked Sendable {
+        private let lock = NSLock()
+        private var asked = 0
+        let info: BackgroundServerJobInfo?
+        let start: Date?
+        let helper: Date?
+
+        init(
+            pid: Int32? = nil,
+            program: String? = "/Applications/Ganymede.app/Contents/Helpers/ganymede",
+            start: Date? = nil,
+            helper: Date? = nil
+        ) {
+            self.info = pid.map { BackgroundServerJobInfo(pid: $0, program: program) }
+            self.start = start
+            self.helper = helper
+        }
+
+        /// How many times `job()` was called.
+        var jobCalls: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return asked
+        }
+
+        func job() -> BackgroundServerJobInfo? {
+            lock.lock()
+            asked += 1
+            lock.unlock()
+            return info
+        }
         func startDate(of pid: Int32) -> Date? { start }
-        func helperCreationDate() -> Date? { helper }
+        func helperChangeDate() -> Date? { helper }
     }
 
     /// Job 5001 runs v0.20.0 and fails the path and signature checks, as an
@@ -654,6 +683,29 @@ final class MenuBarDiscoveryTests: XCTestCase {
         XCTAssertEqual(result.otherServers.map(\.pid), [5002])
         XCTAssertNil(result.otherServers.first?.stale)
         XCTAssertEqual(result.allServers.map(\.pid), [5001, 5002])
+    }
+
+    func testAJobThatRunsAnotherProgramOrAnUnsignedAppStaysInOtherServers() throws {
+        let (probe, _) = try staleSetup(jobPID: nil)
+        // The job runs a Homebrew build, not this app's helper.
+        let elsewhere = FakeJobProbe(pid: 5001, program: "/opt/homebrew/bin/ganymede")
+        let other = MenuBarServerDiscovery(probe: probe, jobProbe: elsewhere)
+            .scan(in: directory, homeDirectory: home)
+        XCTAssertNil(other.primaryBackground)
+        XCTAssertEqual(Set(other.otherServers.map(\.pid)), [5001, 5002])
+        XCTAssertNil(MenuBarServerDiscovery(probe: probe, jobProbe: elsewhere)
+            .staleBackgroundServer(in: directory))
+
+        // An unsigned or ad-hoc build of the app never acts.
+        var unsigned = probe
+        unsigned.teamIdentifier = nil
+        let job = FakeJobProbe(pid: 5001)
+        let none = MenuBarServerDiscovery(probe: unsigned, jobProbe: job)
+            .scan(in: directory, homeDirectory: home)
+        XCTAssertNil(none.primaryBackground)
+        XCTAssertEqual(Set(none.otherServers.map(\.pid)), [5001, 5002])
+        XCTAssertNil(MenuBarServerDiscovery(probe: unsigned, jobProbe: job)
+            .staleBackgroundServer(in: directory))
     }
 
     func testAServerThatIsNotTheJobsStaysInOtherServers() throws {
@@ -699,8 +751,12 @@ final class MenuBarDiscoveryTests: XCTestCase {
         probe.signatures = [5003: (team, helper)]
         probe.listeners = [5003: [("127.0.0.1", 8888)]]
         probe.parentPIDs = [5003: 1]
-        let result = MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe(pid: 5003))
+        // Dates that would make it `.helperReplaced` if the job were asked.
+        let started = Date(timeIntervalSince1970: 2_000_000)
+        let job = FakeJobProbe(pid: 5003, start: started, helper: started.addingTimeInterval(120))
+        let result = MenuBarServerDiscovery(probe: probe, jobProbe: job)
             .scan(in: directory, homeDirectory: home)
+        XCTAssertEqual(job.jobCalls, 0)
         XCTAssertEqual(result.primaryBackground?.pid, 5003)
         XCTAssertTrue(result.primaryBackground?.isVerifiedBundled == true)
         XCTAssertNil(result.primaryBackground?.stale)
@@ -724,6 +780,20 @@ final class MenuBarDiscoveryTests: XCTestCase {
             [.posixPermissions: 0o644],
             ofItemAtPath: directory.appendingPathComponent("jpserver-5001.json").path)
         XCTAssertNil(MenuBarServerDiscovery(probe: probe, jobProbe: job).staleBackgroundServer(in: directory))
+    }
+
+    func testTheMainAppsLookupIgnoresAnInfoFileWhosePIDIsNotTheFilenames() throws {
+        let (probe, job) = try staleSetup(jobPID: 5001)
+        // `jpserver-5001.json` that says it is pid 4999.
+        let file = directory.appendingPathComponent("jpserver-5001.json")
+        let data = try Data(contentsOf: file)
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        fields["pid"] = 4999
+        try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        var running = probe
+        running.running.insert(4999)
+        XCTAssertNil(MenuBarServerDiscovery(probe: running, jobProbe: job).staleBackgroundServer(in: directory))
     }
 }
 #endif

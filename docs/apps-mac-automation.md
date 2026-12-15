@@ -227,10 +227,12 @@ gui/<uid>/com.ganymede-server.Ganymede.server`) rather than verifying the
 process, because after an update replaces the app the old process no longer
 passes the path and signature checks. That process is out of date when its
 `ganymede_version` differs from the bundled tool's, or when it started before
-the bundled tool file was created (a rebuild with the same version). The app
-restarts an out-of-date server at once when no kernels run on it. When
-kernels run on it, or the app can't list them, it asks once per process,
-**Restart Now** or **Later**; restarting stops the kernels and clears their
+the bundled tool was installed (a rebuild with the same version). The app only
+acts on a job that runs this app's own bundled tool, and only in a signed
+build. It restarts an out-of-date server at once when no kernels run on it.
+When kernels run on it, or the app can't list them, it asks once per process
+per app run (it asks again after the app is relaunched), **Restart Now** or
+**Later**; restarting stops the kernels and clears their
 variables, and saved notebooks are not affected. **Later** leaves the server
 running. The menu bar shows an out-of-date server as **Background Server ·
 Update Ready**, with **Restart to Update (v0.20.0 → v0.21.0)** (or just
@@ -295,6 +297,13 @@ kernel is busy, an amber triangle when approval is needed or an error occurred,
 a hollow ring when the background server is stopped while other local Ganymede
 servers are active, and a plain outline icon when all servers are stopped.
 
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. The latest release shows **Restart Server** for a
+> background server left over from before an update, and lists that old
+> server under **Other Servers**. **Background Server · Update Ready** and
+> **Restart to Update** below are not in it.
+
 - **Open Ganymede** brings an open Ganymede window to the front, opens a new
   window when none is visible, or launches `Ganymede.app`.
 - **Settings…** opens Ganymede's Settings window (`ganymede://settings`).
@@ -317,7 +326,7 @@ servers are active, and a plain outline icon when all servers are stopped.
 - **Other Servers (N)** (hidden when empty) lists every other live local
   Ganymede server discovered in `~/Library/Jupyter/runtime/` (for example,
   manual CLI `ganymede serve`, Homebrew/`cargo` installs, or version-mismatched
-  bundled helpers) with its folder, port, version badge, per-kernel submenu,
+  bundled helpers other than the background server's own) with its folder, port, version badge, per-kernel submenu,
   **Open in Browser**, and **Stop Server** (`SIGTERM` after socket-ownership
   re-verification, prompting when kernels are running). On signed Developer ID
   builds while `Ganymede.app` is running with the background server stopped (or

@@ -260,16 +260,27 @@ struct MenuBarServerDiscovery: Sendable {
     func staleBackgroundServer(
         in directory: URL = AppMCP.runtimeDirectory()
     ) -> StaleBackgroundServer? {
-        guard let jobPID = jobProbe.jobPID() else { return nil }
-        let file = directory.appendingPathComponent("jpserver-\(jobPID).json")
+        guard let job = jobProbe.job() else { return nil }
+        let file = directory.appendingPathComponent("jpserver-\(job.pid).json")
         guard case .success(let data) = fileSystem.readPrivateInfoFile(at: file),
               case .success(let candidate) = parseCandidate(data: data, file: file),
-              candidate.pid == jobPID,
+              candidate.pid == job.pid,
               validateLiveLoopback(candidate) == nil
         else { return nil }
-        return BackgroundServerStaleness.evaluate(
-            jobPID: jobPID,
-            candidates: [staleCandidate(candidate)],
+        return evaluateStale(job: job, candidates: [candidate])
+    }
+
+    /// `BackgroundServerStaleness` for `job`, only when it runs this app's
+    /// own helper and the app has a team identifier: an unsigned or ad-hoc
+    /// build never restarts anything.
+    private func evaluateStale(
+        job: BackgroundServerJobInfo, candidates: [ParsedCandidate]
+    ) -> StaleBackgroundServer? {
+        BackgroundServerStaleness.evaluate(
+            job: job,
+            helperPath: probe.helperPath,
+            hasTeam: !(probe.teamIdentifier ?? "").isEmpty,
+            candidates: candidates.map(staleCandidate),
             bundledVersion: probe.bundledVersion,
             probe: jobProbe)
     }
@@ -338,12 +349,8 @@ struct MenuBarServerDiscovery: Sendable {
         // scan, and only then.
         var staleServer: StaleBackgroundServer?
         var staleKey: ServerKey?
-        if primaryKey == nil, !liveValidated.isEmpty, let jobPID = jobProbe.jobPID() {
-            staleServer = BackgroundServerStaleness.evaluate(
-                jobPID: jobPID,
-                candidates: liveValidated.map(staleCandidate),
-                bundledVersion: probe.bundledVersion,
-                probe: jobProbe)
+        if primaryKey == nil, !liveValidated.isEmpty, let job = jobProbe.job() {
+            staleServer = evaluateStale(job: job, candidates: liveValidated)
             if let staleServer, let match = liveValidated.first(where: { $0.pid == staleServer.pid }) {
                 staleKey = ServerKey(pid: match.pid, url: match.url)
             }

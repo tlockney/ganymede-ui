@@ -565,8 +565,11 @@ final class MCPSettingsController {
     /// `finished` runs on the main actor with whether a restart ran or failed
     /// (so the status may have changed), before an error is set. A restart
     /// already waiting covers a later change (`BackgroundServerRestartGate`).
-    func restartBackgroundServer(finished: @escaping @MainActor (Bool) -> Void = { _ in }) {
-        guard gate.request(status: backgroundStatus()) else { return }
+    /// Returns whether a restart was queued: when not (the server isn't
+    /// enabled, or one is already waiting), `finished` never runs.
+    @discardableResult
+    func restartBackgroundServer(finished: @escaping @MainActor (Bool) -> Void = { _ in }) -> Bool {
+        guard gate.request(status: backgroundStatus()) else { return false }
         let previous = restartTask
         let backend = self.backend
         restartTask = Task { [weak self] in
@@ -585,6 +588,7 @@ final class MCPSettingsController {
             // server is no longer enabled: a failed restart shows its error.
             self.restartError = result.error
         }
+        return true
     }
 
     /// Waits for the restarts asked for so far (tests).

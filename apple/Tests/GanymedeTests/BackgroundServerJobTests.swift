@@ -31,12 +31,37 @@ final class BackgroundServerJobTests: XCTestCase {
     }
     """
 
-    func testTheJobsOwnPIDIsTheFirstPIDLine() {
-        XCTAssertEqual(LaunchctlPrint.pid(from: printed), 123)
+    func testTheJobsOwnPIDAndProgramAreTheFirstLines() {
+        XCTAssertEqual(
+            LaunchctlPrint.job(from: printed),
+            BackgroundServerJobInfo(
+                pid: 123, program: "/Applications/Ganymede.app/Contents/Helpers/ganymede"))
     }
 
-    func testNestedPIDKeysAfterTheJobsOwnDoNotWin() {
-        XCTAssertEqual(LaunchctlPrint.pid(from: "\tpid = 77\n\t\t\tpid = 5\n"), 77)
+    func testNestedKeysAfterTheJobsOwnDoNotWin() {
+        XCTAssertEqual(
+            LaunchctlPrint.job(from: "\tpid = 77\n\t\t\tpid = 5\n")?.pid, 77)
+        let output = """
+        \tprogram = /Applications/Ganymede.app/Contents/Helpers/ganymede
+        \tpid = 77
+        \tendpoints = {
+        \t\tdetails = {
+        \t\t\tprogram = /tmp/other
+        \t\t\tpid = 5
+        \t\t}
+        \t}
+        """
+        XCTAssertEqual(
+            LaunchctlPrint.job(from: output),
+            BackgroundServerJobInfo(
+                pid: 77, program: "/Applications/Ganymede.app/Contents/Helpers/ganymede"))
+    }
+
+    func testAJobWithoutAProgramLineHasANilProgram() {
+        XCTAssertEqual(
+            LaunchctlPrint.job(from: "\tpid = 77\n"), BackgroundServerJobInfo(pid: 77, program: nil))
+        // Other keys that start with "program" are not the job's program.
+        XCTAssertNil(LaunchctlPrint.job(from: "\tprogram identifier = y\n\tpid = 3\n")?.program)
     }
 
     func testALoadedJobThatIsNotRunningHasNoPID() {
@@ -46,22 +71,22 @@ final class BackgroundServerJobTests: XCTestCase {
         \tlast exit code = 0
         }
         """
-        XCTAssertNil(LaunchctlPrint.pid(from: output))
+        XCTAssertNil(LaunchctlPrint.job(from: output))
     }
 
     func testAMissingJobHasNoPID() {
-        XCTAssertNil(LaunchctlPrint.pid(
+        XCTAssertNil(LaunchctlPrint.job(
             from: "Could not find service \"com.ganymede-server.Ganymede.server\" in domain for user gui: 501\n"))
-        XCTAssertNil(LaunchctlPrint.pid(from: ""))
+        XCTAssertNil(LaunchctlPrint.job(from: ""))
     }
 
     func testPIDZeroAndNonNumbersAreIgnored() {
-        XCTAssertNil(LaunchctlPrint.pid(from: "\tpid = 0\n"))
-        XCTAssertNil(LaunchctlPrint.pid(from: "\tpid = \n\tpid = abc\n"))
-        XCTAssertNil(LaunchctlPrint.pid(from: "\tpid = 99999999999\n"))
-        XCTAssertEqual(LaunchctlPrint.pid(from: "\tpid = -4\n\tpid = 8\n"), 8)
+        XCTAssertNil(LaunchctlPrint.job(from: "\tpid = 0\n"))
+        XCTAssertNil(LaunchctlPrint.job(from: "\tpid = \n\tpid = abc\n"))
+        XCTAssertNil(LaunchctlPrint.job(from: "\tpid = 99999999999\n"))
+        XCTAssertEqual(LaunchctlPrint.job(from: "\tpid = -4\n\tpid = 8\n")?.pid, 8)
         // Other keys that end in "pid" are not the job's pid.
-        XCTAssertNil(LaunchctlPrint.pid(from: "\tspawn pid = 8\n\tparent pid = 9\n"))
+        XCTAssertNil(LaunchctlPrint.job(from: "\tspawn pid = 8\n\tparent pid = 9\n"))
     }
 
     // MARK: Staleness
@@ -76,16 +101,39 @@ final class BackgroundServerJobTests: XCTestCase {
             root: URL(fileURLWithPath: "/Users/me", isDirectory: true), version: version)
     }
 
+    private let helperPath = "/Applications/Ganymede.app/Contents/Helpers/ganymede"
+
     private func evaluate(
         jobPID: Int32? = 100,
+        program: String? = "/Applications/Ganymede.app/Contents/Helpers/ganymede",
+        hasTeam: Bool = true,
         candidates: [BackgroundServerStaleCandidate]? = nil,
         bundled: String? = "0.21.0",
         start: Date? = nil,
         helper: Date? = nil
     ) -> StaleBackgroundServer? {
         BackgroundServerStaleness.evaluate(
-            jobPID: jobPID, candidates: candidates ?? [candidate()], bundledVersion: bundled,
-            startDate: start, helperCreated: helper)
+            jobPID: jobPID, jobProgram: program, helperPath: helperPath, hasTeam: hasTeam,
+            candidates: candidates ?? [candidate()], bundledVersion: bundled,
+            startDate: start, helperChanged: helper)
+    }
+
+    func testAJobThatRunsAnotherProgramIsNeverStale() {
+        XCTAssertNotNil(evaluate())
+        XCTAssertNil(evaluate(program: "/opt/homebrew/bin/ganymede"))
+        XCTAssertNil(evaluate(program: "/Applications/Other.app/Contents/Helpers/ganymede"))
+        XCTAssertNil(evaluate(program: nil))
+    }
+
+    func testTheProgramIsComparedStandardized() {
+        XCTAssertNotNil(evaluate(
+            program: "/Applications/./Ganymede.app/Contents/../Contents/Helpers/ganymede"))
+    }
+
+    func testAnAppWithoutATeamIdentifierNeverActs() {
+        XCTAssertNil(evaluate(hasTeam: false))
+        XCTAssertNil(evaluate(
+            hasTeam: false, bundled: "0.20.0", start: started, helper: started.addingTimeInterval(60)))
     }
 
     func testNoJobPIDIsNeverStale() {
@@ -154,23 +202,28 @@ final class BackgroundServerJobTests: XCTestCase {
     }
 
     private struct FakeJob: BackgroundServerJobProbe {
-        var pid: Int32?
+        var info: BackgroundServerJobInfo?
         var start: Date?
         var helper: Date?
-        func jobPID() -> Int32? { pid }
+        func job() -> BackgroundServerJobInfo? { info }
         func startDate(of pid: Int32) -> Date? { start }
-        func helperCreationDate() -> Date? { helper }
+        func helperChangeDate() -> Date? { helper }
     }
 
     func testTheProbeOverloadReadsTheDatesOfTheJobsProcess() {
-        let job = FakeJob(pid: 100, start: started, helper: started.addingTimeInterval(60))
-        XCTAssertEqual(
+        let info = BackgroundServerJobInfo(pid: 100, program: helperPath)
+        let job = FakeJob(info: info, start: started, helper: started.addingTimeInterval(60))
+        func run(
+            _ info: BackgroundServerJobInfo?, hasTeam: Bool = true
+        ) -> StaleBackgroundServer? {
             BackgroundServerStaleness.evaluate(
-                jobPID: job.jobPID(), candidates: [candidate()], bundledVersion: "0.20.0", probe: job
-            )?.reason,
-            .helperReplaced)
-        XCTAssertNil(BackgroundServerStaleness.evaluate(
-            jobPID: nil, candidates: [candidate()], bundledVersion: "0.20.0", probe: job))
+                job: info, helperPath: helperPath, hasTeam: hasTeam, candidates: [candidate()],
+                bundledVersion: "0.20.0", probe: job)
+        }
+        XCTAssertEqual(run(info)?.reason, .helperReplaced)
+        XCTAssertNil(run(nil))
+        XCTAssertNil(run(info, hasTeam: false))
+        XCTAssertNil(run(BackgroundServerJobInfo(pid: 100, program: "/opt/homebrew/bin/ganymede")))
     }
 }
 #endif
