@@ -1393,4 +1393,88 @@ final class HubSignInTests: XCTestCase {
         done.responseFailed(status: 500, path: "/")
         XCTAssertEqual(done.phase, .minting)
     }
+
+    // MARK: Google's sign-in (#1283)
+
+    func testGoogleSignInHostMatcher() throws {
+        let cases: [(String, Bool)] = [
+            ("https://accounts.google.com/o/oauth2/auth?client_id=x", true),
+            ("https://ACCOUNTS.Google.com/signin", true),
+            ("https://accounts.google.com:443/signin", true),
+            ("https://accounts.google.com./signin", true),
+            ("https://sub.accounts.google.com/signin", true),
+            ("https://accounts.google.com:8443/signin", false),
+            ("http://accounts.google.com/signin", false),
+            ("https://accounts.google.com.evil.test/signin", false),
+            ("https://notaccounts.google.com/signin", false),
+            ("https://google.com/", false),
+            ("https://www.google.com/", false),
+            ("https://evil.test/accounts.google.com", false),
+            ("https://accounts.google.com@evil.test/", false),
+            ("https://hub.example/hub/login", false),
+            ("about:blank", false),
+        ]
+        for (text, expected) in cases {
+            let url = try XCTUnwrap(URL(string: text), text)
+            XCTAssertEqual(HubServer.isGoogleSignIn(url), expected, text)
+        }
+    }
+
+    func testMainFrameToGoogleIsRefused() throws {
+        var state = HubSignInState()
+        XCTAssertTrue(state.retry())
+        let google = try XCTUnwrap(URL(string: "https://accounts.google.com/signin"))
+        XCTAssertFalse(state.navigationAllowed(to: google, isMainFrame: true))
+        XCTAssertEqual(state.phase, .googleRefused)
+    }
+
+    func testSubframeToGoogleAndOtherPagesAreAllowed() throws {
+        var state = HubSignInState()
+        XCTAssertTrue(state.retry())
+        let google = try XCTUnwrap(URL(string: "https://accounts.google.com/signin"))
+        let hub = try XCTUnwrap(URL(string: "https://hub.example/hub/login"))
+        XCTAssertTrue(state.navigationAllowed(to: google, isMainFrame: false))
+        XCTAssertTrue(state.navigationAllowed(to: hub, isMainFrame: true))
+        XCTAssertEqual(state.phase, .loading)
+    }
+
+    func testNothingMintsAfterGoogleRefused() throws {
+        var state = HubSignInState()
+        XCTAssertTrue(state.retry())
+        let google = try XCTUnwrap(URL(string: "https://accounts.google.com/signin"))
+        XCTAssertFalse(state.navigationAllowed(to: google, isMainFrame: true))
+        // The page before it finishing, or the Token page loading, mints nothing.
+        XCTAssertFalse(state.pageFinished(isTokenPage: true))
+        XCTAssertFalse(state.pageFinished(isTokenPage: false))
+        state.loadFailed(cancelled: false, code: nil, description: "interrupted")
+        state.responseFailed(status: 500, path: "/x")
+        XCTAssertEqual(state.phase, .googleRefused)
+        XCTAssertEqual(state.generation, 0)
+        // Cancel after it has nothing to sweep: no token was made.
+        XCTAssertFalse(state.sweepsOnCancel(onHub: true))
+    }
+
+    func testGoogleRefusedReplacesAMintInFlight() throws {
+        var state = HubSignInState()
+        XCTAssertTrue(state.retry())
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        let google = try XCTUnwrap(URL(string: "https://accounts.google.com/signin"))
+        XCTAssertFalse(state.navigationAllowed(to: google, isMainFrame: true))
+        // A token the mint makes late is deleted, not used, and a failure
+        // doesn't replace the refused state.
+        XCTAssertEqual(
+            state.mintFinished(.token("t", id: "i", user: "u"), generation: 1), .discard(id: "i", user: "u"))
+        XCTAssertEqual(state.mintFinished(.failed(status: 500, message: ""), generation: 1), .none)
+        XCTAssertEqual(state.phase, .googleRefused)
+        // It made a token, so Cancel sweeps.
+        XCTAssertTrue(state.sweepsOnCancel(onHub: true))
+    }
+
+    func testGoogleIsAllowedAfterClose() throws {
+        var state = HubSignInState()
+        state.cancel()
+        let google = try XCTUnwrap(URL(string: "https://accounts.google.com/signin"))
+        XCTAssertTrue(state.navigationAllowed(to: google, isMainFrame: true))
+        XCTAssertNotEqual(state.phase, .googleRefused)
+    }
 }
