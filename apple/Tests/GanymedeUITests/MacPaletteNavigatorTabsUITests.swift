@@ -21,7 +21,13 @@ final class MacPaletteNavigatorTabsUITests: GanymedeUITestCase {
         let row = app.webViews.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@", text))
             .firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 15), "a palette row for \(text)")
+        let ok = row.waitForExistence(timeout: 15)
+        if !ok {
+            let web = app.webViews.firstMatch.debugDescription
+            let att = XCTAttachment(string: web); att.lifetime = .keepAlways; add(att)
+            print("DBGTREE-BEGIN\n" + app.webViews.firstMatch.debugDescription + "\nDBGTREE-END")
+        }
+        XCTAssertTrue(ok, "a palette row for \(text)")
         app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
     }
 
