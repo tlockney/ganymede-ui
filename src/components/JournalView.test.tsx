@@ -13,6 +13,11 @@ import {
   savePosition,
   sourceFingerprint,
 } from '../lib/journal';
+import {
+  NOTIFY_FINISHED_LABEL,
+  notifyFinishedEnabled,
+  resetNotifySettingsForTests,
+} from '../lib/journal-notify-settings';
 import type { NotebookRoom } from '../lib/room';
 import { JournalView } from './JournalView';
 
@@ -1397,5 +1402,67 @@ describe('clean-run badge (#702, ganymede#944)', () => {
       expect(screen.queryByText('Ran from a fresh kernel')).not.toBeInTheDocument();
       view.unmount();
     }
+  });
+});
+
+describe('JournalView notifications (#1391)', () => {
+  const post = vi.fn();
+  const key = { server: 'http://s', path: 'Trend.ipynb' };
+  const askCell = (id: string, source = 'Which file should I use?') => ({
+    id,
+    cell_type: 'markdown' as const,
+    source,
+    metadata: agent('note'),
+  });
+
+  beforeEach(() => {
+    post.mockClear();
+    (globalThis as { webkit?: unknown }).webkit = {
+      messageHandlers: { notify: { postMessage: post } },
+    };
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    resetNotifySettingsForTests();
+  });
+  afterEach(() => {
+    delete (globalThis as { webkit?: unknown }).webkit;
+    vi.restoreAllMocks();
+    resetNotifySettingsForTests();
+  });
+
+  it('tells the app when the agent asks, and not about the history it opened with', async () => {
+    const nb = journal();
+    nb.addCell(askCell('old'));
+    show(nb, undefined, { positionKey: key });
+    expect(post).not.toHaveBeenCalled();
+    await act(async () => {
+      changedElsewhere(nb, other => other.addCell(askCell('new')));
+    });
+    await waitFor(() => expect(post).toHaveBeenCalledOnce());
+    expect(post).toHaveBeenCalledWith({
+      id: 'Trend.ipynb#new',
+      title: 'Agent asks in Trend',
+      body: 'Which file should I use?',
+      path: 'Trend.ipynb',
+    });
+  });
+
+  it('says nothing while the journal is in view', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const nb = journal();
+    show(nb, undefined, { positionKey: key });
+    await act(async () => {
+      changedElsewhere(nb, other => other.addCell(askCell('new')));
+    });
+    await new Promise(r => setTimeout(r, 50));
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('keeps the per-journal "Notify when finished" switch off until it is turned on', async () => {
+    show(journal(), undefined, { positionKey: key });
+    const box = screen.getByRole('checkbox', { name: NOTIFY_FINISHED_LABEL });
+    expect(box).not.toBeChecked();
+    await userEvent.click(box);
+    expect(box).toBeChecked();
+    expect(notifyFinishedEnabled(key.server, key.path)).toBe(true);
   });
 });

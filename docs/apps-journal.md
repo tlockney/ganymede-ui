@@ -121,3 +121,35 @@ agent sends no acknowledgement yet. Once the agent answers, the chip is
 **request · answered · Go to reply**, a button that scrolls to the reply
 (and pauses following), or the plain `request · answered` when the reply
 isn't in the notebook.
+
+## Notifications
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+A journal can tell you when it needs you, so you don't have to watch it.
+
+- **The agent asks you something.** On by default. When the agent writes a
+  Markdown cell that ends on a question (`?`) or has a line that starts with
+  an `@` mention (`@thomas can you check the units`), the app shows a
+  notification with the cell's first line. Code the agent ran and steps it
+  recorded never notify, and neither does text inside a code fence. Turn it
+  off with **Notify when the agent asks**, in Settings or in the journal's
+  header.
+- **The agent finishes.** Off by default, per journal: turn on **Notify when
+  finished** in the journal's header. You are told when the last agent
+  leaves the room, which is when its session ends.
+- **Never for what you are looking at.** There is no notification while the
+  journal is showing in a window that has focus, and none for the cells that
+  were already there when you opened it. Each question notifies once.
+
+On the Mac, iPad and iPhone the app shows the notification, and asks your
+permission the first time one is shown; if you say no, or turn Ganymede off
+in System Settings, none shows. Tapping a notification opens that journal.
+In a browser, notifications use the browser's own permission: the page asks
+when you turn **Notify when the agent asks** on in Settings, and shows
+nothing until you allow it.
+
+A journal notifies while it is open as a journal view in a window or tab of
+Ganymede; one that is closed, or shown as a notebook, is not watched.

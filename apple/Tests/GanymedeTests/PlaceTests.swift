@@ -63,6 +63,14 @@ final class PlaceTests: XCTestCase {
         XCTAssertEqual(Set(allowed.map { "\($0)" }), ["settings", "nativeChrome", "agentKeys", "openFile"])
     }
 
+    func testNotificationsAreThisDevicesOnly() {
+        // A tap opens the notebook by its path on this device's server (#1391).
+        XCTAssertTrue(Place.thisDevice.allows(.notify))
+        XCTAssertTrue(Place.thisMac(id).allows(.notify))
+        XCTAssertFalse(Place.machine(id).allows(.notify))
+        XCTAssertFalse(Place.machine(id).handlerNames(PlaceSettings(usesDevice: true)).contains("notify"))
+    }
+
     func testKernelLocationIsThisDevicesOnly() {
         let capability = Place.Capability.kernelLocation
         XCTAssertTrue(Place.thisDevice.allows(capability), "\(capability)")
@@ -192,7 +200,7 @@ final class PlaceTests: XCTestCase {
         for uses in [true, false] {
             XCTAssertEqual(
                 Place.thisDevice.handlerNames(PlaceSettings(usesDevice: uses)),
-                ["kernelRelay", "deviceRemote", "openFile", "state", "document", "agentKeys", "settings"])
+                ["kernelRelay", "deviceRemote", "openFile", "state", "document", "agentKeys", "settings", "notify"])
         }
     }
 

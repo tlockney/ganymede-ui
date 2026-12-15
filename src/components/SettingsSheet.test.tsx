@@ -9,6 +9,11 @@ import {
   DEFAULT_SETTINGS,
 } from '@ganymede-ui/agent/settings';
 import { SettingsSheet, type AgentModels } from './SettingsSheet';
+import {
+  NOTIFY_ASKS_LABEL,
+  notifyAsksEnabled,
+  resetNotifySettingsForTests,
+} from '../lib/journal-notify-settings';
 import { resetThemeForTests } from '../lib/app-theme';
 import {
   PYODIDE_INSTALL_PACKAGES_LABEL,
@@ -42,6 +47,7 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   resetThemeForTests();
+  resetNotifySettingsForTests();
 });
 
 describe('SettingsSheet', () => {
@@ -525,5 +531,31 @@ describe('SettingsSheet Python (Pyodide)', () => {
     expect(
       screen.queryByRole('checkbox', { name: PYODIDE_INSTALL_PACKAGES_LABEL }),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe('SettingsSheet journal notifications', () => {
+  const askToggle = () => screen.getByRole('checkbox', { name: NOTIFY_ASKS_LABEL });
+
+  it('is on by default and saves off, then on again', async () => {
+    const { unmount } = renderSheet();
+    expect(askToggle()).toBeChecked();
+    await userEvent.click(askToggle());
+    await userEvent.click(save());
+    expect(notifyAsksEnabled()).toBe(false);
+    unmount();
+
+    renderSheet();
+    expect(askToggle()).not.toBeChecked();
+    await userEvent.click(askToggle());
+    await userEvent.click(save());
+    expect(notifyAsksEnabled()).toBe(true);
+  });
+
+  it('discards an unsaved toggle on Cancel', async () => {
+    renderSheet();
+    await userEvent.click(askToggle());
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(notifyAsksEnabled()).toBe(true);
   });
 });

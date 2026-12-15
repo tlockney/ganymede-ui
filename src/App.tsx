@@ -135,6 +135,7 @@ import { sendTestReport } from './lib/crash-reports';
 import { useSignals } from './lib/useSignal';
 import { fileActions, within } from './lib/file-actions';
 import { moveChosenViews, movePositions } from './lib/journal';
+import { moveNotifyFinished } from './lib/journal-notify-settings';
 import { getLocalRecoveryStore } from './lib/local-recovery';
 import { useFileSearch } from './lib/search';
 import {
@@ -367,6 +368,7 @@ export function App() {
       const scope = recentsKey(b.config);
       moveChosenViews(scope, from, to);
       movePositions(scope, from, to);
+      moveNotifyFinished(scope, from, to);
       // The recent consoles in it follow, as the one shown does (#735).
       moveConsoleFolders(scope, from, to);
       moveAgentStorageKeys(scope, from, to);
@@ -496,6 +498,7 @@ export function App() {
         const scope = recentsKey(b.config);
         moveChosenViews(scope, from, to);
         movePositions(scope, from, to);
+        moveNotifyFinished(scope, from, to);
         moveAgentStorageKeys(scope, from, to);
         void getLocalRecoveryStore().moveUnder(scope, from, to);
       }

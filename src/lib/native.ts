@@ -1073,6 +1073,7 @@ const APP_HANDLERS = [
   'appCommand',
   'openFile',
   'openTab',
+  'notify',
   'agent',
   'agentKeys',
   'kernelRelay',
@@ -1120,6 +1121,36 @@ export function openTab(
   request: { path: string } | { console: 'duckdb'; folder: string; session?: string },
 ): void {
   handler('openTab')?.postMessage(request);
+}
+
+/** A local notification for the app to show (#1391). */
+export type NativeNotification = {
+  /** Which notification: the app replaces one it showed with the same id. */
+  id: string;
+  title: string;
+  body: string;
+  /** The notebook a tap opens, a path on the page's server (`ganymede://open?path=`). */
+  path: string;
+};
+
+/**
+ * Whether the app shows local notifications (#1391): the Mac, iPad and
+ * iPhone apps register a `notify` handler for this device's windows; a
+ * browser, and a connected machine's window, have none.
+ */
+export function canNotifyNatively(): boolean {
+  return !!handler('notify');
+}
+
+/**
+ * Asks the app to show a notification, which asks the person's permission
+ * the first time one is needed. False when there is no `notify` handler.
+ */
+export function postNotification(notification: NativeNotification): boolean {
+  const h = handler('notify');
+  if (!h) return false;
+  h.postMessage(notification);
+  return true;
 }
 
 /** Exposes `hooks` to the app until the returned function is called. */

@@ -133,6 +133,10 @@ enum Place: Hashable, Codable {
         case appLinks
         /// The page's Settings tab messages.
         case settings
+        /// The page's `notify` message (#1391): a local notification for a
+        /// journal. This device's windows only: a tap opens the notebook by
+        /// its path on this device's own server, which a machine's isn't.
+        case notify
         /// Where this Mac's kernels run (Runs On, Kernel > Advanced): a
         /// setting of this device, not of a machine's window.
         case kernelLocation
@@ -240,6 +244,7 @@ enum Place: Hashable, Codable {
         if allows(.nativeChrome, settings) { names += ["state", "document"] }
         if allows(.agentKeys, settings) { names.append("agentKeys") }
         if allows(.settings, settings) { names.append("settings") }
+        if allows(.notify, settings) { names.append("notify") }
         return names
     }
 
