@@ -147,7 +147,7 @@ enum AgentCodeHighlighter {
     /// Not after `.` or a name character, so `x.using = 1` and `abusing x =`
     /// don't match.
     private static let usingDeclaration = try? NSRegularExpression(
-        pattern: #"(?<![\p{L}\p{N}_$.])(?:(await)[ \t]+)?(using)[ \t]+([\p{L}_$][\p{L}\p{N}_$]*)[ \t]*(=(?![=>])|:|(?:of|in)(?![\p{L}\p{N}_$]))"#)
+        pattern: #"(?<![\p{L}\p{N}_$.])(?:(await)[ \t]+)?(using)[ \t]+([\p{L}_$][\p{L}\p{N}_$]*)[ \t]*(=(?![=>])|:|(?<=[ \t])(?:of|in)(?![\p{L}\p{N}_$]))"#)
     /// The end of the text before a `(` that opens a `for` head.
     private static let forHeadStart = try? NSRegularExpression(pattern: #"\bfor\s*(?:await\s*)?\(\s*$"#)
     /// Capture heads whose text is never code.
@@ -164,14 +164,18 @@ enum AgentCodeHighlighter {
     ///
     /// So the text is scanned for `using <name> =` (also `using <name>: T =`,
     /// and `of` / `in` inside a `for` head) where a statement starts: the
-    /// start of the code or of a line, or after `;`, `{` or `}`, or right
-    /// after `for (` / `for await (`, which may be on the previous line. A
+    /// start of the code or of a line, or after `;`, `{`, `}`, `:` (`case 1:
+    /// using x = 1`) or a same-line block comment, or right after `for (` /
+    /// `for await (`, which may be on the previous line. A
     /// call (`using(x)`), an assignment (`using = 1`), a member (`using.foo`,
     /// `x.using`) or a declared name (`let using = 1`) has no name after
     /// `using`, so it doesn't match, as in a cell. A match inside a string,
-    /// template or comment (by the captures already made) is skipped, and so
-    /// is one that starts a line right after a `>` when `jsx` is set, which
-    /// is JSX text. Further declarators (`using r = 1, s = 2`) get their
+    /// template or comment (by the captures already made) is skipped. So is
+    /// one that follows `=>` (an arrow's body is an expression, plain in a
+    /// cell), and, when `jsx` is set, one right after any other `>`, which is
+    /// JSX text. Known gap: later lines of the same JSX text, or
+    /// text after a `{expr}`, are not told from code, so `using x = 1` there
+    /// is still colored. Further declarators (`using r = 1, s = 2`) get their
     /// names colored as definitions: the initializer is scanned for a `,` at
     /// the top level of brackets, outside strings, templates and comments,
     /// followed by `name =` or `name: T =`. The captures the grammar made for
@@ -192,6 +196,12 @@ enum AgentCodeHighlighter {
                 }
                 return span.range.location <= position && position < span.range.location + span.range.length
             }
+        }
+        func commentStart(containing position: Int) -> Int? {
+            spans.first { span in
+                span.name.split(separator: ".").first == "comment"
+                    && span.range.location <= position && position < span.range.location + span.range.length
+            }?.range.location
         }
         // Drops what the grammar made of the tokens, so the old colors are
         // replaced, not layered under the new ones, then adds the new ones.
@@ -214,11 +224,19 @@ enum AgentCodeHighlighter {
             let nameRange = match.range(at: 3)
             let start = match.range.location
             guard usingRange.location != NSNotFound, nameRange.location != NSNotFound else { continue }
-            // Where a statement starts, or a `for` head.
+            // Where a statement starts, or a `for` head. A block comment on
+            // the same line (`/* c */ using x = 1`) is stepped over.
             var index = start
-            while index > 0, [0x20, 0x09].contains(units[index - 1]) { index -= 1 }
+            while true {
+                while index > 0, [0x20, 0x09].contains(units[index - 1]) { index -= 1 }
+                guard index >= 2, units[index - 1] == 0x2F, units[index - 2] == 0x2A,
+                    let opener = commentStart(containing: index - 1)
+                else { break }
+                index = opener
+            }
             var atStatement = index == 0
-            if index > 0, [0x0A, 0x0D, 0x3B, 0x7B, 0x7D].contains(units[index - 1]) { // newline, `;`, `{`, `}`
+            if index > 0, [0x0A, 0x0D, 0x3B, 0x7B, 0x7D, 0x3A].contains(units[index - 1]) {
+                // newline, `;`, `{`, `}`, and `:` (`case 1: using x = 1`, a label)
                 atStatement = true
             }
             // The last character before, past newlines too: a `for (` head
@@ -234,8 +252,12 @@ enum AgentCodeHighlighter {
                 if inForHead { atStatement = true }
             }
             guard atStatement else { continue }
-            // JSX text, after a tag's `>` (not an arrow's `=>`).
-            if jsx, before > 0, units[before - 1] == 0x3E, before < 2 || units[before - 2] != 0x3D { continue }
+            // After `=>` the line is an arrow's expression body, which a cell
+            // leaves plain. After another `>` in JSX it is JSX text.
+            if before > 0, units[before - 1] == 0x3E {
+                let arrow = before >= 2 && units[before - 2] == 0x3D
+                if arrow || jsx { continue }
+            }
             let follower = text.substring(with: match.range(at: 4))
             // `of` / `in` end a declaration only in a `for` head.
             if follower != "=", follower != ":", !inForHead { continue }

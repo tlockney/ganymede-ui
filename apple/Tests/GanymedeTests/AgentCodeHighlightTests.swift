@@ -571,6 +571,81 @@ final class AgentCodeHighlightTests: XCTestCase {
         }
     }
 
+    func testUsingAfterAGreaterThanDependsOnJSXAndArrows() {
+        // Each condition of the `>` guard decides alone. In a TypeScript
+        // fence (no JSX) a `>` that ends a type does not hide a declaration
+        // on the next line; Lezer colors it (checked with
+        // `@lezer/javascript`'s `ts` dialect).
+        let afterType = "type Ag1 = B<C>\nusing ag2 = y"
+        // After `=>` the line is an arrow's body: Lezer leaves
+        // `using ag4 = y` plain (a name, then `ag4`, `=`) in the JS and TS
+        // dialects alike, so a fence does too, whatever the language.
+        let afterArrow = "const ag3 = () =>\nusing ag4 = y"
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        guard let type = AgentCodeHighlighter.highlight(afterType, language: .typescript, palette: palette) else {
+            return XCTFail(grammarFailure("typescript"))
+        }
+        XCTAssertEqual(color(of: "ag2", in: type), palette.definition.color, "after a type's > in TypeScript")
+        XCTAssertEqual(color(of: "using ag2", in: type), palette.keyword.color, "after a type's > in TypeScript")
+        for language in [TextLanguage.typescript, .javascript, .tsx] {
+            guard let arrow = AgentCodeHighlighter.highlight(afterArrow, language: language, palette: palette) else {
+                return XCTFail(grammarFailure("\(language)"))
+            }
+            XCTAssertNotEqual(color(of: "ag4", in: arrow), palette.definition.color, "arrow body \(language)")
+            XCTAssertNotEqual(color(of: "using ag4", in: arrow), palette.keyword.color, "arrow body \(language)")
+        }
+        // The same pass directly: `jsx` alone decides for a type's `>`.
+        let plain = AgentCodeHighlighter.addingUsingDeclarations(to: [], code: afterType, jsx: false)
+        let asJSX = AgentCodeHighlighter.addingUsingDeclarations(to: [], code: afterType, jsx: true)
+        XCTAssertEqual(plain.filter { $0.name == "definition" }.count, 1)
+        XCTAssertTrue(asJSX.isEmpty)
+    }
+
+    func testUsingStatementStartsAfterBracesLabelsAndComments() {
+        // Lezer colors `using` as a declaration after each of these
+        // (`if (a) {} using x = y`, `case 1: using x = y`, `/* c */ using
+        // x = y`, `outer: using x = y`), so a fence does too.
+        let code = """
+        if (a) {} using sb1 = y;
+        switch (a) { case 1: using sb2 = y }
+        /* c */ using sb3 = y;
+        outer: using sb4 = y;
+        """
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        for language in [TextLanguage.typescript, .javascript] {
+            guard let attributed = AgentCodeHighlighter.highlight(code, language: language, palette: palette) else {
+                return XCTFail(grammarFailure("\(language)"))
+            }
+            for name in ["sb1", "sb2", "sb3", "sb4"] {
+                XCTAssertEqual(color(of: name, in: attributed), palette.definition.color, "\(name) \(language)")
+                XCTAssertEqual(color(of: "using \(name)", in: attributed), palette.keyword.color, "using \(name) \(language)")
+            }
+        }
+        // The `/* c */` step uses the comment's own span, so a `*/` that
+        // ends a string stays what it was.
+        let inString = "const s = \"x */ using sb5 = y\""
+        XCTAssertEqual(
+            AgentCodeHighlighter.addingUsingDeclarations(
+                to: [AgentCodeHighlightSpan(range: NSRange(location: 10, length: 20), name: "string", pattern: 0)],
+                code: inString
+            ).filter { $0.name == "definition" }.count, 0)
+    }
+
+    func testUsingBeforeOfNeedsASpace() {
+        // `uxof` is the bound name; `of` after a name with no space is part
+        // of it, as in a cell.
+        let code = "for (using uxof of ys) {}"
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        for language in [TextLanguage.typescript, .javascript] {
+            guard let attributed = AgentCodeHighlighter.highlight(code, language: language, palette: palette) else {
+                return XCTFail(grammarFailure("\(language)"))
+            }
+            XCTAssertEqual(color(of: "uxof", in: attributed), palette.definition.color, "name \(language)")
+        }
+        let spans = AgentCodeHighlighter.addingUsingDeclarations(to: [], code: "for (using uxof of ys) {}")
+        XCTAssertEqual(spans.filter { $0.name == "definition" }.map(\.range), [NSRange(location: 11, length: 4)])
+    }
+
     func testUsingDeclarationSpansReplaceTheGrammarsCaptures() {
         // The captures a grammar made for the tokens are dropped, not
         // layered under the new ones; others are kept.
