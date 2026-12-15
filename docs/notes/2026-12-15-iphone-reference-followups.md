@@ -13,8 +13,9 @@ Findings from the review of #1208.
   nothing covers it, and the recorded host view is in a window
   (`phonePageShouldRehost`, unit tested; a covered screen's host is out of
   one, and a page put there would be suspended and reloaded, #1185), it goes
-  back. The flag bookkeeping has a unit test
-  (`testWebViewStoreKeepsTheCoveredFlagUntilRehost`).
+  back. The flag lives in `PhoneReferenceCover` (`PhoneChromeState.swift`),
+  since `WebView.swift` isn't in the unit-test targets; its bookkeeping has a
+  unit test (`testReferenceCoverStaysUntilRehost`).
 - When SwiftUI replaces or frees the host on Back, no fallback is needed:
   `dismantleUIView` runs on the old one and `makeUIView` on the new screen
   returns the same `store.webView` (`made`), and SwiftUI's `addSubview` of it

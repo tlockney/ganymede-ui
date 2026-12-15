@@ -938,24 +938,21 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertFalse(phonePageShouldRehost(parked: true, coveredByReference: false, hostInWindow: false))
     }
 
-    #if os(iOS)
-    /// The covered flag is sticky (#1209): a plain `park()` (the server's
-    /// start reloads the page while a reference still covers it) must not
-    /// clear it; only `rehost()` does.
-    @MainActor
-    func testWebViewStoreKeepsTheCoveredFlagUntilRehost() {
-        let store = WebViewStore(sharesName: false, usesDevice: false)
-        XCTAssertFalse(store.coveredByReference)
-        store.park(coveredByReference: true)
-        XCTAssertTrue(store.coveredByReference)
-        store.park()
-        XCTAssertTrue(store.coveredByReference)
-        store.rehost()
-        XCTAssertFalse(store.coveredByReference)
-        store.park()
-        XCTAssertFalse(store.coveredByReference)
+    /// The covered flag is sticky (#1209): a plain park (the server's start
+    /// reloads the page while a reference still covers it) must not clear it;
+    /// only a rehost does.
+    func testReferenceCoverStaysUntilRehost() {
+        var cover = PhoneReferenceCover()
+        XCTAssertFalse(cover.covered)
+        cover.park(coveredByReference: true)
+        XCTAssertTrue(cover.covered)
+        cover.park(coveredByReference: false)
+        XCTAssertTrue(cover.covered)
+        cover.rehost()
+        XCTAssertFalse(cover.covered)
+        cover.park(coveredByReference: false)
+        XCTAssertFalse(cover.covered)
     }
-    #endif
 
     /// The page must wait in `parking` while a reference covers the notebook
     /// screen (#1185): UIKit takes a covered screen's views out of the window,

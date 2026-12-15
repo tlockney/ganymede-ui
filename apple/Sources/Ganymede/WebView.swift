@@ -357,11 +357,9 @@ final class WebViewStore {
     /// The view SwiftUI gave the page on the notebook screen, recorded by
     /// `WebView.updateUIView`: where a parked page goes back to (#1185).
     weak var hostContainer: UIView?
-    /// Whether a reference covers the notebook screen (#1209). Sticky: a park
-    /// for a reference sets it; a plain `park()` (the server's start loads the
-    /// page again, the list's `onAppear`) leaves it, and only `rehost` clears
-    /// it, as the reference goes away.
-    private(set) var coveredByReference = false
+    /// Whether a reference covers the notebook screen (#1209); sticky, see
+    /// `PhoneReferenceCover`.
+    private var cover = PhoneReferenceCover()
 
     /// Loads the page off screen, if it isn't already.
     func load(_ url: URL, page: PageModel, pageRoot: PageRoot, onOpenFile: @escaping (String) -> Void) {
@@ -406,8 +404,8 @@ final class WebViewStore {
     /// suspends a web view in no window: the page waits in `parking`, which is
     /// kept in a window of its own, so going Back finds it running.
     func park(coveredByReference: Bool = false) {
-        if coveredByReference { self.coveredByReference = true }
-        let covered = self.coveredByReference
+        cover.park(coveredByReference: coveredByReference)
+        let covered = cover.covered
         guard phonePageShouldPark(hostedCount: coordinator.hostedCount, coveredByReference: covered)
         else { return }
         // Nothing made (no page yet) has nowhere to go.
@@ -427,7 +425,7 @@ final class WebViewStore {
     /// SwiftUI gave it, which `updateUIView` recorded before the reference
     /// covered the screen.
     func rehost() {
-        coveredByReference = false
+        cover.rehost()
         guard let view = made, view.superview === parking, let host = hostContainer else { return }
         view.frame = host.bounds
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -442,7 +440,7 @@ final class WebViewStore {
     func rehostIfUncovered() {
         guard phonePageShouldRehost(
             parked: made?.superview === parking,
-            coveredByReference: coveredByReference,
+            coveredByReference: cover.covered,
             hostInWindow: hostContainer?.window != nil
         ) else { return }
         rehost()
