@@ -171,25 +171,27 @@ export class RenderedVega extends Widget implements IRenderMime.IRenderer {
       const fallback = typeof kernelSVG === 'string' && kernelSVG ? kernelSVG : null;
       const loadsUrl = specLoadsUrl(parseSpec(value));
       const untrustedData = !model.trusted && loadsUrl;
-      let dataFailed = false;
+      let dataError: string | null = null;
       let svg: string | null = null;
       // The kernel's SVG has the data in it; an untrusted spec can't load its own.
       if (!(untrustedData && fallback)) {
         svg = await vegaToSVG(this.mimeType, value, model.trusted, {
           resolver: this._resolver,
-          onDataError: () => (dataFailed = true),
+          onDataError: err => (dataError = err instanceof Error ? err.message : String(err)),
         });
       }
       if (!current()) return;
       this._clear();
       this._svg.node.hidden = false;
-      if (svg === null || (dataFailed && fallback)) {
+      if (svg === null || (dataError !== null && fallback)) {
         await drawSVG(fallback!);
         return;
       }
       await drawSVG(svg);
       if (untrustedData)
         this._show('jp-RenderedVega-note', "Data not loaded: this notebook isn't trusted.");
+      else if (dataError !== null)
+        this._show('jp-RenderedVega-note', `Data didn't load: ${dataError}`);
     } catch (err) {
       if (!current()) return;
       this._svg.node.hidden = true;

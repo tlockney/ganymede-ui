@@ -360,6 +360,16 @@ describe('Vega-Lite and Vega output', () => {
       fetch.mockRestore();
     });
 
+    it("says why when a trusted data URL can't load and there is no kernel SVG", async () => {
+      const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
+      const node = await renderBundle(true, urlSpec);
+      expect(node.querySelector('img')).not.toBeNull();
+      expect(node.querySelector('.jp-RenderedVega-note')!.textContent).toMatch(
+        /^Data didn't load: .*offline/,
+      );
+      fetch.mockRestore();
+    });
+
     it('keeps the chart when the bundle has no SVG, with a note when untrusted', async () => {
       const node = await renderBundle(false, urlSpec);
       expect(node.querySelector('img')).not.toBeNull();
