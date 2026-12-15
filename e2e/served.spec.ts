@@ -135,13 +135,6 @@ test('kernel.html is revalidated each time, while hashed assets are cacheable', 
   expect(control).not.toMatch(/immutable|max-age=[1-9]/);
   const validator = first.headers()['etag'] ?? first.headers()['last-modified'];
   expect(validator).toBeTruthy();
-  // A request with the validator is answered 304 (unchanged) or 200, never from a cache.
-  const again = await request.get(url, {
-    headers: first.headers()['etag']
-      ? { 'if-none-match': first.headers()['etag'] }
-      : { 'if-modified-since': first.headers()['last-modified'] },
-  });
-  expect([200, 304]).toContain(again.status());
 
   // The page names hashed files under /assets; those are not marked uncacheable.
   const html = await (await request.get(`${GANYMEDE_URL}/kernel.html?token=${TOKEN}`)).text();

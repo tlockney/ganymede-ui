@@ -1,7 +1,7 @@
 // The journal on a phone (#816): no sideways scroll, the earlier-versions
 // panel inside the screen, 44 px buttons and the collapsing composer. Kept
-// apart from journal.spec.ts so the touch WebKit projects (iPad, iPhone) can
-// run just these (RESPONSIVE_WEBKIT_SPECS in playwright.config.ts).
+// apart from journal.spec.ts so the two iPhone WebKit projects can run just
+// these (IPHONE_WEBKIT_SPECS in playwright.config.ts).
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';

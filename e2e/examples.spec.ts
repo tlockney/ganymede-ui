@@ -88,9 +88,13 @@ async function openExample(page: Page, name: string) {
   await waitForReady(page);
 }
 
+// The saved React, Preact and Lit output load their framework from esm.sh. Only
+// react is in node_modules (no preact or lit), so the CDN cannot be vendored
+// and the test runs only where E2E_NETWORK=1 (the required CI job stays offline).
 test('07 UI Frameworks: the React table sorts, the Preact counter counts, the Lit moon moves', async ({
   page,
 }) => {
+  test.skip(!process.env.E2E_NETWORK, 'needs the network (esm.sh); set E2E_NETWORK=1');
   test.setTimeout(180_000);
   await openExample(page, '07 UI Frameworks');
   // Saved outputs, trusted: no Trust Notebook, and a frame for each.
@@ -98,8 +102,6 @@ test('07 UI Frameworks: the React table sorts, the Preact counter counts, the Li
   const frames = page.locator('[data-mime-type="text/html"] iframe');
   await expect(frames).toHaveCount(4, { timeout: 60_000 });
 
-  // Needs the network: the saved React and Preact output load their framework
-  // from esm.sh, so this test fails offline.
   const react = frames.nth(1).contentFrame();
   const firstRow = react.locator('tbody tr').first();
   await expect(firstRow).toContainText('Io', { timeout: 90_000 });
