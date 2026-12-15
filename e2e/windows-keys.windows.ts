@@ -160,9 +160,15 @@ test('Ctrl+Alt+S and Ctrl+Alt+0 under Russian and Greek, AltGr+0 under German (#
     expect(await sidebarOpen(), 'the sidebar starts open').toBe(true);
     expect(await inspectorOpen(), 'the inspector starts closed').toBe(false);
 
-    for (const [name, klid, sKey] of [
-      ['russian', RUSSIAN, 'ы'],
-      ['greek', GREEK, 'σ'],
+    // zero: what Ctrl+Alt+0 makes. Russian has nothing on AltGr+0, so the
+    // shortcut runs. Greek types ° on AltGr+0, and Windows sends left
+    // Ctrl+Alt as AltGr, so Chrome reports AltGraph and the AltGr rule keeps
+    // the key for text (seen on the first run of this job; #1411). With
+    // ctrlKey false, matches() already rejects the key, so this step doesn't
+    // reach the isAltGrText guard; German below does.
+    for (const [name, klid, sKey, zero] of [
+      ['russian', RUSSIAN, 'ы', null],
+      ['greek', GREEK, 'σ', '°'],
     ] as const) {
       await test.step(`${name}: left Ctrl+Alt+S toggles the sidebar`, async () => {
         await layout(page, klid);
@@ -176,14 +182,32 @@ test('Ctrl+Alt+S and Ctrl+Alt+0 under Russian and Greek, AltGr+0 under German (#
         await expect.poll(sidebarOpen, { timeout: 10_000 }).toBe(true);
         await record(`${name}-ctrl-alt-s`);
       });
-      await test.step(`${name}: left Ctrl+Alt+0 toggles the inspector`, async () => {
-        await clearEvents();
-        await press(page, 'lctrl+lalt+0');
-        await expect.poll(inspectorOpen, { timeout: 10_000 }).toBe(true);
-        await press(page, 'lctrl+lalt+0');
-        await expect.poll(inspectorOpen, { timeout: 10_000 }).toBe(false);
-        await record(`${name}-ctrl-alt-0`);
-      });
+      if (zero === null) {
+        await test.step(`${name}: left Ctrl+Alt+0 toggles the inspector`, async () => {
+          await clearEvents();
+          await press(page, 'lctrl+lalt+0');
+          await expect.poll(inspectorOpen, { timeout: 10_000 }).toBe(true);
+          await press(page, 'lctrl+lalt+0');
+          await expect.poll(inspectorOpen, { timeout: 10_000 }).toBe(false);
+          await record(`${name}-ctrl-alt-0`);
+        });
+      } else {
+        await test.step(`${name}: left Ctrl+Alt+0 is AltGr+0 (${zero}) and leaves the inspector`, async () => {
+          await clearEvents();
+          await press(page, 'lctrl+lalt+0');
+          await expectKeydown(page, 'Digit0', zero);
+          const altGraph = await keyEvents(page).then(es =>
+            es.some(e => e.type === 'keydown' && e.code === 'Digit0' && e.altGraph),
+          );
+          expect(altGraph, 'Chrome reports AltGraph on the Digit0 keydown').toBe(true);
+          // Give a wrongly handled toggle time to show.
+          await page.waitForTimeout(500);
+          expect(await inspectorOpen(), `Ctrl+Alt+0 under ${name} left the inspector closed`).toBe(
+            false,
+          );
+          await record(`${name}-ctrl-alt-0`);
+        });
+      }
     }
 
     await test.step('german: AltGr+0 types } and does not toggle the inspector', async () => {
