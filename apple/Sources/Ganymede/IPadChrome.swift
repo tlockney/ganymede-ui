@@ -2322,7 +2322,11 @@ private struct IPadPageButton: View {
         // every focused-value or state change, so a disabled item stayed
         // disabled. The action checks the page's state when pressed instead.
         let button = Button(title) {
-            guard let page = KeyScene.page(focused: page), page.ready, enabled(page.state) else { return }
+            let found = KeyScene.page(focused: page)
+            UITestHarness.logMenuCommand(
+                "\(id) focused=\(page != nil) page=\(found != nil) ready=\(found?.ready == true) "
+                    + "enabled=\(found.map { enabled($0.state) } == true)")
+            guard let page = found, page.ready, enabled(page.state) else { return }
             page.run(id)
         }
         if let key {
