@@ -23,9 +23,6 @@ const WEBKIT_DESKTOP_IGNORE = [
   '**/offline-sql.spec.ts',
   // Generates README screenshots in the Chromium CI job:
   '**/screenshots.spec.ts',
-  // Reads the clipboard, which WebKit's Playwright has no permission for; its phone
-  // layout is checked in Chromium (#1202):
-  '**/variables-iphone.spec.ts',
   // Routed across the 4 responsive touch WebKit projects instead:
   '**/webkit-eyebrow.spec.ts',
 ];

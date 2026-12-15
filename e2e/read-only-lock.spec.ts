@@ -131,26 +131,41 @@ test('a notebook the first server has open is read-only on the second: banner, n
   await expect(firstCode(b)).not.toContainText('typed on the second server');
   expect(await firstCode(b).innerText()).toBe(before);
 
-  // Run, Run All, the cell's Run button and the shortcut do nothing.
+  // The owner runs a cell with Shift+Enter: output and an execution count.
+  const sinceRun = Date.now();
+  await firstCode(a).click();
+  await a.keyboard.press('Shift+Enter');
+  await waitForIdle(a);
+  await expect(a.locator('.jp-CodeCell').first().locator('.gn-exec-count')).toHaveText(/\d+/);
+  const ranIn = Date.now() - sinceRun;
+
+  // Run, Run All, the cell's Run button and the shortcut do nothing here.
   await expect(b.getByRole('button', { name: 'Run Cell', exact: true })).toBeDisabled();
-  for (const run of await b.getByRole('button', { name: 'Run cell', exact: true }).all()) {
-    await expect(run).toBeDisabled();
-  }
+  const cellRuns = await b.getByRole('button', { name: 'Run cell', exact: true }).all();
+  expect(cellRuns).toHaveLength(3);
+  for (const run of cellRuns) await expect(run).toBeDisabled();
   await b.getByRole('button', { name: 'More run actions', exact: true }).click();
   await expect(b.getByRole('menuitem', { name: 'Run All', exact: true })).toBeDisabled();
   await b.keyboard.press('Escape');
-  await firstCode(b).click();
+  // The owner ran only the first cell, so the second has no output here unless
+  // this page runs it. Wait as long as the owner's run took, and at least 3 s.
+  const second = b.locator('.jp-CodeCell').nth(1);
+  const count = second.locator('.gn-exec-count');
+  const countBefore = await count.innerText();
+  await second.locator('.cm-content').click();
   await b.keyboard.press('Shift+Enter');
-  await expect(b.locator('.jp-OutputArea-output')).toHaveCount(0);
+  await b.waitForTimeout(Math.max(3_000, ranIn * 2));
+  await expect(second.locator('.jp-OutputArea-output')).toHaveCount(0);
+  await expect(count).toHaveText(countBefore);
   await expect(statusLine(b).locator('.status-dot')).not.toHaveClass(/\bs-busy\b/);
 
   // Save and Rename are off in the palette.
   await toolbarMenu(b, 'More', 'Command Palette…');
   const palette = b.getByRole('dialog', { name: 'Command palette' });
   await palette.getByRole('combobox', { name: 'Command' }).fill('Save');
-  await expect(palette.getByRole('option', { name: /^Save/ }).first()).toBeDisabled();
+  await expect(palette.getByRole('option', { name: /^Save File\b/ })).toBeDisabled();
   await palette.getByRole('combobox', { name: 'Command' }).fill('Rename');
-  await expect(palette.getByRole('option', { name: /Rename/ }).first()).toBeDisabled();
+  await expect(palette.getByRole('option', { name: /Rename Notebook…/ })).toBeDisabled();
   await b.keyboard.press('Escape');
 
   // The first server's edits arrive live.

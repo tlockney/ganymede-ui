@@ -2,8 +2,9 @@
 // moved from #273): rows stay on one line with no horizontal overflow, Focus
 // and the 25/50/100 footer pager work by tap, Copy Value, Copy Expression and
 // Focus respond, the toolbar stays compact, and a pinned expression expands
-// and unpins by tap. Run on Chromium with a phone viewport here; WebKit runs it
-// on the CI's WebKit job only if it is added to the iPhone projects' list.
+// and unpins by tap. It runs on Chromium (phone viewport) and on webkit-desktop;
+// the clipboard readback runs on Chromium only, as WebKit's Playwright can't
+// grant clipboard reads (the copy buttons are still tapped on both).
 import { expect, type Locator, test } from '@playwright/test';
 import { openNotebook, openWithToken, runAll, toolbarMenu, waitForIdle } from './helpers';
 import { pageSize, row, step, useDataNotebook } from './inspector-helpers';
@@ -13,14 +14,19 @@ useDataNotebook('Inspector.ipynb');
 test.use({
   viewport: { width: 390, height: 844 },
   hasTouch: true,
-  permissions: ['clipboard-read', 'clipboard-write'],
 });
 
 const overflows = (el: Locator) => el.evaluate(node => node.scrollWidth > node.clientWidth + 1);
 
 test('rows, toolbar and the paging, Focus and copy buttons work by touch without horizontal overflow', async ({
   page,
+  context,
+  browserName,
 }) => {
+  if (browserName === 'chromium') {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  }
+  const readClipboard = () => page.evaluate(() => navigator.clipboard.readText());
   await openWithToken(page);
   // On a phone the sidebar starts hidden; it is how a notebook opens.
   await page.getByRole('button', { name: 'Show Sidebar' }).tap();
@@ -59,12 +65,12 @@ test('rows, toolbar and the paging, Focus and copy buttons work by touch without
   // Copy Value and Copy Expression put the value and the expression on the clipboard.
   const moons = row(tree, 'moons');
   await moons.getByRole('button', { name: 'Copy expression for moons' }).tap();
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('moons');
+  if (browserName === 'chromium') await expect.poll(readClipboard).toBe('moons');
   await expect(view.getByRole('navigation', { name: 'Focused variable path' })).toHaveCount(0);
   // Two taps close together make a double-tap, which Focuses the row: wait it out.
   await page.waitForTimeout(700);
   await moons.getByRole('button', { name: 'Copy value of moons' }).tap();
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('Europa');
+  if (browserName === 'chromium') await expect.poll(readClipboard).toContain('Europa');
 
   await expect(view.getByRole('navigation', { name: 'Focused variable path' })).toHaveCount(0);
   // Focus by tap: breadcrumbs and the footer pager, then 25 per page.

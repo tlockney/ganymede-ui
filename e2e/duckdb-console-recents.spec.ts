@@ -1,34 +1,16 @@
 // Recent DuckDB consoles (#735, #399): a console that ran a statement is
 // listed, opens again with its statements not run, follows a rename of its
 // folder, can be cleared, and gives its name back when its page goes away.
-import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { openWithToken, removeFromServer, sidebarItem, toolbarMenu } from './helpers';
+import { serveDuckdb } from './duckdb-route';
 import { FIXTURE, ROOT_DIR } from './env';
-
-const DIST = join(process.cwd(), 'node_modules/@duckdb/duckdb-wasm/dist');
-const JSDELIVR =
-  /^https:\/\/cdn\.jsdelivr\.net\/npm\/@duckdb\/duckdb-wasm@[\d.]+\/dist\/([\w.-]+)$/;
 
 test.afterEach(async () => {
   await removeFromServer('recent-consoles-a', 'recent-consoles-b');
 });
-
-/** DuckDB's wasm and worker come from the package, not jsDelivr. */
-async function serveDuckdb(page: Page) {
-  await page.context().route(JSDELIVR, route => {
-    const file = JSDELIVR.exec(route.request().url())![1];
-    return route.fulfill({
-      body: readFileSync(join(DIST, file)),
-      contentType: file.endsWith('.wasm') ? 'application/wasm' : 'text/javascript',
-      headers: {
-        'access-control-allow-origin': '*',
-        'cross-origin-resource-policy': 'cross-origin',
-      },
-    });
-  });
-}
 
 const palette = (page: Page) => page.getByRole('dialog', { name: 'Command palette' });
 
@@ -61,7 +43,7 @@ async function closeConsole(page: Page) {
 
 const consoleName = (page: Page) => page.locator('.duck-name');
 
-test('a closed console is listed under Open Recent, opens with its statements not run, and Run All Again brings the tables back', async ({
+test('a closed console is listed under Open Recent Console, opens with its statements not run, and Run All Again brings the tables back', async ({
   page,
 }) => {
   test.setTimeout(180_000);

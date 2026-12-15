@@ -10,6 +10,7 @@ import {
   removeFromServer,
   selectCell,
   statusLine,
+  toolbarMenu,
   useThisBrowser,
 } from './helpers';
 
@@ -21,6 +22,16 @@ async function newBrowserNotebook(page: Page) {
   });
   await page.getByRole('button', { name: 'New Notebook' }).last().click();
   await expect(page.locator('.jp-Cell').first()).toBeVisible({ timeout: 60_000 });
+}
+
+/** Runs a Command Palette entry. */
+async function runPaletteCommand(page: Page, query: string, option: RegExp) {
+  await toolbarMenu(page, 'More', 'Command Palette…');
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  await palette.getByRole('combobox', { name: 'Command' }).fill(query);
+  const entry = palette.getByRole('option', { name: option });
+  await expect(entry).toBeVisible();
+  await entry.click();
 }
 
 test('a code cell collapses to its first line and expands again', async ({ page }) => {
@@ -59,6 +70,22 @@ test('a code cell collapses to its first line and expands again', async ({ page 
   await expect(cell.locator('.jp-InputPlaceholder')).toBeVisible();
   await page.keyboard.press('ControlOrMeta+Alt+BracketRight');
   await expect(cell.locator('.cm-editor')).toBeVisible();
+
+  // The All pair: ⌘⌥⇧[ / ⌘⌥⇧] (Ctrl+Alt+Shift+[ / ]), and the palette's
+  // Collapse all code / Expand all code (Cell group).
+  await selectCell(page, 1);
+  await page.keyboard.press('ControlOrMeta+Alt+Shift+BracketLeft');
+  await expect(cell.locator('.jp-InputPlaceholder')).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+Alt+Shift+BracketRight');
+  await expect(cell.locator('.cm-editor')).toBeVisible();
+  await expect(cell.locator('.jp-InputPlaceholder')).toHaveCount(0);
+
+  await runPaletteCommand(page, 'collapse all', /Collapse all code/);
+  await expect(cell.locator('.jp-InputPlaceholder')).toBeVisible();
+  await expect(cell.locator('.cm-editor')).toHaveCount(0);
+  await runPaletteCommand(page, 'expand all', /Expand all code/);
+  await expect(cell.locator('.cm-editor')).toBeVisible();
+  await expect(cell.locator('.jp-InputPlaceholder')).toHaveCount(0);
 });
 
 test('a collapsed cell is saved collapsed and is still collapsed when the notebook is opened again', async ({
@@ -103,6 +130,15 @@ test.describe('on a phone', () => {
     await cell.locator('.cm-content').tap();
     await page.keyboard.type('const io = 1;\nio + 1');
     const toggle = cell.getByRole('button', { name: 'Collapse Code' });
+    await expect(toggle).toHaveCSS('opacity', '1');
+    // A second cell, now the active one, leaves the first inactive: its
+    // chevron is hidden until the cell is tapped.
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('b');
+    await expect(page.locator('.jp-Cell')).toHaveCount(2);
+    await expect(page.locator('.jp-Cell').nth(1)).toHaveClass(/jp-mod-active/);
+    await expect(toggle).toHaveCSS('opacity', '0');
+    await cell.locator('.cm-content').tap();
     await expect(toggle).toHaveCSS('opacity', '1');
 
     await toggle.tap();
