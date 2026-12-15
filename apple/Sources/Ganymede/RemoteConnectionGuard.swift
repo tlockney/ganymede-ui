@@ -13,6 +13,7 @@ import Foundation
 /// Mac itself, including one through an SSH port forward, counts as local
 /// and isn't counted. A server without the field, a request that fails or is
 /// slow, and a count of 0 all mean no prompt: the app goes ahead as before.
+enum RemoteConnectionGuard {
     /// What the person is about to do.
     enum Action: Equatable, Sendable {
         case quit
