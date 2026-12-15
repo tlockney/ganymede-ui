@@ -16,10 +16,12 @@ final class MacPaletteNavigatorTabsUITests: GanymedeUITestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 15), "the palette's field")
         app.typeText(text)
         // The row the app sends: the page lists it once its list has arrived.
-        // Match the row's label exactly, so the field (labelled "Command",
-        // with the typed text as its value) doesn't satisfy the wait.
+        // WebKit exposes the option as a static text whose title joins its
+        // label, group and keys ("Show Running in the Sidebar View ⌥⌘3"), so
+        // match the title's start. The field (titled "Command", with the
+        // typed text as its value) doesn't satisfy the wait.
         let row = app.webViews.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == %@", text))
+            .matching(NSPredicate(format: "title BEGINSWITH %@", text))
             .firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 15), "a palette row for \(text)")
         app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
