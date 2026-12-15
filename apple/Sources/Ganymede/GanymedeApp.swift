@@ -483,8 +483,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Asks to save notebooks and text files with unsaved edits first, then
-    /// whether to quit while other devices use this Mac's notebooks. Then stops the server off the main thread, so the app's own kernels
+    /// Asks to save notebooks and text files with unsaved edits first.
+    /// Then stops the server off the main thread, so the app's own kernels
     /// can answer their shutdown (ganymede#266).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         quitting = true

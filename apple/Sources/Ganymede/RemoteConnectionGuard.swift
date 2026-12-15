@@ -3,24 +3,28 @@ import AppKit
 import Foundation
 
 /// Asks before the Mac app ends other devices' work (#1384, #782): quitting
-/// stops the app's own server, and turning off tailnet sharing restarts it,
-/// and either disconnects every device using this Mac's notebooks and stops
-/// their kernels. The server counts those devices in `/api/status` as
-/// `remote_connections` (open WebSockets from non-loopback peers,
-/// ganymede#1135). A server without the field, a request that fails or is
-/// slow, and a count of 0 all mean no prompt: the app quits or turns sharing
-/// off as before.
-enum RemoteConnectionGuard {
+/// stops the app's own server, and turning off tailnet sharing or changing
+/// who may connect restarts it, and each disconnects every device using this
+/// Mac's notebooks and stops their kernels. The server counts those devices
+/// in `/api/status` as `remote_connections`: open WebSockets from other
+/// machines, including tailnet devices that reach the app through
+/// `tailscale serve` (admitted by their tailnet identity even though the
+/// proxy forwards them from loopback; ganymede#1135). A connection from this
+/// Mac itself, including one through an SSH port forward, counts as local
+/// and isn't counted. A server without the field, a request that fails or is
+/// slow, and a count of 0 all mean no prompt: the app goes ahead as before.
     /// What the person is about to do.
     enum Action: Equatable, Sendable {
         case quit
         case turnOffSharing
+        case changeLogins
 
         /// The second line of the prompt.
         var detail: String {
             switch self {
             case .quit: "Quitting disconnects them and stops their kernels."
             case .turnOffSharing: "Turning off sharing disconnects them and stops their kernels."
+            case .changeLogins: "Changing who can connect restarts sharing and disconnects them."
             }
         }
 
@@ -29,6 +33,7 @@ enum RemoteConnectionGuard {
             switch self {
             case .quit: "Quit"
             case .turnOffSharing: "Turn Off"
+            case .changeLogins: "Restart"
             }
         }
     }
@@ -75,19 +80,42 @@ enum RemoteConnectionGuard {
         return remoteConnections(status: body)
     }
 
+    /// What a tailnet settings change would end, nil when it ends nothing
+    /// and so needs no question. `setTailnet` restarts the embedded server
+    /// when sharing was on and either turns off (also when the list is
+    /// emptied) or the login list changes, unless the background server owns
+    /// tailnet serving.
+    static func tailnetAction(
+        wasSharing: Bool, share: Bool, allow: [String], currentAllow: [String],
+        backgroundOwnsTailnet: Bool
+    ) -> Action? {
+        guard wasSharing, !backgroundOwnsTailnet else { return nil }
+        if !(share && !allow.isEmpty) { return .turnOffSharing }
+        return allow != currentAllow ? .changeLogins : nil
+    }
+
+    /// Whether Escape (key code 53) should press Cancel: Return is Cancel's
+    /// key, which takes Escape's place in `NSAlert`.
+    static func escapeCancels(keyCode: UInt16) -> Bool { keyCode == 53 }
+
     /// True when `action` may go ahead: nobody else is connected, the app
-    /// can't tell, or the person chose to proceed.
+    /// can't tell, or the person chose to proceed. `fetch` and `ask` are the
+    /// server request and the alert; tests replace them.
     @MainActor
-    static func confirm(_ action: Action, endpoint: ServerEndpoint?) async -> Bool {
+    static func confirm(
+        _ action: Action, endpoint: ServerEndpoint?,
+        fetch: (ServerEndpoint) async -> Int? = { await RemoteConnectionGuard.fetchConnections(from: $0) },
+        ask: @MainActor (String, Action) -> Bool = { RemoteConnectionGuard.ask(message: $0, action: $1) }
+    ) async -> Bool {
         guard let endpoint,
-              let count = await fetchConnections(from: endpoint),
+              let count = await fetch(endpoint),
               let message = message(connections: count)
         else { return true }
-        return ask(message: message, action: action)
+        return ask(message, action)
     }
 
     @MainActor
-    private static func ask(message: String, action: Action) -> Bool {
+    static func ask(message: String, action: Action) -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = message
@@ -95,11 +123,19 @@ enum RemoteConnectionGuard {
         let proceed = alert.addButton(withTitle: action.proceedTitle)
         let cancel = alert.addButton(withTitle: "Cancel")
         // This ends other people's work, not only the person's own, so Return
-        // cancels: going ahead takes a deliberate click. (NSAlert gives
-        // Escape to the button titled "Cancel".)
+        // cancels: going ahead takes a deliberate click. Giving Cancel Return
+        // replaces the Escape NSAlert gave the button titled "Cancel" (a
+        // button has one key equivalent), so a key-down monitor, live only
+        // while the alert runs, presses Cancel on Escape.
         proceed.keyEquivalent = ""
         proceed.hasDestructiveAction = true
         cancel.keyEquivalent = "\r"
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard RemoteConnectionGuard.escapeCancels(keyCode: event.keyCode) else { return event }
+            cancel.performClick(nil)
+            return nil
+        }
+        defer { if let monitor { NSEvent.removeMonitor(monitor) } }
         return alert.runModal() == .alertFirstButtonReturn
     }
 }

@@ -442,14 +442,18 @@ Mac you alone use. MCP still needs its token. The details are in
 Ganymede's [security notes](https://ganymede-server.com/docs/security#tailnet-identity).
 
 Turning sharing off, like quitting, disconnects every device using this
-Mac's notebooks and stops their kernels, so while any are connected the app
-first asks, with **Turn Off** and **Cancel** (Cancel is the default). It
-doesn't ask when nobody else is connected, or when the server doesn't
-report connections.
+Mac's notebooks (other machines, including tailnet devices; a connection
+from this Mac doesn't count) and stops their kernels, so while any are
+connected the app first asks, with **Turn Off** and **Cancel** (Return and
+Escape both cancel). Changing the login list while sharing stays on restarts
+sharing too, and asks the same way with **Restart**. It doesn't ask when
+nobody else is connected, or when the server doesn't report connections.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
+> the latest release. It needs a Ganymede server that reports connected
+> devices (ganymede#1135, newer than v0.21.0); until the app bundles one it
+> doesn't ask.
 
 ## Remotes on your tailnet
 

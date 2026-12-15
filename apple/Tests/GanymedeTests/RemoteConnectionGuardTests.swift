@@ -49,6 +49,10 @@ final class RemoteConnectionGuardTests: XCTestCase {
             RemoteConnectionGuard.Action.turnOffSharing.detail,
             "Turning off sharing disconnects them and stops their kernels.")
         XCTAssertEqual(RemoteConnectionGuard.Action.turnOffSharing.proceedTitle, "Turn Off")
+        XCTAssertEqual(
+            RemoteConnectionGuard.Action.changeLogins.detail,
+            "Changing who can connect restarts sharing and disconnects them.")
+        XCTAssertEqual(RemoteConnectionGuard.Action.changeLogins.proceedTitle, "Restart")
     }
 
     private let endpoint = ServerEndpoint(base: URL(string: "http://127.0.0.1:8888/")!, token: "t")
@@ -83,6 +87,62 @@ final class RemoteConnectionGuardTests: XCTestCase {
         let failed = await RemoteConnectionGuard.fetchConnections(
             from: endpoint, data: { _ in throw URLError(.timedOut) })
         XCTAssertNil(failed)
+    }
+
+    private func action(
+        wasSharing: Bool, share: Bool, allow: [String] = ["a@x.com"], current: [String] = ["a@x.com"],
+        background: Bool = false
+    ) -> RemoteConnectionGuard.Action? {
+        RemoteConnectionGuard.tailnetAction(
+            wasSharing: wasSharing, share: share, allow: allow, currentAllow: current,
+            backgroundOwnsTailnet: background)
+    }
+
+    func testTailnetActionAsksOnlyWhenSharingRestarts() {
+        // Turning sharing on, or no change at all, ends nothing.
+        XCTAssertNil(action(wasSharing: false, share: true))
+        XCTAssertNil(action(wasSharing: false, share: false, allow: ["b@x.com"]))
+        XCTAssertNil(action(wasSharing: true, share: true))
+        // Turning it off, or emptying the list (which turns it off).
+        XCTAssertEqual(action(wasSharing: true, share: false), .turnOffSharing)
+        XCTAssertEqual(action(wasSharing: true, share: true, allow: []), .turnOffSharing)
+        // A new login list while sharing stays on restarts the server.
+        XCTAssertEqual(action(wasSharing: true, share: true, allow: ["b@x.com"]), .changeLogins)
+        // The background server owns tailnet serving: the app restarts nothing.
+        XCTAssertNil(action(wasSharing: true, share: false, background: true))
+        XCTAssertNil(action(wasSharing: true, share: true, allow: ["b@x.com"], background: true))
+    }
+
+    func testEscapeCancels() {
+        XCTAssertTrue(RemoteConnectionGuard.escapeCancels(keyCode: 53))
+        XCTAssertFalse(RemoteConnectionGuard.escapeCancels(keyCode: 36))  // Return
+    }
+
+    @MainActor
+    func testConfirmAsksOnlyWhenOthersAreConnected() async {
+        var asked: [(String, RemoteConnectionGuard.Action)] = []
+        func run(count: Int?, answer: Bool) async -> Bool {
+            asked = []
+            return await RemoteConnectionGuard.confirm(
+                .turnOffSharing, endpoint: endpoint, fetch: { _ in count },
+                ask: { message, action in
+                    asked.append((message, action))
+                    return answer
+                })
+        }
+        var ok = await run(count: nil, answer: false)
+        XCTAssertTrue(ok)
+        XCTAssertTrue(asked.isEmpty)
+        ok = await run(count: 0, answer: false)
+        XCTAssertTrue(ok)
+        XCTAssertTrue(asked.isEmpty)
+        ok = await run(count: 2, answer: false)
+        XCTAssertFalse(ok)
+        XCTAssertEqual(asked.count, 1)
+        XCTAssertEqual(asked.first?.0, "2 devices are using this Mac’s notebooks.")
+        XCTAssertEqual(asked.first?.1, .turnOffSharing)
+        ok = await run(count: 2, answer: true)
+        XCTAssertTrue(ok)
     }
 
     @MainActor

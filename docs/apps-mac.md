@@ -68,13 +68,15 @@ links, the command line tool and the background server.
 - Quitting shuts every kernel down. When other devices are using this
   Mac's notebooks, for example over your tailnet, Quit first asks "N devices
   are using this Mac's notebooks", with Quit and Cancel (Cancel is the
-  default, since quitting ends their work). With nobody else connected, or
-  against a Ganymede server that doesn't report connections, it quits
-  without asking.
+  default, since quitting ends their work; Escape cancels too). With nobody
+  else connected, or against a Ganymede server that doesn't report
+  connections, it quits without asking.
 
   > [!NOTE]
   > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release.
+  > the latest release. It needs a Ganymede server that reports connected
+  > devices (ganymede#1135, newer than v0.21.0); until the app bundles one,
+  > Quit doesn't ask.
 
 ## Sidebar
 

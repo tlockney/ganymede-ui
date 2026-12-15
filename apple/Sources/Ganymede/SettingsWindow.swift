@@ -541,6 +541,8 @@ private struct TailnetSettings: View {
     @State private var allowText = ""
     /// The login this Mac is signed in to Tailscale as, once known.
     @State private var ownLogin: String?
+    /// A question about ending other devices' work is open (#1384).
+    @State private var asking = false
 
     private var allow: [String] { AppTailnet.allowList(allowText) }
 
@@ -620,17 +622,26 @@ private struct TailnetSettings: View {
         })
     }
 
-    /// `setTailnet`, after asking when it turns sharing off while other
-    /// devices are connected (#1384); `applied` runs once it has been
-    /// called. Cancelling leaves sharing on, and the toggle shows it.
+    /// `setTailnet`, after asking when it would restart the server and so
+    /// disconnect other devices: turning sharing off or changing the login
+    /// list (#1384). `applied` runs once it has been called. Cancelling
+    /// leaves sharing as it was, and the toggle shows it.
     private func requestTailnet(share: Bool, allow: [String], applied: @escaping @MainActor () -> Void) {
-        guard model.tailnetShare, !share else {
+        guard let action = RemoteConnectionGuard.tailnetAction(
+            wasSharing: model.tailnetShare, share: share, allow: allow,
+            currentAllow: model.tailnetAllow, backgroundOwnsTailnet: model.backgroundOwnsTailnet)
+        else {
             model.setTailnet(share: share, allow: allow)
             applied()
             return
         }
+        // A second change while the first is being asked about waits for it.
+        guard !asking else { return }
+        asking = true
         Task { @MainActor in
-            guard await RemoteConnectionGuard.confirm(.turnOffSharing, endpoint: model.localServer)
+            defer { asking = false }
+            guard await RemoteConnectionGuard.confirm(action, endpoint: model.localServer),
+                  model.tailnetShare  // not turned off meanwhile
             else { return }
             model.setTailnet(share: share, allow: allow)
             applied()
