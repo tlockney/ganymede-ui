@@ -9,12 +9,16 @@ Two findings from the 2026-12-03 blink diagnosis on build 0.19.0 (40.314).
 app) fails if either key is missing or not `false`. Nothing to add.
 
 **CoreUI fault.** `MenuBarIconRenderer` looked up its SF Symbol with
-`NSImage(systemSymbolName:)` inside the `NSImage` drawing handler. AppKit
-consults the running app's own bundle (its asset catalog, for custom
-symbols) before the system's, and the handler runs on every redraw: each
-status refresh, appearance change or tint pass. After Sparkle replaced
-`GanymedeMenuBar.app` on disk, each redraw made CoreUI reopen a catalog it
-could no longer find, hence the log line every ~16 s (the poll interval).
+`NSImage(systemSymbolName:)` inside the `NSImage` drawing handler. The
+handler runs on every redraw: each status refresh, appearance change or tint
+pass. The likely trigger is that `NSImage(systemSymbolName:)` consults the
+running app's own bundle catalog before the system's, so after Sparkle
+replaced `GanymedeMenuBar.app` on disk each redraw made CoreUI reopen a
+catalog it could no longer find, hence the log line every ~16 s (the poll
+interval). The fix removes the per-redraw lookups whatever the exact CoreUI
+path; `apple/scripts/check-menubar-bundle-swap.sh`, run by ui-tests.yml,
+proves it by swapping the bundle under a running helper and failing on any
+`CUICatalog` log line.
 `exitIfUpdatedOnDisk()` is not the cause: it reads only Info.plist and the
 executable's inode, no images, and it already runs first in `performRefresh`.
 It cannot help here either, because it only exits when launchd is the parent
