@@ -4,7 +4,7 @@
 // prompt for the clipboard and JupyterLab dialogs for `ui.*`. Only the
 // tab whose cell ran answers, and without the extension calls fail
 // `unavailable`.
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type BrowserContext, expect, type Page, test } from '@playwright/test';
@@ -387,6 +387,63 @@ test('a cancelled dialog lets the one queued behind it show', async ({ page }) =
   await expect(page.locator(DIALOG)).toHaveCount(0);
   await page.locator('.lm-DockPanel-tabBar .lm-TabBar-tab', { hasText: second }).click();
   await expect(output(page, 'result true')).toBeVisible({ timeout: 60_000 });
+});
+
+// A call cancelled while its dialog still waits in JupyterLab's queue
+// (behind another notebook's) must answer at once, not once the dialog
+// ahead closes, and its dialog must never show afterwards.
+test('a call cancelled while queued answers at once and never shows', async ({ page }) => {
+  const first = await createNotebook(WITH_URL);
+  const second = await createNotebook(WITH_URL);
+  const go = join(ROOT_DIR, `${second}.go`);
+  const done = join(ROOT_DIR, `${second}.done`);
+  await open(page, WITH_URL, first);
+  await page.locator('.jp-DirListing-item', { hasText: second }).dblclick();
+  await expect(page.locator(`${PANEL} .jp-Cell`).first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator(`${PANEL} [data-status="idle"]`).first()).toBeAttached({
+    timeout: 60_000,
+  });
+  // The second's call settles by writing its code to a file, which the
+  // test reads while the first's dialog still shows.
+  await run(
+    page,
+    cell(
+      'const { existsSync, writeFileSync } = await import("node:fs"); ' +
+        `while (!existsSync(${JSON.stringify(go)})) await new Promise(r => setTimeout(r, 100)); ` +
+        'device.ui.confirm("Second?", { signal: jupyter.signal })' +
+        `.then(v => writeFileSync(${JSON.stringify(done)}, String(v)), ` +
+        `e => writeFileSync(${JSON.stringify(done)}, e.code)); ` +
+        'console.log("asked second"); await new Promise(r => setTimeout(r, 60000));',
+    ),
+  );
+  await page.locator('.lm-DockPanel-tabBar .lm-TabBar-tab', { hasText: first }).click();
+  await run(page, cell('["result", await device.ui.confirm("First?")].join(" ")'));
+  const firstDialog = page.locator(DIALOG).filter({ hasText: 'First?' });
+  const secondDialog = page.locator(DIALOG).filter({ hasText: 'Second?' });
+  await expect(firstDialog).toBeVisible({ timeout: 60_000 });
+  writeFileSync(go, '');
+  await expect(
+    page.locator('.jp-OutputArea-output').filter({ hasText: 'asked second' }),
+  ).toBeAttached({ timeout: 60_000 });
+  await expect(secondDialog).toHaveCount(0);
+
+  // Interrupting the second's kernel cancels its queued call.
+  const [session] = await sessions(WITH_URL, second);
+  const res = await fetch(`${WITH_URL}/api/kernels/${session.kernel.id}/interrupt?token=${TOKEN}`, {
+    method: 'POST',
+  });
+  expect(res.ok).toBe(true);
+  // It answers cancelled while the first's dialog still shows.
+  await expect
+    .poll(() => (existsSync(done) ? readFileSync(done, 'utf8') : ''), { timeout: 10_000 })
+    .toBe('cancelled');
+  await expect(firstDialog).toBeVisible();
+
+  // Once the first is answered, the second's dialog never appears.
+  await firstDialog.getByRole('button', { name: 'OK' }).click();
+  await expect(output(page, 'result true')).toBeVisible({ timeout: 60_000 });
+  await page.waitForTimeout(1500);
+  await expect(page.locator(DIALOG)).toHaveCount(0);
 });
 
 test('a destructive confirm warns, and Enter answers false', async ({ page }) => {

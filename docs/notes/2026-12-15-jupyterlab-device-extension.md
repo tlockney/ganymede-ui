@@ -100,3 +100,13 @@ Found while testing: once a tab answers, the link is the kernel's
 (docs/protocol.md: later `connectDevice` calls reuse it), so a cell
 another tab runs on that kernel afterwards shows its prompt in the first
 tab. That is how the app's page behaves too; docs/device.md now says so.
+
+Review round: a call cancelled while its dialog is still queued behind
+another notebook's answers `cancelled` at once and its dialog never
+shows (e2e; fails when `launch` stops rejecting the dialog on abort).
+The extra `Promise.race` arm in `launch` was redundant, since rejecting a
+queued dialog already answers its `launch()`, so it is gone; the
+`signal.aborted` early return was unreachable (`browserForward` checks
+before it calls a handler, with nothing between) and is gone too.
+`watchAll` (`src/track.ts`, unit-tested with a fake tracker) covers the
+notebooks open when the extension activates.

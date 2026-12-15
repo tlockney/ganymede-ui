@@ -65,26 +65,18 @@ async function launch<T>(
   signal: AbortSignal,
 ): Promise<Dialog.IResult<T> | null> {
   dialog.addClass(DIALOG_CLASS);
-  if (signal.aborted) {
-    dialog.dispose();
-    return null;
-  }
+  // No already-aborted check: ganymede-device's browserForward checks
+  // `signal.aborted` right before it calls a handler, with nothing between
+  // (its own tests cover that), so the signal is live here.
   // Rejected (not disposed) on abort: a disposed dialog rejects its place
   // in JupyterLab's launch queue, which rejects every dialog queued behind
   // it, such as another notebook's prompt, before it ever shows. Rejected,
-  // it leaves the queue cleanly whether shown or still queued.
-  let onAbort = () => {};
-  const aborted = new Promise<null>(resolve => {
-    onAbort = () => {
-      dialog.reject();
-      resolve(null);
-    };
-  });
+  // it leaves the queue cleanly whether shown or still queued, and its
+  // `launch()` answers at once even while queued behind another dialog.
+  const onAbort = () => dialog.reject();
   signal.addEventListener('abort', onAbort, { once: true });
   try {
-    // A dialog still queued behind another answers its launch only once
-    // the ones ahead close, so the abort answers at once instead.
-    return await Promise.race([dialog.launch().catch(() => null), aborted]);
+    return await dialog.launch().catch(() => null);
   } finally {
     signal.removeEventListener('abort', onAbort);
     if (!dialog.isDisposed) dialog.dispose();

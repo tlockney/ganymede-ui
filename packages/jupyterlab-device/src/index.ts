@@ -14,6 +14,7 @@ import { browserForward } from '@tlockney/ganymede-device/browser';
 import { answerDevice } from '@tlockney/ganymede-device/frontend';
 import { shareDevice } from './attach.ts';
 import { clickPrompt, dialogPrompt } from './dialogs.ts';
+import { watchAll } from './track.ts';
 
 /**
  * Starts answering for `panel`'s kernel until the panel closes. Every view
@@ -38,8 +39,7 @@ const plugin: JupyterFrontEndPlugin<void> = {
   autoStart: true,
   requires: [INotebookTracker],
   activate: (_app: JupyterFrontEnd, tracker: INotebookTracker) => {
-    tracker.forEach(watch);
-    tracker.widgetAdded.connect((_, panel) => watch(panel));
+    watchAll(tracker, watch);
   },
 };
 
