@@ -6,5 +6,5 @@ A spike for #1302's Windows keyboard-layout line: `.github/workflows/windows-key
 - Russian: left Ctrl+Alt+S toggles the sidebar and Ctrl+Alt+0 the inspector, both ways. Greek: Ctrl+Alt+S toggles the sidebar, but the first run showed Ctrl+Alt+0 reaches Chrome as `°` with AltGraph and `ctrlKey` false (Windows treats left Ctrl+Alt as AltGr, and Greek has `°` on AltGr+0), so the inspector stays closed and the test asserts that; follow-up #1411. German: AltGr+0 (right Alt, extended scan code) types `}` in a cell and leaves the inspector closed.
 - A capture-phase listener records each key's `key`, `code` and `getModifierState('AltGraph')`; the job uploads it as `key-events.json` with screenshots.
 - `playwright.windows.config.ts` runs it (`npm run e2e:windows`). The test file isn't a `*.spec.ts`, so the Linux `npm run e2e` never matches it.
-- The workflow also runs on a push to `claude/*-1390` that changes it, since `workflow_dispatch` works only from the default branch. Remove that trigger once it has run.
-- #1302's line moves out only after a green run.
+- The branch ran it through a temporary push trigger (green: Russian, Greek, German as above); the trigger came out before merge.
+- #1302's line moved out after the green run.

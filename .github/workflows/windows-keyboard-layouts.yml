@@ -9,16 +9,6 @@ on:
   schedule:
     - cron: '41 8 * * 1'
   workflow_dispatch:
-  # Lets the branch that adds this workflow run it once, since
-  # workflow_dispatch only works from the default branch. Remove with the spike
-  # once it has run.
-  push:
-    branches: ['claude/*-1390']
-    paths:
-      - '.github/workflows/windows-keyboard-layouts.yml'
-      - 'scripts/win-input.ps1'
-      - 'e2e/windows-keys.windows.ts'
-      - 'playwright.windows.config.ts'
 
 permissions:
   contents: read

@@ -52,9 +52,7 @@ the tag; its own macos and ios jobs build the app.
 `.github/workflows/windows-keyboard-layouts.yml` (#1390, a spike) checks
 Ctrl+Alt+S, Ctrl+Alt+0 and AltGr+0 under Russian, Greek and German keyboard
 layouts in real Chrome on `windows-latest`, with real OS key strokes. It runs
-weekly and from the Actions tab, never on a pull request. For its first run it
-also has a push trigger on `claude/*-1390` branches, which is temporary and
-comes out before the spike merges. The check is
+weekly and from the Actions tab, never on a pull request. The check is
 `e2e/windows-keys.windows.ts` (not a `*.spec.ts`, so `npm run e2e` skips it),
 run by `playwright.windows.config.ts`; `scripts/win-input.ps1` switches the
 layout and sends the keys (`SendInput` with scan codes). On a Windows desktop
