@@ -722,11 +722,11 @@ final class ThisMacChecksTests: XCTestCase {
             // The restart's turn: the job's process changes, then the
             // server is turned off, while the restart waited.
             answers.append(await stillNeeded())
-            world.stale = staleServer(pid: 7777)
+            world.stale = self.staleServer(pid: 7777)
             answers.append(await stillNeeded())
             world.stale = nil
             answers.append(await stillNeeded())
-            world.stale = staleServer()
+            world.stale = self.staleServer()
             world.isBackgroundServerEnabled = false
             answers.append(await stillNeeded())
             return false
