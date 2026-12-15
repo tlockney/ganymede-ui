@@ -1439,6 +1439,10 @@ struct ContentView: View {
         if let menu = NSApp.mainMenu { items += MenuCommands.items(in: menu) }
         // Their other fixed keys, for the conflict check (#1169).
         items += FixedMenuKeys.items(FixedMenuKeys.mac)
+        // One row per sidebar navigator tab (#1193).
+        if appCommandState.sidebarAvailable {
+            items += NavigatorTabCommands.items(tabs: NavigatorTab.tabs(for: activePlace), platform: .mac)
+        }
         page.run("app-commands", arg: AppCommandList.json(items))
     }
 
