@@ -298,8 +298,10 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         let run = element("run-button")
         let interrupt = element("interrupt-button")
         run.tap()
-        waitForTextInWebView("spin-started", timeout: 45)
-        waitForEnabled(interrupt, timeout: 20)
+        let busy = waitUntil(timeout: 45) { isEnabledNow(interrupt) }
+        if !busy { sampleProcesses("spin-not-busy") }
+        XCTAssertTrue(busy, "The kernel never went busy after Run")
+        expectText("spin-started", timeout: 45, sampling: "spin-no-output")
 
         // While the cell spins: a lookup and an accessibility read.
         assertQuick("Reading Run while the cell spins") { _ = try? run.snapshot() }
@@ -313,7 +315,7 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
 
         // Run advanced to the second cell; a new Worker runs it.
         assertQuick("Tapping Run after Interrupt") { run.tap() }
-        waitForTextInWebView("after-interrupt", timeout: 45)
+        expectText("after-interrupt", timeout: 45, sampling: "spin-no-second-output")
         XCTAssertTrue(waitUntil(timeout: 30) { !isEnabledNow(interrupt) }, "The kernel didn't go idle after the second cell")
 
         if !isPad {
@@ -412,6 +414,28 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
             XCTAssertNotNil(visibleSettings, "Expected visible Settings menu item")
             visibleSettings?.tap()
         }
+    }
+
+    /// Waits for `text` anywhere in the app; when it doesn't come, attaches
+    /// a screenshot and samples the processes before failing, so the
+    /// failure shows whether the app, the page or the kernel was stuck.
+    private func expectText(
+        _ text: String, timeout: TimeInterval, sampling name: String,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let predicate = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)
+        let found = waitUntil(timeout: timeout) {
+            app.staticTexts.containing(predicate).firstMatch.exists
+                || app.textViews.matching(predicate).firstMatch.exists
+        }
+        if !found {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+            sampleProcesses(name)
+        }
+        XCTAssertTrue(found, "Timed out waiting for '\(text)'", file: file, line: line)
     }
 
     private func waitForDisappearOrDisabledInterrupt(
