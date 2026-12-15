@@ -93,7 +93,7 @@ final class LinkOpenerTests: XCTestCase {
         let box = Remote(name: "Box", serverURL: "https://box.example.com/lab")
         var opened: [(String, String)] = []
         f.opener.handle(
-            try link("open", ["server": "https://BOX.example.com:443/lab/", "path": "/n/a b.ipynb"]),
+            try link("open", ["server": "https://BOX.example.com:443/lab/", "notebook": "/n/a b.ipynb"]),
             root: f.root, served: f.root, openFiles: { [] },
             remotes: [other, box], openMachine: { opened.append(($0.name, $1)) }
         ) { _ in XCTFail("opened on this device") }
@@ -108,7 +108,7 @@ final class LinkOpenerTests: XCTestCase {
         let f = try fixture(granting: false)
         let box = Remote(name: "Box", serverURL: "https://box.example.com")
         f.opener.handle(
-            try link("open", ["server": "http://box.example.com", "path": "a.ipynb"]),
+            try link("open", ["server": "http://box.example.com", "notebook": "a.ipynb"]),
             root: f.root, served: f.root, openFiles: { [] },
             remotes: [box], openMachine: { _, _ in XCTFail("opened") }
         ) { _ in XCTFail("opened on this device") }
@@ -124,7 +124,7 @@ final class LinkOpenerTests: XCTestCase {
         let f = try fixture(granting: false)
         let box = Remote(name: "Box", serverURL: "https://box.example.com")
         f.opener.handle(
-            try link("open", ["server": "https://box.example.com", "path": "../etc/x"]),
+            try link("open", ["server": "https://box.example.com", "notebook": "../etc/x"]),
             root: f.root, served: f.root, openFiles: { [] },
             remotes: [box], openMachine: { _, _ in XCTFail("opened") }
         ) { _ in XCTFail("opened on this device") }
@@ -138,7 +138,7 @@ final class LinkOpenerTests: XCTestCase {
         let f = try fixture(granting: false)
         try file("a.ipynb", in: f.root)
         var shown: [String] = []
-        f.opener.handle(try link("open", ["path": "a.ipynb"]), root: f.root, served: f.root, openFiles: { [] }) { shown.append($0) }
+        f.opener.handle(try link("open", ["notebook": "a.ipynb"]), root: f.root, served: f.root, openFiles: { [] }) { shown.append($0) }
         XCTAssertEqual(shown, ["a.ipynb"])
         XCTAssertNil(f.opener.notice)
         // The folder form too, and a file under the open folder that a
@@ -247,7 +247,7 @@ final class LinkOpenerTests: XCTestCase {
     @MainActor
     func testRunAndNewWorkOnlyOnTheMac() throws {
         let f = try fixture(granting: true)
-        for (route, items) in [("run", ["path": "a.ipynb"]), ("new", ["dir": "x"])] {
+        for (route, items) in [("run", ["notebook": "a.ipynb"]), ("new", ["dir": "x"])] {
             f.opener.notice = nil
             f.opener.handle(try link(route, items), root: f.root, served: f.root, openFiles: { [] }) { _ in XCTFail("opened") }
             XCTAssertEqual(f.opener.notice?.message, "“\(route)” links work only on the Mac.")
@@ -314,7 +314,7 @@ final class LinkOpenerTests: XCTestCase {
         // A notebook in the open folder doesn't need the switch.
         try file("a.ipynb", in: f.root)
         var shown: [String] = []
-        f.opener.handle(try link("open", ["path": "a.ipynb"]), root: f.root, served: f.root, openFiles: { ["/Documents/src/main.py"] }) { shown.append($0) }
+        f.opener.handle(try link("open", ["notebook": "a.ipynb"]), root: f.root, served: f.root, openFiles: { ["/Documents/src/main.py"] }) { shown.append($0) }
         XCTAssertEqual(shown, ["a.ipynb"])
     }
 
@@ -479,7 +479,7 @@ final class LinkOpenerTests: XCTestCase {
         try file("a.ipynb", in: f.root)
         let machine = Place.machine("3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB")
         // The server is restarting (nothing served): the link is parked.
-        f.opener.handle(try link("open", ["path": "a.ipynb"]), root: f.root, served: nil, openFiles: { [] }) { _ in }
+        f.opener.handle(try link("open", ["notebook": "a.ipynb"]), root: f.root, served: nil, openFiles: { [] }) { _ in }
         XCTAssertNotNil(f.opener.pending)
         XCTAssertTrue(f.opener.waitsForThisDevice(showing: machine))
         XCTAssertFalse(f.opener.waitsForThisDevice(showing: .thisDevice))
@@ -491,7 +491,7 @@ final class LinkOpenerTests: XCTestCase {
         try file("a.ipynb", in: f.root)
         let machine = Place.machine("3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB")
         var shown: [String] = []
-        f.opener.handle(try link("open", ["path": "a.ipynb"]), root: f.root, served: f.root, openFiles: { [] }) { shown.append($0) }
+        f.opener.handle(try link("open", ["notebook": "a.ipynb"]), root: f.root, served: f.root, openFiles: { [] }) { shown.append($0) }
         XCTAssertEqual(shown, ["a.ipynb"])
         XCTAssertFalse(f.opener.waitsForThisDevice(showing: machine))
         XCTAssertFalse(f.opener.waitsForThisDevice(showing: .thisDevice))
@@ -620,7 +620,7 @@ final class LinkOpenerTests: XCTestCase {
         var shown: [String] = []
         // Mountless path resolves against primary mount ("Ganymede").
         f.opener.handle(
-            try link("open", ["path": "a.ipynb"]),
+            try link("open", ["notebook": "a.ipynb"]),
             root: f.root, served: f.root, mounts: mounts,
             openFiles: { ["/Documents/src/main.py"] }
         ) { shown.append($0) }

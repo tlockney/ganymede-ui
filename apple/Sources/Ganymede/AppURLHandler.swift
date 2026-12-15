@@ -70,8 +70,7 @@ enum AppURLHandler {
 
         case .openRemote(let link):
             // Only a machine the person connected; a link adds none (#1385).
-            guard let remote = RemoteLink.match(link, in: model.remotes),
-                  let target = WindowTarget.machine(remote.id.uuidString, path: link.path, isFolder: false)
+            guard let target = RemoteLink.windowTarget(for: link, in: model.remotes)
             else { throw AppURLError.noMachine(link.server) }
             NSApp.activate()
             WorkspaceTabs.openTarget(model.routeLocalTarget(target)) { model.openRequests.open($0) }

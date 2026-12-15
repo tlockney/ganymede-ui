@@ -96,8 +96,8 @@ final class RemoteLinkTests: XCTestCase {
         XCTAssertEqual(fails("ftp://h", "a.ipynb"), .noMachine("ftp://h"))
         XCTAssertEqual(fails("https://u:p@h", "a.ipynb"), .noMachine("https://u:p@h"))
         XCTAssertEqual(fails("", "a.ipynb"), .badValue("server", ""))
-        XCTAssertEqual(fails("https://h", "../a.ipynb"), .badValue("path", "../a.ipynb"))
-        XCTAssertEqual(fails("https://h", ""), .badValue("path", ""))
+        XCTAssertEqual(fails("https://h", "../a.ipynb"), .badValue("notebook", "../a.ipynb"))
+        XCTAssertEqual(fails("https://h", ""), .badValue("notebook", ""))
         XCTAssertEqual(
             AppURLError.noMachine("https://h").errorDescription,
             "No connected machine uses https://h. Add it in Machines to open this notebook."
@@ -150,5 +150,40 @@ final class RemoteLinkTests: XCTestCase {
         jupyter.signIn = .password
         let link = try RemoteLink(server: "http://nas:8888/", path: "a.ipynb")
         XCTAssertEqual(RemoteLink.match(link, in: [jupyter])?.id, jupyter.id)
+    }
+
+    // MARK: Opening: the Mac's window, iPad's tab, iPhone's page
+
+    func testTheMacOpensTheMatchingMachinesFile() throws {
+        let other = remote("Other", "https://other.example.com")
+        let box = remote("Box", "https://box.example.com/lab")
+        let link = try RemoteLink(server: "https://BOX.example.com:443/lab/", path: "/My Notes/a.ipynb")
+        XCTAssertEqual(
+            RemoteLink.windowTarget(for: link, in: [other, box]),
+            .machineFile(machine: box.id.uuidString, path: "/My Notes/a.ipynb")
+        )
+        XCTAssertNil(RemoteLink.windowTarget(for: link, in: [other]))
+        XCTAssertNil(RemoteLink.windowTarget(for: link, in: []))
+    }
+
+    func testIPadOpensATabOfTheMachinesPlace() throws {
+        let box = remote("Box", "https://box.example.com")
+        let opening = try XCTUnwrap(MachineOpening.decide(box, path: "n/a.ipynb", tabbed: true))
+        XCTAssertEqual(opening.surface, .tab)
+        XCTAssertEqual(opening.place, .machine(box.id.uuidString))
+        XCTAssertEqual(opening.machineID, box.id.uuidString)
+        XCTAssertEqual(opening.path, "n/a.ipynb")
+    }
+
+    func testIPhoneSwitchesToTheMachinesPage() throws {
+        let box = remote("Box", "https://box.example.com")
+        let opening = try XCTUnwrap(MachineOpening.decide(box, path: "n/a.ipynb", tabbed: false))
+        XCTAssertEqual(opening.surface, .page)
+        XCTAssertEqual(opening.place, .machine(box.id.uuidString))
+        XCTAssertEqual(opening.path, "n/a.ipynb")
+    }
+
+    func testNoOpeningForARemoteThatIsNoMachine() {
+        XCTAssertNil(MachineOpening.decide(Remote(name: "None"), path: "a.ipynb", tabbed: true))
     }
 }

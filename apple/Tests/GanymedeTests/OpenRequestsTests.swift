@@ -94,6 +94,59 @@ final class OpenRequestsTests: XCTestCase {
         XCTAssertEqual(requests.pending, [.file(a)])
     }
 
+    // MARK: open(_:), for links (#1385)
+
+    private let machineFile = WindowTarget.machineFile(machine: "7F0E1D2C-3B4A-4C5D-8E6F-7A8B9C0D1E2F", path: "/n/a.ipynb")
+
+    func testALinkAtLaunchWaitsAndIsBroughtForwardWhenLaunchEnds() {
+        let requests = OpenRequests()
+        var opened: [WindowTarget] = []
+        requests.openWindow = { opened.append($0) }
+        requests.open(machineFile)
+        XCTAssertTrue(opened.isEmpty)
+        XCTAssertEqual(requests.pending, [machineFile])
+        requests.finishLaunching()
+        XCTAssertEqual(opened, [machineFile])
+        XCTAssertTrue(requests.pending.isEmpty)
+        XCTAssertEqual(requests.front, machineFile)
+    }
+
+    func testALinkAtLaunchGoesToTheBlankWindow() {
+        let requests = OpenRequests()
+        requests.open(machineFile)
+        requests.finishLaunching()
+        XCTAssertEqual(requests.take(blank: true).shown, machineFile)
+    }
+
+    func testALinkAfterLaunchOpensAtOnce() {
+        let requests = OpenRequests()
+        requests.finishLaunching()
+        var opened: [WindowTarget] = []
+        requests.openWindow = { opened.append($0) }
+        requests.open(machineFile)
+        requests.open(machineFile)
+        XCTAssertEqual(opened, [machineFile])
+        XCTAssertTrue(requests.pending.isEmpty)
+        XCTAssertNil(requests.front)
+    }
+
+    func testALinkAfterLaunchWithNoWindowWaitsOnce() {
+        let requests = OpenRequests()
+        requests.finishLaunching()
+        requests.open(machineFile)
+        requests.open(machineFile)
+        XCTAssertEqual(requests.pending, [machineFile])
+    }
+
+    func testALinkAfterLaunchUsesTheMenusWindowWhenNoNotebookWindowExists() {
+        let requests = OpenRequests()
+        requests.finishLaunching()
+        var opened: [WindowTarget] = []
+        requests.fallbackOpenWindow = { opened.append($0) }
+        requests.open(machineFile)
+        XCTAssertEqual(opened, [machineFile])
+    }
+
     func testFilesFromAnOpenDocumentsEvent() {
         let event = NSAppleEventDescriptor(
             eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEOpenDocuments),

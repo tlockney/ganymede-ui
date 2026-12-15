@@ -9,7 +9,7 @@ import Observation
 ///
 ///     ganymede://open?path=…
 ///     ganymede://open?folder=<name>&file=<path in that folder>
-///     ganymede://open?server=<server base URL>&path=<API path on that server>
+///     ganymede://open?server=<server base URL>&notebook=<API path on that server>
 ///     ganymede://new?dir=…[&name=…][&template=…]
 ///     ganymede://run?path=…[&cell=id|tag][&restart=0][&timeout=600]
 ///     ganymede://run?path=…&p.NAME=VALUE…|&params=<JSON object>[&timeout=600]
@@ -149,10 +149,13 @@ struct AppURL: Equatable {
 
         switch route {
         case "open":
-            // `server` makes `path` an API path on that machine's server
-            // (#1385), even when empty: it never falls back to a disk path.
+            // `server` names a notebook on that machine by `notebook`, its API
+            // path (#1385). `path` is a disk path, so with `server` it is an
+            // error, never read as one; and an old app that doesn't know
+            // `server` finds no `path` to open on this device.
             if let server = query["server"] {
-                command = .openRemote(try RemoteLink(server: server, path: try required("path")))
+                if query["path"] != nil { throw AppURLError.badValue("link", "server with path") }
+                command = .openRemote(try RemoteLink(server: server, path: try required("notebook")))
             // `path` wins when a link has both forms.
             } else if let path = value("path") {
                 command = .open(path: path)

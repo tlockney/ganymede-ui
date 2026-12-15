@@ -3354,16 +3354,19 @@ struct ContentView: View {
     /// (`ganymede://open?server=`, #1385): a tab of the machine's place on
     /// iPad, the machine's page on iPhone.
     private func showMachineNotebook(_ remote: Remote, apiPath path: String) {
-        guard let machine = Place(remote: remote), let id = machine.machineID else { return }
-        if isIPadTabbed {
-            iPadTabStore.openNotebook(path: path, place: machine, machineName: model.machineName(id))
+        guard let opening = MachineOpening.decide(remote, path: path, tabbed: isIPadTabbed) else { return }
+        let machine = opening.place
+        if opening.surface == .tab {
+            iPadTabStore.openNotebook(
+                path: opening.path, place: machine, machineName: model.machineName(opening.machineID)
+            )
             workspaceLayout.noteContentOpened()
             if portrait { columns = .hidden }
             return
         }
         Task { @MainActor in
             await switchPlace(machine, then: {
-                pageModel.run("open", arg: path)
+                pageModel.run("open", arg: opening.path)
                 if isPhone {
                     phonePath = [.notebook]
                 } else if drawsNativeChrome {

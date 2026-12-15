@@ -24,10 +24,11 @@ struct RemoteServerKey: Equatable {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let parts = URLComponents(string: trimmed),
               let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              var host = parts.host?.lowercased(), !host.isEmpty
+              let written = parts.host, !written.isEmpty
         else { return nil }
         if !ignoringUserInfo, parts.user != nil || parts.password != nil { return nil }
-        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        // Case and an IPv6 literal's brackets, as This Mac's check reads a host.
+        let host = ThisMacServer.normalize(written)
         guard !host.isEmpty else { return nil }
         let port = parts.port ?? (scheme == "https" ? 443 : 80)
         guard (1...65535).contains(port) else { return nil }
@@ -37,9 +38,9 @@ struct RemoteServerKey: Equatable {
     }
 }
 
-/// What `ganymede://open?server=<server base URL>&path=<API path>` asks
-/// for (#1385, ganymede#1111): the notebook at `path` on the connected
-/// machine whose server URL is `server`. `path` is the notebook's API path
+/// What `ganymede://open?server=<server base URL>&notebook=<API path>` asks
+/// for (#1385, ganymede#1111): the notebook at `notebook` on the connected
+/// machine whose server URL is `server`. `notebook` is the notebook's API path
 /// on that server, relative to its root, not a disk path, so it means the
 /// same to every client of the server.
 ///
@@ -53,7 +54,7 @@ struct RemoteLink: Equatable {
     /// segments to climb out of the server's root.
     var path: String
 
-    /// Throws `badValue` for an empty `server` and for a `path` that is
+    /// Throws `badValue` for an empty `server` and for a `notebook` (this `path`) that is
     /// empty, climbs (`..`, also as `%2e%2e`), uses `\`, has control
     /// characters or more than one leading `/`; `noMachine` for a `server`
     /// that isn't an absolute http(s) URL without userinfo, since no
@@ -62,7 +63,7 @@ struct RemoteLink: Equatable {
         let name = server.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw AppURLError.badValue("server", server) }
         guard let key = RemoteServerKey.parse(name) else { throw AppURLError.noMachine(name) }
-        guard let clean = Self.apiPath(path) else { throw AppURLError.badValue("path", path) }
+        guard let clean = Self.apiPath(path) else { throw AppURLError.badValue("notebook", path) }
         self.server = name
         self.key = key
         self.path = clean
@@ -94,5 +95,41 @@ struct RemoteLink: Equatable {
             remote.hasServer
                 && RemoteServerKey.parse(remote.serverURL, ignoringUserInfo: true) == link.key
         }
+    }
+}
+
+// MARK: Opening
+
+/// Where a matched link opens on iPad and iPhone (#1385): what
+/// `ContentView.showMachineNotebook` decides, apart from the views.
+struct MachineOpening: Equatable {
+    enum Surface: Equatable {
+        /// A tab of the machine's place (iPad's tabbed layout).
+        case tab
+        /// The machine's place switched to, then the notebook opened in its
+        /// page (iPhone, and iPad without tabs).
+        case page
+    }
+
+    var place: Place
+    var machineID: String
+    /// The notebook's API path, as the machine's page takes it.
+    var path: String
+    var surface: Surface
+
+    /// Nil for a remote that isn't a machine (no server URL or tunnel).
+    static func decide(_ remote: Remote, path: String, tabbed: Bool) -> MachineOpening? {
+        guard let place = Place(remote: remote), let id = place.machineID else { return nil }
+        return MachineOpening(place: place, machineID: id, path: path, surface: tabbed ? .tab : .page)
+    }
+}
+
+extension RemoteLink {
+    /// The Mac's window or tab for `link`: the matching machine's notebook
+    /// (`.machineFile`, path from the machine's root); nil when no machine
+    /// matches or the machine's id or path isn't one a target takes.
+    static func windowTarget(for link: RemoteLink, in remotes: [Remote]) -> WindowTarget? {
+        guard let remote = match(link, in: remotes) else { return nil }
+        return WindowTarget.machine(remote.id.uuidString, path: link.path, isFolder: false)
     }
 }
