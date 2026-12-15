@@ -48,6 +48,10 @@ enum UITestHarness {
         /// starts muted under that name (`KernelHost.mutes`,
         /// ganymede-ui#1222), so a test finds its Unmute buttons.
         let muteThisDevice: String?
+        /// `--uitest-no-focused-menu-values`: the iPad scene publishes no
+        /// focused page or Zen toggles to the menus, as after a first launch
+        /// (#1348), so a test runs the menu's fallbacks every time.
+        var withholdsFocusedMenuValues = false
         let suiteName: String
 
         var configDirectory: URL {
@@ -113,9 +117,13 @@ enum UITestHarness {
             // person would have set in Settings › Shortcuts.
             userMenuKeys: UserMenuKeys.decode(value(after: "--uitest-menu-keys").map { Data($0.utf8) }),
             muteThisDevice: value(after: "--uitest-mute-this-device"),
+            withholdsFocusedMenuValues: arguments.contains("--uitest-no-focused-menu-values"),
             suiteName: "com.ganymede-server.Ganymede.uitesting.\(digest)"
         )
     }
+
+    /// Whether the iPad scene withholds its focused menu values (#1348).
+    static var withholdsFocusedMenuValues: Bool { active?.withholdsFocusedMenuValues == true }
 
     private static func shortDigest(of string: String) -> String {
         let digest = SHA256.hash(data: Data(string.utf8))

@@ -29,9 +29,20 @@ struct ZenModeCommand: View {
     @FocusedValue(\.zenToggles) private var toggles
 
     var body: some View {
+        #if os(macOS)
         Button(ZenMenu.zenTitle(inZen: toggles?.zen == true)) { toggles?.toggleZen() }
             .userMenuKey(ZenMenu.zenID, fixed: AppMenuShortcut.zen)
             .disabled(toggles == nil)
+        #else
+        // Never disabled on the iPad, and the key scene's toggles when the
+        // focused value hasn't reached the menus (#1219): a menu built while
+        // it was nil kept the item disabled, so ⌃⌘Z did nothing after a
+        // fresh boot.
+        Button(ZenMenu.zenTitle(inZen: (toggles ?? KeyScene.zenToggles)?.zen == true)) {
+            (toggles ?? KeyScene.zenToggles)?.toggleZen()
+        }
+        .userMenuKey(ZenMenu.zenID, fixed: AppMenuShortcut.zen)
+        #endif
     }
 }
 
@@ -98,9 +109,12 @@ struct ToolbarToggleCommand: View {
         .userMenuKey(ZenMenu.toolbarID, fixed: AppMenuShortcut.toolbar)
         .disabled(toggles == nil && !keyWindow.hasToolbar)
         #else
-        Button(ZenMenu.toolbarTitle(shown: toggles?.toolbarShown ?? true)) { toggles?.toggleToolbar() }
-            .userMenuKey(ZenMenu.toolbarID, fixed: AppMenuShortcut.toolbar)
-            .disabled(toggles == nil)
+        // As Zen mode's item on the iPad (#1219): never disabled, and the key
+        // scene's toggles when the focused value is nil.
+        Button(ZenMenu.toolbarTitle(shown: (toggles ?? KeyScene.zenToggles)?.toolbarShown ?? true)) {
+            (toggles ?? KeyScene.zenToggles)?.toggleToolbar()
+        }
+        .userMenuKey(ZenMenu.toolbarID, fixed: AppMenuShortcut.toolbar)
         #endif
     }
 }
