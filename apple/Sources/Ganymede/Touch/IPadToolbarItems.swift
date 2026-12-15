@@ -1,8 +1,9 @@
 /// Which of the iPad toolbar's notebook-only items show (#1337). The
 /// reference tab (`showsNotebookControls` false) shows none of them; a
 /// pure value so a unit test fails when one of these guards goes. It sits
-/// in its own file, apart from `IPadToolbar.swift`'s views, so the unit
-/// test targets can build it without the page model.
+/// in its own file because the unit test targets don't build
+/// `IPadToolbar.swift`, whose views need `AppModel`, `JournalViewPicker`,
+/// `RunMenuItems` and other app views.
 struct IPadToolbarNotebookItems: Equatable {
     /// The Trust Notebook button.
     var trust: Bool

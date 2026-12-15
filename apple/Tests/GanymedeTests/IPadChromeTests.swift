@@ -822,6 +822,34 @@ final class IPadChromeTests: XCTestCase {
         XCTAssertFalse(toolbarItems(hasNotebook: false).keyboardShortcuts)
     }
 
+    func testNoJournalHidesJournalPicker() {
+        XCTAssertFalse(toolbarItems(showsJournalPicker: false).journalPicker)
+    }
+
+    /// The toolbar itself reads each guard from `notebookItems`, built from
+    /// the reference tab's `showsNotebookControls`, so the helper's tests
+    /// cover what the iPad shows (#1337).
+    func testIPadToolbarGatesNotebookItemsOnTheHelper() throws {
+        let toolbarURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // GanymedeTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // apple
+            .appendingPathComponent("Sources/Ganymede/Touch/IPadToolbar.swift")
+        let toolbar = try String(contentsOf: toolbarURL, encoding: .utf8)
+        for (guardText, item) in [
+            ("showsNotebookControls: showsNotebookControls,", "the reference tab's flag feeding notebookItems"),
+            ("if notebookItems.trust {", "Trust"),
+            ("if notebookItems.access, let wanted", "Notebook Access"),
+            ("if page.state.showsJournalPicker, notebookItems.journalPicker {", "the journal picker"),
+            ("if notebookItems.keyboardShortcuts {", "Keyboard Shortcuts"),
+        ] {
+            XCTAssertTrue(
+                toolbar.contains(guardText),
+                "IPadToolbar.swift must gate \(item) with `\(guardText)` so the reference tab hides it (#1337)"
+            )
+        }
+    }
+
     // MARK: - No pull to refresh on the Reference pane (#1337)
 
     /// The iPad sidebar's Reference pane is the Mac's `ReferenceNavigator`,
@@ -868,6 +896,21 @@ final class IPadChromeTests: XCTestCase {
             chrome.components(separatedBy: ".refreshable").count - 1,
             1,
             "Only the files list has pull to refresh: the Reference pane's index isn't files (#1187, #1337)"
+        )
+
+        // `.refreshable` reaches every List below it, so one added on a view
+        // that hosts the sidebar would reach the Reference pane too: the
+        // files list is the only place in the app sources that has it.
+        var refreshables = 0
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: sourcesDir, includingPropertiesForKeys: nil))
+        for case let file as URL in enumerator where file.pathExtension == "swift" {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            refreshables += source.components(separatedBy: ".refreshable").count - 1
+        }
+        XCTAssertEqual(
+            refreshables,
+            1,
+            "Only the iPad files list has pull to refresh; one higher up would reach the Reference pane (#1187, #1337)"
         )
 
         let navigator = try read("ReferenceNavigator.swift")
