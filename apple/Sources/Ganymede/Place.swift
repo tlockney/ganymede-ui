@@ -256,7 +256,8 @@ enum Place: Hashable, Codable {
     }
 
     /// What a mute of this window's server is kept by (ganymede-ui#1222):
-    /// every window of one place shares it, and no two places do.
+    /// every window of one server shares it (a this-Mac window shares its
+    /// machine's), and no two servers do.
     var deviceMuteKey: String {
         switch self {
         case .thisDevice: "thisDevice"

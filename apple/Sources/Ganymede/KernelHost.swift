@@ -78,16 +78,16 @@ final class KernelHost: NSObject {
         self.folders = folders
         self.secrets = secrets
         self.device = device ?? Self.systemBridge(folders: folders, secrets: secrets)
-        // Every window's bridge mutes from, and refuses by, one list
-        // (ganymede-ui#1222). A test's bridge that brought its own keeps it.
-        if self.device.mutes == nil {
-            self.device.mutes = Self.mutes
-        }
         self.kernels = kernels ?? AppKernels.shared
         self.widgetCopies = widgetCopies
         prompter = AppLedgerPrompter(presenter: prompts, ledger: self.device.ledger, secrets: secrets, host: { nil })
         super.init()
         prompter.host = { [weak self] in self?.ui }
+        // Every window's bridge mutes from, and refuses by, one list
+        // (ganymede-ui#1222). A test's bridge that brought its own keeps it.
+        if self.device.mutes == nil {
+            self.device.mutes = Self.mutes
+        }
         if self.device.ledgerPrompter == nil {
             self.device.ledgerPrompter = prompter
         }
@@ -198,7 +198,7 @@ final class KernelHost: NSObject {
     /// decision a window's place makes about them, so `WindowWiringTests`
     /// builds a page and asks this.
     /// `host` is what a mute from the window's dialogs keys and names
-    /// (`Place.remoteHost`, ganymede-ui#1222).
+    /// (`KernelHost.remoteHost`, ganymede-ui#1222).
     func attach(to ui: WKWebView, place: Place, settings: PlaceSettings, asker: String?, host: RemoteHost? = nil) {
         if place.allows(.deviceLedger, settings) {
             attach(to: ui, host: host)

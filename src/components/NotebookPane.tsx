@@ -1173,8 +1173,11 @@ export function NotebookPane({
       // or in a browser web APIs behind a click and modal `ui.*` dialogs.
       // The server the kernels run on, which a prompt or dialog can mute
       // for the session (#1222): every notebook of it at once.
-      const host = deviceHost(services.serverSettings.baseUrl);
-      const mute = muteAction(host);
+      // (A test's stand-in services may have no settings: no mute then.)
+      const baseUrl = (services.serverSettings as typeof services.serverSettings | undefined)
+        ?.baseUrl;
+      const host = baseUrl === undefined ? undefined : deviceHost(baseUrl);
+      const mute = host && muteAction(host);
       const device = attachDevice(session, {
         // A machine's kernels get no `device` of this device's (#701),
         // unless the machine's setting lets them and this window

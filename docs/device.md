@@ -147,6 +147,39 @@ and taking turns in the same one-at-a-time queue as click prompts. Escape
 or Cancel dismisses a dialog (`false` for `confirm`, `null` for the rest)
 and interrupting the cell closes it with `cancelled`.
 
+### Muting a server
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+A cell on a server kernel that keeps asking, such as one that calls
+`device.ui.alert` in a loop, can be stopped without closing the
+notebook. Every dialog a server kernel raises, and every click prompt in
+a browser, has "Mute <server> for this session". It mutes the server the
+kernel runs on, not just the notebook: every notebook of that server, in
+every window, at once.
+
+- The call whose dialog you muted from, and every other call of that
+  server still waiting, fails `unavailable`; their dialogs and prompts
+  close.
+- Later calls from that server's kernels fail `unavailable` at once, with
+  no dialog, and a kernel that connects again gets no answer, so its
+  `connectDevice` gives a `device` whose calls fail `unavailable`.
+  Other servers, and the app's own kernels, are answered as before.
+- In the app, the notebook's toolbar shows Unmute while its server is
+  muted (on the iPhone, in the More menu), and Settings › Device lists
+  the muted servers, each with Unmute. Unmuted, the server's kernels are
+  answered again from their next call. Quitting the app unmutes them all.
+- In a browser, reloading the page unmutes.
+- In the app, the mute button is on the app's own dialogs and on the
+  confirm a connected machine's picker, share sheet, saved file or
+  preview shows first. The system's pickers and share sheet themselves
+  have none.
+
+The app keys a server by the window's place: this device's own server,
+or a connected machine. A browser keys it by the server's base URL.
+
 ## Methods
 
 > [!NOTE]
@@ -581,14 +614,14 @@ whose output you would let use your device.
 
 A call that fails rejects with a `DeviceError` whose `code` says why:
 
-| `code`         | Meaning                                                   |
-| -------------- | --------------------------------------------------------- |
-| `unavailable`  | This app or platform doesn't have the method.             |
-| `denied`       | You or the system refused permission.                     |
-| `cancelled`    | The cell was interrupted, or its `signal` aborted, first. |
-| `timeout`      | The call took too long.                                   |
-| `failed`       | Anything else; the message says what.                     |
-| `disconnected` | The other end went away mid-call.                         |
+| `code`         | Meaning                                                                                                                         |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `unavailable`  | This app or platform doesn't have the method, or you muted the server the kernel runs on ([Muting a server](#muting-a-server)). |
+| `denied`       | You or the system refused permission.                                                                                           |
+| `cancelled`    | The cell was interrupted, or its `signal` aborted, first.                                                                       |
+| `timeout`      | The call took too long.                                                                                                         |
+| `failed`       | Anything else; the message says what.                                                                                           |
+| `disconnected` | The other end went away mid-call.                                                                                               |
 
 Every method takes an optional `{ signal }` (an `AbortSignal`) to cancel
 it. Interrupting the kernel cancels pending calls too.
