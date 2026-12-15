@@ -124,10 +124,14 @@ final class OpenRequestsTests: XCTestCase {
         var opened: [WindowTarget] = []
         requests.openWindow = { opened.append($0) }
         requests.open(machineFile)
-        requests.open(machineFile)
         XCTAssertEqual(opened, [machineFile])
         XCTAssertTrue(requests.pending.isEmpty)
         XCTAssertNil(requests.front)
+        // A second link goes to openWindow too, which brings forward the
+        // window already showing it, as `add` does after launch.
+        requests.open(machineFile)
+        XCTAssertEqual(opened, [machineFile, machineFile])
+        XCTAssertTrue(requests.pending.isEmpty)
     }
 
     func testALinkAfterLaunchWithNoWindowWaitsOnce() {
