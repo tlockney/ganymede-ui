@@ -29,3 +29,18 @@ Findings from the review of #1208.
   `testPhoneNotebookKeepsItsPageUnderAReferenceFromTheList`) replaced the
   probe approach and already prove the page keeps its JS state: only a page
   holding the run shows the later ticks, which autosaved output cannot.
+
+Review fixes (PR 1414):
+
+- The wiring is covered by a UI test,
+  `testPhoneNotebookStaysVisibleAfterAReferenceAndAQuickReopen`: a ticking
+  notebook, the reference over it, Back, then the list and straight into the
+  notebook again, and the run's tick 200 must show. Popping the notebook
+  screen dismantles its web view, which parks the page plainly at once and
+  0.6 s later, and the list's `onAppear` parks it too; the reopened notebook is
+  on screen when the late one lands. Without `cover.rehost()` the flag set by
+  the reference stays, a plain `park()` is taken for a covered one and parks
+  the visible page, and the notebook goes blank. The test can't run here (no
+  macOS); it is read against the code only.
+- The third root's sheet has no test: it shows only on an idiom that is
+  neither phone nor pad, and no target (iPhone, iPad) runs on one.
