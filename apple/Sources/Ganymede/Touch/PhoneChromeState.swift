@@ -47,6 +47,14 @@ func phonePageShouldPark(hostedCount: Int, coveredByReference: Bool) -> Bool {
     hostedCount == 0 || coveredByReference
 }
 
+/// Whether a parked page must go back to the notebook screen (#1209): it
+/// waits in `parking`, no reference covers the screen any more, and there is
+/// a view to put it in. `updateUIView` asks, for a screen SwiftUI rebuilt
+/// under the reference, where `onAppear` may have found no host yet.
+func phonePageShouldRehost(parked: Bool, coveredByReference: Bool, hasHost: Bool) -> Bool {
+    parked && !coveredByReference && hasHost
+}
+
 /// Pure state and palette helpers for the iPhone notebook chrome (#915),
 /// kept free of UIKit so both `GanymedeTests` and `GanymedeTests-iOS` can
 /// exercise them.

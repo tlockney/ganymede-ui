@@ -928,6 +928,15 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertEqual(phonePathAfterOpeningReference(showing), showing)
     }
 
+    /// A parked page returns to the notebook screen only when nothing covers
+    /// it and there is a view to hold it (#1209).
+    func testPhonePageRehostsOnlyWhenParkedUncoveredAndHosted() {
+        XCTAssertTrue(phonePageShouldRehost(parked: true, coveredByReference: false, hasHost: true))
+        XCTAssertFalse(phonePageShouldRehost(parked: false, coveredByReference: false, hasHost: true))
+        XCTAssertFalse(phonePageShouldRehost(parked: true, coveredByReference: true, hasHost: true))
+        XCTAssertFalse(phonePageShouldRehost(parked: true, coveredByReference: false, hasHost: false))
+    }
+
     /// The page must wait in `parking` while a reference covers the notebook
     /// screen (#1185): UIKit takes a covered screen's views out of the window,
     /// and WebKit suspends a page in none.
