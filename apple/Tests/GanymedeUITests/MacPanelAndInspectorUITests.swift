@@ -596,7 +596,7 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         // A typed character lands in the overlay's filter field, not in the
         // sidebar's outline (type-to-select): only the first-responder change
         // gives that. Esc alone passed without it (#1248).
-        let filter = app.webViews.textFields["Filter shortcuts"].firstMatch
+        let filter = app.webViews.searchFields["Filter shortcuts"].firstMatch
         waitFor(filter, timeout: 10)
         app.typeText("zen")
         let typed = expectation(
