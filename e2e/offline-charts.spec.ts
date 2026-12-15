@@ -73,3 +73,37 @@ test('TypeScript and a chart run with no network, and nothing asks for DuckDB', 
     await page.evaluate(async () => (await caches.keys()).filter(n => n.startsWith('duckdb-'))),
   ).toEqual([]);
 });
+
+// #1386: a Vega-Lite mime bundle (what altair emits) draws as a chart in the
+// app, in the dark theme, with nothing fetched.
+test('a Vega-Lite display draws offline in the dark theme', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const away: string[] = [];
+  await page.context().route(
+    url => !['127.0.0.1', 'localhost'].includes(url.hostname),
+    route => {
+      away.push(route.request().url());
+      return route.abort();
+    },
+  );
+  await page.goto('/');
+  await useThisBrowser(page);
+  await expect(page.getByRole('button', { name: /This browser/ })).toBeVisible({
+    timeout: 60_000,
+  });
+  await page.getByRole('button', { name: 'New Notebook' }).first().click();
+  await expect(page.locator('.jp-Cell').first()).toBeVisible({ timeout: 60_000 });
+  await waitForReady(page);
+
+  await page.locator('.jp-CodeCell').last().locator('.cm-content').click();
+  await page.keyboard.insertText(
+    'await jupyter.display({ "application/vnd.vegalite.v5+json": { data: { values: [{ a: "x", b: 1 }, { a: "y", b: 2 }] }, mark: "bar", encoding: { x: { field: "a", type: "nominal" }, y: { field: "b", type: "quantitative" } } } }, { raw: true });',
+  );
+  await page.keyboard.press('Shift+Enter');
+  const chart = page.locator('.jp-RenderedVega img');
+  await expect(chart.first()).toBeVisible({ timeout: 60_000 });
+  expect(
+    await chart.first().evaluate(img => (img as HTMLImageElement).naturalWidth),
+  ).toBeGreaterThan(0);
+  expect(away).toEqual([]);
+});

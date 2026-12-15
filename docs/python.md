@@ -190,7 +190,8 @@ the kernel restarts.
 
   > [!NOTE]
   > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release, which shows these outputs as JSON.
+  > the latest release, which shows the output's text fallback (such as
+  > `alt.Chart(...)`) in place of the chart.
 
 - **Widgets:** `ipywidgets` controls render, and changes flow both ways
   between the control and Python.

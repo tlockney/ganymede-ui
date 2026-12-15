@@ -12,6 +12,11 @@
  * imported on the first chart, not at startup, and nothing is fetched from a
  * CDN. A spec that loads data from a URL (`data.url`) fetches it only when the
  * output is trusted.
+ *
+ * Expressions run in vega-interpreter's AST interpreter, never through
+ * `new Function`: Quick Look's preview.html has a CSP without
+ * 'unsafe-eval', and a notebook's expressions are untrusted code that must
+ * not run in the app's page.
  */
 import type { IRenderMimeRegistry } from '@jupyterlab/rendermime';
 import { MimeModel } from '@jupyterlab/rendermime';
@@ -63,17 +68,32 @@ export async function vegaToSVG(
   trusted: boolean,
 ): Promise<string> {
   const spec = parseSpec(value);
-  const [vega, vegaLite] = await Promise.all([import('vega'), import('vega-lite')]);
+  const [vega, vegaLite, { expressionInterpreter }] = await Promise.all([
+    import('vega'),
+    import('vega-lite'),
+    import('vega-interpreter'),
+  ]);
   const lite = mimeType.startsWith('application/vnd.vegalite.');
   const config = THEME_CONFIG as never;
   const vegaSpec = lite ? vegaLite.compile(spec as never, { config }).spec : spec;
-  const runtime = vega.parse(vegaSpec as never, lite ? undefined : (config as never));
-  // An untrusted output may not make the app fetch anything.
+  // `ast: true` keeps expressions as syntax trees for the interpreter.
+  const runtime = vega.parse(vegaSpec as never, lite ? undefined : (config as never), {
+    ast: true,
+  } as never);
+  // An untrusted output may not make the app fetch anything: no data, and
+  // no image marks (`sanitize` is what an image mark's URL goes through).
   const loader = vega.loader();
   if (!trusted) {
-    loader.load = () => Promise.reject(new Error('Loading data needs a trusted notebook.'));
+    const refuse = () => Promise.reject(new Error('Loading data needs a trusted notebook.'));
+    loader.load = refuse;
+    loader.sanitize = refuse;
   }
-  const view = new vega.View(runtime, { renderer: 'none', loader, logLevel: vega.Warn });
+  const view = new vega.View(runtime, {
+    renderer: 'none',
+    loader,
+    logLevel: vega.Warn,
+    expr: expressionInterpreter as never,
+  } as never);
   try {
     return await view.toSVG();
   } finally {
@@ -85,6 +105,8 @@ export async function vegaToSVG(
 export class RenderedVega extends Widget implements IRenderMime.IRenderer {
   readonly mimeType: string;
   private _svg: ImageSVG;
+  /** Counts renderModel calls so an older, slower one can't overwrite a newer. */
+  private _generation = 0;
 
   constructor(options: IRenderMime.IRendererOptions) {
     super();
@@ -95,14 +117,16 @@ export class RenderedVega extends Widget implements IRenderMime.IRenderer {
   }
 
   async renderModel(model: IRenderMime.IMimeModel): Promise<void> {
+    const generation = ++this._generation;
+    const current = () => !this.isDisposed && generation === this._generation;
     try {
       const svg = await vegaToSVG(this.mimeType, model.data[this.mimeType], model.trusted);
-      if (this.isDisposed) return;
+      if (!current()) return;
       this.node.querySelector('.jp-RenderedVega-error')?.remove();
       this._svg.node.hidden = false;
       await this._svg.renderModel(new MimeModel({ data: { 'image/svg+xml': svg }, trusted: true }));
     } catch (err) {
-      if (this.isDisposed) return;
+      if (!current()) return;
       this._svg.node.hidden = true;
       this.node.querySelector('.jp-RenderedVega-error')?.remove();
       const error = document.createElement('pre');
