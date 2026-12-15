@@ -100,7 +100,7 @@ final class RemoteLinkTests: XCTestCase {
         XCTAssertEqual(fails("https://h", ""), .badValue("notebook", ""))
         XCTAssertEqual(
             AppURLError.noMachine("https://h").errorDescription,
-            "No connected machine uses https://h. Add it in Machines to open this notebook."
+            "No connected machine uses https://h. Add it in Settings › Remotes to open this notebook."
         )
     }
 

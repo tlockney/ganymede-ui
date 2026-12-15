@@ -347,7 +347,7 @@ enum AppURLError: LocalizedError, Equatable {
         case .unexpectedParameter(let name): "“\(name)” isn’t a parameter of this URL."
         case .cellWithParameters: "A run with parameters runs the whole notebook; leave out “cell”."
         case .cancelled: "The run was cancelled."
-        case .noMachine(let server): "No connected machine uses \(server). Add it in Machines to open this notebook."
+        case .noMachine(let server): "No connected machine uses \(server). Add it in Settings › Remotes to open this notebook."
         case .folderLinkNotOnMac: "Links with a folder open on iPad and iPhone. On the Mac, a link names the notebook with path=."
         case .macOnly(let route): "“\(route)” links work only on the Mac."
         }

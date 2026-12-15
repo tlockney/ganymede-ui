@@ -114,7 +114,7 @@ final class LinkOpenerTests: XCTestCase {
         ) { _ in XCTFail("opened on this device") }
         XCTAssertEqual(
             f.opener.notice?.message,
-            "No connected machine uses http://box.example.com. Add it in Machines to open this notebook."
+            "No connected machine uses http://box.example.com. Add it in Settings › Remotes to open this notebook."
         )
         XCTAssertNil(f.opener.pending)
     }
@@ -771,5 +771,20 @@ final class LinkOpenerTests: XCTestCase {
         XCTAssertEqual(tabs, [.device, nil])
         XCTAssertEqual(shown, [])
         XCTAssertNil(f.opener.notice)
+    }
+
+    /// `handle` defaults `remotes` to [] and `openMachine` to a no-op, so
+    /// a server link only reaches a machine if ContentView passes both
+    /// (#1385).
+    func testContentViewPassesRemotesAndOpenMachineToLinks() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()  // GanymedeTests
+            .deletingLastPathComponent()  // Tests
+            .deletingLastPathComponent()  // apple
+            .appendingPathComponent("Sources/Ganymede", isDirectory: true)
+        let source = try String(
+            contentsOf: sources.appendingPathComponent("ContentView.swift"), encoding: .utf8)
+        XCTAssertTrue(source.contains("remotes: model.remotes,\n                    openMachine: showMachineNotebook,"))
+        XCTAssertTrue(source.contains("func showMachineNotebook("))
     }
 }

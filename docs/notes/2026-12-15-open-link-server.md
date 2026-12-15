@@ -1,6 +1,7 @@
 ## 2026-12-15, `ganymede://open?server=` opens a notebook on a connected machine (#1385)
 
-App side of ganymede#1111: the server offers `open?server=<URL>&notebook=<API
+App side of ganymede#1111: the server side (ganymede PR 1143, open when this
+was written) offers `open?server=<URL>&notebook=<API
 path>` links for notebooks it hosts, and the apps open them.
 
 - `RemoteLink.swift` holds the pure parts: `RemoteServerKey.parse` (http or
@@ -31,7 +32,7 @@ path>` links for notebooks it hosts, and the apps open them.
   trailing `/` and no default port, so it doesn't fit).
 - A reply `x-success` / `x-error` on the Mac tells a web page whether a
   machine uses a server; documented beside the same note for files. No match shows "No
-  connected machine uses <server>. Add it in Machines to open this
+  connected machine uses <server>. Add it in Settings › Remotes to open this
   notebook." A link never adds a machine.
 - Decision: several matches pick the first in list order, since two
   machines with one address are the same server.

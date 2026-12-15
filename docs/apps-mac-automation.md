@@ -175,7 +175,7 @@ behind them, and is there when you close them.
 
 `ganymede://open?server=<server base URL>&notebook=<API path>` opens a
 notebook that lives on a connected machine, on the Mac, iPad and iPhone.
-`server` is the machine's server URL, as in Settings › Machines, and
+`server` is the machine's server URL, as in Settings › Remotes, and
 `notebook` is the notebook's path on that server, relative to its root
 (`notes/a.ipynb`; one leading `/` is fine). Encode both as query values:
 `ganymede://open?server=https%3A%2F%2Fbox.example.com%3A8443&notebook=notes%2Fa.ipynb`.
@@ -189,8 +189,8 @@ has no address to match.
 
 A link never adds a machine or changes one's credentials. When no
 connected machine uses the server, the app says "No connected machine
-uses <server>. Add it in Machines to open this notebook." and opens
-nothing. A `server` that isn't an `http` or `https` URL with a host (or
+uses <server>. Add it in Settings › Remotes to open this notebook."
+and opens nothing. A `server` that isn't an `http` or `https` URL with a host (or
 that carries a user name or password), and a `notebook` that is empty,
 ends in `/`, climbs with `..` or has a `\`, are refused, and nothing
 opens. The item is `notebook`, not `path`, on purpose: `path` names a
