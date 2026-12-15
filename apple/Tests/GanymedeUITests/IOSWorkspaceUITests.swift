@@ -209,6 +209,15 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         interrupt.tap()
         waitForDisappearOrDisabledInterrupt(interrupt)
 
+        // On the iPhone, Back to the folder list, after which the app once
+        // stopped going idle for minutes (#1230). A slow Back samples the
+        // app's processes before the test fails.
+        if !isPad && element("phone-bottom-bar").exists {
+            assertQuick("Tapping Back after Interrupt", within: 20) {
+                app.navigationBars.buttons.element(boundBy: 0).tap()
+            }
+        }
+
         // Navigate to Settings > Remotes CRUD (#357).
         openSettings()
         let addBtn = app.buttons["Add Remote…"].firstMatch
