@@ -2968,7 +2968,7 @@ struct ContentView: View {
         AppCommandList.json(
             IPadMenuCommands.sentItems(
                 app: iPadAppCommandState, menu: iPadMenuState, userKeys: UserMenuKeyStore.shared.keys,
-                phone: isPhone))
+                ))
     }
 
     /// What the iPad menu's commands in the page's palette depend on (#1167).
