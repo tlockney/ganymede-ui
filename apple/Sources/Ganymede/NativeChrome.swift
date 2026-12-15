@@ -1522,9 +1522,6 @@ struct KeyboardShortcutsCommand: View {
                 // overlay's filter would take DOM focus while the web view
                 // isn't first responder, so typing and Esc would go to the
                 // native view: the page gets the keyboard first.
-                if let web = page.webView {
-                    _ = web.window?.makeFirstResponder(web)
-                }
                 page.run("show-shortcuts")
             } else {
                 SettingsOpener.show(.shortcuts)
