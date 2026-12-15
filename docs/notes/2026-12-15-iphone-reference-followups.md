@@ -1,16 +1,28 @@
 ## 2026-12-15, iPhone API Reference review follow-ups (#1209)
 
-Three low findings from the review of #1208.
+Findings from the review of #1208.
 
 - The third iOS root (an idiom that is neither pad nor phone) had no screen
   to push the reference onto, so Help and Settings › Help opened nothing. It
   now shows `APIReferenceSheet`, as a secondary scene's Help does.
-- `WebViewStore` remembers whether the last park was for a reference covering
-  the notebook screen. `WebView.updateUIView` calls `rehostIfUncovered()`:
-  when the page is parked, nothing covers it, and a recorded host view exists
-  (`phonePageShouldRehost`, unit tested), it goes back. Limit: the host is the
-  weak view recorded before the cover. If SwiftUI freed it and nothing else
-  records a new one, there is still nothing to put the page in.
+- `WebViewStore` remembers whether a reference covers the notebook screen.
+  The flag is sticky: `park(coveredByReference: true)` sets it, a plain
+  `park()` leaves it (the server's start calls `load`, which parks plainly,
+  while a reference may still cover the page), and only `rehost()` clears it.
+  `WebView.updateUIView` calls `rehostIfUncovered()`: when the page is parked,
+  nothing covers it, and the recorded host view is in a window
+  (`phonePageShouldRehost`, unit tested; a covered screen's host is out of
+  one, and a page put there would be suspended and reloaded, #1185), it goes
+  back. The flag bookkeeping has a unit test
+  (`testWebViewStoreKeepsTheCoveredFlagUntilRehost`).
+- When SwiftUI replaces or frees the host on Back, no fallback is needed:
+  `dismantleUIView` runs on the old one and `makeUIView` on the new screen
+  returns the same `store.webView` (`made`), and SwiftUI's `addSubview` of it
+  pulls it out of `parking`. The fallback stays as a narrow safety net for a
+  live host that was never told to rehost.
+- The third root's sheet is shown after Settings' sheet has finished closing
+  (`afterPresentationEnds`, as `startGrant` does), as a sheet shown during the
+  dismissal is dropped.
 - UI test: no `gan-probe-2` test was added. The ticking-cell tests
   (#1210, `testPhoneReferenceOverANotebookKeepsThePageWithoutReloading` and
   `testPhoneNotebookKeepsItsPageUnderAReferenceFromTheList`) replaced the

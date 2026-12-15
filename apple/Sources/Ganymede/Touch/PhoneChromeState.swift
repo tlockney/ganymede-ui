@@ -49,10 +49,10 @@ func phonePageShouldPark(hostedCount: Int, coveredByReference: Bool) -> Bool {
 
 /// Whether a parked page must go back to the notebook screen (#1209): it
 /// waits in `parking`, no reference covers the screen any more, and there is
-/// a view to put it in. `updateUIView` asks, for a screen SwiftUI rebuilt
+/// a view in a window to put it in (a covered screen's host is out of one). `updateUIView` asks, for a screen SwiftUI rebuilt
 /// under the reference, where `onAppear` may have found no host yet.
-func phonePageShouldRehost(parked: Bool, coveredByReference: Bool, hasHost: Bool) -> Bool {
-    parked && !coveredByReference && hasHost
+func phonePageShouldRehost(parked: Bool, coveredByReference: Bool, hostInWindow: Bool) -> Bool {
+    parked && !coveredByReference && hostInWindow
 }
 
 /// Pure state and palette helpers for the iPhone notebook chrome (#915),

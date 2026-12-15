@@ -931,11 +931,31 @@ final class APIReferenceTests: XCTestCase {
     /// A parked page returns to the notebook screen only when nothing covers
     /// it and there is a view to hold it (#1209).
     func testPhonePageRehostsOnlyWhenParkedUncoveredAndHosted() {
-        XCTAssertTrue(phonePageShouldRehost(parked: true, coveredByReference: false, hasHost: true))
-        XCTAssertFalse(phonePageShouldRehost(parked: false, coveredByReference: false, hasHost: true))
-        XCTAssertFalse(phonePageShouldRehost(parked: true, coveredByReference: true, hasHost: true))
-        XCTAssertFalse(phonePageShouldRehost(parked: true, coveredByReference: false, hasHost: false))
+        XCTAssertTrue(phonePageShouldRehost(parked: true, coveredByReference: false, hostInWindow: true))
+        XCTAssertFalse(phonePageShouldRehost(parked: false, coveredByReference: false, hostInWindow: true))
+        XCTAssertFalse(phonePageShouldRehost(parked: true, coveredByReference: true, hostInWindow: true))
+        // A host out of a window (the covered screen's views) would suspend it.
+        XCTAssertFalse(phonePageShouldRehost(parked: true, coveredByReference: false, hostInWindow: false))
     }
+
+    #if os(iOS)
+    /// The covered flag is sticky (#1209): a plain `park()` (the server's
+    /// start reloads the page while a reference still covers it) must not
+    /// clear it; only `rehost()` does.
+    @MainActor
+    func testWebViewStoreKeepsTheCoveredFlagUntilRehost() {
+        let store = WebViewStore(sharesName: false, usesDevice: false)
+        XCTAssertFalse(store.coveredByReference)
+        store.park(coveredByReference: true)
+        XCTAssertTrue(store.coveredByReference)
+        store.park()
+        XCTAssertTrue(store.coveredByReference)
+        store.rehost()
+        XCTAssertFalse(store.coveredByReference)
+        store.park()
+        XCTAssertFalse(store.coveredByReference)
+    }
+    #endif
 
     /// The page must wait in `parking` while a reference covers the notebook
     /// screen (#1185): UIKit takes a covered screen's views out of the window,

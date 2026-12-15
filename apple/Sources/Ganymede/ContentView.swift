@@ -1051,7 +1051,9 @@ struct ContentView: View {
         sheetState.pendingSettings = false
         sheetState.dismissSettings()
         guard isPhone else {
-            referenceSheetShown = true
+            // The third root's sheet waits for Settings' sheet to finish
+            // closing: one presented during that is dropped (#1209).
+            Self.afterPresentationEnds { referenceSheetShown = true }
             return
         }
         let next = phonePathAfterOpeningReference(phonePath)
