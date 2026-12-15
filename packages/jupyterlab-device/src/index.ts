@@ -1,0 +1,40 @@
+/**
+ * A JupyterLab extension that answers `connectDevice(jupyter.comm)` from
+ * cdp-kernel cells (ganymede-device's remote transport, docs/protocol.md
+ * "Over a Jupyter comm") with the browser fallback: web APIs behind a
+ * click-through prompt, and `ui.*` as JupyterLab dialogs (ganymede-ui#1221).
+ *
+ * Each open notebook answers only the cells it ran (`attachDevice`), and
+ * only the browser column of the support table, the remote subset that
+ * needs no permission (`browserForward`).
+ */
+import type { JupyterFrontEnd, JupyterFrontEndPlugin } from '@jupyterlab/application';
+import { INotebookTracker, type NotebookPanel } from '@jupyterlab/notebook';
+import { browserForward } from '@tlockney/ganymede-device/browser';
+import { answerDevice } from '@tlockney/ganymede-device/frontend';
+import { attachDevice } from './attach.ts';
+import { clickPrompt, dialogPrompt } from './dialogs.ts';
+
+/** Starts answering for `panel`'s kernel until the panel closes. */
+function watch(panel: NotebookPanel): void {
+  const asker = () => panel.title.label || undefined;
+  const attached = attachDevice(panel.sessionContext, kernel =>
+    answerDevice(kernel, {
+      forward: browserForward({ click: clickPrompt(asker), dialog: dialogPrompt(asker) }),
+    }),
+  );
+  panel.disposed.connect(() => attached.dispose());
+}
+
+const plugin: JupyterFrontEndPlugin<void> = {
+  id: '@tlockney/jupyterlab-ganymede-device:plugin',
+  description: 'Answers device calls from cdp-kernel cells with web APIs.',
+  autoStart: true,
+  requires: [INotebookTracker],
+  activate: (_app: JupyterFrontEnd, tracker: INotebookTracker) => {
+    tracker.forEach(watch);
+    tracker.widgetAdded.connect((_, panel) => watch(panel));
+  },
+};
+
+export default plugin;

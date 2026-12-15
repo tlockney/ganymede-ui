@@ -814,7 +814,9 @@ gutter inside the text view on iOS.
 
 Unit tests (Vitest, jsdom) sit next to the code as `*.test.ts(x)`, and
 `packages/device` has its own TypeScript unit/browser tests and Swift
-`DeviceBridge` tests (`swift test`). The Playwright suite in `e2e/` runs
+`DeviceBridge` tests (`swift test`), and `packages/jupyterlab-device`,
+the JupyterLab extension for `device` (#1221), has unit tests and
+Playwright tests of JupyterLab in Chromium and WebKit. The Playwright suite in `e2e/` runs
 the built app against a real `ganymede serve` with cdp-kernel's `cdp-node`
 kernelspec, and no Python: `npm run e2e` runs Chromium in PR CI (against
 `npm run build:e2e`, the app plus test hooks that production builds lack, #1174), and
