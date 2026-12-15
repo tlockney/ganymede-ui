@@ -142,7 +142,6 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
         // Check memory row inside Running tab or popover (#241) and interrupt from popover.
         element("kernel-popover-interrupt").click()
         // 30 s is far below the cell's 300 s, so the button disables only if
-        // the interrupt landed (#1360). The cell can't have printed its end.
         waitForDisabled(interruptButton, timeout: 30)
 
         // Switch to Running navigator tab & inspect status bar (#241, #882).
