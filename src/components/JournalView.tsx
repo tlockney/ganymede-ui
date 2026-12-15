@@ -60,6 +60,7 @@ import { tableWidgetFor } from '../lib/table-output';
 import { agentsAt, composerHint, useRooms } from '../lib/journals';
 import type { NotebookRoom } from '../lib/room';
 import { READONLY_BANNER } from '../lib/room-readonly';
+import { useServerStopped } from '../lib/room-stopped';
 import { useNarrow } from '../lib/useNarrow';
 import { type ExpandedTarget, tableTargetFromOutput } from '../lib/expanded-view';
 import { ExpandedView } from './ExpandedView';
@@ -70,6 +71,8 @@ type Props = {
   /** The ids of the cells whose outputs may render in full (the page's trust for them). */
   trustedIds(): ReadonlySet<string>;
   room?: NotebookRoom;
+  /** The connected machine's name, for the banner when its server is stopped (#1383). */
+  machineName?: string;
   /** Read-only because another Ganymede server owns the notebook (#839). */
   readOnly?: boolean;
   /** The file's name, for labels. */
@@ -615,6 +618,7 @@ export function JournalView({
   rendermime,
   trustedIds,
   room,
+  machineName,
   readOnly = false,
   name,
   path,
@@ -638,6 +642,7 @@ export function JournalView({
   const badge = cleanRunBadge(cleanRunStatus(metadata, cells, { inRoom: !!room }), now);
   const [live, setLive] = useState(() => room?.live ?? true);
   useEffect(() => room?.watchLive(setLive), [room]);
+  const { stopped: serverStopped, retry: retryRoom } = useServerStopped(room, !live);
 
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -938,7 +943,17 @@ export function JournalView({
       </div>
       {!live ? (
         <div className="journal-banner" role="status">
-          Reconnecting… The journal is read-only until the connection returns.
+          {serverStopped ? (
+            <>
+              {machineName ? `${machineName}'s server isn't running.` : "The server isn't running."}{' '}
+              The journal is read-only until it's back.
+              <button type="button" className="banner-retry" onClick={retryRoom}>
+                Retry
+              </button>
+            </>
+          ) : (
+            'Reconnecting… The journal is read-only until the connection returns.'
+          )}
         </div>
       ) : (
         readOnly && (

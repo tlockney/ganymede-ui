@@ -445,6 +445,64 @@ describe('NotebookRoom connection', () => {
     room.dispose();
   });
 
+  it('knows the server is shutting down from its 1001 close, until a connection is up again (#1383)', async () => {
+    const { join } = joining();
+    const ws = await socket();
+    ws.open();
+    ws.sync();
+    const room = (await join)!;
+    const told = vi.fn();
+    room.onServerStopped(told);
+    expect(room.serverStopped).toBe(false);
+    // Another 1001 reason, or another code, is not the shutdown.
+    ws.serverClose(1001, 'going away');
+    expect(room.serverStopped).toBe(false);
+    const second = await vi.waitFor(() =>
+      FakeSocket.all.length === 2 ? FakeSocket.all[1]! : Promise.reject(new Error('not yet')),
+    );
+    second.open();
+    second.sync();
+    second.serverClose(1001, 'server shutting down');
+    expect(room.serverStopped).toBe(true);
+    expect(told).toHaveBeenCalledTimes(1);
+    // A failed retry (1006) doesn't undo it; a connection does.
+    const third = await vi.waitFor(() =>
+      FakeSocket.all.length === 3 ? FakeSocket.all[2]! : Promise.reject(new Error('not yet')),
+    );
+    third.serverClose(1006);
+    expect(room.serverStopped).toBe(true);
+    const fourth = await vi.waitFor(() =>
+      FakeSocket.all.length === 4 ? FakeSocket.all[3]! : Promise.reject(new Error('not yet')),
+    );
+    fourth.open();
+    expect(room.serverStopped).toBe(false);
+    room.dispose();
+  });
+
+  it('reconnect() connects at once on the same provider, without a second socket per attempt (#1383)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { join } = joining();
+      const ws = await socket();
+      ws.open();
+      ws.sync();
+      const room = (await join)!;
+      ws.serverClose(1001, 'server shutting down');
+      expect(FakeSocket.all).toHaveLength(1);
+      room.reconnect();
+      expect(FakeSocket.all).toHaveLength(2);
+      // While that attempt is under way, another Retry opens nothing more.
+      room.reconnect();
+      expect(FakeSocket.all).toHaveLength(2);
+      // The scheduled retry finds the socket set and stands down.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(FakeSocket.all).toHaveLength(2);
+      room.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('is not live once the server closed the room for good (#184)', async () => {
     const { join } = joining();
     const ws = await socket();

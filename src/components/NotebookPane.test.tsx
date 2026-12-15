@@ -4579,6 +4579,7 @@ describe('NotebookPane room reconnecting read-only (#702)', () => {
     shared.fromJSON(content as never);
     let live = true;
     const listeners = new Set<(v: boolean) => void>();
+    const stoppedListeners = new Set<() => void>();
     const room = {
       notebook: shared,
       get live() {
@@ -4593,6 +4594,12 @@ describe('NotebookPane room reconnecting read-only (#702)', () => {
         cb(live);
         return () => void listeners.delete(cb);
       },
+      serverStopped: false,
+      onServerStopped(cb: () => void) {
+        stoppedListeners.add(cb);
+        return () => void stoppedListeners.delete(cb);
+      },
+      reconnect: vi.fn(),
       dispose: vi.fn(),
     };
     const setLive = (next: boolean) => {
@@ -4608,7 +4615,11 @@ describe('NotebookPane room reconnecting read-only (#702)', () => {
     );
     await waitFor(() => expect(view.latest()).toBeDefined());
     const model = (fakes.notebooks[0] as { model: NotebookModel }).model;
-    return { ...view, model, setLive };
+    const stop = () => {
+      room.serverStopped = true;
+      stoppedListeners.forEach(cb => cb());
+    };
+    return { ...view, model, setLive, room, stop };
   }
 
   afterEach(() => vi.restoreAllMocks());
@@ -4677,6 +4688,46 @@ describe('NotebookPane room reconnecting read-only (#702)', () => {
     // A room that stays away answers false after the limit.
     act(() => setLive(false));
     expect(await latest()!.untilEditable(20)).toBe(false);
+  });
+
+  it("says the machine's server isn't running, with Retry, after a shutdown close (#1383)", async () => {
+    const { model, setLive, room, stop } = await joinWithLive({
+      kind: 'ganymede',
+      url: '',
+      token: '',
+      machine: 'm1',
+      machineName: 'Studio',
+    });
+    act(() => setLive(false));
+    expect(await screen.findByRole('status')).toHaveTextContent('Studio went offline');
+    act(() => stop());
+    const banner = await screen.findByRole('status');
+    expect(banner).toHaveTextContent("Studio's server isn't running.");
+    expect(banner).toHaveTextContent("The notebook is read-only until it's back.");
+    expect(model.readOnly).toBe(true);
+    await userEvent.click(within(banner).getByRole('button', { name: 'Retry' }));
+    expect(room.reconnect).toHaveBeenCalledTimes(1);
+    // The reconnect loop's success unlocks it, as before.
+    act(() => setLive(true));
+    await waitFor(() => expect(document.querySelector('.machine-banner')).not.toBeInTheDocument());
+    expect(model.readOnly).toBe(false);
+  });
+
+  it('turns to stopped after 30 s unreachable, with no machine name', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { setLive } = await joinWithLive();
+      act(() => setLive(false));
+      expect(await screen.findByRole('status')).toHaveTextContent('Reconnecting…');
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      const banner = await screen.findByRole('status');
+      expect(banner).toHaveTextContent("The server isn't running.");
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+      act(() => setLive(true));
+      await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps the machine-specific banner wording for a connected machine', async () => {

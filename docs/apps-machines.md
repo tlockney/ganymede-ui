@@ -213,6 +213,20 @@ password:
 - **When a machine stops answering,** its open notebooks turn read-only
   and a banner reads "_machine_ went offline · Reconnecting…". They are
   editable again when it is back. There is no offline editing.
+  When the machine's server says it is shutting down, or the machine
+  has not answered for 30 seconds, the banner reads "_machine_'s server
+  isn't running. The notebook is read-only until it's back." with a
+  **Retry** button that tries to connect at once. The app keeps
+  reconnecting on its own either way, and the notebook unlocks when the
+  server returns. Edits were already saved through the room, so the
+  banner doesn't warn about them. The Journal view shows the same.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release. The latest release always reads "Reconnecting…".
+  > The immediate message needs a Ganymede server newer than v0.21.0;
+  > older servers show it after 30 seconds.
+
 - **Kernels a machine runs elsewhere.** A machine's server can itself run
   kernels on a remote. Those kernels carry that remote's name ("Python 3 ·
   workmbp"), and while it isn't answering the line names the machine whose

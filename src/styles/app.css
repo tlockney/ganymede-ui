@@ -5830,6 +5830,21 @@ button {
   pointer-events: auto;
 }
 
+.banner-retry {
+  margin-left: 10px;
+  padding: 1px 10px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.banner-retry:hover {
+  background: rgb(0 0 0 / 10%);
+}
+
 .pane-top-banners .machine-banner,
 .pane-top-banners .readonly-banner {
   position: static;
