@@ -143,7 +143,8 @@ JupyterLab closes a kernel-opened comm whose target it doesn't know
   host is the server the kernel runs on: the window's place in the app
   (this device's server or a connected machine), the server's base URL
   in a browser. Muting it fails its waiting calls `unavailable` and
-  closes their dialogs, in every window; after that its calls fail
+  closes their dialogs, in every window of the app, or every notebook in
+  the page in a browser; after that its calls fail
   `unavailable` at once and its kernels' announces go unanswered. The
   app keeps one in-memory list (`RemoteMutes`, which the Swift remote
   handler checks, `hello` included), unmuted from the notebook's toolbar

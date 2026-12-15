@@ -22,6 +22,7 @@ import type { DateMode } from '@tlockney/ganymede-device';
 import {
   answerDevice,
   canAnswer,
+  type AnswerOptions,
   type DeviceAnswerer,
   type Forward,
   type KernelConnectionLike,
@@ -60,15 +61,15 @@ export interface AttachDeviceOptions {
   mutes?: DeviceMutes;
   /**
    * Answers one kernel connection; `answerDevice` by default. `forward` is
-   * the browser fallback's, outside the app; `accept` is false while the
-   * host is muted.
+   * the browser fallback's, outside the app; `mute`, given with a host, is
+   * `accept`, false while the host is muted, and the message its calls
+   * then fail with.
    */
-  answer?: (
-    kernel: KernelConnectionLike,
-    forward?: Forward,
-    accept?: () => boolean,
-  ) => DeviceAnswerer;
+  answer?: (kernel: KernelConnectionLike, forward?: Forward, mute?: MuteOptions) => DeviceAnswerer;
 }
+
+/** What `answerDevice` turns a muted host's kernels away by (#1222). */
+export type MuteOptions = Required<Pick<AnswerOptions, 'accept' | 'mutedMessage'>>;
 
 /** A prompt's or dialog's "Mute <host> for this session" (#1222). */
 export interface MuteAction {
@@ -324,15 +325,20 @@ export function attachDevice(
   const inApp = options.available ?? (() => canAnswer());
   const answer =
     options.answer ??
-    ((kernel: KernelConnectionLike, forward?: Forward, accept?: () => boolean) =>
-      answerDevice(kernel, { ...(forward && { forward }), ...(accept && { accept }) }));
+    ((kernel: KernelConnectionLike, forward?: Forward, mute?: MuteOptions) =>
+      answerDevice(kernel, { ...(forward && { forward }), ...mute }));
   const { host } = options;
   const mutes = options.mutes ?? deviceMutes;
-  const accept = host ? () => !mutes.isMuted(host.key) : undefined;
+  // A call on a link already open says how to unmute, as a waiting call
+  // a mute failed does.
+  const mute: MuteOptions | undefined = host
+    ? { accept: () => !mutes.isMuted(host.key), mutedMessage: mutedMessage(host) }
+    : undefined;
   let kernel: Kernel.IKernelConnection | null = null;
   let answerer: DeviceAnswerer | undefined;
   let disposed = false;
-  // Every kernel of the host at once, this one among them.
+  // Every kernel of the host at once, this one among them. An unmute
+  // leaves the calls waiting alone.
   const unsubscribe = host
     ? mutes.subscribe((muted, on) => {
         if (on && muted.key === host.key)
@@ -350,7 +356,7 @@ export function attachDevice(
       answerer = answer(
         kernel,
         inApp() ? undefined : browserForward({ click: options.click, dialog: options.dialog }),
-        accept,
+        mute,
       );
   };
   update();

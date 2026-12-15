@@ -918,6 +918,9 @@ posts to `webkit.messageHandlers.deviceRemote`.
   announce gets no answer, and a call on a link already open fails
   `unavailable` without reaching the host; the link stays open, so calls
   go through again once `accept()` is true.
+- `mutedMessage`, when given, is the message such a call fails with,
+  such as how to unmute (a browser page says to reload it); a generic
+  one otherwise.
 - `rejectPending(code, message)` answers every call forwarded and not
   yet answered with that error, and cancels each at the host, which
   closes its dialog or prompt: what a mute does to the calls waiting.

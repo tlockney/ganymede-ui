@@ -96,7 +96,16 @@ final class KernelHost: NSObject {
     /// The remote hosts muted for this session (ganymede-ui#1222), one list
     /// for the app: every window's bridge, the notebook toolbars' Unmute and
     /// Settings › Device read it. Never saved, so a new launch has none.
-    static let mutes = RemoteMutes()
+    /// Under `-UITesting`, `--uitest-mute-this-device <name>` starts with
+    /// this device's own server muted under that name, so a UI test can
+    /// find its Unmute buttons without a remote kernel's dialog.
+    static let mutes: RemoteMutes = {
+        let mutes = RemoteMutes()
+        if let name = UITestHarness.active?.muteThisDevice {
+            mutes.mute(RemoteHost(key: Place.thisDevice.deviceMuteKey, name: name))
+        }
+        return mutes
+    }()
 
     /// The host a window of `place` mutes from its dialogs
     /// (ganymede-ui#1222): kept by the place, so every window of one server
@@ -205,6 +214,31 @@ final class KernelHost: NSObject {
         } else if place.allows(.deviceRemote, settings) {
             attachRemote(to: ui, asker: asker, host: host)
         }
+    }
+
+    /// As `attach(to:place:settings:asker:host:)`, for a window: its
+    /// dialogs' asker and the server they mute (ganymede-ui#1222) both
+    /// come from `place`, `name` being the app's name for a machine and
+    /// `deviceName` this device's. `WebViewCoordinator` calls this, so
+    /// `WindowWiringTests` asks it what a window's dialogs mute.
+    func attach(
+        to ui: WKWebView, place: Place, settings: PlaceSettings,
+        name: (String) -> String?, deviceName: String
+    ) {
+        attach(
+            to: ui, place: place, settings: settings, asker: place.asker(name: name),
+            host: Self.remoteHost(place, name: name, deviceName: deviceName))
+    }
+
+    /// As `downgrade(to:place:settings:asker:host:)`, with the asker and
+    /// host from `place`, as `attach(to:place:settings:name:deviceName:)`.
+    func downgrade(
+        to ui: WKWebView, place: Place, settings: PlaceSettings,
+        name: (String) -> String?, deviceName: String
+    ) {
+        downgrade(
+            to: ui, place: place, settings: settings, asker: place.asker(name: name),
+            host: Self.remoteHost(place, name: name, deviceName: deviceName))
     }
 
     /// This Mac's server is gone from this window (#883): the trust it

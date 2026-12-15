@@ -291,6 +291,28 @@ test("a mute: rejectPending answers waiting calls and cancels them on the host; 
   assert.equal(await device.clipboard.readText(), "from the iPad");
 });
 
+test("a call turned away by accept() fails with the caller's mutedMessage, or a generic one", async () => {
+  for (const [mutedMessage, expected] of [
+    ["mini is muted: reload the page to unmute", "mini is muted: reload the page to unmute"],
+    [undefined, "this app turned the kernel's device calls away (its server is muted)"],
+  ] as const) {
+    const b = bus();
+    const h = host();
+    let muted = false;
+    answerDevice(b.frontend("app"), {
+      forward: h.forward,
+      accept: () => !muted,
+      ...(mutedMessage && { mutedMessage }),
+    });
+    const device = await connectDevice(b.api);
+    muted = true;
+    await assert.rejects(
+      device.clipboard.readText(),
+      (err) => err instanceof DeviceError && err.code === "unavailable" && err.message === expected,
+    );
+  }
+});
+
 test("a muted server's announce is turned away, and answered again once unmuted", async () => {
   const b = bus();
   const h = host();

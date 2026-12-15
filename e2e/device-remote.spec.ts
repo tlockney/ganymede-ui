@@ -181,3 +181,31 @@ test('muting the server from a dialog turns its later calls away', async ({ page
   await again.getByRole('button', { name: 'OK' }).click();
   await expect(outputs(page).filter({ hasText: 'answered' })).toBeVisible({ timeout: 60_000 });
 });
+
+// #1222, through the pane's own wiring: a click-through prompt (the
+// clipboard's) offers the mute too. The waiting call and the next one on
+// the same link both fail `unavailable`, saying how to unmute.
+test('muting the server from a click-through prompt fails its calls', async ({ page }) => {
+  await newNotebook(page);
+  await run(
+    page,
+    cell(
+      'const out = []; ' +
+        'for (const t of ["a", "b"]) { ' +
+        'try { await device.clipboard.writeText(t); out.push("ok"); } ' +
+        'catch (e) { out.push(e.code + ": " + e.message); } } ' +
+        '"results: " + out.join(" | ")',
+    ),
+  );
+  const prompt = page.locator('.device-prompt');
+  await expect(prompt).toBeVisible({ timeout: 60_000 });
+  await prompt.getByRole('button', { name: /^Mute .+ for this session$/ }).click();
+  await expect(prompt).toHaveCount(0);
+  await expect(
+    outputs(page).filter({
+      hasText:
+        /results: unavailable: .*reload the page to unmute.* \| unavailable: .*reload the page to unmute/,
+    }),
+  ).toBeVisible({ timeout: 60_000 });
+  await expect(prompt).toHaveCount(0);
+});

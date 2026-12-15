@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ISessionContext } from '@jupyterlab/apputils';
 import { Signal } from '@lumino/signaling';
 import type { Forward, KernelComm, KernelCommMessage } from '@tlockney/ganymede-device/frontend';
-import { DeviceMutes } from './device-mute';
+import { DeviceMutes, mutedMessage } from './device-mute';
 import {
   askMessage,
   attachDevice,
@@ -14,6 +14,7 @@ import {
   PREVIEW_LENGTH,
   muteAction,
   muteLabel,
+  type MuteOptions,
   previewText,
   promptClick,
   promptDialog,
@@ -250,7 +251,7 @@ describe('attachDevice with a host to mute (#1222)', () => {
     for (const k of [a, b, other]) k.attached.dispose();
   });
 
-  it('a host muted before the kernel announces is turned away; dispose stops listening', async () => {
+  it('a host muted before the kernel announces is turned away', async () => {
     const mutes = new DeviceMutes();
     mutes.mute(host);
     const a = attach(mutes);
@@ -258,8 +259,51 @@ describe('attachDevice with a host to mute (#1222)', () => {
     await settle();
     expect(a.comms).toHaveLength(0);
     a.attached.dispose();
-    mutes.unmute(host.key);
+  });
+
+  it('a call on a link already open fails with how to unmute, as a waiting call does', async () => {
+    const mutes = new DeviceMutes();
+    const a = attach(mutes);
+    a.announce();
+    await settle();
     mutes.mute(host);
+    a.call(1, 'ui.alert', { message: 'after the mute' });
+    await settle();
+    expect(a.shown()).toBeUndefined();
+    expect(a.comms.at(-1)!.sent).toEqual([
+      { id: 1, error: { code: 'unavailable', message: mutedMessage(host) } },
+    ]);
+    expect(mutedMessage(host)).toContain('reload the page to unmute');
+    a.attached.dispose();
+  });
+
+  it("rejects the waiting calls on its host's mute only, not on an unmute or after dispose", () => {
+    const mutes = new DeviceMutes();
+    const { session, setKernel } = fakeSession();
+    const rejectPending = vi.fn();
+    const answer = vi.fn((_kernel: unknown, _forward?: Forward, _mute?: MuteOptions) => ({
+      dispose: vi.fn(),
+      pending: 0,
+      rejectPending,
+    }));
+    const attached = attachDevice(session, { available: () => true, host, mutes, answer });
+    setKernel({ id: 1 });
+    const mute = answer.mock.calls[0][2]!;
+    expect(mute.accept()).toBe(true);
+    expect(mute.mutedMessage).toBe(mutedMessage(host));
+
+    mutes.mute({ key: 'http://io.local:8888/', name: 'io.local:8888' });
+    expect(rejectPending).not.toHaveBeenCalled();
+    mutes.mute(host);
+    expect(mute.accept()).toBe(false);
+    expect(rejectPending).toHaveBeenCalledExactlyOnceWith('unavailable', mutedMessage(host));
+    mutes.unmute(host.key);
+    expect(mute.accept()).toBe(true);
+    expect(rejectPending).toHaveBeenCalledOnce();
+
+    attached.dispose();
+    mutes.mute(host);
+    expect(rejectPending).toHaveBeenCalledOnce();
   });
 
   it('without a host, a mute of anything changes nothing', async () => {

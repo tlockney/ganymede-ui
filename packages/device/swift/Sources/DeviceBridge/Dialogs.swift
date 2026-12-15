@@ -953,8 +953,9 @@ public struct SystemDialogPresenter: DialogPresenter {
             alert.addAction(UIAlertAction(title: cancel ?? "Cancel", style: .cancel) { _ in done(.dismissed) })
             controller = alert
         }
-        // Before the cancel action UIKit puts last, as a plain action.
-        if let mute, let alert = controller as? UIAlertController {
+        // Before the cancel action UIKit puts last, as a plain action. Not
+        // on a folder's consent flow, whose alert leads to more of its own.
+        if let mute, consentFlow == nil, let alert = controller as? UIAlertController {
             alert.addAction(UIAlertAction(title: Dialog.muteTitle(mute), style: .default) { _ in done(.muted) })
         }
         let consent = consentFlow

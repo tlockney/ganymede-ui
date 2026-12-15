@@ -83,3 +83,25 @@ host's next waiting dialog never flashes up.
   list or host), and a `KernelHostTests` case through a real web view.
   Swift couldn't be built in the container that wrote this; CI's macOS
   jobs are the first build.
+
+Fixes from the pre-push review:
+
+- A window's attach and downgrade now take the app's names
+  (`KernelHost.attach(to:place:settings:name:deviceName:)`), deriving
+  both the asker and the mute host from the place, so
+  `WindowWiringTests` covers what `WebView.swift` passes: a machine's,
+  a downgraded and this device's window each mute their place's key and
+  name.
+- UI tests: `--uitest-mute-this-device <name>` (DEBUG, `-UITesting`
+  only) starts with this Mac's server muted; `MacDeviceMuteUITests`
+  unmutes it from the toolbar and from Settings › Device › Muted
+  Servers. `MacRemoteAndIntegrationUITests` clicks the real alert's
+  "Mute Lab Server for This Session" and the toolbar's Unmute.
+- `AnswerOptions.mutedMessage`: a call turned away on a link already
+  open says "reload the page to unmute" in a browser, as a waiting call
+  a mute failed does. An e2e case mutes from a click-through prompt.
+- iOS: no mute action on the folder consent flow's alert, whose own
+  buttons lead to more of its alerts.
+- Docs: in the app a mute reaches every window; in a browser, every
+  notebook in that page. The Errors table's `unavailable` row is back
+  as released, with an Unreleased note under it for muted servers.

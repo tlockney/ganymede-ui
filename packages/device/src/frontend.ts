@@ -85,6 +85,11 @@ export interface AnswerOptions {
    * `accept()` is true.
    */
   accept?: () => boolean;
+  /**
+   * The message a call turned away by `accept()` fails with, such as how
+   * to unmute; a generic one by default.
+   */
+  mutedMessage?: string;
 }
 
 export interface DeviceAnswerer {
@@ -228,7 +233,7 @@ export function answerDevice(kernel: KernelConnectionLike, options: AnswerOption
     }
     const method = data.method;
     if (options.accept && !options.accept()) {
-      send({ id: kernelId, error: { code: "unavailable", message: MUTED_MESSAGE } });
+      send({ id: kernelId, error: { code: "unavailable", message: options.mutedMessage ?? MUTED_MESSAGE } });
       return;
     }
     if (typeof method !== "string" || !REMOTE_METHODS.has(method)) {
@@ -279,7 +284,7 @@ export function answerDevice(kernel: KernelConnectionLike, options: AnswerOption
   };
 }
 
-/** What a call gets while `accept()` is false. */
+/** What a call gets while `accept()` is false, unless `mutedMessage` says otherwise. */
 const MUTED_MESSAGE = "this app turned the kernel's device calls away (its server is muted)";
 
 /**

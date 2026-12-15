@@ -1,4 +1,3 @@
-import DeviceBridge
 import SwiftUI
 import WebKit
 
@@ -572,7 +571,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     private func downgrade(_ view: WKWebView) {
         kernels.downgrade(
             to: view, place: place, settings: settings,
-            asker: place.asker { AppModel.shared.machineName($0) }, host: Self.remoteHost(place))
+            name: { AppModel.shared.machineName($0) }, deviceName: Places.deviceName)
         Self.installPageScripts(on: view, loaded: loaded, place: place, settings: settings)
     }
 
@@ -676,7 +675,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         // dialog naming the machine (#877).
         kernels.attach(
             to: view, place: place, settings: settings,
-            asker: place.asker { AppModel.shared.machineName($0) }, host: Self.remoteHost(place))
+            name: { AppModel.shared.machineName($0) }, deviceName: Places.deviceName)
         urlObservation = view.observe(\.url, options: [.new]) { [weak self] _, change in
             let url = change.newValue ?? nil
             Task { @MainActor in self?.onNavigate?(url) }
@@ -1462,11 +1461,3 @@ private final class DocumentHandler: NSObject, WKScriptMessageHandler {
     }
 }
 #endif
-
-extension WebViewCoordinator {
-    /// The server this window's kernels run on, as its dialogs mute it
-    /// (ganymede-ui#1222).
-    static func remoteHost(_ place: Place) -> RemoteHost {
-        KernelHost.remoteHost(place, name: { AppModel.shared.machineName($0) }, deviceName: Places.deviceName)
-    }
-}
