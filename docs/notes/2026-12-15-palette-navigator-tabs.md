@@ -21,6 +21,12 @@ Part of the command palette plan (#1171), split from #1167.
   have no sidebar column to show.
 - Tests: `AppCommandsTests` and `IPadMenuCommandsTests` for the rows and the
   id lookup; `MacPaletteNavigatorTabsUITests` drives ⇧⌘P, picks Running and
-  then Journals (with the sidebar hidden). No iPad UI test: no iOS UI test
-  drives the page's palette yet (see `IOSZenUITests`).
+  then Journals (with the sidebar hidden). It tells the shown tab by its own
+  content (`folder-sidebar`, `running-list`, `journals-navigator`), not the
+  tab button's selection, and waits for the row whose label is exactly the
+  command's title, so the palette's own field can't satisfy it. No iPad UI
+  test: no iOS UI test drives the page's palette yet (see `IOSZenUITests`);
+  the by-hand check is on the iPad checklist in #1200.
+- `sidebarTabRequest` sits with the Mac's properties, and the Mac sends the
+  rows without a `sidebarAvailable` check: the Mac always has a sidebar.
 - Not run here: Swift builds only on the Mac (CI).

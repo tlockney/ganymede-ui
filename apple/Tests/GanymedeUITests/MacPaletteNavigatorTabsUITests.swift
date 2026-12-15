@@ -16,15 +16,28 @@ final class MacPaletteNavigatorTabsUITests: GanymedeUITestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 15), "the palette's field")
         app.typeText(text)
         // The row the app sends: the page lists it once its list has arrived.
+        // Match the row's label exactly, so the field (labelled "Command",
+        // with the typed text as its value) doesn't satisfy the wait.
         let row = app.webViews.descendants(matching: .any)
-            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR title CONTAINS %@", text, text, text))
+            .matching(NSPredicate(format: "label == %@", text))
             .firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 15), "a palette row for \(text)")
         app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
     }
 
+    /// The tab's own content, which shows only for the tab that is shown
+    /// (the same identifiers the other Mac UI tests wait on), not the tab
+    /// button's selection.
+    private func content(_ tab: String) -> XCUIElement {
+        switch tab {
+        case "files": return element("folder-sidebar")
+        case "running": return element("running-list")
+        default: return element("\(tab)-navigator")
+        }
+    }
+
     private func isShown(_ tab: String) -> Bool {
-        element("sidebar-tab-\(tab)").isSelected
+        content(tab).exists
     }
 
     func testPickingATabShowsItAndTheHiddenSidebar() throws {
@@ -34,7 +47,7 @@ final class MacPaletteNavigatorTabsUITests: GanymedeUITestCase {
         waitForTextInWebView("Alpha palette prose", timeout: 25)
         setSidebarVisible(true)
         waitFor(element("sidebar-tab-files"), timeout: 10)
-        XCTAssertTrue(isShown("files"), "the sidebar starts on Files")
+        XCTAssertTrue(waitUntil(timeout: 10) { self.isShown("files") }, "the sidebar starts on Files")
 
         // A shown sidebar switches tab.
         pick("Show Running in the Sidebar")

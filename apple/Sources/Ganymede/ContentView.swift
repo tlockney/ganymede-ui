@@ -35,6 +35,8 @@ struct ContentView: View {
     @SceneStorage("panel.height") private var panelHeight = PanelController.defaultHeight
     /// Whether the sidebar shows, kept with the window across launches (#207).
     @SceneStorage("sidebar.shown") private var sidebarShown = true
+    /// The palette's request for a sidebar tab on the Mac (#1193).
+    @State private var sidebarTabRequest: IPadSidebarAction?
     /// The right inspector (#249), and whether it shows, on which tab and
     /// how wide, kept with the window across launches.
     @State private var inspector = InspectorController()
@@ -154,8 +156,6 @@ struct ContentView: View {
     @State private var columns = SidebarColumns.automatic
     /// Scene-level iPad sidebar keyboard shortcut (`⌘4`, `⌘⇧F`) dispatched from `iPadRoot` (#1073).
     @State private var iPadSidebarAction: IPadSidebarAction?
-    /// The palette's request for a sidebar tab on the Mac (#1193).
-    @State private var sidebarTabRequest: IPadSidebarAction?
     /// The iPhone's page, kept while the folder list shows (#209). A store
     /// is for one place: `switchPlace` makes another.
     @State private var phonePage = WebViewStore(place: .thisDevice, sharesName: true, usesDevice: false)
@@ -1440,9 +1440,7 @@ struct ContentView: View {
         // Their other fixed keys, for the conflict check (#1169).
         items += FixedMenuKeys.items(FixedMenuKeys.mac)
         // One row per sidebar navigator tab (#1193).
-        if appCommandState.sidebarAvailable {
-            items += NavigatorTabCommands.items(tabs: NavigatorTab.tabs(for: activePlace), platform: .mac)
-        }
+        items += NavigatorTabCommands.items(tabs: NavigatorTab.tabs(for: activePlace), platform: .mac)
         page.run("app-commands", arg: AppCommandList.json(items))
     }
 
