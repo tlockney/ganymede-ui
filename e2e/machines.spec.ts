@@ -170,6 +170,18 @@ test('lists the journals and opens one', async ({ page }) => {
   await expect(page).toHaveTitle(`Agent day · ${NAME}`);
 });
 
+test('says journals are not available on a machine without the rooms list', async ({ page }) => {
+  proxy.setRoomsStatus(404);
+  try {
+    await openMachineWindow(page);
+    await page.getByRole('tab', { name: 'Journals' }).click();
+    await expect(page.getByText('Journals aren’t available on this server.')).toBeVisible();
+    await expect(page.getByRole('list', { name: 'Journals' })).toHaveCount(0);
+  } finally {
+    proxy.setRoomsStatus(undefined);
+  }
+});
+
 test('goes read-only with a banner while the machine is away, and editable when it is back', async ({
   page,
 }) => {
@@ -206,6 +218,26 @@ test('goes read-only with a banner while the machine is away, and editable when 
   await page.keyboard.press('d');
   await page.waitForTimeout(300);
   await expect(cells).toHaveCount(before);
+  await page.keyboard.press('a');
+  await page.waitForTimeout(300);
+  await expect(cells).toHaveCount(before);
+  // The toolbar's insert does nothing either.
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page
+    .getByRole('menuitem', { name: 'Insert Code Cell' })
+    .click({ force: true, timeout: 2_000 })
+    .catch(() => {});
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  await expect(cells).toHaveCount(before);
+  // Typing in a cell does not change it.
+  const editor = cells.nth(2).locator('.cm-content').first();
+  await expect(editor).toBeVisible();
+  const text = await editor.innerText();
+  await editor.click({ force: true });
+  await page.keyboard.type('zzqq');
+  await page.waitForTimeout(300);
+  expect(await editor.innerText()).toBe(text);
 
   proxy.setDown(false);
   await expect(banner).toHaveCount(0, { timeout: 45_000 });

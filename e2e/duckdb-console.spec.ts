@@ -181,3 +181,40 @@ test('shows nested values, intervals and long timestamps as DuckDB writes them',
     '2024-01-02 03:04:05.123456',
   ]);
 });
+
+test('reopens a recent console from the palette with its name and statements, and runs them again', async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await serveDuckdb(page);
+  await openConsole(page);
+  await page
+    .getByRole('button', { name: /Rename this console|^Console/ })
+    .first()
+    .click();
+  await page.getByRole('textbox', { name: 'Console name' }).fill('Moon queries');
+  await page.keyboard.press('Enter');
+  await enter(page, 'select 6 * 7 as answer;');
+  await expect(
+    page.locator('.duck-entry').first().locator('.gm-table tbody td').first(),
+  ).toHaveText('42');
+
+  // Leave for a notebook: the console closes.
+  await sidebarItem(page, 'Galilean moons').click();
+  await expect(page.locator('.jp-Cell').first()).toBeVisible();
+  await expect(page.locator('.duck-console')).toHaveCount(0);
+
+  await toolbarMenu(page, 'More', 'Command Palette…');
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  await palette.getByRole('combobox', { name: 'Command' }).fill('recent console');
+  await palette.getByRole('option', { name: /Open Recent Console: Moon queries/ }).click();
+
+  await expect(page.locator('.duck-console')).toBeVisible();
+  await expect(page.getByText('Starting DuckDB…')).toBeHidden({ timeout: 90_000 });
+  await expect(page.getByRole('button', { name: 'Moon queries' })).toBeVisible();
+  const entry = page.locator('.duck-entry').first();
+  await expect(entry).toContainText('select 6 * 7 as answer');
+  await expect(entry.locator('.gm-table')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Run All Again' }).click();
+  await expect(entry.locator('.gm-table tbody td').first()).toHaveText('42');
+});

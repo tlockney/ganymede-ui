@@ -11,7 +11,11 @@ const webkitProjectArg = process.argv.some(
 );
 const useWebkit = Boolean(process.env.E2E_WEBKIT) || webkitProjectArg;
 
-const RESPONSIVE_WEBKIT_SPECS = ['**/webkit-eyebrow.spec.ts'];
+const RESPONSIVE_WEBKIT_SPECS = [
+  '**/webkit-eyebrow.spec.ts',
+  '**/journal-phone.spec.ts',
+  '**/anywidget-examples.spec.ts',
+];
 
 const WEBKIT_DESKTOP_IGNORE = [
   // Chromium CDP (`newCDPSession`) and Chromium launch-flag specs:
