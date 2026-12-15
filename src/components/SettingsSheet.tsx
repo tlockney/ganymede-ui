@@ -38,6 +38,7 @@ import {
   notifyAsksEnabled,
   setNotifyAsksEnabled,
 } from '../lib/journal-notify-settings';
+import { AllowNotifications } from './AllowNotifications';
 import { CodeFontSection } from './CodeFontSection';
 import { OfflineSqlSection } from './OfflineSqlSection';
 import { ThemeSection } from './ThemeSection';
@@ -478,8 +479,9 @@ export function SettingsSheet({
             <p className="hint">
               Shows a notification when the agent in a journal asks you something, unless you are
               looking at that journal. Each journal has its own “Notify when finished” switch in its
-              header. A browser asks for permission when you turn this on.
+              header. A browser asks for permission when you click Allow notifications.
             </p>
+            <AllowNotifications />
           </div>
         </section>
 

@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { deliverNotification, requestBrowserPermission } from './journal-notify-deliver';
+import {
+  deliverNotification,
+  notificationAccess,
+  requestBrowserPermission,
+} from './journal-notify-deliver';
 
 const note = { id: 'a#1', title: 'Agent asks in Trend', body: 'Which?', path: 'a.ipynb' };
 
@@ -57,5 +61,17 @@ describe('requestBrowserPermission', () => {
     const denied = stubNotification('denied');
     expect(await requestBrowserPermission()).toBe(false);
     expect(denied.requestPermission).not.toHaveBeenCalled();
+  });
+});
+
+describe('notificationAccess', () => {
+  it('is native in the apps, the browser’s permission otherwise, and unsupported without the API', () => {
+    expect(notificationAccess()).toBe('unsupported');
+    stubNotification('default');
+    expect(notificationAccess()).toBe('default');
+    (globalThis as { webkit?: unknown }).webkit = {
+      messageHandlers: { notify: { postMessage: vi.fn() } },
+    };
+    expect(notificationAccess()).toBe('native');
   });
 });

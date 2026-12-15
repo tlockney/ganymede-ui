@@ -136,6 +136,7 @@ import { useSignals } from './lib/useSignal';
 import { fileActions, within } from './lib/file-actions';
 import { moveChosenViews, movePositions } from './lib/journal';
 import { moveNotifyFinished } from './lib/journal-notify-settings';
+import { setWindowActive } from './lib/window-activity';
 import { getLocalRecoveryStore } from './lib/local-recovery';
 import { useFileSearch } from './lib/search';
 import {
@@ -262,6 +263,7 @@ const KEEPS_REFERENCE = new Set([
   'toggle-live-markdown',
   'toggle-wrap-code',
   'watch-memory',
+  'window-active',
   'inspect-variables',
   'shutdown-kernel',
   'shutdown-others',
@@ -1343,6 +1345,10 @@ export function App() {
       case 'watch-memory':
         if (arg !== 'on' && arg !== 'off') return false;
         setWatchMemory(arg === 'on');
+        return true;
+      case 'window-active':
+        if (arg !== 'on' && arg !== 'off') return false;
+        setWindowActive(arg === 'on');
         return true;
       case 'inspect-variables':
         if (arg !== 'on' && arg !== 'off') return false;

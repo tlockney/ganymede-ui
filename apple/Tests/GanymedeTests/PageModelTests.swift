@@ -1,3 +1,4 @@
+import WebKit
 import XCTest
 
 /// When the page counts as ready for commands (#205, #640).
@@ -15,6 +16,26 @@ final class PageModelTests: XCTestCase {
         XCTAssertFalse(page.ready, "no backend yet")
         page.update(connected)
         XCTAssertTrue(page.ready)
+    }
+
+    /// The page can't tell its window's activity from `document.hasFocus()`,
+    /// which follows the first responder, so the app tells it (#1391).
+    func testAPageIsToldItsWindowsActivityWhenItConnects() {
+        let page = PageModel()
+        let web = WKWebView()  // `webView` is weak
+        page.webView = web
+        defer { withExtendedLifetime(web) {} }
+        XCTAssertFalse(page.windowIsActive, "a web view in no window isn't in front")
+        // The web view takes the command at once, so it is not left queued.
+        page.update(connected)
+        XCTAssertTrue(page.ready)
+        XCTAssertEqual(page.pendingCount, 0)
+    }
+
+    func testAPageWithoutAWebViewIsToldNothing() {
+        let page = PageModel()
+        page.update(connected)
+        XCTAssertFalse(page.pendingCommands.contains { $0.contains("window-active") })
     }
 
     /// The reference's Insert into a waking iPad tab waits for the tab's

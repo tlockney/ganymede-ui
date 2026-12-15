@@ -97,6 +97,9 @@ export type NativeHooks = {
  * on or off (#669). `toggle-live-markdown` does the same for the live
  * Markdown preview in Markdown cells (#672). `toggle-wrap-code` turns the
  * wrapping of long lines in cells on or off (#813).
+ * `window-active` takes `on` or `off`: whether the app's window for this page
+ * is in front and key, which `document.hasFocus()` can't say in a web view
+ * (journal notifications stay quiet for the journal in view, #1391).
  * `restart-run-all` restarts the kernel, then runs every cell (#812).
  * `insert-snippet` takes `{ code, language }` as JSON (the API reference's
  * example) and adds it as a code cell below the active cell (#1186).
@@ -181,6 +184,7 @@ export const PAGE_COMMANDS = {
   'show-reference': '',
   'find-in-notebook': 'arg',
   'watch-memory': 'arg',
+  'window-active': 'arg',
   'inspect-variables': 'arg',
   'toggle-variable': 'arg',
   'page-variable': 'arg',

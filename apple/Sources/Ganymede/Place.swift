@@ -134,8 +134,9 @@ enum Place: Hashable, Codable {
         /// The page's Settings tab messages.
         case settings
         /// The page's `notify` message (#1391): a local notification for a
-        /// journal. This device's windows only: a tap opens the notebook by
-        /// its path on this device's own server, which a machine's isn't.
+        /// journal. Every place's window: a tap routes by the window's place
+        /// as a link does (`JournalNotification.route`), so a connected
+        /// machine's journal opens on that machine.
         case notify
         /// Where this Mac's kernels run (Runs On, Kernel > Advanced): a
         /// setting of this device, not of a machine's window.
@@ -162,8 +163,10 @@ enum Place: Hashable, Codable {
             // it sandboxed, in an opaque origin `AgentKeys.trusted` refuses.
             // `openFile` (#855): the editor reads a machine's file through
             // the app's mount, not this Mac's disk.
+            // `notify` (#1391): the notification names a path on the
+            // machine, and a tap opens it there (`.openOnMachine`).
             capability == .settings || capability == .nativeChrome || capability == .agentKeys
-                || capability == .openFile
+                || capability == .openFile || capability == .notify
         }
     }
 

@@ -135,8 +135,8 @@ A journal can tell you when it needs you, so you don't have to watch it.
   an `@` mention (`@thomas can you check the units`), the app shows a
   notification with the cell's first line. Code the agent ran and steps it
   recorded never notify, and neither does text inside a code fence. Turn it
-  off with **Notify when the agent asks**, in Settings or in the journal's
-  header.
+  off with **Notify when the agent asks**, in Settings (in a browser) or in the
+  journal's header.
 - **The agent finishes.** Off by default, per journal: turn on **Notify when
   finished** in the journal's header. You are told when the last agent
   leaves the room, which is when its session ends.
@@ -146,10 +146,19 @@ A journal can tell you when it needs you, so you don't have to watch it.
 
 On the Mac, iPad and iPhone the app shows the notification, and asks your
 permission the first time one is shown; if you say no, or turn Ganymede off
-in System Settings, none shows. Tapping a notification opens that journal.
-In a browser, notifications use the browser's own permission: the page asks
-when you turn **Notify when the agent asks** on in Settings, and shows
-nothing until you allow it.
+in System Settings, none shows. Tapping a notification opens that journal,
+in the window of the machine it is on (a connected machine's journals notify
+too). "In view" is the app's word for its window: the app is in front and
+the window is the key one. In a browser, notifications use the browser's own
+permission: click **Allow notifications**, shown in the journal's header and
+in Settings until the browser has been asked, and nothing shows until you
+allow it. The agent leaving counts once it is gone from two checks of the
+room in a row (about ten seconds), so a reconnect doesn't notify.
 
 A journal notifies while it is open as a journal view in a window or tab of
-Ganymede; one that is closed, or shown as a notebook, is not watched.
+Ganymede; one that is closed, or shown as a notebook, is not watched. On
+iPhone and iPad notifications come only while Ganymede is in front: the page
+is suspended in the background, so a question the agent asks then is not
+told until you come back. Background delivery is
+[ganymede-ui#1397](https://github.com/tlockney/ganymede-ui/issues/1397),
+which also covers watching journals that are not open.

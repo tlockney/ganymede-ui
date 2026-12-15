@@ -9,6 +9,7 @@ import {
   DEFAULT_SETTINGS,
 } from '@ganymede-ui/agent/settings';
 import { SettingsSheet, type AgentModels } from './SettingsSheet';
+import { ALLOW_NOTIFICATIONS_LABEL } from './AllowNotifications';
 import {
   NOTIFY_ASKS_LABEL,
   notifyAsksEnabled,
@@ -508,6 +509,19 @@ describe('SettingsSheet Python (Pyodide)', () => {
     await userEvent.click(pkgToggle());
     await userEvent.click(save());
     expect(loadPyodideSettings()).toEqual({ allowPackageInstalls: true });
+  });
+
+  it('offers "Allow notifications" in a browser that has not been asked', () => {
+    class Fake {
+      static permission: NotificationPermission = 'default';
+    }
+    vi.stubGlobal('Notification', Fake);
+    try {
+      renderSheet();
+      expect(screen.getByRole('button', { name: ALLOW_NOTIFICATIONS_LABEL })).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('discards an unsaved toggle on Cancel', async () => {

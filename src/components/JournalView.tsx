@@ -58,6 +58,7 @@ import { outputMetaText, outputTableExpandInfo } from '../lib/output-labels';
 import { countSourceLines, isLongSource } from '../lib/source-expand';
 import { tableWidgetFor } from '../lib/table-output';
 import { agentsAt, composerHint, useRooms } from '../lib/journals';
+import { AllowNotifications } from './AllowNotifications';
 import { requestBrowserPermission } from '../lib/journal-notify-deliver';
 import { useJournalNotifications } from '../lib/useJournalNotifications';
 import {
@@ -646,6 +647,7 @@ export function JournalView({
   const notify = useJournalNotifications({
     cells,
     agents,
+    answer: rooms,
     key: positionKey,
     title: header.title,
   });
@@ -974,6 +976,7 @@ export function JournalView({
             />{' '}
             {NOTIFY_ASKS_LABEL}
           </label>
+          <AllowNotifications />
         </div>
       )}
       {!live ? (

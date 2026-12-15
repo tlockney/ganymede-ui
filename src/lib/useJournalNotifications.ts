@@ -8,11 +8,22 @@ import {
   subscribeNotifySettings,
 } from './journal-notify-settings';
 import type { JournalCellData } from './journal';
+import { subscribeWindowActive, windowActive } from './window-activity';
 
-/** Whether the person can see this page now: shown, and its window focused. */
-function pageInView(): boolean {
-  return document.visibilityState === 'visible' && document.hasFocus();
+/**
+ * Whether the person can see this page now: shown, and its window active
+ * (the app's word in the apps, the page's own focus in a browser).
+ */
+export function pageInView(): boolean {
+  return document.visibilityState === 'visible' && windowActive();
 }
+
+/**
+ * How many rooms answers in a row must show no agent before "finished" is
+ * said: a reconnecting agent leaves the room for a moment, and one missed
+ * answer isn't the end of its session.
+ */
+export const FINISHED_CONFIRMATIONS = 2;
 
 /** `pageInView`, kept up to date. */
 function useViewing(): boolean {
@@ -22,7 +33,9 @@ function useViewing(): boolean {
     window.addEventListener('focus', update);
     window.addEventListener('blur', update);
     document.addEventListener('visibilitychange', update);
+    const unsubscribe = subscribeWindowActive(update);
     return () => {
+      unsubscribe();
       window.removeEventListener('focus', update);
       window.removeEventListener('blur', update);
       document.removeEventListener('visibilitychange', update);
@@ -35,18 +48,21 @@ function useViewing(): boolean {
  * Notifies for one open journal (#1391): the agent's questions, and, when
  * this journal's "Notify when finished" is on, the agent leaving. The
  * decision is `shouldNotify`; this keeps its state. `agents` is the names
- * of the agents in the room, undefined while the server hasn't said.
+ * of the agents in the room, undefined while the server hasn't said, and
+ * `answer` is whatever changes with each rooms answer (the result itself),
+ * so the agent's absence can be counted in answers, not renders.
  *
  * Returns this journal's "Notify when finished" setting and its setter.
  */
 export function useJournalNotifications(input: {
   cells: readonly JournalCellData[];
   agents: readonly string[] | undefined;
+  answer?: unknown;
   /** Where the journal is kept: `positionKey` and the notebook's path. */
   key?: { server: string; path: string };
   title: string;
 }): { finished: boolean; setFinished(on: boolean): void } {
-  const { cells, agents, key, title } = input;
+  const { cells, agents, answer, key, title } = input;
   const viewing = useViewing();
   const viewingRef = useRef(viewing);
   viewingRef.current = viewing;
@@ -105,21 +121,35 @@ export function useJournalNotifications(input: {
     // `send` reads refs; only the cells are news.
   }, [cells]);
 
-  const present = agents === undefined ? undefined : agents.length > 0;
-  const was = useRef<boolean | undefined>(present);
+  // The agent is gone once FINISHED_CONFIRMATIONS answers in a row show the
+  // room without one after it was there. An answer that can't say
+  // (`agents` undefined) breaks the run.
+  const seen = useRef(!!agents && agents.length > 0);
+  const absent = useRef(0);
   const endings = useRef(0);
   useEffect(() => {
-    if (present === undefined) return;
-    const before = was.current;
-    was.current = present;
-    if (before === true && !present) {
+    if (agents === undefined) {
+      absent.current = 0;
+      return;
+    }
+    if (agents.length > 0) {
+      seen.current = true;
+      absent.current = 0;
+      return;
+    }
+    if (!seen.current) return;
+    absent.current += 1;
+    if (absent.current >= FINISHED_CONFIRMATIONS) {
+      seen.current = false;
+      absent.current = 0;
       send(
         { type: 'finished', key: String(++endings.current) },
         'The agent’s session ended.',
         titleRef.current,
       );
     }
-  }, [present]);
+    // One run per rooms answer.
+  }, [answer ?? agents]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return {
     finished,

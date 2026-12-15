@@ -24,25 +24,50 @@ something, or finishes (Thomas, 2026-11-20).
   server and path, which follows a rename or move like the reading position.
 - Delivery (`journal-notify-deliver.ts`). In the apps the page posts
   `{id, title, body, path}` to a new `notify` handler
-  (`postNotification` in `native.ts`); `JournalNotifications.swift` shows it
-  with UNUserNotificationCenter, asking permission the first time, and a tap
-  opens the `ganymede://open?path=` link, the existing route (grants and
-  windows included). The handler is this device's windows only
-  (`Place.Capability.notify`); a connected machine's notebooks aren't opened
-  by path on this device. In a browser the Notification API is used only
-  when permission is already granted; the page asks only when the person
-  turns the setting on. With no permission it shows nothing.
+  (`postNotification` in `native.ts`); the window's `NotifyHandler` adds its
+  place, and `JournalNotifications.swift` shows it with
+  UNUserNotificationCenter, asking permission the first time. A tap is
+  routed by that place, as `Place.linkAction` routes a click on the same
+  `ganymede://open?path=` link (`JournalNotification.route`): this device's
+  windows follow the link (its path is from the app's server root, which
+  the link handler resolves); a connected machine's, and this Mac's
+  background server's (`.thisMac(backgroundMountID)`, whose paths are from
+  its `root_dir`), run `open` in a window of that place
+  (`.openOnMachine`), never against this Mac's disk. The handler is every
+  place's (`Place.Capability.notify`). The link encodes the path with
+  `AppURL.adding`, so non-ASCII names round-trip. In a browser the
+  Notification API is used only when permission is already granted; the
+  page asks on a click, "Allow notifications" in the journal header and in
+  Settings, shown while the permission is undecided.
+- `JournalNotifier` is the center's delegate, so it also answers for
+  `device.notifications` (the scheduler only takes the role when there is
+  none): `willPresent` shows banner, list and sound, and a tap without a
+  `journalPath` is ignored without an error.
+- "In view" is `visibilityState` and the window's activity. In a web view
+  `document.hasFocus()` follows the first responder, so the app says
+  (`window-active` command from `PageModel`, on window key/app active on
+  the Mac and scene activation on iOS, and when the page connects); a
+  browser, never told, uses `hasFocus()` (`window-activity.ts`).
+- "Finished" needs the agent absent from two rooms answers in a row
+  (`FINISHED_CONFIRMATIONS`), so a reconnect doesn't notify.
 - Not covered: a journal that isn't open as a journal view (another tab, or
-  shown as a notebook) isn't watched, and neither are machines' journals the
-  person hasn't opened. That needs a rooms-level watcher in the app.
+  shown as a notebook) isn't watched, neither are machines' journals the
+  person hasn't opened, and on iPhone and iPad nothing arrives while the
+  app is in the background (the page is suspended). That needs a
+  rooms-level watcher in the app and background delivery:
+  ganymede-ui#1397.
 - Tests: `journal-notify.test.ts` (asks, finishes with and without opt-in,
   viewing, duplicate, history, no id, off), `journal-notify-deliver.test.ts`,
+  `journal-notify-settings.test.ts` (`moveNotifyFinished`: rename, folder
+  move, delete), `useJournalNotifications.test.tsx` (finished transition,
+  the two-answer debounce, seen is seen, the opt-in, the app's window
+  word and the `visibilityState` condition), `window-activity.test.ts`,
   `JournalView.test.tsx` (an ask after open posts to the app, history and the
-  viewed journal don't, the per-journal switch), `SettingsSheet.test.tsx`
-  (toggle), and Swift `JournalNotificationsTests` (the message, the link a
-  tap follows through `AppURL`) and `PlaceTests`. Swift isn't built in the
-  Linux container.
-- By hand on a Mac and an iPhone (#1205, #1206): with an agent writing to a
-  journal in another window, a question notifies and a tap opens the
-  journal; none while it is in front; the first one asks permission.
+  viewed journal don't, both header checkboxes, "Allow notifications"),
+  `SettingsSheet.test.tsx`, an App rename test, and Swift
+  `JournalNotificationsTests` (the message, routing by place, `Café.ipynb`
+  and `日本.ipynb` through `AppURL`), `PlaceTests` and `PageModelTests`.
+  Swift isn't built in the Linux container.
+- By hand on a Mac and an iPhone or iPad (#1205, #1206): see the steps in
+  the PR description.
 - `docs/apps-journal.md`, "Notifications", with an "Unreleased" note.

@@ -4,9 +4,9 @@
  * In the Apple apps the page posts it to the app's `notify` handler, which
  * uses UNUserNotificationCenter and asks permission the first time. In a
  * plain browser the Notification API is used only when permission is
- * already granted, which the person gives by turning the setting on in
- * Settings (`requestBrowserPermission`); with it not granted nothing is
- * shown, the page never prompts by itself.
+ * already granted, which the person gives with the "Allow notifications"
+ * control (`requestBrowserPermission`, a click); with it not granted
+ * nothing is shown, the page never prompts by itself.
  */
 import { canNotifyNatively, postNotification, type NativeNotification } from './native';
 
@@ -20,11 +20,8 @@ type BrowserNotifications = {
 const browserApi = (): BrowserNotifications | undefined =>
   typeof Notification === 'undefined' ? undefined : Notification;
 
-/** Show `notification`; `onOpen` runs when a browser notification is clicked. */
-export function deliverNotification(
-  notification: NativeNotification,
-  onOpen?: () => void,
-): Delivery {
+/** Show `notification`; clicking a browser one brings its window forward. */
+export function deliverNotification(notification: NativeNotification): Delivery {
   if (postNotification(notification)) return 'native';
   if (browserApi()?.permission !== 'granted') return 'skipped';
   try {
@@ -34,7 +31,6 @@ export function deliverNotification(
     });
     shown.onclick = () => {
       window.focus();
-      onOpen?.();
       shown.close();
     };
     return 'browser';
@@ -42,6 +38,17 @@ export function deliverNotification(
     // Some browsers refuse `new Notification` (an Android page needs a service worker).
     return 'skipped';
   }
+}
+
+/**
+ * What notifications can do here: `native` in the apps, which ask the
+ * system themselves; otherwise the browser's permission, or `unsupported`.
+ */
+export type NotificationAccess = 'native' | NotificationPermission | 'unsupported';
+
+export function notificationAccess(): NotificationAccess {
+  if (canNotifyNatively()) return 'native';
+  return browserApi()?.permission ?? 'unsupported';
 }
 
 /**

@@ -13,12 +13,16 @@ import {
   savePosition,
   sourceFingerprint,
 } from '../lib/journal';
+import { resetWindowActiveForTests } from '../lib/window-activity';
 import {
+  NOTIFY_ASKS_LABEL,
   NOTIFY_FINISHED_LABEL,
+  notifyAsksEnabled,
   notifyFinishedEnabled,
   resetNotifySettingsForTests,
 } from '../lib/journal-notify-settings';
 import type { NotebookRoom } from '../lib/room';
+import { ALLOW_NOTIFICATIONS_LABEL } from './AllowNotifications';
 import { JournalView } from './JournalView';
 
 /** A rendermime whose renderers print their mime type and data as text. */
@@ -1422,6 +1426,7 @@ describe('JournalView notifications (#1391)', () => {
     };
     vi.spyOn(document, 'hasFocus').mockReturnValue(false);
     resetNotifySettingsForTests();
+    resetWindowActiveForTests();
   });
   afterEach(() => {
     delete (globalThis as { webkit?: unknown }).webkit;
@@ -1455,6 +1460,54 @@ describe('JournalView notifications (#1391)', () => {
     });
     await new Promise(r => setTimeout(r, 50));
     expect(post).not.toHaveBeenCalled();
+  });
+
+  it('has the header’s "Notify when the agent asks" checkbox, on until turned off', async () => {
+    show(journal(), undefined, { positionKey: key });
+    const box = screen.getByRole('checkbox', { name: NOTIFY_ASKS_LABEL });
+    expect(box).toBeChecked();
+    await userEvent.click(box);
+    expect(box).not.toBeChecked();
+    expect(notifyAsksEnabled()).toBe(false);
+    await userEvent.click(box);
+    expect(notifyAsksEnabled()).toBe(true);
+  });
+
+  it('offers "Allow notifications" in a browser that has not been asked, and only there', async () => {
+    class Fake {
+      static permission: NotificationPermission = 'default';
+      static requestPermission = vi.fn(async () => {
+        Fake.permission = 'granted';
+        return Fake.permission;
+      });
+    }
+    const requestPermission = Fake.requestPermission;
+    vi.stubGlobal('Notification', Fake);
+    delete (globalThis as { webkit?: unknown }).webkit;
+    try {
+      show(journal(), undefined, { positionKey: key });
+      const button = screen.getByRole('button', { name: ALLOW_NOTIFICATIONS_LABEL });
+      await userEvent.click(button);
+      expect(requestPermission).toHaveBeenCalledOnce();
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: ALLOW_NOTIFICATIONS_LABEL })).toBeNull(),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not offer "Allow notifications" in the apps, which ask the system', () => {
+    class Fake {
+      static permission: NotificationPermission = 'default';
+    }
+    vi.stubGlobal('Notification', Fake);
+    try {
+      show(journal(), undefined, { positionKey: key });
+      expect(screen.queryByRole('button', { name: ALLOW_NOTIFICATIONS_LABEL })).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('keeps the per-journal "Notify when finished" switch off until it is turned on', async () => {

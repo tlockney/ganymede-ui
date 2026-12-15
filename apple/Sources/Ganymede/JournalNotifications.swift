@@ -11,16 +11,19 @@ import UIKit
 /// A local notification the page asked for (#1391): the agent in a journal
 /// asked the person something, or finished. The page decides when
 /// (`journal-notify.ts`); the app only shows it, and routes a tap back to
-/// the journal.
+/// the journal, in the window's own place.
 ///
-/// The page posts `{ id, title, body, path }` to the `notify` handler.
+/// The page posts `{ id, title, body, path }` to the `notify` handler; the
+/// app adds the place of the window it came from.
 struct JournalNotification: Equatable {
     var id: String
     var title: String
     var body: String
-    /// The notebook a tap opens: a path on the page's server, as
-    /// `ganymede://open?path=` takes it.
+    /// The notebook a tap opens: a path on the page's own server, from its
+    /// root (a machine's, or this Mac's background server's `root_dir`).
     var path: String
+    /// The window's place, which decides how a tap opens `path`.
+    var place: Place
 
     /// How much of a message is kept: the page is trusted to show the
     /// person what the agent said, not to fill the screen.
@@ -29,16 +32,20 @@ struct JournalNotification: Equatable {
 
     /// The `userInfo` key that carries the notebook's path.
     static let pathKey = "journalPath"
+    /// The `userInfo` key that carries the window's place, as JSON.
+    static let placeKey = "journalPlace"
 
-    init(id: String, title: String, body: String, path: String) {
+    init(id: String, title: String, body: String, path: String, place: Place = .thisDevice) {
         self.id = id
         self.title = title
         self.body = body
         self.path = path
+        self.place = place
     }
 
-    /// The page's message; nil when it lacks an id, a title or a path.
-    init?(body message: Any) {
+    /// The page's message from a window of `place`; nil when it lacks an id,
+    /// a title or a path.
+    init?(body message: Any, place: Place = .thisDevice) {
         guard let fields = message as? [String: Any],
               let id = fields["id"] as? String, !id.isEmpty,
               let title = fields["title"] as? String, !title.isEmpty,
@@ -48,27 +55,58 @@ struct JournalNotification: Equatable {
         self.title = String(title.prefix(Self.maxTitle))
         self.body = String((fields["body"] as? String ?? "").prefix(Self.maxBody))
         self.path = path
+        self.place = place
     }
 
-    /// What a tap needs to find the journal again.
-    var userInfo: [String: Any] { [Self.pathKey: path] }
+    /// What a tap needs to find the journal again: its path, and the place
+    /// of the window it was in.
+    var userInfo: [String: Any] {
+        var info: [String: Any] = [Self.pathKey: path]
+        if let data = try? JSONEncoder().encode(place), let json = String(data: data, encoding: .utf8) {
+            info[Self.placeKey] = json
+        }
+        return info
+    }
 
-    /// The `ganymede://open` link a tap on a notification with `userInfo`
-    /// follows: the same route as any other link to a notebook, so the
-    /// folder grants and the window it opens in are the link's. Nil when
-    /// the notification carries no path.
-    static func openURL(userInfo: [AnyHashable: Any]) -> URL? {
-        guard let path = userInfo[pathKey] as? String, !path.isEmpty else { return nil }
-        var components = URLComponents()
-        components.scheme = AppURL.scheme
-        components.host = "open"
-        // `queryItems` leaves `&`, `=` and `+` as they are, which would end
-        // or change the value, so the value is encoded here.
-        var allowed = CharacterSet.alphanumerics
-        allowed.insert(charactersIn: "-._~/")
-        guard let encoded = path.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
-        components.percentEncodedQueryItems = [URLQueryItem(name: "path", value: encoded)]
-        return components.url
+    /// What a tap does.
+    enum Route: Equatable {
+        /// Not a journal notification (another part of the app's, such as a
+        /// notebook's `device.notifications`): nothing to do, and no error.
+        case notAJournal
+        /// This device's window: follow the `ganymede://open` link, as any
+        /// other link to a notebook is followed (its path is from the app's
+        /// server root, which the link handler resolves).
+        case link(URL)
+        /// A machine's window, or this Mac's background server's: `path` is
+        /// from that server's root, so it opens in a window of `place`.
+        case machine(Place, path: String)
+        /// A path the place's windows don't open (absolute, `~` or climbing).
+        case refused
+    }
+
+    /// Where a tap on a notification with `userInfo` goes: the way
+    /// `Place.linkAction` routes a click on the same `ganymede://open` link
+    /// in that place's window, so a notebook of a machine, or of the
+    /// background server, is not looked for on this Mac's disk.
+    static func route(userInfo: [AnyHashable: Any]) -> Route {
+        guard let path = userInfo[pathKey] as? String, !path.isEmpty else { return .notAJournal }
+        guard let url = openURL(path: path) else { return .refused }
+        let place = (userInfo[placeKey] as? String)
+            .flatMap { try? JSONDecoder().decode(Place.self, from: Data($0.utf8)) } ?? .thisDevice
+        switch place.linkAction(for: url, clicked: true) {
+        case .openOnMachine(let path): return .machine(place, path: path)
+        // The system's link handler resolves a path against this device's
+        // root, which only this device's own windows have.
+        case .openExternally: return place == .thisDevice ? .link(url) : .refused
+        case .allow, .cancel, .refuse: return .refused
+        }
+    }
+
+    /// `ganymede://open?path=`, with the path encoded by `AppURL`'s ASCII
+    /// rules, so a non-ASCII name (`Café.ipynb`) and `&`, `=`, `+` survive.
+    static func openURL(path: String) -> URL? {
+        guard let base = URL(string: "\(AppURL.scheme)://open") else { return nil }
+        return AppURL.adding([URLQueryItem(name: "path", value: path)], to: base)
     }
 }
 
@@ -125,16 +163,21 @@ final class JournalNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     // MARK: UNUserNotificationCenterDelegate
 
-    /// A notification arriving while the app is in front still shows: the
-    /// page already left out the journal the person is looking at.
+    /// A notification arriving while the app is in front still shows, with
+    /// the list and sound too. This delegate is the center's only one, so
+    /// it also answers for the notifications of `device.notifications`
+    /// (`SystemNotificationScheduler` becomes the delegate only when there
+    /// is none), which need the same.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+        [.banner, .list, .sound]
     }
 
-    /// A tap opens the journal.
+    /// A tap opens the journal. One that names no journal (a notebook's
+    /// `device.notifications`, which nothing routes) is left alone, without
+    /// an error.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
@@ -144,16 +187,38 @@ final class JournalNotifier: NSObject, UNUserNotificationCenterDelegate {
         await MainActor.run { open(userInfo: userInfo) }
     }
 
-    /// Opens the journal a notification's `userInfo` names, as a link would.
+    /// Opens the journal a notification's `userInfo` names, as a click on
+    /// its link in that window's place would.
     func open(userInfo: [AnyHashable: Any]) {
-        guard let url = JournalNotification.openURL(userInfo: userInfo) else {
-            log.error("notifications: a tapped notification named no notebook")
-            return
+        switch JournalNotification.route(userInfo: userInfo) {
+        case .notAJournal:
+            break
+        case .refused:
+            log.error("notifications: a tapped notification named a path its place can't open")
+        case .link(let url):
+            #if os(macOS)
+            NSWorkspace.shared.open(url)
+            #else
+            UIApplication.shared.open(url)
+            #endif
+        case .machine(let place, let path):
+            // A window of that place, the front one first; its page reads
+            // `path` from its own server's root.
+            let pages = PageModel.attachedPages.allObjects.filter { $0.place == place }
+            #if os(macOS)
+            let page = pages.first { $0.webView?.window?.isKeyWindow == true } ?? pages.first
+            #else
+            let page = pages.first
+            #endif
+            guard let page else {
+                log.notice("notifications: the window a tapped notification came from is closed")
+                return
+            }
+            page.run("open", arg: path)
+            #if os(macOS)
+            page.webView?.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            #endif
         }
-        #if os(macOS)
-        NSWorkspace.shared.open(url)
-        #else
-        UIApplication.shared.open(url)
-        #endif
     }
 }

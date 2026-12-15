@@ -1,6 +1,11 @@
 import Foundation
 import Observation
 import WebKit
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 
 /// What a window's page shows, and the commands it runs: the native
 /// toolbar and menus read `state` and call `run` (#205).
@@ -25,13 +30,64 @@ final class PageModel {
     }
     #endif
 
+    /// The place of the window this page is in, kept by its web view's
+    /// coordinator: where a journal notification's tap finds the window
+    /// to open a machine's notebook in (#1391).
+    @ObservationIgnored var place: Place?
     private(set) var state = PageState()
     /// Built-in agent inspector snapshots posted to the dedicated `agent` handler (#123, #249).
     let agent = AgentInspectorModel()
     @ObservationIgnored weak var webView: WKWebView? {
         didSet {
             if webView != nil { Self.attachedPages.add(self) }
+            watchWindowActivity()
             flush()
+        }
+    }
+
+    /// Whether the page's window is the one the person is working in: its
+    /// scene is in front on iOS, the app is active and the window key on
+    /// the Mac. A web view's `document.hasFocus()` follows its first
+    /// responder instead, so the page is told this one (`window-active`,
+    /// #1391).
+    var windowIsActive: Bool {
+        guard let window = webView?.window else { return false }
+        #if os(macOS)
+        return NSApp.isActive && window.isKeyWindow
+        #else
+        return window.windowScene?.activationState == .foregroundActive
+        #endif
+    }
+
+    /// The observers that tell the page when its window's activity changes.
+    @ObservationIgnored private var activityObservers: [NSObjectProtocol] = []
+
+    /// Tells the page, once it is ready, whether its window is active; a
+    /// page that has not heard falls back to its own focus.
+    func sendWindowActivity() {
+        guard ready else { return }
+        run("window-active", arg: windowIsActive ? "on" : "off")
+    }
+
+    private func watchWindowActivity() {
+        for token in activityObservers { NotificationCenter.default.removeObserver(token) }
+        activityObservers = []
+        guard webView != nil else { return }
+        #if os(macOS)
+        let names: [Notification.Name] = [
+            NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+            NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+        ]
+        #else
+        let names: [Notification.Name] = [
+            UIScene.didActivateNotification, UIScene.willDeactivateNotification,
+            UIScene.didEnterBackgroundNotification,
+        ]
+        #endif
+        activityObservers = names.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.sendWindowActivity() }
+            }
         }
     }
 
@@ -97,6 +153,11 @@ final class PageModel {
         // `new-notebook` have no backend to act on.
         if !ready, pageStart >= awaitedStart, state.backend != nil {
             ready = true
+            // A page that was loaded after its window became active, or
+            // inactive, learns which (#1391).
+            if webView != nil {
+                pending.append(PageCommand.script("window-active", arg: windowIsActive ? "on" : "off"))
+            }
             // A page loaded again starts without being asked.
             if let arg = memoryWatch.onReload, !pending.contains(PageCommand.script("watch-memory", arg: arg)) {
                 pending.append(PageCommand.script("watch-memory", arg: arg))
