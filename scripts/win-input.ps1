@@ -6,6 +6,8 @@
 #   win-input.ps1 -Action layout -Title "<part>" -Klid 00000419
 #   win-input.ps1 -Action keys   -Title "<part>" -Keys "lctrl+lalt+s"
 #
+# (The messages go to stderr with [Console]::Error, not Write-Error: with
+# $ErrorActionPreference = 'Stop' that would throw before the exit code.)
 # Exit codes: 0 done, 2 window not found, 3 could not get foreground focus,
 # 4 layout did not switch.
 param(
@@ -122,9 +124,9 @@ $scan = @{
 }
 
 $hwnd = [Win]::FindChrome($Title)
-if ($hwnd -eq [IntPtr]::Zero) { Write-Error "No Chrome window with a title containing '$Title'"; exit 2 }
+if ($hwnd -eq [IntPtr]::Zero) { [Console]::Error.WriteLine("No Chrome window with a title containing '$Title'"); exit 2 }
 
-if (-not [Win]::Focus($hwnd)) { Write-Error 'Could not bring Chrome to the foreground'; exit 3 }
+if (-not [Win]::Focus($hwnd)) { [Console]::Error.WriteLine('Could not bring Chrome to the foreground'); exit 3 }
 
 switch ($Action) {
   'focus' { }
@@ -134,7 +136,7 @@ switch ($Action) {
     $deadline = (Get-Date).AddSeconds(5)
     while ([Win]::LayoutOf($hwnd) -ne $want -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
     $got = [Win]::LayoutOf($hwnd)
-    if ($got -ne $want) { Write-Error ('Layout is 0x{0:X4}, wanted 0x{1:X4}' -f $got, $want); exit 4 }
+    if ($got -ne $want) { [Console]::Error.WriteLine(('Layout is 0x{0:X4}, wanted 0x{1:X4}' -f $got, $want)); exit 4 }
   }
   'keys' {
     $names = $Keys.ToLowerInvariant().Split('+')

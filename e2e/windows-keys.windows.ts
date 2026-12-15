@@ -31,7 +31,6 @@ interface KeyEvent {
   alt: boolean;
   altGraph: boolean;
   trusted: boolean;
-  phase: string;
 }
 
 /** Runs scripts/win-input.ps1; its error text and exit code become the thrown error. */
@@ -79,6 +78,21 @@ async function press(page: Page, keys: string) {
 
 const keyEvents = (page: Page) =>
   page.evaluate(() => (window as unknown as { __keys: KeyEvent[] }).__keys);
+
+/**
+ * Proves the OS layout reached Chrome: the recorded keydown for physical key
+ * `code` must carry the layout's character as `key`. The script's layout
+ * request can succeed while Chrome still reports the old layout; this catches it.
+ */
+async function expectKeydown(page: Page, code: string, key: string) {
+  const downs = (await keyEvents(page)).filter(e => e.type === 'keydown' && e.code === code);
+  const seen = downs.map(e => `${e.key} (altGraph ${e.altGraph})`).join(', ') || 'none';
+  console.log(`keydown ${code}: ${seen}`);
+  expect(
+    downs.some(e => e.key === key),
+    `a ${code} keydown with key ${key}; saw ${seen}`,
+  ).toBe(true);
+}
 
 test.skip(process.platform !== 'win32', 'needs Windows: real Chrome, a desktop and SendInput');
 
@@ -146,16 +160,19 @@ test('Ctrl+Alt+S and Ctrl+Alt+0 under Russian and Greek, AltGr+0 under German (#
     expect(await sidebarOpen(), 'the sidebar starts open').toBe(true);
     expect(await inspectorOpen(), 'the inspector starts closed').toBe(false);
 
-    for (const [name, klid] of [
-      ['russian', RUSSIAN],
-      ['greek', GREEK],
+    for (const [name, klid, sKey] of [
+      ['russian', RUSSIAN, 'ы'],
+      ['greek', GREEK, 'σ'],
     ] as const) {
       await test.step(`${name}: left Ctrl+Alt+S toggles the sidebar`, async () => {
         await layout(page, klid);
         await clearEvents();
         await press(page, 'lctrl+lalt+s');
+        await expectKeydown(page, 'KeyS', sKey);
         await expect.poll(sidebarOpen, { timeout: 10_000 }).toBe(false);
+        await clearEvents();
         await press(page, 'lctrl+lalt+s');
+        await expectKeydown(page, 'KeyS', sKey);
         await expect.poll(sidebarOpen, { timeout: 10_000 }).toBe(true);
         await record(`${name}-ctrl-alt-s`);
       });
@@ -176,6 +193,7 @@ test('Ctrl+Alt+S and Ctrl+Alt+0 under Russian and Greek, AltGr+0 under German (#
       expect(await editor.innerText(), 'the cell starts with no }').not.toContain('}');
       await clearEvents();
       await press(page, 'ralt+0');
+      await expectKeydown(page, 'Digit0', '}');
       await expect.poll(() => editor.innerText(), { timeout: 10_000 }).toContain('}');
       // Give a wrongly handled toggle time to show.
       await page.waitForTimeout(500);

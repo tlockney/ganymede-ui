@@ -48,6 +48,17 @@ jobs:
           Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Google Chrome' -ErrorAction SilentlyContinue | Select-Object DisplayVersion
           (Get-Process -Id $PID).SessionId
           Get-WinUserLanguageList | ForEach-Object { "$($_.LanguageTag): $($_.InputMethodTips -join ',')" }
+      # LoadKeyboardLayout alone can leave a layout out of the user's list, so
+      # add the three languages first.
+      - name: Add the Russian, Greek and German input languages
+        shell: pwsh
+        run: |
+          $list = Get-WinUserLanguageList
+          foreach ($tag in 'ru-RU', 'el-GR', 'de-DE') {
+            if (-not ($list | Where-Object { $_.LanguageTag -eq $tag })) { $list.Add($tag) }
+          }
+          Set-WinUserLanguageList $list -Force
+          Get-WinUserLanguageList | ForEach-Object { "$($_.LanguageTag): $($_.InputMethodTips -join ',')" }
       # The real check: Chrome is headed (OS input needs a window), launched
       # by Playwright with channel 'chrome'.
       - name: Send real key strokes under each layout
