@@ -15,10 +15,18 @@ pass. The likely trigger is that `NSImage(systemSymbolName:)` consults the
 running app's own bundle catalog before the system's, so after Sparkle
 replaced `GanymedeMenuBar.app` on disk each redraw made CoreUI reopen a
 catalog it could no longer find, hence the log line every ~16 s (the poll
-interval). The fix removes the per-redraw lookups whatever the exact CoreUI
-path; `apple/scripts/check-menubar-bundle-swap.sh`, run by ui-tests.yml,
-proves it by swapping the bundle under a running helper and failing on any
-`CUICatalog` log line.
+interval). This is a hypothesis: it has not been reproduced here. The fix
+removes the per-redraw lookups whatever the exact CoreUI path.
+`apple/scripts/check-menubar-bundle-swap.sh`, run by ui-tests.yml, swaps the
+bundle under a running helper, launches a second helper from the new copy
+(the issue's case), and fails on any `CUICatalog` log line from either, or if
+`log show` itself fails. It is a regression guard only: it has not been shown
+to fail with the old renderer. Proof runs of ui-tests.yml on branches with
+`main`'s renderer (claude/ui-1181-proof) and with the fix
+(claude/ui-1181-proof-fixed) were dispatched on 2026-12-15 but sat in the
+macOS runner queue for over two hours and never started, and a hosted runner
+may not reproduce the fault at all. Until a run shows it failing, the
+by-hand check below is the real proof.
 `exitIfUpdatedOnDisk()` is not the cause: it reads only Info.plist and the
 executable's inode, no images, and it already runs first in `performRefresh`.
 It cannot help here either, because it only exits when launchd is the parent
@@ -37,7 +45,8 @@ Test: `MenuBarIconRendererTests` (added to the GanymedeTests sources in
 `project.yml`) checks the symbols are cached and that images are reused per
 state. It cannot reproduce the bundle swap, so the CoreUI line itself needs a
 by-hand check: install an update over a running helper and watch
-`log stream --predicate 'process == "GanymedeMenuBar"'` for the fault.
+`log stream --predicate 'process == "GanymedeMenuBar"'` for 60 s; expect no
+`CUICatalog` lines.
 
 Not changed: launchd still reporting the old parent bundle version after an
 update (stale SMAppService registration, harmless so far).
