@@ -42,7 +42,17 @@ final class IOSCloseTabKeyUITests: GanymedeUITestCase {
         let selectedBefore = (0..<tabs.count).map { tabs.element(boundBy: $0).isSelected }
         XCTAssertEqual(selectedBefore.filter { $0 }.count, 1, "one tab is selected")
 
+        func dump(_ tag: String) {
+            let d = (0..<tabs.count).map { i -> String in
+                let e = tabs.element(boundBy: i)
+                return "[\(i)] label=\(e.label) value=\(String(describing: e.value)) sel=\(e.isSelected) frame=\(e.frame)"
+            }
+            print("DBG \(tag) count=\(tabs.count): \(d)")
+        }
+        dump("before")
         app.typeKey("\t", modifierFlags: .control)
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        dump("after2s")
         XCTAssertTrue(waitUntil(timeout: 10) {
             (0..<tabs.count).map { tabs.element(boundBy: $0).isSelected } != selectedBefore
         }, "⌃Tab selects the other tab")
