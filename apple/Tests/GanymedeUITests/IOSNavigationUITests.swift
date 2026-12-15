@@ -133,6 +133,80 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         waitForTextInWebView("Beta Notebook", timeout: 15)
     }
 
+    /// Tabs that aren't selected keep their web views alive but out of the
+    /// accessibility tree, so VoiceOver can't reach a page that isn't on
+    /// screen (#1227). The tree holds one web view whichever tab is selected,
+    /// the reference tab's included, and the alive tab keeps its state.
+    func testIPadHiddenTabsWebViewsStayOutOfTheAccessibilityTree() throws {
+        try XCTSkipUnless(isPad, "iPad-only multi-WebView tab test")
+
+        try writeNotebook(
+            relativePath: "hide-alpha.ipynb",
+            cells: [codeCell("console.log('HIDE_ALPHA_LIVE_' + (40 + 2));"), markdownCell("# Hide Alpha")]
+        )
+        try writeNotebook(
+            relativePath: "hide-beta.ipynb",
+            cells: [markdownCell("# Hide Beta")]
+        )
+        try writeNotebook(
+            relativePath: "hide-gamma.ipynb",
+            cells: [markdownCell("# Hide Gamma")]
+        )
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "hide-alpha.ipynb")
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("Hide Alpha", timeout: 25)
+        waitFor(element("ipad-tab-strip"), timeout: 10)
+        element("run-button").tap()
+        waitForTextInWebView("HIDE_ALPHA_LIVE_42", timeout: 30)
+
+        for name in ["hide-beta", "hide-gamma"] {
+            let row = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS %@ OR title CONTAINS %@", name, name))
+                .firstMatch
+            waitFor(row, timeout: 15)
+            row.tap()
+            waitForTextInWebView("Hide \(name.dropFirst(5).capitalized)", timeout: 25)
+        }
+
+        let tabs = elements("ipad-tab")
+        XCTAssertTrue(waitUntil(timeout: 10) { tabs.count >= 3 }, "three notebook tabs are open")
+
+        // Three live web views, one in the tree: the selected tab's.
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { self.app.webViews.count == 1 },
+            "only the selected tab's web view is reachable, found \(app.webViews.count)")
+
+        // Selecting another tab swaps which one it is, and the count holds.
+        let alphaTab = element("ipad-tab-strip").buttons.matching(NSPredicate(format: "label CONTAINS[c] 'alpha'")).firstMatch
+        waitFor(alphaTab, timeout: 10)
+        alphaTab.tap()
+        waitForTextInWebView("HIDE_ALPHA_LIVE_42", timeout: 15)
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { self.app.webViews.count == 1 },
+            "after switching tabs, found \(app.webViews.count) web views")
+        XCTAssertFalse(
+            app.webViews.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Hide Gamma'")).firstMatch.exists,
+            "another tab's page isn't in the tree")
+
+        // The reference tab's web view hides too while a notebook shows.
+        waitFor(element("sidebar-tab-reference"), timeout: 15).tap()
+        let entry = app.buttons
+            .containing(NSPredicate(format: "label CONTAINS 'jupyter.display'"))
+            .firstMatch
+        waitFor(entry, timeout: 20).tap()
+        waitFor(element("api-reference-view"), timeout: 25)
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { self.app.webViews.count == 1 },
+            "with the reference tab selected, found \(app.webViews.count) web views")
+        alphaTab.tap()
+        waitForTextInWebView("HIDE_ALPHA_LIVE_42", timeout: 15)
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { self.app.webViews.count == 1 },
+            "back on a notebook, found \(app.webViews.count) web views")
+    }
+
     func testIPhoneSwipeBackPreservesPageAndKernelAndOutlineSheetScrolls() throws {
         try XCTSkipIf(isPad, "iPhone-only NavigationStack & Outline sheet test")
 
