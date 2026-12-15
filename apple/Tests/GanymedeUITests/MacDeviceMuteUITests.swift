@@ -9,7 +9,7 @@ import XCTest
 /// The dialog's own mute button is `MacRemoteAndIntegrationUITests`'.
 @MainActor
 final class MacDeviceMuteUITests: GanymedeUITestCase {
-    private let name = "Mute Test Server"
+    private let serverName = "Mute Test Server"
 
     private var unmuteButton: XCUIElement { element("unmute-host-button") }
 
@@ -23,7 +23,7 @@ final class MacDeviceMuteUITests: GanymedeUITestCase {
         try writeNotebook(relativePath: notebook, cells: [codeCell("console.log(1);")])
         launchApp(
             openPath: notebook, windowSize: "1200x760",
-            extraArguments: ["--uitest-mute-this-device", name])
+            extraArguments: ["--uitest-mute-this-device", serverName])
         waitForNotebookOpen(timeout: 30)
     }
 
@@ -40,7 +40,7 @@ final class MacDeviceMuteUITests: GanymedeUITestCase {
         try launchMuted("muted-toolbar.ipynb")
         let button = waitFor(unmuteButton, timeout: 15)
         XCTAssertTrue(
-            button.label.contains(name) || (button.title).contains(name),
+            button.label.contains(serverName) || (button.title).contains(serverName),
             "the button names the server: label '\(button.label)', title '\(button.title)'")
         button.click()
         waitForDisappear(unmuteButton, timeout: 10)
@@ -48,7 +48,7 @@ final class MacDeviceMuteUITests: GanymedeUITestCase {
         // Settings lists no muted server now.
         let settings = openDeviceSettings()
         XCTAssertFalse(settings.staticTexts["Muted Servers"].waitForExistence(timeout: 2))
-        XCTAssertFalse(settings.buttons["Unmute \(name)"].exists)
+        XCTAssertFalse(settings.buttons["Unmute \(serverName)"].exists)
     }
 
     func testSettingsListsTheMutedServerAndUnmutesIt() throws {
@@ -57,7 +57,7 @@ final class MacDeviceMuteUITests: GanymedeUITestCase {
 
         let settings = openDeviceSettings()
         waitFor(settings.staticTexts["Muted Servers"].firstMatch, timeout: 10)
-        let unmute = settings.buttons["Unmute \(name)"].firstMatch
+        let unmute = settings.buttons["Unmute \(serverName)"].firstMatch
         waitFor(unmute, timeout: 5).click()
         waitForDisappear(unmute, timeout: 5)
         XCTAssertFalse(settings.staticTexts["Muted Servers"].exists, "the section goes with the last muted server")
