@@ -328,8 +328,9 @@ Terminals and text files cover the screen.
   ten seconds), the reference stays in front and the button reads "Couldn't
   insert". Insert
   is disabled when there is no such tab (the line beside the button says to
-  open a TypeScript notebook), and in a second iPad window's reference sheet
-  for now (#1211), where the line says Insert isn't available there yet. On
+  open a TypeScript notebook), and in a second iPad window's reference sheet,
+  which opens only from the Terminal and Editor windows, where there is no
+  notebook to insert into and the line says Insert isn't available there. On
   the iPhone, Insert goes to the notebook the list last opened, when it is a
   TypeScript notebook, and then shows that notebook; if that notebook can't
   take the cell, the reference stays on screen and the button reads
@@ -439,7 +440,17 @@ Terminals and text files cover the screen.
   `device.widget.update`); add the notebook again in Settings to update its
   copy. The switch applies at once, including to notebooks already open:
   while it is off, `device.widget.update` fails `unavailable` and background
-  refresh does not run.
+  refresh does not run. Turning it off also clears everything notebooks
+  published (the background-refresh copies stay), so widgets show the off
+  state, and turning it on starts with nothing published. Because
+  `device.has('widget.update')` stays true while the switch is off, a notebook
+  that must know whether widgets work should catch the `unavailable`
+  error from `device.widget.update` rather than test `device.has`.
+
+  > [!NOTE]
+  > **Unreleased.** Clearing what notebooks published when the switch
+  > turns off, and starting empty when it turns on, come only from a build
+  > of `main` (HEAD); the latest release keeps what was published.
 
 - **Notebook Access…** (Kernel menu on the Mac, the ⋯ menu on the iPad
   and iPhone, and the Command Palette) sets what a notebook's cells may
