@@ -56,7 +56,7 @@ Added, by area:
 Findings:
 
 - Closing a notebook does not release another server's lock for about 60
-  seconds on 0.21.0 (issue to be filed): the room stays open with no clients and closes on its
+  seconds on 0.21.0 (#1419): the room stays open with no clients and closes on its
   own timer. The by-hand line says "within a second or two" (after the
   owner's room goes, the other page unlocks within its 1 s poll). The test
   stops the owning server instead, which releases at once.
