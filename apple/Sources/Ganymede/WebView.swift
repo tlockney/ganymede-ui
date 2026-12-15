@@ -226,9 +226,9 @@ struct WebView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
-        if view.accessibilityElementsHidden != hidesFromAccessibility {
-            view.accessibilityElementsHidden = hidesFromAccessibility
-        }
+        view.accessibilityElementsHidden = hidesFromAccessibility
+        view.superview?.accessibilityElementsHidden = hidesFromAccessibility
+        view.scrollView.accessibilityElementsHidden = hidesFromAccessibility
         // Where a parked page returns to when the notebook screen comes back
         // from under a reference (#1185).
         if let superview = view.superview, superview !== store?.parking {
