@@ -2967,7 +2967,7 @@ struct ContentView: View {
     private var iPadAppCommandsJSON: String {
         AppCommandList.json(
             IPadMenuCommands.sentItems(
-                app: iPadAppCommandState, menu: iPadMenuState, userKeys: UserMenuKeyStore.shared.keys,
+                app: iPadAppCommandState, menu: iPadMenuState, userKeys: UserMenuKeyStore.shared.keys
                 ))
     }
 
