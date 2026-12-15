@@ -9,9 +9,71 @@ import AppKit
 enum MenuBarIconRenderer {
     static let iconSize = NSSize(width: 18, height: 18)
 
+    /// The two SF Symbols the icon draws, loaded once. `NSImage(systemSymbolName:)`
+    /// consults the running app's bundle (its asset catalog, for custom
+    /// symbols) before the system's. The drawing handlers below run on every
+    /// redraw, so looking the symbol up there made CoreUI re-open
+    /// `GanymedeMenuBar.app`'s catalog each time. After Sparkle replaced the
+    /// bundle on disk that failed with "unable to find a bundle" about every
+    /// 16 s (#1181). The cache is filled by the first `image(for:)` call, at
+    /// launch, and the handlers only read it.
+    nonisolated(unsafe) static let glyphs: [String: NSImage] = {
+        let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .regular)
+        var loaded: [String: NSImage] = [:]
+        for name in ["book.closed", "book.closed.fill"] {
+            if let symbol = NSImage(systemSymbolName: name, accessibilityDescription: "Ganymede")?
+                .withSymbolConfiguration(config) {
+                loaded[name] = symbol
+            }
+        }
+        return loaded
+    }()
+
+    /// Images already built, keyed by what they draw. The handlers read
+    /// dynamic colors and redraw by themselves, so one image per key is enough.
+    private nonisolated(unsafe) static var imageCache: [ImageKey: NSImage] = [:]
+
+    private struct ImageKey: Hashable {
+        let state: StateKey
+        let differentiateWithoutColor: Bool
+    }
+
+    private enum StateKey: Hashable {
+        case runningIdle, runningBusy, needsApprovalOrError, stoppedWithOtherServers, stopped
+    }
+
+    private static func key(for state: MenuBarIconState) -> StateKey {
+        switch state {
+        case .runningIdle: return .runningIdle
+        case .runningBusy: return .runningBusy
+        case .needsApprovalOrError: return .needsApprovalOrError
+        case .stoppedWithOtherServers: return .stoppedWithOtherServers
+        case .stopped: return .stopped
+        }
+    }
+
+    /// Number of images built so far (for tests).
+    static var cachedImageCount: Int { imageCache.count }
+
     static func image(
         for state: MenuBarIconState,
         differentiateWithoutColor: Bool = NSWorkspace.shared.accessibilityDisplayShouldDifferentiateWithoutColor
+    ) -> NSImage {
+        _ = glyphs
+        let cacheKey = ImageKey(
+            state: key(for: state),
+            // Only the busy badge changes shape with the setting.
+            differentiateWithoutColor: state == .runningBusy && differentiateWithoutColor
+        )
+        if let cached = imageCache[cacheKey] { return cached }
+        let built = makeImage(for: state, differentiateWithoutColor: differentiateWithoutColor)
+        imageCache[cacheKey] = built
+        return built
+    }
+
+    private static func makeImage(
+        for state: MenuBarIconState,
+        differentiateWithoutColor: Bool
     ) -> NSImage {
         if state == .stopped {
             let image = NSImage(size: iconSize, flipped: false) { rect in
@@ -37,10 +99,7 @@ enum MenuBarIconRenderer {
     }
 
     private static func drawGlyph(symbolName: String, in rect: NSRect, color: NSColor) {
-        let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .regular)
-        guard let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Ganymede")?
-            .withSymbolConfiguration(config)
-        else { return }
+        guard let symbol = glyphs[symbolName] else { return }
 
         let size = symbol.size
         // Shift slightly top-left when rendering inside 18×18 so the bottom-right
