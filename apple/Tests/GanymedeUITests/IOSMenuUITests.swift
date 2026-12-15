@@ -54,20 +54,19 @@ final class IOSMenuUITests: GanymedeUITestCase {
         launchApp(openPath: "menu-keys.ipynb")
         waitForNotebookOpen(timeout: 35)
 
+        // SpringBoard's menu item says its key after its title: "Show
+        // Inspector, , 0" for ⌥⌘0 (the modifiers aren't in the label). An
+        // item whose key a hidden button took says none.
         let zen = try menuBarItem("Enter Zen Mode", in: "View")
-        let menu = springboard.debugDescription
-        let lines = menu.split(separator: "\n").filter {
-            $0.contains("Zen") || $0.contains("Toolbar") || $0.contains("Inspector") || $0.contains("⌘")
-        }
-        print("MENU-PROBE View menu:\n" + lines.prefix(80).joined(separator: "\n"))
-        print("MENU-PROBE zen item: \(zen.debugDescription)")
-        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        shot.name = "View menu"
-        shot.lifetime = .keepAlways
-        add(shot)
-        XCTAssertTrue(menu.contains("⌃⌘Z"), "View › Enter Zen Mode shows no ⌃⌘Z")
-        XCTAssertTrue(menu.contains("⌥⌘T"), "View › Hide Toolbar shows no ⌥⌘T")
-        XCTAssertTrue(menu.contains("⌥⌘0"), "View › Show Inspector shows no ⌥⌘0")
+        let toolbar = springboard.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Hide Toolbar")).firstMatch
+        let inspector = springboard.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Show Inspector")).firstMatch
+        XCTAssertTrue(toolbar.exists && inspector.exists, "the View menu lists Hide Toolbar and Show Inspector")
+        print("MENU-PROBE labels: [\(zen.label)] [\(toolbar.label)] [\(inspector.label)]")
+        XCTAssertTrue(inspector.label.hasSuffix(", 0"), "Show Inspector's label: \(inspector.label)")
+        XCTAssertTrue(zen.label.hasSuffix(", z"), "Enter Zen Mode shows no ⌃⌘Z: \(zen.label)")
+        XCTAssertTrue(toolbar.label.hasSuffix(", t"), "Hide Toolbar shows no ⌥⌘T: \(toolbar.label)")
     }
 
     private var springboard: XCUIApplication {
