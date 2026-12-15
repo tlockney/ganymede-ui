@@ -1,13 +1,14 @@
-// DuckDB wasm's files come from the package, not jsDelivr, in e2e runs.
+// Serves DuckDB's wasm and worker from the package instead of jsDelivr, so a
+// spec runs without the network.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 
 const DIST = join(process.cwd(), 'node_modules/@duckdb/duckdb-wasm/dist');
-const JSDELIVR =
+export const JSDELIVR =
   /^https:\/\/cdn\.jsdelivr\.net\/npm\/@duckdb\/duckdb-wasm@[\d.]+\/dist\/([\w.-]+)$/;
 
-/** Serves DuckDB's wasm and worker from node_modules for every page of the context. */
+/** DuckDB's wasm and worker come from the package, not jsDelivr. */
 export async function serveDuckdb(page: Page) {
   await page.context().route(JSDELIVR, route => {
     const file = JSDELIVR.exec(route.request().url())![1];

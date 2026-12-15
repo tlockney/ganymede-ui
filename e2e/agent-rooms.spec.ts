@@ -179,12 +179,12 @@ test('wakes `ganymede mcp watch` on an @agent request from a person (#763)', asy
     await sidebarItem(page, 'Agent rooms e2e').click();
     const journal = page.getByRole('region', { name: `Journal of ${FILE}` });
     await expect(journal).toBeVisible();
-    // Idle: a note is no request, so the watch has nothing to say.
+    // A note is no request: the watch prints nothing for it. The watch has no
+    // startup line, so this is checked after the request below: the line for
+    // the request proves the watch polled after the note, and it is the only one.
     await journal.getByRole('textbox', { name: 'Write to the journal' }).fill('just a note');
     await journal.getByRole('button', { name: 'Add Note' }).click();
     await expect(journal.getByRole('article')).toHaveCount(3);
-    await new Promise(r => setTimeout(r, 3_000));
-    expect(lines).toEqual([]);
 
     await journal
       .getByRole('textbox', { name: 'Write to the journal' })
@@ -197,6 +197,10 @@ test('wakes `ganymede mcp watch` on an @agent request from a person (#763)', asy
           `Request from "${PERSON}" in "Agent rooms e2e\\.ipynb": "@agent does dropping 2019 matter\\?"\\. Answer it in the notebook with cell_add\\(`,
         ),
       );
+    // Another settle and two more polls pass: still just the request's line.
+    await new Promise(r => setTimeout(r, 3_000));
+    expect(lines.filter(l => l.includes('just a note'))).toEqual([]);
+    expect(lines).toHaveLength(1);
   } finally {
     watch.kill('SIGTERM');
   }

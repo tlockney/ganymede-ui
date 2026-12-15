@@ -57,8 +57,7 @@ const body = (req: IncomingMessage) =>
 
 /**
  * Starts the server. `script` gets each request (and its number, from 0) and
- * says what the model answers; a request after the script's end gets a short
- * text answer from `fallback`.
+ * says what the model answers.
  */
 export async function startMockLlm(
   script: (request: ChatRequest, n: number) => Turn,

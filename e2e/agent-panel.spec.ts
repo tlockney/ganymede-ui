@@ -256,8 +256,7 @@ test('asks before a restart and run-all and a publish, and writes published/<nam
   await expect(edit).toBeVisible({ timeout: 60_000 });
   await expect(edit).toContainText('Fold code cell 0');
   await edit.getByRole('button', { name: 'Accept' }).click();
-  // Accepted: the cell's input is collapsed to its first line, in the page
-  // and in the file (jupyter source_hidden) once saved.
+  // Accepted: the cell's input is collapsed to its first line in the page.
   const folded = page.locator('.jp-CodeCell').first();
   await expect(folded.locator('.jp-InputPlaceholder')).toContainText('1 + 1');
   await expect(folded.locator('.cm-editor')).toHaveCount(0);
@@ -270,9 +269,13 @@ test('asks before a restart and run-all and a publish, and writes published/<nam
   await expect(transcript(page)).toContainText('Published.', { timeout: 60_000 });
 
   const html = await request.get(
-    `${GANYMEDE_URL}/api/contents/${encodeURIComponent('published/Agent panel e2e.html')}?token=${TOKEN}&content=0`,
+    `${GANYMEDE_URL}/api/contents/${encodeURIComponent('published/Agent panel e2e.html')}?token=${TOKEN}&content=1`,
   );
   expect(html.status()).toBe(200);
+  // The published file opens: it is a page that carries the notebook's title.
+  const page_ = (await html.json()) as { content: string };
+  expect(page_.content).toMatch(/<html[\s>]/i);
+  expect(page_.content).toContain('Agent panel e2e');
   expect(existsSync(join(ROOT_DIR, 'published', 'Agent panel e2e.html'))).toBe(true);
   expect(lastTool(model)).toContain('published/Agent panel e2e.html');
 });
