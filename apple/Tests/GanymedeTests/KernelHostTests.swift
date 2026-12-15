@@ -473,6 +473,17 @@ final class KernelHostTests: XCTestCase {
         XCTAssertTrue(kernels.lentPages.first === localPage, "this device's window lends its page")
     }
 
+    #if os(iOS)
+    /// The kernel web view is out of the accessibility tree (#1230): reading
+    /// the app's tree would otherwise wait on its web process, busy starting
+    /// or running kernels.
+    @MainActor
+    func testKernelWebViewIsHiddenFromAccessibility() {
+        let kernels = AppKernels(device: DeviceBridge(presenter: SilentPresenter()))
+        XCTAssertTrue(kernels.webView.accessibilityElementsHidden)
+    }
+    #endif
+
     /// A rename carries kept answers along, folders included, and the
     /// notebook a running kernel's calls count for; a notebook's
     /// declarations ask at open for what is undecided (#383).
