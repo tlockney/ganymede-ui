@@ -1,0 +1,142 @@
+/**
+ * Hardware keys the iPad app hands the page (#1347).
+ *
+ * WebKit on iOS gives the page a hardware key only while a text input session
+ * is active, so in command mode (focus on a cell, not in an editor) the
+ * notebook's own keys (A, B, M, J, K, `?`, H, Shift+Enter) never reach it.
+ * The app does get the press, and calls `window.__ganymedeHardwareKey` with
+ * it (`HardwareKey`, apple/Sources/Ganymede/HardwareKeys.swift). This
+ * dispatches it as a `keydown` where the page would have got it.
+ *
+ * The app passes every press that reaches its web view, and WebKit sometimes
+ * passes one too (a key in a cell's editor or a field, and the first key
+ * after the web view takes the keyboard), so each press runs once:
+ * - an app press that WebKit's `keydown` of the same key came just before is
+ *   dropped, and WebKit's `keydown` that comes just after an app press the
+ *   page dispatched is stopped before the page's listeners, one for one;
+ * - an app press while a field or an editor has the focus is dropped, as
+ *   WebKit's text input session has it, but for Esc.
+ */
+
+import { takesText } from './keyboard-bar';
+
+/** A press as the app describes it: a `keydown`'s fields. */
+export type HardwareKey = {
+  key: string;
+  code: string;
+  keyCode: number;
+  shiftKey: boolean;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+};
+
+declare global {
+  interface Window {
+    __ganymedeHardwareKey?: (key: HardwareKey) => void;
+  }
+}
+
+/** How long a press waits for WebKit's own `keydown` of it, in ms. */
+export const HARDWARE_KEY_WAIT = 60;
+/** How long before the app's call WebKit's `keydown` counts as the same press. */
+const BEFORE = 250;
+/**
+ * How long after the page dispatched a press WebKit's `keydown` of the key
+ * counts as the same press. On CI the first key after the web view took the
+ * keyboard came from WebKit too, 220 ms after the app's (#1217).
+ */
+const AFTER = 750;
+
+/**
+ * Where a press goes: the focused element, or with nothing focused (as right
+ * after a notebook opens) the active cell of the notebook on screen in
+ * command mode, which takes the focus, as a click on it would.
+ */
+function target(doc: Document): Element {
+  const active = doc.activeElement;
+  if (active && active !== doc.body && active !== doc.documentElement) return active;
+  const notebooks = Array.from(
+    doc.querySelectorAll<HTMLElement>('.jp-Notebook.jp-mod-commandMode'),
+  );
+  const shown = notebooks.find(nb => nb.getClientRects().length > 0) ?? notebooks[0];
+  const cell = shown?.querySelector<HTMLElement>('.jp-Cell.jp-mod-active') ?? shown;
+  if (cell) {
+    cell.focus({ preventScroll: true });
+    if (doc.activeElement === cell) return cell;
+  }
+  return doc.body;
+}
+
+/** Installs `window.__ganymedeHardwareKey`; the returned function removes it. */
+export function startHardwareKeys(win: Window = window): () => void {
+  const ours = new WeakSet<Event>();
+  // Per key (`code`), when the page got a press from WebKit that no press
+  // from the app has been paired with yet, and when it dispatched one of the
+  // app's that no press from WebKit has been paired with.
+  const fromWebKit = new Map<string, number[]>();
+  const dispatched = new Map<string, number[]>();
+  const now = () => win.performance.now();
+  /** Takes the oldest time in `map` for `code` no older than `since`. */
+  const pair = (map: Map<string, number[]>, code: string, since: number): boolean => {
+    const times = (map.get(code) ?? []).filter(t => t >= since);
+    const paired = times.shift() !== undefined;
+    if (times.length) map.set(code, times);
+    else map.delete(code);
+    return paired;
+  };
+
+  // Before the page's own listeners (theirs are on the document).
+  const record = (e: KeyboardEvent) => {
+    if (ours.has(e)) return;
+    const at = now();
+    // WebKit's own of a press already dispatched: the page has it.
+    if (pair(dispatched, e.code, at - AFTER)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    const times = (fromWebKit.get(e.code) ?? []).filter(t => t >= at - BEFORE);
+    fromWebKit.set(e.code, [...times, at]);
+  };
+  win.addEventListener('keydown', record, true);
+
+  const deliver = (key: HardwareKey, at: number) => {
+    if (pair(fromWebKit, key.code, at - BEFORE)) return;
+    const doc = win.document;
+    // A field's typing is WebKit's. Esc isn't typing, and an iPad keyboard
+    // has none, so ⌘. (which the app gives as Esc) gets to a field this way.
+    if (key.code !== 'Escape' && takesText(doc.activeElement)) return;
+    const el = target(doc);
+    const event = new KeyboardEvent('keydown', {
+      key: key.key,
+      code: key.code,
+      shiftKey: key.shiftKey,
+      altKey: key.altKey,
+      ctrlKey: key.ctrlKey,
+      metaKey: key.metaKey,
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+    });
+    // Lumino matches keys by `keyCode`, which the init dictionary can't set.
+    Object.defineProperty(event, 'keyCode', { get: () => key.keyCode });
+    Object.defineProperty(event, 'which', { get: () => key.keyCode });
+    ours.add(event);
+    dispatched.set(key.code, [
+      ...(dispatched.get(key.code) ?? []).filter(t => t >= now() - AFTER),
+      now(),
+    ]);
+    el.dispatchEvent(event);
+  };
+
+  const receive = (key: HardwareKey) => {
+    const at = now();
+    win.setTimeout(() => deliver(key, at), HARDWARE_KEY_WAIT);
+  };
+  win.__ganymedeHardwareKey = receive;
+  return () => {
+    win.removeEventListener('keydown', record, true);
+    if (win.__ganymedeHardwareKey === receive) delete win.__ganymedeHardwareKey;
+  };
+}

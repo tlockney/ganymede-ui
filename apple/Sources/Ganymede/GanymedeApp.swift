@@ -12,6 +12,9 @@ struct GanymedeApp: App {
     init() {
         // First, so a crash while launching is reported too (#318).
         CrashReports.shared.startIfChosen()
+        #if DEBUG && os(iOS)
+        KeyTrace.install()
+        #endif
     }
 
     // Separate bodies, since a `#if` inside a scene builder that starts
