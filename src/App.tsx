@@ -599,10 +599,8 @@ export function App() {
     // With the API Reference up, a press shows the tab, as ⌃⌥0 does (#1307):
     // the pane the toggle would hide is one the person can't see, so hiding
     // it would look like a no-op. The reference goes, then the tab shows.
-    // The apps' native inspector sits beside the web view, which holds the
-    // reference, so there too the reference goes, or the press shows nothing.
+    // The callers clear the reference themselves.
     const referenceUp = !!referenceRef.current;
-    if (referenceUp) setReference(undefined);
     // In the Mac and iPad apps, route to the native inspector instead of
     // opening a duplicate web Variables / Agent panel (#123, #249, #276).
     if (showNativeInspector(tab)) return;

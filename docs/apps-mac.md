@@ -365,12 +365,7 @@ tab and its width. Command Palette's **Show or Hide Variables** and
 **Show or Hide Agent** toggle the native inspector on their tabs instead
 of opening a separate web panel, and variable and agent updates pause
 automatically whenever the inspector is folded behind a filled notebook or
-panel. With the API Reference up, those two, and the toolbar's Variables and
-Agent buttons, close the reference and show the inspector on that tab.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
+panel.
 
 Two buttons at the end of the inspector's Variables controls bar, **Expand All** and
 **Collapse All**, open or close every row the list shows and each pinned

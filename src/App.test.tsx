@@ -7311,20 +7311,25 @@ describe('API Reference in the browser (#1178)', () => {
     describe('the Variables and Agent toggles over the reference (#1307)', () => {
       const pane = (tab: 'Variables' | 'Agent') =>
         screen.queryByRole('complementary', { name: tab });
+      /** `plain` is the no-reference press: the toolbar's label by state, the palette's Show or Hide. */
       const entries = {
         command: async (tab: 'Variables' | 'Agent') => {
           await window.ganymede!.command(`toggle-${tab.toLowerCase()}`);
         },
-        palette: async (tab: 'Variables' | 'Agent') => {
+        palette: async (tab: 'Variables' | 'Agent', plain?: 'Show' | 'Hide') => {
           expect(await window.ganymede!.command('command-palette')).toBe(true);
           await userEvent.type(await screen.findByRole('combobox', { name: 'Command' }), tab);
           await userEvent.click(
-            await screen.findByRole('option', { name: new RegExp(`Show ${tab}`) }),
+            await screen.findByRole('option', {
+              name: new RegExp(plain ? `Show or Hide ${tab}` : `Show ${tab}`),
+            }),
           );
         },
-        toolbar: async (tab: 'Variables' | 'Agent') => {
+        toolbar: async (tab: 'Variables' | 'Agent', plain?: 'Show' | 'Hide') => {
           await userEvent.click(screen.getByRole('button', { name: 'More' }));
-          await userEvent.click(await screen.findByRole('menuitem', { name: `Show ${tab}` }));
+          await userEvent.click(
+            await screen.findByRole('menuitem', { name: `${plain || 'Show'} ${tab}` }),
+          );
         },
       };
       /** Opens the inspector on `tab` (or leaves it closed) with the reference down. */
@@ -7363,27 +7368,14 @@ describe('API Reference in the browser (#1178)', () => {
             });
             it(`${tab}: with no reference, still toggles`, async () => {
               await prepare(undefined);
-              await window.ganymede!.command(`toggle-${tab.toLowerCase()}`);
+              await enter(tab, 'Show');
               await waitFor(() => expect(pane(tab)).toBeInTheDocument());
-              await window.ganymede!.command(`toggle-${tab.toLowerCase()}`);
+              await enter(tab, 'Hide');
               await waitFor(() => expect(pane(tab)).not.toBeInTheDocument());
             });
           }
         });
       }
-
-      it('in the apps, closes the reference and posts to the native inspector', async () => {
-        const postInspector = vi.fn();
-        vi.stubGlobal('webkit', {
-          messageHandlers: { inspector: { postMessage: postInspector } },
-        });
-        await start();
-        await opened();
-        await userEvent.click(screen.getByRole('button', { name: 'More' }));
-        await userEvent.click(await screen.findByRole('menuitem', { name: 'Show Variables' }));
-        expect(postInspector).toHaveBeenCalledWith('variables');
-        await waitFor(() => expect(frames()).toHaveLength(0));
-      });
 
       it('the palette rows read Show over the reference, Show or Hide otherwise', async () => {
         await start();

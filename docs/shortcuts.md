@@ -71,8 +71,8 @@ and Hide Inspector.
 Show or Hide Variables and Show or Hide Agent toggle the inspector on that
 tab. With the API Reference over the notebook they close it and show the
 inspector on that tab, as `⌃⌥0` does, never hiding a pane you can't see;
-the palette rows then read Show Variables and Show Agent. The toolbar's
-Variables and Agent buttons do the same.
+the palette rows then read Show Variables and Show Agent. The toolbar's ⋯
+(More) menu items, Show/Hide Variables and Show/Hide Agent, do the same.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
