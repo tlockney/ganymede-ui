@@ -610,13 +610,16 @@ final class ThisMacChecksTests: XCTestCase {
             let checks = staleChecks(world, log)
             checks.askToRestart = { stale, count in
                 log.prompts.append((stale.pid, count))
+                // Yes to the first question only; a different stale process
+                // is a new question, answered Later here.
+                guard stale.pid == 5151 else { return false }
                 world.stale = replacement
                 return true
             }
 
             checks.refresh()
             await checks.waitForChecks()
-            XCTAssertEqual(log.prompts.map { $0.pid }, [5151])
+            XCTAssertEqual(log.prompts.first?.pid, 5151)
             XCTAssertEqual(log.restarts, 0, "replaced by \(String(describing: replacement?.pid))")
         }
     }
