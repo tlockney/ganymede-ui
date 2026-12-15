@@ -125,6 +125,23 @@ enum UITestHarness {
     /// Whether the iPad scene withholds its focused menu values (#1348).
     static var withholdsFocusedMenuValues: Bool { active?.withholdsFocusedMenuValues == true }
 
+    /// Under `-UITesting`, appends `line` to `menu-commands.log` in the
+    /// test's root, which the simulator shares with the test: what a menu
+    /// command found when it ran (#1348). A test diagnostic, so a failed
+    /// write is dropped.
+    static func logMenuCommand(_ line: String) {
+        guard let root = active?.root else { return }
+        let url = root.appendingPathComponent("menu-commands.log")
+        let data = Data((line + "\n").utf8)
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(data)
+            try? handle.close()
+        } else {
+            try? data.write(to: url)
+        }
+    }
+
     private static func shortDigest(of string: String) -> String {
         let digest = SHA256.hash(data: Data(string.utf8))
         return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
