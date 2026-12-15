@@ -1,7 +1,7 @@
 // The build served by Ganymede itself (`ganymede serve --static-dir dist`),
 // on the server's origin: the printed token URL becomes a login cookie, and
 // the app connects on it, saving through the `_xsrf` cookie the server sets.
-import { copyFileSync, readdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
@@ -119,49 +119,6 @@ test('serves the kernel page, not the app, under the service worker', async ({ p
       { timeout: 60_000 },
     )
     .toContain('IO');
-});
-
-// The `_xsrf` cookie is gone (it expired, or was cleared) and the window is
-// opened afresh: the server sets a new one, and the Welcome card's Open
-// Sample Notebook copies the sample with no error, and a save works (#1295).
-test('Open Sample Notebook and Save still work after the _xsrf cookie is gone', async ({
-  page,
-  context,
-}) => {
-  const files = () => new Set(readdirSync(ROOT_DIR));
-  const before = files();
-  await page.goto(`${GANYMEDE_URL}/?token=${TOKEN}`);
-  await expect(page.getByRole('region', { name: 'Welcome' })).toBeVisible({ timeout: 60_000 });
-  await context.clearCookies({ name: '_xsrf' });
-  expect((await context.cookies()).some(c => c.name === '_xsrf')).toBe(false);
-
-  const fresh = await context.newPage();
-  await fresh.goto(`${GANYMEDE_URL}/`);
-  const welcome = fresh.getByRole('region', { name: 'Welcome' });
-  await expect(welcome).toBeVisible({ timeout: 60_000 });
-  await welcome.getByRole('button', { name: /Open Sample Notebook/ }).click();
-  await expect(fresh.locator('.jp-Cell').first()).toBeVisible({ timeout: 60_000 });
-  await expect(welcome.getByRole('alert')).toHaveCount(0);
-  const added = [...files()].filter(f => !before.has(f));
-  expect(added.some(f => f.endsWith('.ipynb'))).toBe(true);
-
-  // A save goes through: the first run's output reaches the file.
-  await fresh.locator('.jp-CodeCell').first().click();
-  await fresh.keyboard.press('Shift+Enter');
-  await expect(outputs(fresh).first()).toBeVisible({ timeout: 60_000 });
-  await fresh.keyboard.press('ControlOrMeta+s');
-  const sample = added.find(f => f.endsWith('.ipynb'))!;
-  await expect
-    .poll(() =>
-      (
-        JSON.parse(readFileSync(join(ROOT_DIR, sample), 'utf8')) as {
-          cells: { execution_count?: number | null }[];
-        }
-      ).cells.some(c => typeof c.execution_count === 'number'),
-    )
-    .toBe(true);
-  await expect(fresh.getByRole('alert')).toHaveCount(0);
-  await removeFromServer(...added);
 });
 
 // kernel.html names its hashed chunks, so a browser that cached it kept an

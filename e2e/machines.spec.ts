@@ -223,10 +223,9 @@ test('goes read-only with a banner while the machine is away, and editable when 
   await expect(cells).toHaveCount(before);
   // The toolbar's insert does nothing either.
   await page.getByRole('button', { name: 'More', exact: true }).click();
-  await page
-    .getByRole('menuitem', { name: 'Insert Code Cell' })
-    .click({ force: true, timeout: 2_000 })
-    .catch(() => {});
+  const insert = page.getByRole('menuitem', { name: 'Insert Code Cell' });
+  await expect(insert).toBeVisible();
+  await insert.click({ force: true });
   await page.keyboard.press('Escape');
   await page.waitForTimeout(300);
   await expect(cells).toHaveCount(before);
@@ -236,6 +235,10 @@ test('goes read-only with a banner while the machine is away, and editable when 
   const text = await editor.innerText();
   await editor.click({ force: true });
   await page.keyboard.type('zzqq');
+  await page.waitForTimeout(300);
+  expect(await editor.innerText()).toBe(text);
+  // So does text inserted without key events (an IME, a paste, dictation).
+  await page.keyboard.insertText('zzqq');
   await page.waitForTimeout(300);
   expect(await editor.innerText()).toBe(text);
 

@@ -12,12 +12,10 @@ Done, in `e2e/`:
   `setRoomsStatus()` for it.
 - `run-params.spec.ts`: Stop during a long Run with Parameters closes the
   sheet and the run's kernel leaves `/api/kernels`.
-- `duckdb-console.spec.ts`: Open Recent Console from the palette brings back the
-  name and statements, and Run All Again runs them.
-- `journal-phone.spec.ts`: the two phone tests moved out of `journal.spec.ts`,
-  and the file joins `RESPONSIVE_WEBKIT_SPECS`, so the iPad and iPhone WebKit
-  projects run it. `anywidget-examples.spec.ts` (06 Widgets after Run All, with
-  taps on touch) is routed the same way.
+- `journal-phone.spec.ts`: the two phone tests moved out of `journal.spec.ts`;
+  only the two iPhone WebKit projects run it (not the desktop one). `anywidget-examples.spec.ts` (06 Widgets after Run All, with
+  taps on touch) joins `RESPONSIVE_WEBKIT_SPECS` (iPad, iPhone) and also runs in the desktop
+  WebKit project, which is the WKWebView check of the `blob:` module.
 - `examples.spec.ts`: 07 UI Frameworks (React table sorts, Preact counts, Lit
   moon moves; the frameworks load from esm.sh, so it needs the network) and 08
   Device Run All with no cell failing.
@@ -28,11 +26,15 @@ Done, in `e2e/`:
   have their tooltips, in light and dark.
 - `agent-settings.spec.ts`: the OpenAI-compatible provider's blank Model and
   Server, the key field, and Test against a stand-in server.
-- `served.spec.ts`: Open Sample Notebook and Save after the `_xsrf` cookie is
-  cleared; kernel.html is sent revalidated and hashed assets are cacheable
-  (one server only, so the old-then-new update is not covered).
+- `served.spec.ts`: kernel.html is sent revalidated and hashed assets are
+  cacheable (one server only, so the old-then-new update is not covered).
 
-Not done: password and JupyterHub sign-in (need a real `jupyter_server` and
+Not done: Open Recent Console (the sibling branch claude/ui-e2e-pw-a has it in
+`duckdb-console-recents.spec.ts`). The `_xsrf`-cookie-gone check (#1295, #1205)
+stays open: a test passed by a race, since once the service worker controls
+the page the precached `/` gets no fresh `_xsrf` cookie and Open Sample
+Notebook fails with "'_xsrf' argument missing from POST", a served-build bug
+filed separately; add the test back when that issue is fixed. Also not done: password and JupyterHub sign-in (need a real `jupyter_server` and
 `jupyterhub`, which CI doesn't install and which I didn't add), the Firefox
 shortcut overlay (needs a macOS runner), and the WebKit runs, which can't
 launch here (the new touch routes are unrun).

@@ -11,11 +11,9 @@ const webkitProjectArg = process.argv.some(
 );
 const useWebkit = Boolean(process.env.E2E_WEBKIT) || webkitProjectArg;
 
-const RESPONSIVE_WEBKIT_SPECS = [
-  '**/webkit-eyebrow.spec.ts',
-  '**/journal-phone.spec.ts',
-  '**/anywidget-examples.spec.ts',
-];
+const RESPONSIVE_WEBKIT_SPECS = ['**/webkit-eyebrow.spec.ts', '**/anywidget-examples.spec.ts'];
+// Phone-sized (it sets a 390 px viewport): the iPhone projects only.
+const IPHONE_WEBKIT_SPECS = [...RESPONSIVE_WEBKIT_SPECS, '**/journal-phone.spec.ts'];
 
 const WEBKIT_DESKTOP_IGNORE = [
   // Chromium CDP (`newCDPSession`) and Chromium launch-flag specs:
@@ -29,6 +27,10 @@ const WEBKIT_DESKTOP_IGNORE = [
   '**/screenshots.spec.ts',
   // Routed across the 4 responsive touch WebKit projects instead:
   '**/webkit-eyebrow.spec.ts',
+  // Phone-sized: routed to the two iPhone WebKit projects. (anywidget-examples
+  // stays in the desktop run on purpose: it is the WKWebView check of the
+  // blob: module in a sandboxed frame, #1201, and uses a click there.)
+  '**/journal-phone.spec.ts',
 ];
 
 const projects: Project[] = useWebkit
@@ -69,7 +71,7 @@ const projects: Project[] = useWebkit
           viewport: { width: 390, height: 844 },
           hasTouch: true,
         },
-        testMatch: RESPONSIVE_WEBKIT_SPECS,
+        testMatch: IPHONE_WEBKIT_SPECS,
       },
       {
         name: 'webkit-iphone-landscape',
@@ -78,7 +80,7 @@ const projects: Project[] = useWebkit
           viewport: { width: 844, height: 390 },
           hasTouch: true,
         },
-        testMatch: RESPONSIVE_WEBKIT_SPECS,
+        testMatch: IPHONE_WEBKIT_SPECS,
       },
     ]
   : [

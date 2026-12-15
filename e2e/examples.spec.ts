@@ -6,11 +6,11 @@ import {
   openWithToken,
   outputs,
   removeFromServer,
+  runAll,
   sidebarItem,
   statusLine,
   useThisBrowser,
   waitForIdle,
-  runAll,
   waitForReady,
 } from './helpers';
 
@@ -98,7 +98,8 @@ test('07 UI Frameworks: the React table sorts, the Preact counter counts, the Li
   const frames = page.locator('[data-mime-type="text/html"] iframe');
   await expect(frames).toHaveCount(4, { timeout: 60_000 });
 
-  // The saved React and Preact output load their framework from esm.sh.
+  // Needs the network: the saved React and Preact output load their framework
+  // from esm.sh, so this test fails offline.
   const react = frames.nth(1).contentFrame();
   const firstRow = react.locator('tbody tr').first();
   await expect(firstRow).toContainText('Io', { timeout: 90_000 });
