@@ -7308,6 +7308,102 @@ describe('API Reference in the browser (#1178)', () => {
       });
     });
 
+    describe('the Variables and Agent toggles over the reference (#1307)', () => {
+      const pane = (tab: 'Variables' | 'Agent') =>
+        screen.queryByRole('complementary', { name: tab });
+      const entries = {
+        command: async (tab: 'Variables' | 'Agent') => {
+          await window.ganymede!.command(`toggle-${tab.toLowerCase()}`);
+        },
+        palette: async (tab: 'Variables' | 'Agent') => {
+          expect(await window.ganymede!.command('command-palette')).toBe(true);
+          await userEvent.type(await screen.findByRole('combobox', { name: 'Command' }), tab);
+          await userEvent.click(
+            await screen.findByRole('option', { name: new RegExp(`Show ${tab}`) }),
+          );
+        },
+        toolbar: async (tab: 'Variables' | 'Agent') => {
+          await userEvent.click(screen.getByRole('button', { name: 'More' }));
+          await userEvent.click(await screen.findByRole('menuitem', { name: `Show ${tab}` }));
+        },
+      };
+      /** Opens the inspector on `tab` (or leaves it closed) with the reference down. */
+      const prepare = async (tab: 'Variables' | 'Agent' | undefined) => {
+        await start();
+        if (!tab) return;
+        await entries.command(tab);
+        await waitFor(() => expect(pane(tab)).toBeInTheDocument());
+      };
+
+      for (const [name, enter] of Object.entries(entries)) {
+        describe(`from the ${name}`, () => {
+          for (const tab of ['Variables', 'Agent'] as const) {
+            const other = tab === 'Variables' ? 'Agent' : 'Variables';
+            it(`${tab}: shows the open ${tab} pane and closes the reference`, async () => {
+              await prepare(tab);
+              await opened();
+              await enter(tab);
+              await waitFor(() => expect(frames()).toHaveLength(0));
+              expect(pane(tab)).toBeInTheDocument();
+            });
+            it(`${tab}: switches an open ${other} pane`, async () => {
+              await prepare(other);
+              await opened();
+              await enter(tab);
+              await waitFor(() => expect(frames()).toHaveLength(0));
+              expect(pane(tab)).toBeInTheDocument();
+              expect(pane(other)).not.toBeInTheDocument();
+            });
+            it(`${tab}: opens a closed inspector`, async () => {
+              await prepare(undefined);
+              await opened();
+              await enter(tab);
+              await waitFor(() => expect(frames()).toHaveLength(0));
+              expect(pane(tab)).toBeInTheDocument();
+            });
+            it(`${tab}: with no reference, still toggles`, async () => {
+              await prepare(undefined);
+              await window.ganymede!.command(`toggle-${tab.toLowerCase()}`);
+              await waitFor(() => expect(pane(tab)).toBeInTheDocument());
+              await window.ganymede!.command(`toggle-${tab.toLowerCase()}`);
+              await waitFor(() => expect(pane(tab)).not.toBeInTheDocument());
+            });
+          }
+        });
+      }
+
+      it('in the apps, closes the reference and posts to the native inspector', async () => {
+        const postInspector = vi.fn();
+        vi.stubGlobal('webkit', {
+          messageHandlers: { inspector: { postMessage: postInspector } },
+        });
+        await start();
+        await opened();
+        await userEvent.click(screen.getByRole('button', { name: 'More' }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: 'Show Variables' }));
+        expect(postInspector).toHaveBeenCalledWith('variables');
+        await waitFor(() => expect(frames()).toHaveLength(0));
+      });
+
+      it('the palette rows read Show over the reference, Show or Hide otherwise', async () => {
+        await start();
+        expect(await window.ganymede!.command('command-palette')).toBe(true);
+        const input = await screen.findByRole('combobox', { name: 'Command' });
+        await userEvent.type(input, 'Variables');
+        expect(
+          await screen.findByRole('option', { name: /Show or Hide Variables/ }),
+        ).toBeInTheDocument();
+        await userEvent.keyboard('{Escape}');
+        await opened();
+        expect(await window.ganymede!.command('command-palette')).toBe(true);
+        await userEvent.type(await screen.findByRole('combobox', { name: 'Command' }), 'Agent');
+        expect(await screen.findByRole('option', { name: /Show Agent/ })).toBeInTheDocument();
+        expect(
+          screen.queryByRole('option', { name: /Show or Hide Agent/ }),
+        ).not.toBeInTheDocument();
+      });
+    });
+
     it('for a text file picked in the sidebar, the one already open too', async () => {
       const posts: unknown[] = [];
       vi.stubGlobal('webkit', {
