@@ -1377,6 +1377,72 @@ final class MenuBarHelperTests: XCTestCase {
         }
     }
 
+    // MARK: Restarting a stale background server (#1424)
+
+    @MainActor
+    func testRestartForUpdateRestartsAnEnabledServerOnceWhenStillNeeded() async {
+        let backend = FakeBackend()
+        backend.setStatus(.enabled, for: .server)
+        let controller = makeMCPController(recorded: true, store: FakeConfigStore([:]), backend: backend)
+        var asked = 0
+        var finished: [Bool] = []
+        let restarted = await controller.restartForUpdate(
+            stillNeeded: { asked += 1; return true },
+            finished: { finished.append($0) })
+        XCTAssertTrue(restarted)
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(finished, [true])
+        XCTAssertEqual(backend.ops, [.unregister(.server), .register(.server)])
+        XCTAssertNil(controller.restartError)
+    }
+
+    @MainActor
+    func testRestartForUpdateDoesNothingWhenTheServerIsNotEnabled() async {
+        for status in [SMAppService.Status.notRegistered, .requiresApproval, .notFound] {
+            let backend = FakeBackend()
+            backend.setStatus(status, for: .server)
+            let controller = makeMCPController(recorded: true, store: FakeConfigStore([:]), backend: backend)
+            var asked = 0
+            let restarted = await controller.restartForUpdate(stillNeeded: { asked += 1; return true })
+            XCTAssertFalse(restarted, "status \(status)")
+            XCTAssertEqual(asked, 0, "status \(status)")
+            XCTAssertEqual(backend.ops, [], "status \(status)")
+        }
+    }
+
+    @MainActor
+    func testRestartForUpdateReturnsFalseWhenARestartIsAlreadyWaiting() async {
+        let backend = FakeBackend()
+        backend.setStatus(.enabled, for: .server)
+        let controller = makeMCPController(recorded: true, store: FakeConfigStore([:]), backend: backend)
+        // The MCP settings' restart is queued and has not started.
+        XCTAssertTrue(controller.restartBackgroundServer())
+        var asked = 0
+        let restarted = await controller.restartForUpdate(stillNeeded: { asked += 1; return true })
+        XCTAssertFalse(restarted)
+        XCTAssertEqual(asked, 0)
+        await controller.waitForRestarts()
+        // The waiting restart ran, and it covers this one.
+        XCTAssertEqual(backend.ops, [.unregister(.server), .register(.server)])
+    }
+
+    @MainActor
+    func testRestartForUpdateSkipsTheRestartWhenNoLongerNeeded() async {
+        let backend = FakeBackend()
+        backend.setStatus(.enabled, for: .server)
+        let controller = makeMCPController(recorded: true, store: FakeConfigStore([:]), backend: backend)
+        var finished: [Bool] = []
+        let restarted = await controller.restartForUpdate(
+            stillNeeded: { false }, finished: { finished.append($0) })
+        XCTAssertFalse(restarted)
+        XCTAssertEqual(finished, [])
+        XCTAssertEqual(backend.ops, [])
+        // The gate is free again: the next restart queues.
+        XCTAssertTrue(controller.restartBackgroundServer())
+        await controller.waitForRestarts()
+        XCTAssertEqual(backend.ops, [.unregister(.server), .register(.server)])
+    }
+
     @MainActor
     func testRestartErrorIsKeptThenClearedWhenTheNextChangeStarts() async throws {
         let backend = FakeBackend()

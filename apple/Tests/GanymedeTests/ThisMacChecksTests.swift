@@ -483,7 +483,9 @@ final class ThisMacChecksTests: XCTestCase {
             log.prompts.append((stale.pid, count))
             return log.answer
         }
-        checks.restartBackgroundServer = {
+        checks.restartBackgroundServer = { stillNeeded in
+            // Runs the restart's turn check as the real restart does.
+            guard await stillNeeded() else { return false }
             log.restarts += 1
             return true
         }
@@ -696,16 +698,54 @@ final class ThisMacChecksTests: XCTestCase {
         XCTAssertNil(checks.restartBackgroundServer)
 
         var restarts = 0
-        checks.configureStaleServerHandling {
+        checks.configureStaleServerHandling { stillNeeded in
             restarts += 1
-            return true
+            return await stillNeeded()
         }
         XCTAssertTrue(checks.isStaleServerHandlingConfigured)
         XCTAssertNotNil(checks.askToRestart)
         let restart = checks.restartBackgroundServer
-        let restarted = await restart?()
+        let restarted = await restart?({ true })
         XCTAssertEqual(restarted, true)
         XCTAssertEqual(restarts, 1)
+    }
+
+    @MainActor
+    func testTheRestartIsOnlyStillNeededWhileTheSameProcessIsStaleAndTheServerEnabled() async {
+        let world = FakeWorld()
+        world.isBackgroundServerEnabled = true
+        world.stale = staleServer()
+        let checks = ThisMacChecks(world: world)
+        checks.kernelCount = { _ in 0 }
+        var answers: [Bool] = []
+        checks.configureStaleServerHandling { stillNeeded in
+            // The restart's turn: the job's process changes, then the
+            // server is turned off, while the restart waited.
+            answers.append(await stillNeeded())
+            world.stale = staleServer(pid: 7777)
+            answers.append(await stillNeeded())
+            world.stale = nil
+            answers.append(await stillNeeded())
+            world.stale = staleServer()
+            world.isBackgroundServerEnabled = false
+            answers.append(await stillNeeded())
+            return false
+        }
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertEqual(answers, [true, false, false, false])
+    }
+
+    func testAppModelConfiguresTheStaleServerHandling() throws {
+        let source = try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent() // GanymedeTests
+                .deletingLastPathComponent() // Tests
+                .deletingLastPathComponent() // apple
+                .appendingPathComponent("Sources/Ganymede/AppModel.swift"),
+            encoding: .utf8)
+        XCTAssertTrue(source.contains("thisMacChecks.configureStaleServerHandling"))
+        XCTAssertTrue(source.contains("mcpSettings.restartForUpdate("))
     }
 
     func testRestartOrAskFollowsTheKernelCount() {

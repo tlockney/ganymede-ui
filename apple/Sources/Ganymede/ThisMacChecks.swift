@@ -43,8 +43,8 @@ protocol ThisMacCheckWorld {
     var isBackgroundServerEnabled: Bool { get }
     /// The background server's process when it predates the installed app
     /// (#1424): launchd names the job's process, which is stale when its
-    /// version differs from the bundled tool's or it started before the
-    /// bundled tool was replaced. Read off the main thread, since it runs
+    /// version differs from the bundled tool's or the update replaced its
+    /// binary. Read off the main thread, since it runs
     /// `launchctl` and the bundled tool.
     func staleBackgroundServer() async -> StaleBackgroundServer?
 }
@@ -213,10 +213,12 @@ final class ThisMacChecks {
     @ObservationIgnored var kernelCount: @MainActor (StaleBackgroundServer) async -> Int? = { stale in
         await StaleBackgroundServerKernels.count(of: stale)
     }
-    /// Restarts the background server; whether it did (#1424). `AppModel`
-    /// sets it to the restart Settings and the MCP settings use, behind the
-    /// same gate. Nil until set: nothing restarts.
-    @ObservationIgnored var restartBackgroundServer: (@MainActor () async -> Bool)?
+    /// Restarts the background server unless `stillNeeded` says no when the
+    /// restart's turn comes; whether it did (#1424). `AppModel` sets it to
+    /// the restart Settings and the MCP settings use, behind the same gate.
+    /// Nil until set: nothing restarts.
+    @ObservationIgnored var restartBackgroundServer:
+        (@MainActor (_ stillNeeded: @escaping @MainActor () async -> Bool) async -> Bool)?
     /// Asks whether to restart a stale background server that has `count`
     /// kernels running (nil: unknown) (#1424). `AppModel` shows the alert.
     /// Nil until set: the answer is no.
@@ -230,7 +232,9 @@ final class ThisMacChecks {
 
     /// Sets what a stale background server needs (#1424): the alert, and
     /// `restart` for the restart itself.
-    func configureStaleServerHandling(restart: @escaping @MainActor () async -> Bool) {
+    func configureStaleServerHandling(
+        restart: @escaping @MainActor (_ stillNeeded: @escaping @MainActor () async -> Bool) async -> Bool
+    ) {
         askToRestart = { stale, kernelCount in
             StaleServerPrompt.ask(stale, kernelCount: kernelCount)
         }
@@ -356,8 +360,9 @@ final class ThisMacChecks {
     /// Restarts `stale` at once when no kernel runs on it, else asks once:
     /// `Later` leaves it running, and the menu bar keeps offering the restart.
     /// A yes restarts only if the same process is still the job's stale one
-    /// and the background server is still enabled: the person may have taken
-    /// minutes to answer.
+    /// and the background server is still enabled, checked again when the
+    /// restart's turn comes: the person may have taken minutes to answer, and
+    /// a restart may be ahead of it.
     private func handle(stale: StaleBackgroundServer?) async {
         handledStalePIDs.formIntersection(stale.map { [$0.pid] } ?? [])
         guard let stale, world.isBackgroundServerEnabled,
@@ -369,12 +374,12 @@ final class ThisMacChecks {
             break
         case .ask:
             guard let askToRestart, await askToRestart(stale, count) else { return }
-            guard world.isBackgroundServerEnabled,
-                  await world.staleBackgroundServer()?.pid == stale.pid
-            else { return }
         }
         guard world.isBackgroundServerEnabled, let restartBackgroundServer else { return }
-        _ = await restartBackgroundServer()
+        let world = world
+        _ = await restartBackgroundServer {
+            await world.staleBackgroundServer()?.pid == stale.pid && world.isBackgroundServerEnabled
+        }
         refresh()
     }
 

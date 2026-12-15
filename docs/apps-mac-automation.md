@@ -225,11 +225,11 @@ the app starts or checks this Mac's servers, it asks `launchd` for the
 background server job's process (`launchctl print
 gui/<uid>/com.ganymede-server.Ganymede.server`) rather than verifying the
 process, because after an update replaces the app the old process no longer
-passes the path and signature checks. That process is out of date when its
-`ganymede_version` differs from the bundled tool's, or when it started before
-the bundled tool was installed (a rebuild with the same version). The app only
-acts on a job that runs this app's own bundled tool, and only in a signed
-build. It restarts an out-of-date server at once when no kernels run on it.
+passes the path and signature checks. The process is out of date when it is
+`launchd`'s job for this app's own bundled `ganymede` and its
+`ganymede_version` differs from the bundled tool's, or the update replaced its
+binary (a rebuild with the same version). The app acts only on that job, and
+only in a signed build. It restarts an out-of-date server at once when no kernels run on it.
 When kernels run on it, or the app can't list them, it asks once per process
 per app run (it asks again after the app is relaunched), **Restart Now** or
 **Later**; restarting stops the kernels and clears their

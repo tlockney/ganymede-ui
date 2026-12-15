@@ -7,14 +7,16 @@ import XCTest
 final class BackgroundServerJobTests: XCTestCase {
     // MARK: launchctl print
 
+    /// A bundled (`SMAppService`) job: launchd names the program by its
+    /// bundle-relative identifier and has no `program =` line.
     private let printed = """
     gui/501/com.ganymede-server.Ganymede.server = {
     \tactive count = 1
-    \tpath = /Users/me/Library/LaunchAgents/com.ganymede-server.Ganymede.server.plist
-    \ttype = LaunchAgent
+    \tpath = /Users/me/Library/Application Support/com.apple.backgroundtaskmanagementagent/x.plist
+    \ttype = Program
     \tstate = running
 
-    \tprogram = /Applications/Ganymede.app/Contents/Helpers/ganymede
+    \tprogram identifier = Contents/Helpers/ganymede (mode: 2)
     \targuments = {
     \t\t/Applications/Ganymede.app/Contents/Helpers/ganymede
     \t\tserve
@@ -31,37 +33,19 @@ final class BackgroundServerJobTests: XCTestCase {
     }
     """
 
-    func testTheJobsOwnPIDAndProgramAreTheFirstLines() {
+    func testTheJobsOwnPIDIsFoundWithoutAProgramLine() {
+        XCTAssertFalse(printed.contains("\tprogram = "))
+        XCTAssertEqual(LaunchctlPrint.pid(from: printed), 123)
+    }
+
+    func testTheJobsOwnPIDIsFoundWithAProgramLineToo() {
         XCTAssertEqual(
-            LaunchctlPrint.job(from: printed),
-            BackgroundServerJobInfo(
-                pid: 123, program: "/Applications/Ganymede.app/Contents/Helpers/ganymede"))
+            LaunchctlPrint.pid(from: "\tprogram = /Applications/Ganymede.app/Contents/Helpers/ganymede\n\tpid = 77\n"),
+            77)
     }
 
     func testNestedKeysAfterTheJobsOwnDoNotWin() {
-        XCTAssertEqual(
-            LaunchctlPrint.job(from: "\tpid = 77\n\t\t\tpid = 5\n")?.pid, 77)
-        let output = """
-        \tprogram = /Applications/Ganymede.app/Contents/Helpers/ganymede
-        \tpid = 77
-        \tendpoints = {
-        \t\tdetails = {
-        \t\t\tprogram = /tmp/other
-        \t\t\tpid = 5
-        \t\t}
-        \t}
-        """
-        XCTAssertEqual(
-            LaunchctlPrint.job(from: output),
-            BackgroundServerJobInfo(
-                pid: 77, program: "/Applications/Ganymede.app/Contents/Helpers/ganymede"))
-    }
-
-    func testAJobWithoutAProgramLineHasANilProgram() {
-        XCTAssertEqual(
-            LaunchctlPrint.job(from: "\tpid = 77\n"), BackgroundServerJobInfo(pid: 77, program: nil))
-        // Other keys that start with "program" are not the job's program.
-        XCTAssertNil(LaunchctlPrint.job(from: "\tprogram identifier = y\n\tpid = 3\n")?.program)
+        XCTAssertEqual(LaunchctlPrint.pid(from: "\tpid = 77\n\t\t\tpid = 5\n"), 77)
     }
 
     func testALoadedJobThatIsNotRunningHasNoPID() {
@@ -71,27 +55,25 @@ final class BackgroundServerJobTests: XCTestCase {
         \tlast exit code = 0
         }
         """
-        XCTAssertNil(LaunchctlPrint.job(from: output))
+        XCTAssertNil(LaunchctlPrint.pid(from: output))
     }
 
     func testAMissingJobHasNoPID() {
-        XCTAssertNil(LaunchctlPrint.job(
+        XCTAssertNil(LaunchctlPrint.pid(
             from: "Could not find service \"com.ganymede-server.Ganymede.server\" in domain for user gui: 501\n"))
-        XCTAssertNil(LaunchctlPrint.job(from: ""))
+        XCTAssertNil(LaunchctlPrint.pid(from: ""))
     }
 
     func testPIDZeroAndNonNumbersAreIgnored() {
-        XCTAssertNil(LaunchctlPrint.job(from: "\tpid = 0\n"))
-        XCTAssertNil(LaunchctlPrint.job(from: "\tpid = \n\tpid = abc\n"))
-        XCTAssertNil(LaunchctlPrint.job(from: "\tpid = 99999999999\n"))
-        XCTAssertEqual(LaunchctlPrint.job(from: "\tpid = -4\n\tpid = 8\n")?.pid, 8)
+        XCTAssertNil(LaunchctlPrint.pid(from: "\tpid = 0\n"))
+        XCTAssertNil(LaunchctlPrint.pid(from: "\tpid = \n\tpid = abc\n"))
+        XCTAssertNil(LaunchctlPrint.pid(from: "\tpid = 99999999999\n"))
+        XCTAssertEqual(LaunchctlPrint.pid(from: "\tpid = -4\n\tpid = 8\n"), 8)
         // Other keys that end in "pid" are not the job's pid.
-        XCTAssertNil(LaunchctlPrint.job(from: "\tspawn pid = 8\n\tparent pid = 9\n"))
+        XCTAssertNil(LaunchctlPrint.pid(from: "\tspawn pid = 8\n\tparent pid = 9\n"))
     }
 
     // MARK: Staleness
-
-    private let started = Date(timeIntervalSince1970: 1_000_000)
 
     private func candidate(
         pid: Int32 = 100, version: String = "0.20.0"
@@ -102,38 +84,39 @@ final class BackgroundServerJobTests: XCTestCase {
     }
 
     private let helperPath = "/Applications/Ganymede.app/Contents/Helpers/ganymede"
+    private let movedAside = "/private/var/folders/x/T/Ganymede.app/Contents/Helpers/ganymede"
 
+    /// By default a process of version 0.20.0 launched from this app's helper,
+    /// whose binary the update moved aside, and a bundled 0.21.0.
     private func evaluate(
         jobPID: Int32? = 100,
-        program: String? = "/Applications/Ganymede.app/Contents/Helpers/ganymede",
         hasTeam: Bool = true,
+        helper: String? = "/Applications/Ganymede.app/Contents/Helpers/ganymede",
         candidates: [BackgroundServerStaleCandidate]? = nil,
         bundled: String? = "0.21.0",
-        start: Date? = nil,
-        helper: Date? = nil
+        launched: String? = "/Applications/Ganymede.app/Contents/Helpers/ganymede",
+        live: String? = "/private/var/folders/x/T/Ganymede.app/Contents/Helpers/ganymede"
     ) -> StaleBackgroundServer? {
         BackgroundServerStaleness.evaluate(
-            jobPID: jobPID, jobProgram: program, helperPath: helperPath, hasTeam: hasTeam,
-            candidates: candidates ?? [candidate()], bundledVersion: bundled,
-            startDate: start, helperChanged: helper)
+            jobPID: jobPID, candidates: candidates ?? [candidate()], bundledVersion: bundled,
+            helperPath: helper, hasTeam: hasTeam, launchedPath: launched, livePath: live)
     }
 
-    func testAJobThatRunsAnotherProgramIsNeverStale() {
+    func testAJobLaunchedFromAnotherPathIsNeverStale() {
         XCTAssertNotNil(evaluate())
-        XCTAssertNil(evaluate(program: "/opt/homebrew/bin/ganymede"))
-        XCTAssertNil(evaluate(program: "/Applications/Other.app/Contents/Helpers/ganymede"))
-        XCTAssertNil(evaluate(program: nil))
+        // Another copy of the app, a debug build, a Homebrew install.
+        XCTAssertNil(evaluate(launched: "/Applications/Other.app/Contents/Helpers/ganymede"))
+        XCTAssertNil(evaluate(launched: "/opt/homebrew/bin/ganymede"))
+        XCTAssertNil(evaluate(launched: nil))
+        // Whatever it runs now, and whatever its version.
+        XCTAssertNil(evaluate(launched: "/opt/homebrew/bin/ganymede", live: nil))
     }
 
-    func testTheProgramIsComparedStandardized() {
-        XCTAssertNotNil(evaluate(
-            program: "/Applications/./Ganymede.app/Contents/../Contents/Helpers/ganymede"))
-    }
-
-    func testAnAppWithoutATeamIdentifierNeverActs() {
+    func testAnAppWithoutATeamIdentifierOrAHelperNeverActs() {
         XCTAssertNil(evaluate(hasTeam: false))
-        XCTAssertNil(evaluate(
-            hasTeam: false, bundled: "0.20.0", start: started, helper: started.addingTimeInterval(60)))
+        XCTAssertNil(evaluate(hasTeam: false, live: nil))
+        XCTAssertNil(evaluate(helper: nil, launched: nil))
+        XCTAssertNil(evaluate(helper: "", launched: ""))
     }
 
     func testNoJobPIDIsNeverStale() {
@@ -148,7 +131,7 @@ final class BackgroundServerJobTests: XCTestCase {
     }
 
     func testAnotherVersionThanTheBundledToolsIsStale() {
-        let stale = evaluate()
+        let stale = evaluate(live: helperPath)
         XCTAssertEqual(stale?.reason, .versionChanged)
         XCTAssertEqual(stale?.pid, 100)
         XCTAssertEqual(stale?.runningVersion, "0.20.0")
@@ -158,72 +141,36 @@ final class BackgroundServerJobTests: XCTestCase {
     }
 
     func testTheVersionsAreComparedTrimmed() {
-        XCTAssertNil(evaluate(bundled: " 0.20.0\n"))
+        XCTAssertNil(evaluate(bundled: " 0.20.0\n", live: helperPath))
     }
 
-    func testTheSameVersionIsStaleWhenTheHelperIsNewerThanTheProcess() {
-        let stale = evaluate(
-            bundled: "0.20.0", start: started, helper: started.addingTimeInterval(60))
+    func testTheSameVersionIsStaleWhenTheLiveFileIsGone() {
+        let stale = evaluate(bundled: "0.20.0", live: nil)
         XCTAssertEqual(stale?.reason, .helperReplaced)
         XCTAssertEqual(stale?.runningVersion, "0.20.0")
         XCTAssertEqual(stale?.restartTitle, "Restart to Update")
     }
 
-    func testTheSameVersionIsCurrentWhenTheHelperIsOlderThanTheProcess() {
-        XCTAssertNil(evaluate(
-            bundled: "0.20.0", start: started, helper: started.addingTimeInterval(-60)))
-        // Within the one second of slack, either way.
-        XCTAssertNil(evaluate(
-            bundled: "0.20.0", start: started, helper: started.addingTimeInterval(0.5)))
-        XCTAssertNil(evaluate(
-            bundled: "0.20.0", start: started, helper: started.addingTimeInterval(1)))
-        XCTAssertNotNil(evaluate(
-            bundled: "0.20.0", start: started, helper: started.addingTimeInterval(1.5)))
+    func testTheSameVersionIsStaleWhenTheLiveFileIsElsewhere() {
+        let stale = evaluate(bundled: "0.20.0", live: movedAside)
+        XCTAssertEqual(stale?.reason, .helperReplaced)
     }
 
-    func testUnknownDatesNeverMakeAServerStale() {
-        XCTAssertNil(evaluate(bundled: "0.20.0", start: nil, helper: started))
-        XCTAssertNil(evaluate(bundled: "0.20.0", start: started, helper: nil))
-        XCTAssertNil(evaluate(bundled: "0.20.0", start: nil, helper: nil))
+    func testTheSameVersionIsCurrentWhenTheProcessRunsTheFileAtTheHelperPath() {
+        XCTAssertNil(evaluate(bundled: "0.20.0", live: helperPath))
     }
 
     func testAnUnknownBundledVersionNeverMakesAServerStaleByItself() {
-        XCTAssertNil(evaluate(bundled: nil))
-        XCTAssertNil(evaluate(bundled: "", start: started, helper: started.addingTimeInterval(-60)))
-        // The dates still count.
-        let stale = evaluate(bundled: nil, start: started, helper: started.addingTimeInterval(60))
+        XCTAssertNil(evaluate(bundled: nil, live: helperPath))
+        XCTAssertNil(evaluate(bundled: "", live: helperPath))
+        // The live path still counts.
+        let stale = evaluate(bundled: nil, live: nil)
         XCTAssertEqual(stale?.reason, .helperReplaced)
         XCTAssertNil(stale?.bundledVersion)
     }
 
-    func testAVersionChangeWinsOverANewerHelper() {
-        let stale = evaluate(start: started, helper: started.addingTimeInterval(60))
-        XCTAssertEqual(stale?.reason, .versionChanged)
-    }
-
-    private struct FakeJob: BackgroundServerJobProbe {
-        var info: BackgroundServerJobInfo?
-        var start: Date?
-        var helper: Date?
-        func job() -> BackgroundServerJobInfo? { info }
-        func startDate(of pid: Int32) -> Date? { start }
-        func helperChangeDate() -> Date? { helper }
-    }
-
-    func testTheProbeOverloadReadsTheDatesOfTheJobsProcess() {
-        let info = BackgroundServerJobInfo(pid: 100, program: helperPath)
-        let job = FakeJob(info: info, start: started, helper: started.addingTimeInterval(60))
-        func run(
-            _ info: BackgroundServerJobInfo?, hasTeam: Bool = true
-        ) -> StaleBackgroundServer? {
-            BackgroundServerStaleness.evaluate(
-                job: info, helperPath: helperPath, hasTeam: hasTeam, candidates: [candidate()],
-                bundledVersion: "0.20.0", probe: job)
-        }
-        XCTAssertEqual(run(info)?.reason, .helperReplaced)
-        XCTAssertNil(run(nil))
-        XCTAssertNil(run(info, hasTeam: false))
-        XCTAssertNil(run(BackgroundServerJobInfo(pid: 100, program: "/opt/homebrew/bin/ganymede")))
+    func testAVersionChangeWinsOverAReplacedFile() {
+        XCTAssertEqual(evaluate(live: nil)?.reason, .versionChanged)
     }
 }
 #endif

@@ -234,7 +234,7 @@ struct MenuBarServerDiscovery: Sendable {
 
     let probe: any ThisMacProbe
     let fileSystem: any MenuBarFileSystem
-    /// Names the background server's launchd job process and the dates that
+    /// Names the background server's launchd job process and the paths that
     /// tell whether it predates the installed app (#1424).
     let jobProbe: any BackgroundServerJobProbe
 
@@ -260,29 +260,40 @@ struct MenuBarServerDiscovery: Sendable {
     func staleBackgroundServer(
         in directory: URL = AppMCP.runtimeDirectory()
     ) -> StaleBackgroundServer? {
-        guard let job = jobProbe.job() else { return nil }
-        let file = directory.appendingPathComponent("jpserver-\(job.pid).json")
+        guard let helperPath = staleHelperPath, let jobPID = jobProbe.jobPID() else { return nil }
+        let file = directory.appendingPathComponent("jpserver-\(jobPID).json")
         guard case .success(let data) = fileSystem.readPrivateInfoFile(at: file),
               case .success(let candidate) = parseCandidate(data: data, file: file),
-              candidate.pid == job.pid,
               validateLiveLoopback(candidate) == nil
         else { return nil }
-        return evaluateStale(job: job, candidates: [candidate])
+        return evaluateStale(jobPID: jobPID, helperPath: helperPath, candidates: [candidate])
     }
 
-    /// `BackgroundServerStaleness` for `job`, only when it runs this app's
-    /// own helper and the app has a team identifier: an unsigned or ad-hoc
-    /// build never restarts anything.
+    /// This app's own helper path when the app has a team identifier and
+    /// bundles one, else nil: an unsigned or ad-hoc build never acts, and
+    /// asks launchd nothing.
+    private var staleHelperPath: String? {
+        guard !(probe.teamIdentifier ?? "").isEmpty,
+              let path = probe.helperPath, !path.isEmpty
+        else { return nil }
+        return path
+    }
+
+    /// `BackgroundServerStaleness` for the job's process `jobPID`, only when
+    /// it is one of `candidates` (`helperPath` and the team identifier were
+    /// checked by the caller). Its paths are read only then.
     private func evaluateStale(
-        job: BackgroundServerJobInfo, candidates: [ParsedCandidate]
+        jobPID: Int32, helperPath: String, candidates: [ParsedCandidate]
     ) -> StaleBackgroundServer? {
-        BackgroundServerStaleness.evaluate(
-            job: job,
-            helperPath: probe.helperPath,
-            hasTeam: !(probe.teamIdentifier ?? "").isEmpty,
+        guard candidates.contains(where: { $0.pid == jobPID }) else { return nil }
+        return BackgroundServerStaleness.evaluate(
+            jobPID: jobPID,
             candidates: candidates.map(staleCandidate),
             bundledVersion: probe.bundledVersion,
-            probe: jobProbe)
+            helperPath: helperPath,
+            hasTeam: true,
+            launchedPath: jobProbe.launchedPath(of: jobPID),
+            livePath: jobProbe.livePath(of: jobPID))
     }
 
     func scan(
@@ -349,8 +360,10 @@ struct MenuBarServerDiscovery: Sendable {
         // scan, and only then.
         var staleServer: StaleBackgroundServer?
         var staleKey: ServerKey?
-        if primaryKey == nil, !liveValidated.isEmpty, let job = jobProbe.job() {
-            staleServer = evaluateStale(job: job, candidates: liveValidated)
+        if primaryKey == nil, !liveValidated.isEmpty, let helperPath = staleHelperPath,
+           let jobPID = jobProbe.jobPID()
+        {
+            staleServer = evaluateStale(jobPID: jobPID, helperPath: helperPath, candidates: liveValidated)
             if let staleServer, let match = liveValidated.first(where: { $0.pid == staleServer.pid }) {
                 staleKey = ServerKey(pid: match.pid, url: match.url)
             }
