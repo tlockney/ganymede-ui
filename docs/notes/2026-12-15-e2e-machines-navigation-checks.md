@@ -34,7 +34,7 @@ Not done: Open Recent Console (the sibling branch claude/ui-e2e-pw-a has it in
 stays open: a test passed by a race, since once the service worker controls
 the page the precached `/` gets no fresh `_xsrf` cookie and Open Sample
 Notebook fails with "'_xsrf' argument missing from POST", a served-build bug
-filed separately; add the test back when that issue is fixed. Also not done: password and JupyterHub sign-in (need a real `jupyter_server` and
+(#1418); add the test back when that issue is fixed. Also not done: password and JupyterHub sign-in (need a real `jupyter_server` and
 `jupyterhub`, which CI doesn't install and which I didn't add), the Firefox
 shortcut overlay (needs a macOS runner), and the WebKit runs, which can't
 launch here (the new touch routes are unrun).
