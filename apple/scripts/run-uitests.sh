@@ -23,6 +23,9 @@ Environment:
   UITEST_GAN_CLI     Path to ganymede CLI for test servers
   IPAD_UDID          Specific iPad Simulator UDID (default: newest iPad Pro)
   IPHONE_UDID        Specific iPhone Simulator UDID (default: newest iPhone Pro)
+  UITEST_ONLY        Comma-separated test classes or Class/method to run
+                     (default: all); the target name is added per platform
+  UITEST_ITERATIONS  Run the selected tests this many times (default: 1)
 EOF
 }
 
@@ -31,6 +34,33 @@ case "$platform" in
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
+
+only=${UITEST_ONLY:-}
+iterations=${UITEST_ITERATIONS:-1}
+# Both come from a workflow_dispatch input: accept only test identifiers.
+if [ -n "$only" ] && ! [[ "$only" =~ ^[A-Za-z0-9_]+(/[A-Za-z0-9_]+)?(,[A-Za-z0-9_]+(/[A-Za-z0-9_]+)?)*$ ]]; then
+  echo "error: UITEST_ONLY must be Class or Class/method, comma-separated: $only" >&2
+  exit 2
+fi
+if ! [[ "$iterations" =~ ^[1-9][0-9]?$ ]]; then
+  echo "error: UITEST_ITERATIONS must be 1-99: $iterations" >&2
+  exit 2
+fi
+
+# selection_args TARGET: -only-testing and -test-iterations for xcodebuild.
+selection_args() {
+  local target=$1 item
+  local -a items
+  if [ -n "$only" ]; then
+    IFS=, read -r -a items <<<"$only"
+    for item in "${items[@]}"; do
+      printf '%s\n' "-only-testing:$target/$item"
+    done
+  fi
+  if [ "$iterations" -gt 1 ]; then
+    printf '%s\n' -test-iterations "$iterations"
+  fi
+}
 
 mkdir -p "$derived" "$result_dir"
 
@@ -136,12 +166,15 @@ run_macos() {
   if cli=$(find_cli 2>/dev/null); then
     cli_env=("TEST_RUNNER_UITEST_GAN_CLI=$cli")
   fi
+  local selection=()
+  while IFS= read -r arg; do selection+=("$arg"); done < <(selection_args GanymedeUITests)
   echo "==> Running GanymedeUITests (macOS)"
   xcodebuild test "${xc_common[@]}" \
     -scheme GanymedeUITests \
     -destination platform=macOS \
     -resultBundlePath "$bundle" \
-    "${cli_env[@]}"
+    ${selection[@]+"${selection[@]}"} \
+    ${cli_env[@]+"${cli_env[@]}"}
 }
 
 run_sim() {
@@ -164,12 +197,15 @@ run_sim() {
     fi
     return "$status"
   fi
+  local selection=()
+  while IFS= read -r arg; do selection+=("$arg"); done < <(selection_args GanymedeUITests-iOS)
   echo "==> Running GanymedeUITests-iOS on $label ($udid)"
   xcodebuild test "${xc_common[@]}" \
     -scheme GanymedeUITests-iOS \
     -destination "platform=iOS Simulator,id=$udid" \
     -destination-timeout 180 \
     -resultBundlePath "$bundle" \
+    ${selection[@]+"${selection[@]}"} \
     ARCHS=arm64 || status=$?
   # Shut down simulators we booted so back-to-back iPad -> iPhone runs do not
   # exhaust CI memory or stall CoreSimulatorService enumeration (#920).
