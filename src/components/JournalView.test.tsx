@@ -1497,6 +1497,28 @@ describe('JournalView notifications (#1391)', () => {
     }
   });
 
+  it('asks the browser for permission when the checkbox is turned on, not when it is turned off', async () => {
+    class Fake {
+      static permission: NotificationPermission = 'default';
+      static requestPermission = vi.fn(async () => {
+        Fake.permission = 'granted';
+        return Fake.permission;
+      });
+    }
+    vi.stubGlobal('Notification', Fake);
+    delete (globalThis as { webkit?: unknown }).webkit;
+    try {
+      show(journal(), undefined, { positionKey: key });
+      const box = screen.getByRole('checkbox', { name: NOTIFY_ASKS_LABEL });
+      await userEvent.click(box);
+      expect(Fake.requestPermission).not.toHaveBeenCalled();
+      await userEvent.click(box);
+      expect(Fake.requestPermission).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('does not offer "Allow notifications" in the apps, which ask the system', () => {
     class Fake {
       static permission: NotificationPermission = 'default';

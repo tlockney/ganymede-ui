@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BrowserCredentialStore,
   KeychainCredentialStore,
@@ -14,6 +14,7 @@ import {
   NOTIFY_ASKS_LABEL,
   notifyAsksEnabled,
   resetNotifySettingsForTests,
+  setNotifyAsksEnabled,
 } from '../lib/journal-notify-settings';
 import { resetThemeForTests } from '../lib/app-theme';
 import {
@@ -564,6 +565,45 @@ describe('SettingsSheet journal notifications', () => {
     await userEvent.click(askToggle());
     await userEvent.click(save());
     expect(notifyAsksEnabled()).toBe(true);
+  });
+
+  it('writes the setting only when the toggle was changed', async () => {
+    renderSheet();
+    // Another window turns it off while the sheet is open; Save without
+    // touching the toggle must not turn it back on.
+    setNotifyAsksEnabled(false);
+    await userEvent.click(save());
+    expect(notifyAsksEnabled()).toBe(false);
+  });
+
+  describe('in a browser', () => {
+    class Fake {
+      static permission: NotificationPermission = 'default';
+      static requestPermission = vi.fn(async () => {
+        Fake.permission = 'granted';
+        return Fake.permission;
+      });
+    }
+    beforeEach(() => {
+      Fake.permission = 'default';
+      Fake.requestPermission.mockClear();
+      vi.stubGlobal('Notification', Fake);
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('asks for permission when the Allow notifications button is clicked', async () => {
+      renderSheet();
+      await userEvent.click(screen.getByRole('button', { name: ALLOW_NOTIFICATIONS_LABEL }));
+      expect(Fake.requestPermission).toHaveBeenCalledOnce();
+    });
+
+    it('asks for permission when the toggle is turned on, not when it is turned off', async () => {
+      renderSheet();
+      await userEvent.click(askToggle());
+      expect(Fake.requestPermission).not.toHaveBeenCalled();
+      await userEvent.click(askToggle());
+      expect(Fake.requestPermission).toHaveBeenCalledOnce();
+    });
   });
 
   it('discards an unsaved toggle on Cancel', async () => {

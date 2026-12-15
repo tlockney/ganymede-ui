@@ -81,6 +81,7 @@ export function SettingsSheet({
 }: Props) {
   const [theme, setTheme] = useState(loadedTheme.setting);
   const [notifyAsks, setNotifyAsks] = useState(notifyAsksEnabled);
+  const initialNotifyAsksRef = useRef(notifyAsks);
   const initialThemeRef = useRef(loadedTheme.setting);
   const themeTouchedRef = useRef(false);
   const themeSavedRef = useRef(false);
@@ -254,7 +255,8 @@ export function SettingsSheet({
         saveThemeSetting(theme);
       }
       if (loadedFont.owner === 'page') saveCodeFont(codeFont);
-      setNotifyAsksEnabled(notifyAsks);
+      // Only a change is written, so Save doesn't undo what another window set meanwhile.
+      if (notifyAsks !== initialNotifyAsksRef.current) setNotifyAsksEnabled(notifyAsks);
       if (pyodide.owner === 'page') {
         savePyodideSettings({ allowPackageInstalls: allowPyodidePackages });
       }
@@ -479,7 +481,8 @@ export function SettingsSheet({
             <p className="hint">
               Shows a notification when the agent in a journal asks you something, unless you are
               looking at that journal. Each journal has its own “Notify when finished” switch in its
-              header. A browser asks for permission when you click Allow notifications.
+              header. A browser asks for permission when you turn this on, or when you click Allow
+              notifications.
             </p>
             <AllowNotifications />
           </div>

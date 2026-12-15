@@ -203,20 +203,31 @@ final class JournalNotifier: NSObject, UNUserNotificationCenterDelegate {
             #endif
         case .machine(let place, let path):
             // A window of that place, the front one first; its page reads
-            // `path` from its own server's root.
-            let pages = PageModel.attachedPages.allObjects.filter { $0.place == place }
+            // `path` from its own server's root. A page with no web view is a
+            // hibernated iPad tab, which can't open anything until it wakes.
+            let pages = PageModel.attachedPages.allObjects.filter { $0.place == place && $0.webView != nil }
             #if os(macOS)
-            let page = pages.first { $0.webView?.window?.isKeyWindow == true } ?? pages.first
+            let page = pages.first { $0.tabSelected && $0.webView?.window?.isKeyWindow == true }
+                ?? pages.first { $0.webView?.window?.isKeyWindow == true } ?? pages.first
             #else
             let page = pages.first
             #endif
+            // There is no route for a machine's notebook but its own window:
+            // the link handler would look for `path` on this device's disk.
             guard let page else {
                 log.notice("notifications: the window a tapped notification came from is closed")
                 return
             }
+            // The tab that owns the page comes to the front first, so the
+            // person sees the journal that was opened, not the tab they left.
+            #if os(macOS)
+            let window = WorkspaceTabs.selectTab(owning: page) ?? page.webView?.window
+            #else
+            IPadTabStore.selectTab(owning: page)
+            #endif
             page.run("open", arg: path)
             #if os(macOS)
-            page.webView?.window?.makeKeyAndOrderFront(nil)
+            window?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             #endif
         }

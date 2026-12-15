@@ -43,6 +43,18 @@ something, or finishes (Thomas, 2026-11-20).
   `device.notifications` (the scheduler only takes the role when there is
   none): `willPresent` shows banner, list and sound, and a tap without a
   `journalPath` is ignored without an error.
+- Round 2 (review): an unselected tab's page is still in the window, only
+  hidden by opacity, so `PageModel.tabSelected` (set by the Mac and iPad tab
+  hosts as the selection changes) is part of `windowIsActive`, and the page
+  is told `off` on deselect. A tap selects the tab that owns the page
+  (`WorkspaceTabs.selectTab(owning:)`, `IPadTabStore.selectTab(owning:)`) and
+  skips pages with no web view; with no window left a machine's tap does
+  nothing but log (documented). The page's observers go in `deinit` and when
+  its web view is replaced or cleared. `PageModelTests` use two seams
+  (`windowActivityProbe`, `scriptRunner`) so they assert the command sent.
+  The asking line, not the first line, is the body; `@scope/pkg` is not a
+  mention; "Notify when the agent asks" in Settings is written only when
+  changed.
 - "In view" is `visibilityState` and the window's activity. In a web view
   `document.hasFocus()` follows the first responder, so the app says
   (`window-active` command from `PageModel`, on window key/app active on

@@ -39,6 +39,25 @@ function proseLines(markdown: string): string[] {
 }
 
 /**
+ * A line that starts with an `@` mention of a person: `@name` followed by
+ * whitespace, punctuation or the end, and not by `/`, so a line that starts
+ * with an npm scope (`@types/node needs an update`) is not a request back.
+ */
+const MENTION = /^@[\p{L}\p{N}_-]+(?=[\s,:;.!?]|$)/u;
+
+/**
+ * The line of an agent's cell that asks, or undefined when none does: the
+ * last prose line when it ends with `?` (a question), else the first line
+ * that starts with an `@` mention. Fenced code is not prose.
+ */
+function askingLine(cell: JournalCellData): string | undefined {
+  const lines = proseLines(sourceOf(cell));
+  const last = lines[lines.length - 1];
+  if (last !== undefined && /[?？]$/.test(last)) return last;
+  return lines.find(l => MENTION.test(l));
+}
+
+/**
  * Whether an agent's cell asks the person something. The journal marks an
  * ask in Markdown the agent wrote (a note; never code it ran or a step it
  * recorded): its last line ends with `?` (a question), or a line starts
@@ -47,20 +66,17 @@ function proseLines(markdown: string): string[] {
  */
 export function isAgentAsk(cell: JournalCellData): boolean {
   if (cell.cell_type !== 'markdown' || !writtenByAgent(cell)) return false;
-  const lines = proseLines(sourceOf(cell));
-  if (lines.length === 0) return false;
-  return /[?？]$/.test(lines[lines.length - 1]!) || lines.some(l => /^@[\p{L}\p{N}_-]+/u.test(l));
+  return askingLine(cell) !== undefined;
 }
 
-/** What a notification says of an ask: the first line, cut to fit. */
+/**
+ * What a notification says of an ask: the line that asks (not the cell's
+ * first line, which may be a heading or a summary), cut to fit.
+ */
 export function askBody(cell: JournalCellData, max = 140): string {
-  const first =
-    sourceOf(cell)
-      .split(/\r\n|\r|\n/)
-      .map(l => l.replace(/^#+\s*/, '').trim())
-      .find(l => l !== '') ?? '';
-  const chars = [...first];
-  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : first;
+  const line = (askingLine(cell) ?? '').replace(/^#+\s*/, '').trim();
+  const chars = [...line];
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : line;
 }
 
 /** What happened in a journal. */

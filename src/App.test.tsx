@@ -4617,7 +4617,14 @@ describe('App', () => {
     chooseView('another server', 'work/Orbits.ipynb', true);
     const place = { cell: 'c1', offset: 4, cells: 3 };
     savePosition(server, 'work/Orbits.ipynb', place);
+    // "Notify when finished" is a choice of the notebook too (#1391).
+    setNotifyFinishedEnabled(server, 'work/Orbits.ipynb', true);
+    setNotifyFinishedEnabled('another server', 'work/Orbits.ipynb', true);
     act(() => mocks.onRenamed!('work/Orbits.ipynb', 'work/Kepler.ipynb'));
+    expect(notifyFinishedEnabled(server, 'work/Kepler.ipynb')).toBe(true);
+    expect(notifyFinishedEnabled(server, 'work/Orbits.ipynb')).toBe(false);
+    expect(notifyFinishedEnabled('another server', 'work/Orbits.ipynb')).toBe(true);
+    resetNotifySettingsForTests();
     expect(readPosition(server, 'work/Kepler.ipynb')).toEqual(place);
     expect(readPosition(server, 'work/Orbits.ipynb')).toBeUndefined();
     forgetPositions();

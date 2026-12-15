@@ -36,10 +36,53 @@ describe('isAgentAsk', () => {
   });
 });
 
+describe('isAgentAsk, fenced code', () => {
+  it('ignores an @decorator inside a ``` fence', () => {
+    expect(isAgentAsk(ask('a', 'Ran it:\n```python\n@cache\ndef f(): ...\n```\nDone.'))).toBe(
+      false,
+    );
+  });
+
+  it('ignores a ? line inside an unclosed fence', () => {
+    expect(isAgentAsk(ask('a', 'Trying:\n```\nwhy is this None?'))).toBe(false);
+  });
+
+  it('ignores a ? line and an @ line inside a ~~~ fence', () => {
+    expect(isAgentAsk(ask('a', 'Trying:\n~~~\nwhy is this None?\n~~~'))).toBe(false);
+    expect(isAgentAsk(ask('a', 'Trying:\n~~~\n@cache\n~~~\nDone.'))).toBe(false);
+  });
+
+  it('closes a fence only with its own marker, and reads prose after it', () => {
+    expect(isAgentAsk(ask('a', '```\n~~~\nx?\n```\nWhich file?'))).toBe(true);
+    expect(isAgentAsk(ask('a', '```\n~~~\nx?\n```\nDone.'))).toBe(false);
+  });
+
+  it('does not take a line that starts with an npm scope for a mention', () => {
+    expect(isAgentAsk(ask('a', '@types/node is out of date.\nUpdated.'))).toBe(false);
+    expect(isAgentAsk(ask('a', '@angular/core pinned.'))).toBe(false);
+    expect(isAgentAsk(ask('a', '@thomas, can you check?\nThen say go.'))).toBe(true);
+    expect(isAgentAsk(ask('a', '@thomas: check the units\nthen say go'))).toBe(true);
+    expect(isAgentAsk(ask('a', '@thomas'))).toBe(true);
+  });
+});
+
 describe('askBody', () => {
-  it('is the first line without heading marks, cut to fit', () => {
-    expect(askBody(ask('a', '## Which one?\nmore'))).toBe('Which one?');
-    expect(askBody(ask('a', 'x'.repeat(300))).length).toBe(140);
+  it('is the question line without heading marks, cut to fit', () => {
+    expect(askBody(ask('a', '## Which one?'))).toBe('Which one?');
+    expect(askBody(ask('a', `${'x'.repeat(300)}?`)).length).toBe(140);
+  });
+
+  it('is the asking line, not the first line of the cell', () => {
+    expect(askBody(ask('a', '## Fit finished\nThe fit took 3 s.\nShould I plot it?'))).toBe(
+      'Should I plot it?',
+    );
+    expect(askBody(ask('a', 'Fit finished.\n@thomas can you check the units\nthen say go'))).toBe(
+      '@thomas can you check the units',
+    );
+  });
+
+  it('does not use a line from fenced code', () => {
+    expect(askBody(ask('a', '```\nx?\n```\nWhich file?'))).toBe('Which file?');
   });
 });
 

@@ -1139,8 +1139,9 @@ export type NativeNotification = {
 
 /**
  * Whether the app shows local notifications (#1391): the Mac, iPad and
- * iPhone apps register a `notify` handler for this device's windows; a
- * browser, and a connected machine's window, have none.
+ * iPhone apps register a `notify` handler in every window, a connected
+ * machine's too (a tap opens the journal on that machine); a browser has
+ * none.
  */
 export function canNotifyNatively(): boolean {
   return !!handler('notify');
