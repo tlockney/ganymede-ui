@@ -264,6 +264,58 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         app.buttons["Done"].firstMatch.tap()
     }
 
+    /// A cell that keeps a CPU busy (#1230). The in-app kernel runs cells in
+    /// a Worker of its hidden web view; a spinning Worker can't take an
+    /// interrupt in place, so Interrupt stops the Worker and a new one runs
+    /// the next cell. The app must answer quickly all along: while the cell
+    /// spins, at Interrupt, after it, and when the iPhone leaves the notebook,
+    /// where the app once stopped going idle for minutes.
+    func testSpinningCellInterruptKeepsAppResponsive() throws {
+        try writeNotebook(
+            relativePath: "spin.ipynb",
+            // The markers are split so the source doesn't contain them.
+            cells: [
+                codeCell(
+                    "console.log('spin-' + 'started');\nconst end = Date.now() + 300000;\nwhile (Date.now() < end) {}\nconsole.log('spin-done');"),
+                codeCell("console.log('after-' + 'interrupt');"),
+            ]
+        )
+
+        XCUIDevice.shared.orientation = isPad ? .landscapeLeft : .portrait
+        launchApp(openPath: "spin.ipynb")
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("Date.now", timeout: 25)
+
+        let run = element("run-button")
+        let interrupt = element("interrupt-button")
+        run.tap()
+        waitForTextInWebView("spin-started", timeout: 45)
+        waitForEnabled(interrupt, timeout: 20)
+
+        // While the cell spins: a lookup and an accessibility read.
+        assertQuick("Reading Run while the cell spins") { _ = try? run.snapshot() }
+        assertQuick("Finding Interrupt while the cell spins") { XCTAssertTrue(interrupt.exists) }
+
+        assertQuick("Tapping Interrupt") { interrupt.tap() }
+        let stopped = waitUntil(timeout: 30) { !isEnabledNow(interrupt) }
+        if !stopped { sampleProcesses("spin-not-stopped") }
+        XCTAssertTrue(stopped, "Interrupt didn't stop the spinning cell")
+        assertQuick("Reading Run after Interrupt") { _ = try? run.snapshot() }
+
+        // Run advanced to the second cell; a new Worker runs it.
+        assertQuick("Tapping Run after Interrupt") { run.tap() }
+        waitForTextInWebView("after-interrupt", timeout: 45)
+        XCTAssertTrue(waitUntil(timeout: 30) { !isEnabledNow(interrupt) }, "The kernel didn't go idle after the second cell")
+
+        if !isPad {
+            // Back to the folder list, where the app once hung (#1230).
+            assertQuick("Tapping Back") { app.navigationBars.buttons.element(boundBy: 0).tap() }
+            assertQuick("Finding Settings after Back") {
+                XCTAssertTrue(element("settings-button").waitForExistence(timeout: 8))
+            }
+        }
+    }
+
     func testLineNumberGutterAndDuckDBConsoleChurn() throws {
         try writeNotebook(relativePath: "nb1.ipynb", cells: [codeCell("const a = 1;")])
         try writeNotebook(relativePath: "nb2.ipynb", cells: [codeCell("const b = 2;")])
