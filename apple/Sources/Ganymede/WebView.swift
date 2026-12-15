@@ -155,6 +155,12 @@ struct WebView: UIViewRepresentable {
     /// server's `root_dir` in its window, the app server's root in every
     /// other. On iOS, where nothing verifies, always the app server's.
     var pageRoot: PageRoot
+    /// Takes the web view and its page out of the accessibility tree (#1227).
+    /// An iPad tab that isn't selected keeps its live web view, and SwiftUI's
+    /// `.accessibilityHidden` on the representable doesn't reach the web
+    /// view's own content, so VoiceOver and XCUITest still saw every tab's
+    /// page. Setting it on the `WKWebView` itself does.
+    var hidesFromAccessibility = false
 
     func makeCoordinator() -> WebViewCoordinator {
         tabStore?.coordinator
@@ -220,6 +226,9 @@ struct WebView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
+        if view.accessibilityElementsHidden != hidesFromAccessibility {
+            view.accessibilityElementsHidden = hidesFromAccessibility
+        }
         // Where a parked page returns to when the notebook screen comes back
         // from under a reference (#1185).
         if let superview = view.superview, superview !== store?.parking {
