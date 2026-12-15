@@ -1294,12 +1294,12 @@ test('names the agent in the room while its MCP session is open, then says none 
   await expect(journal.locator('.journal-status')).toContainText('Only you are here');
 });
 
-// Ask the agent adds a request cell: its chip shows it saving, then saved; when
-// an agent answers (the request's `answer` points at a reply cell), the chip
-// reads answered and Go to reply brings the reply into view.
-test('shows a request’s chip saving then saved, then answered with Go to reply', async ({
-  page,
-}) => {
+// Ask the agent adds a request cell: its chip ends at saved; when an agent
+// answers (the request's `answer` points at a reply cell), the chip reads
+// answered and Go to reply brings the reply into view. The "saving…" state
+// is too brief to catch against a real server: src/components/JournalView.test.tsx
+// ("says saving, then saved", with a held save) covers it.
+test('shows a request’s chip saved, then answered with Go to reply', async ({ page }) => {
   // Long cells between the request and the reply, so the reply starts off screen.
   const notebook = JSON.parse(readFileSync(join(ROOT_DIR, FILE), 'utf8')) as {
     cells: unknown[];
@@ -1314,7 +1314,6 @@ test('shows a request’s chip saving then saved, then answered with Go to reply
   }
   writeFileSync(join(ROOT_DIR, FILE), JSON.stringify(notebook));
 
-  // Hold the save's answer for a moment, so the chip's first state can be seen.
   await openWithToken(page);
   await sidebarItem(page, 'Journal e2e').click();
   const journal = page.getByRole('region', { name: `Journal of ${FILE}` });
@@ -1323,7 +1322,7 @@ test('shows a request’s chip saving then saved, then answered with Go to reply
   await journal.getByRole('button', { name: 'Ask the agent' }).click();
   const request = journal.getByRole('article').filter({ hasText: '@agent is it flat?' });
   await expect(request).toHaveCount(1);
-  // saving… is brief; saved is where it stays.
+  // saved is where the chip stays.
   await expect(request.locator('.journal-chip')).toHaveText('request · saved', { timeout: 15_000 });
 
   // A second client answers: a reply cell, and the request's answer points at it.

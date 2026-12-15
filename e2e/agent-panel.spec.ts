@@ -39,7 +39,7 @@ test.beforeEach(() => {
 test.afterEach(async () => {
   await llm?.close();
   llm = undefined;
-  await removeFromServer(FILE, CSV);
+  await removeFromServer(FILE, CSV, 'published');
 });
 
 /** Starts the mock model and makes the agent use it, on from the first load. */
@@ -71,12 +71,22 @@ async function useMockModel(
 const panel = (page: Page) => page.locator('.agent-panel');
 const transcript = (page: Page) => page.getByRole('log', { name: 'Agent transcript' });
 
+/** Opens the Agent panel unless it is already open; a missing menu item fails the test. */
+async function showAgent(page: Page) {
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  const show = page.getByRole('menuitem', { name: 'Show Agent', exact: true });
+  const hide = page.getByRole('menuitem', { name: 'Hide Agent', exact: true });
+  await expect(show.or(hide)).toBeVisible();
+  if (await show.isVisible()) await show.click();
+  else await page.keyboard.press('Escape');
+  await expect(panel(page)).toBeVisible({ timeout: 60_000 });
+}
+
 async function openAgent(page: Page, file = FILE) {
   await openWithToken(page);
   await sidebarItem(page, file.replace(/\.ipynb$/, '')).click();
   await expect(page.locator('.jp-Cell').first()).toBeVisible();
-  await toolbarMenu(page, 'More', 'Show Agent');
-  await expect(panel(page)).toBeVisible({ timeout: 60_000 });
+  await showAgent(page);
 }
 
 async function ask(page: Page, text: string) {
@@ -246,6 +256,11 @@ test('asks before a restart and run-all and a publish, and writes published/<nam
   await expect(edit).toBeVisible({ timeout: 60_000 });
   await expect(edit).toContainText('Fold code cell 0');
   await edit.getByRole('button', { name: 'Accept' }).click();
+  // Accepted: the cell's input is collapsed to its first line, in the page
+  // and in the file (jupyter source_hidden) once saved.
+  const folded = page.locator('.jp-CodeCell').first();
+  await expect(folded.locator('.jp-InputPlaceholder')).toContainText('1 + 1');
+  await expect(folded.locator('.cm-editor')).toHaveCount(0);
 
   // The publish asks too, and names where the page goes.
   await expect(approval(page)).toBeVisible({ timeout: 60_000 });
@@ -344,8 +359,7 @@ test('keeps file tools inside the notebook’s folder and runs shell_run over a 
     );
     await page.goto(`/?token=${TOKEN}&dir=${DIR}&open=${encodeURIComponent(NB)}`);
     await expect(page.locator('.jp-Cell').first()).toBeVisible();
-    await toolbarMenu(page, 'More', 'Show Agent');
-    await expect(panel(page)).toBeVisible({ timeout: 60_000 });
+    await showAgent(page);
     await ask(page, 'try the files');
     await expect(transcript(page)).toContainText('All tried.', { timeout: 90_000 });
     const r = toolReplies(model);
@@ -384,8 +398,7 @@ test('resumes the conversation after a reload, clears it on New, and keeps it th
 
     // A reload brings the conversation back from the page's storage.
     await page.reload();
-    await toolbarMenu(page, 'More', 'Show Agent').catch(() => {});
-    await expect(panel(page)).toBeVisible({ timeout: 60_000 });
+    await showAgent(page);
     await expect(transcript(page)).toContainText('what is the answer?', { timeout: 60_000 });
     await expect(transcript(page)).toContainText('Noted: the answer is 42.');
 
@@ -400,8 +413,7 @@ test('resumes the conversation after a reload, clears it on New, and keeps it th
     await expect(page).toHaveURL(/Agent(\+|%20)panel(\+|%20)renamed\.ipynb/);
     await expect(transcript(page)).toContainText('what is the answer?');
     await page.reload();
-    await toolbarMenu(page, 'More', 'Show Agent').catch(() => {});
-    await expect(panel(page)).toBeVisible({ timeout: 60_000 });
+    await showAgent(page);
     await expect(transcript(page)).toContainText('what is the answer?', { timeout: 60_000 });
 
     // New clears it, and a reload does not bring it back.
@@ -409,8 +421,7 @@ test('resumes the conversation after a reload, clears it on New, and keeps it th
     await expect(transcript(page)).not.toContainText('what is the answer?');
     await expect(transcript(page)).toContainText('Ask the agent to read, edit, or run cells');
     await page.reload();
-    await toolbarMenu(page, 'More', 'Show Agent').catch(() => {});
-    await expect(panel(page)).toBeVisible({ timeout: 60_000 });
+    await showAgent(page);
     await expect(transcript(page)).toContainText('Ask the agent to read, edit, or run cells');
     await expect(transcript(page)).not.toContainText('what is the answer?');
   } finally {

@@ -6,11 +6,12 @@
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { GANYMEDE_BIN, GANYMEDE_URL, ROOT_DIR, TOKEN } from './env';
 import { McpClient } from './mcp-client';
 import { openNotebook, openWithToken, removeFromServer, sidebarItem, statusLine } from './helpers';
 
+const PERSON = 'Ada Lovelace';
 const FILE = 'Agent rooms e2e.ipynb';
 
 const notebook = (journal: boolean) => ({
@@ -37,6 +38,19 @@ test.beforeEach(() => {
 test.afterEach(async () => {
   await removeFromServer(FILE);
 });
+
+// The page on the server's own origin (as `ganymede serve --static-dir`
+// serves it), with the name the Mac app would give it: the server credits an
+// edit or request to the page's name only for a same-origin room
+// (src/lib/room.ts, pageUserName). `name` null leaves `ganymedeUser` unset.
+async function openServedAs(page: Page, name: string | null) {
+  if (name !== null) {
+    await page.addInitScript(n => {
+      (window as unknown as { ganymedeUser: unknown }).ganymedeUser = { name: n };
+    }, name);
+  }
+  await page.goto(`${GANYMEDE_URL}/?token=${TOKEN}`);
+}
 
 const saved = () =>
   (
@@ -105,7 +119,7 @@ test('shows an agent’s cells and outputs live, saves with Cmd-S, and keeps bot
 test('tells the agent of a person’s edit on its next call, naming the editor (#780)', async ({
   page,
 }) => {
-  await openWithToken(page);
+  await openServedAs(page, PERSON);
   await openNotebook(page, FILE);
   const agent = await new McpClient('claude-code').connect();
   try {
@@ -137,7 +151,7 @@ test('tells the agent of a person’s edit on its next call, naming the editor (
           ).text,
         { timeout: 20_000 },
       )
-      .toMatch(/@@changed .*cells changed by "[^"]+" since your last read/);
+      .toMatch(new RegExp(`@@changed .*cells changed by "${PERSON}" since your last read`));
   } finally {
     await agent.close();
   }
@@ -161,7 +175,7 @@ test('wakes `ganymede mcp watch` on an @agent request from a person (#763)', asy
     lines.push(...parts);
   });
   try {
-    await openWithToken(page);
+    await openServedAs(page, PERSON);
     await sidebarItem(page, 'Agent rooms e2e').click();
     const journal = page.getByRole('region', { name: `Journal of ${FILE}` });
     await expect(journal).toBeVisible();
@@ -179,7 +193,9 @@ test('wakes `ganymede mcp watch` on an @agent request from a person (#763)', asy
     await expect
       .poll(() => lines.join('\n'), { timeout: 30_000 })
       .toMatch(
-        /Request from "[^"]+" in "Agent rooms e2e\.ipynb": "@agent does dropping 2019 matter\?"\. Answer it in the notebook with cell_add\(/,
+        new RegExp(
+          `Request from "${PERSON}" in "Agent rooms e2e\\.ipynb": "@agent does dropping 2019 matter\\?"\\. Answer it in the notebook with cell_add\\(`,
+        ),
       );
   } finally {
     watch.kill('SIGTERM');

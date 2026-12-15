@@ -9,7 +9,10 @@ Linux CI.
   composer line naming an agent while its MCP session is open and then "No
   agent is in the room."; a request's chip reaching "saved", then "answered
   · Go to reply" scrolling to the reply.
-- `e2e/agent-rooms.spec.ts`: an MCP client on `/mcp` runs and adds cells with
+- `e2e/agent-rooms.spec.ts` (the #780 and #763 tests load the page from the
+  server's own origin with `window.ganymedeUser` set, as the Mac app does, and
+  assert the name "Ada Lovelace"; a cross-origin page is credited "a person"):
+  an MCP client on `/mcp` runs and adds cells with
   outputs live, Cmd-S clears Edited, reload keeps both edits (#183); the
   `@@changed` line names the person who edited (#780); `ganymede mcp watch`
   prints a line for an @agent request (#763).
@@ -23,7 +26,13 @@ Linux CI.
   `e2e/duckdb-route.ts` are shared helpers; no new dependencies.
 
 Not covered: the model choosing skill_read (the mock only proves the
-plumbing); the "saving…" chip state, which is too brief to catch; the
+plumbing); the "saving…" chip state, which is too brief to catch against a real
+server (`src/components/JournalView.test.tsx` covers it with a held save); the
 read-only notebook guard (#839) and WebKit runs of the Parquet and JSON
 queries, because this container has no WebKit and `agent-panel.spec.ts` is
 ignored by the webkit-desktop project until it has been run there.
+
+`agent-panel.spec.ts` stays in `WEBKIT_DESKTOP_IGNORE` (playwright.config.ts)
+until someone runs it on WebKit; the by-hand lines that name WebKit hosts stay
+open. The folder-confinement test runs on a server rooted at the test folder,
+so a relative `Users/...` path on a `/`-rooted server is not covered.
