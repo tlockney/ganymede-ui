@@ -39,6 +39,13 @@ key reached it until something was tapped. Closes #1347 and #1217.
   takes first responder when its notebook opens, when it moves into a
   window or is shown again, if the key window has none or has an off-screen
   one (another tab's page). It never takes it from a view on screen.
+- **Tabs.** Hidden iPad tabs stay in the window at opacity 0, so the
+  web view of a tab that was left could keep the keyboard, and with this
+  change its notebook would have taken keys typed for the tab on screen.
+  `IPadTabHost` tells each page web view whether its tab is selected
+  (`PageWebView.isSelectedTab`): a page gives the keyboard up when its tab
+  is left, takes it back when the tab returns and nothing else has it, and
+  hands no press to its page while its tab is hidden.
 - **Fix, page.** `startHardwareKeys` (src/lib/hardware-keys.ts), started in
   the apps, waits 60 ms and dispatches the press as a `keydown` on the
   focused element, with `keyCode` set (Lumino matches by it). With nothing

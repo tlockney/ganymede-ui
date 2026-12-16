@@ -209,6 +209,10 @@ private struct IPadPageTabContentView: View {
         .onChange(of: machineName) { _, name in
             tab.syncFromPageState(machineName: name)
         }
+        // The keyboard goes with the selected tab (#1217, #1347).
+        .onChange(of: isSelected, initial: true) { _, selected in
+            ((tab.webViewStore as? IPadPageWebViewStore)?.webView as? PageWebView)?.isSelectedTab = selected
+        }
     }
 }
 #endif

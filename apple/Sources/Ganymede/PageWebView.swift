@@ -10,6 +10,18 @@ final class PageWebView: WKWebView {
     /// (`claimKeyboardIfFree`).
     var claimsKeyboard = false
 
+    /// Whether its iPad tab is the selected one (`IPadTabHost`). Other
+    /// tabs stay in the window at opacity 0, so a page whose tab was left
+    /// would keep the keyboard, and its notebook would take keys typed for
+    /// the tab on screen. It gives the keyboard up when its tab is left and
+    /// takes it again when its tab comes back, if nothing else has it.
+    var isSelectedTab = true {
+        didSet {
+            guard isSelectedTab != oldValue else { return }
+            if isSelectedTab { claimKeyboardSoon() } else { giveUpKeyboard() }
+        }
+    }
+
     /// Every hardware press that reaches the web view goes to the page as
     /// well (`HardwareKey`, src/lib/hardware-keys.ts). A press gets here
     /// after UIKit has matched the menus' and scenes' key commands, so ⌥⌘/
@@ -17,7 +29,7 @@ final class PageWebView: WKWebView {
     /// use. The page drops a press it got from WebKit itself or that lands
     /// in a field, where WebKit's text input session has it.
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        for press in presses {
+        for press in presses where isSelectedTab && !Self.isOffScreen(self) {
             guard let key = press.key, let forwarded = Self.hardwareKey(key) else { continue }
             callAsyncJavaScript(
                 "window.__ganymedeHardwareKey && window.__ganymedeHardwareKey(key)",
@@ -65,7 +77,7 @@ final class PageWebView: WKWebView {
     /// screen (another tab's page). Never takes it from a sidebar field, a
     /// terminal or another view on screen.
     func claimKeyboardIfFree() {
-        guard claimsKeyboard, let window, window.isKeyWindow, !Self.isOffScreen(self) else { return }
+        guard claimsKeyboard, isSelectedTab, let window, window.isKeyWindow, !Self.isOffScreen(self) else { return }
         if let current = Self.currentFirstResponder() {
             guard current !== self else { return }
             // WebKit's content view is inside the web view.
@@ -73,6 +85,14 @@ final class PageWebView: WKWebView {
             guard let view = current as? UIView, Self.isOffScreen(view) else { return }
         }
         _ = becomeFirstResponder()
+    }
+
+    /// Resigns the keyboard when it or WebKit's content view inside it has it.
+    func giveUpKeyboard() {
+        guard let current = Self.currentFirstResponder() else { return }
+        if current === self || (current as? UIView)?.isDescendant(of: self) == true {
+            _ = current.resignFirstResponder()
+        }
     }
 
     /// Hidden, transparent, or out of a window, itself or a superview.
