@@ -18,7 +18,7 @@ concurrency:
 jobs:
   e2e-webkit:
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,7 +54,10 @@ jobs:
       # (container time scaled by 1.31x), ~30 s for the relay test when it
       # passes and ~30 s of per-test overhead. 30 min leaves ~9 min for growth
       # and retries; the job limit stays 10 min above it for setup.
-      - run: npm run e2e:webkit -- --global-timeout=1800000
+      # By 2026-12-15 the nightly took 29.1 min, and on 2026-12-16 two runs
+      # stopped at the 30 min limit with tests left (#1437): 45 min now, job
+      # limit 10 min above it.
+      - run: npm run e2e:webkit -- --global-timeout=2700000
         env:
           # Runs the examples that load from public CDNs (07 UI Frameworks,
           # esm.sh); this job isn't required for a merge.
