@@ -1025,7 +1025,8 @@ describe('App', () => {
     );
     expect(asked).toEqual(['agent', 'kernels', 'shortcuts']);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    act(() => void window.dispatchEvent(new Event('ganymede:show-shortcuts')));
+    // Customize closed the overlay, so the next command opens it (#1248).
+    expect(await run('show-shortcuts')).toBe(true);
     await userEvent.click(
       within(await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' })).getByRole(
         'button',
