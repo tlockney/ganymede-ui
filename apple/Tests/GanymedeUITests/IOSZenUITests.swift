@@ -106,8 +106,13 @@ final class IOSZenUITests: GanymedeUITestCase {
         app.typeKey("t", modifierFlags: [.command, .option])
         XCTAssertTrue(waitUntil(timeout: 10) { isHittableNow(toolbarItem) }, "⌥⌘T didn't show the toolbar")
 
-        app.typeKey("z", modifierFlags: [.control, .command])
-        XCTAssertTrue(waitUntil(timeout: 10) { !isHittableNow(sidebar) }, "⌃⌘Z didn't enter Zen mode")
+        // The first ⌃⌘Z can be lost after ⌥⌘T worked (#1218: one of five CI
+        // iterations, run 49663594490, with the press 1 s after the toolbar
+        // came back), so it is typed again while Zen mode hasn't started.
+        XCTAssertTrue(
+            typeShortcut("z", modifierFlags: [.control, .command], retries: 3, wait: 5) {
+                !isHittableNow(sidebar)
+            }, "⌃⌘Z didn't enter Zen mode")
         app.typeKey("z", modifierFlags: [.control, .command])
         XCTAssertTrue(waitUntil(timeout: 10) { isHittableNow(sidebar) }, "⌃⌘Z didn't leave Zen mode")
     }
