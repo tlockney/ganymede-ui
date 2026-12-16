@@ -2733,6 +2733,7 @@ describe('useVariables Expand All and Collapse All (#1195)', () => {
     };
     return {
       kernel: { requestDebug, info: Promise.resolve({ debugger: true }) } as unknown as DebugKernel,
+      roots,
       fetched,
       holdNext,
       maxInflight: () => maxInflight,
@@ -2931,10 +2932,11 @@ describe('useVariables Expand All and Collapse All (#1195)', () => {
       return { t, ...opened, release, run: () => run };
     };
 
-    // #1431: a refresh landing mid-run resumes the walk on the committed tree. That
-    // tree has no children for `a` or `a/b` (the refresh's fill ran before they were
-    // open), so this also covers the e2e race: an expanded node without children at
-    // the commit is filled by the resumed walk.
+    // #1431: a refresh landing mid-run resumes the walk on the committed tree. Here
+    // `a` and `a/b` are already open when the refresh starts and the held fetch of
+    // `a/b` is cut off by the commit, so the committed tree has no children for
+    // `a/b` (the e2e race, where the refresh's fill ran before they were open): the
+    // resumed walk fills it.
     it('a refresh mid-run drops the late reply and resumes the walk on the new tree', async () => {
       const { t, result, at, isOpen, release, run } = await startRun();
       await act(async () => {
@@ -2958,6 +2960,227 @@ describe('useVariables Expand All and Collapse All (#1195)', () => {
       // The old run's late reply is dropped: it adds no fetch and doesn't restart the flag.
       expect(t.fetched).toHaveLength(before);
       expect(isOpen('a', 'b', 'c', 'd')).toBe(false);
+      expect(result.current.expandingAll).toBe(false);
+    });
+
+    it('a resumed walk leaves a row the person closed shut (#1431)', async () => {
+      const { t, result, at, isOpen, release, run } = await startRun();
+      await act(async () => {
+        await result.current.toggle(at('a')!);
+      });
+      expect(isOpen('a')).toBe(false);
+      await act(async () => {
+        await result.current.refresh();
+      });
+      await act(async () => {
+        release();
+        await run();
+      });
+      await settle();
+      expect(isOpen('a')).toBe(false);
+      expect(result.current.expandingAll).toBe(false);
+      // The walk did not go below the shut row.
+      expect(t.fetched).not.toContain(3);
+    });
+
+    // The budget is per press: a refresh mid-run does not give the press another 100.
+    // `fetched` also holds load()'s refill of rows that are already open, but those
+    // are containers the walk fetched earlier, so the count of distinct refs is the
+    // count of containers the walk opened.
+    it('a refresh mid-run does not raise a press past the budget (#1431)', async () => {
+      const roots = Array.from({ length: 120 }, (_, i) => ({
+        name: `v${String(i).padStart(3, '0')}`,
+        ref: 100 + i,
+      }));
+      const t = treeKernel(roots, {});
+      const { result, isOpen } = await open(t.kernel);
+      const release = t.holdNext(150);
+      let run!: Promise<void>;
+      act(() => {
+        run = result.current.expandAll();
+      });
+      await waitFor(() => expect(t.fetched).toContain(150));
+      await act(async () => {
+        await result.current.refresh();
+      });
+      await act(async () => {
+        release();
+        await run;
+      });
+      await waitFor(() => expect(result.current.expandingAll).toBe(false));
+      await settle();
+      expect(new Set(t.fetched).size).toBe(EXPAND_ALL_BUDGET);
+      expect(isOpen('v099')).toBe(true);
+      expect(isOpen('v100')).toBe(false);
+    });
+
+    // A finished or stopped run must not resume at a later refresh. A root that
+    // appears after the press is what a resumed walk would open and fetch.
+    const stopsResume = async (
+      stop: (h: Awaited<ReturnType<typeof startRun>>) => Promise<void>,
+    ) => {
+      const h = await startRun();
+      await stop(h);
+      expect(h.result.current.expandingAll).toBe(false);
+      h.t.roots.push({ name: 'z', ref: 99 });
+      await act(async () => {
+        await h.result.current.refresh();
+      });
+      await act(async () => {
+        h.release();
+        await h.run();
+      });
+      await settle();
+      expect(h.t.fetched).not.toContain(99);
+      expect(h.isOpen('z')).toBe(false);
+      expect(h.result.current.expandingAll).toBe(false);
+      return h;
+    };
+
+    it('Collapse All mid-run, then a refresh: no resume (#1431)', async () => {
+      const h = await stopsResume(async ({ result }) => {
+        act(() => result.current.collapseAll());
+      });
+      expect(h.isOpen('a')).toBe(false);
+    });
+
+    it('a focus change mid-run, then a refresh: no resume (#1431)', async () => {
+      const h = await stopsResume(async ({ result, at }) => {
+        await act(async () => {
+          await result.current.focus(['a'], at('a'));
+        });
+      });
+      expect(h.t.fetched).not.toContain(3);
+    });
+
+    it('a finished run, a closed row, then a refresh: it stays shut, no walk fetches (#1431)', async () => {
+      const t = treeKernel(...chain());
+      const { result, at, isOpen } = await open(t.kernel);
+      await act(async () => {
+        await result.current.expandAll();
+      });
+      expect(result.current.expandingAll).toBe(false);
+      await act(async () => {
+        await result.current.toggle(at('a', 'b')!);
+      });
+      expect(isOpen('a', 'b')).toBe(false);
+      // A root that appears after the press is what a resumed walk would open.
+      t.roots.push({ name: 'z', ref: 99 });
+      const before = t.fetched.length;
+      await act(async () => {
+        await result.current.refresh();
+      });
+      await settle();
+      expect(isOpen('a', 'b')).toBe(false);
+      expect(isOpen('z')).toBe(false);
+      expect(isOpen('a')).toBe(true);
+      expect(result.current.expandingAll).toBe(false);
+      // load() refills only rows that are open; the walk would have fetched more.
+      expect(t.fetched.slice(before).every(ref => ref === 1)).toBe(true);
+    });
+
+    // The e2e race that remained (#1431): a refresh whose fill passed `a` before the
+    // press commits after the run ended, and the run's fetch of `a` used a reference
+    // the refresh made stale, so it got no members. The commit lacks `a`'s children
+    // and nothing walks on, unless the refresh resumes the press.
+    const lateCommit = async (stopAfterRun: boolean) => {
+      const roots: V[] = [
+        { name: 'a', ref: 1 },
+        { name: 'm', ref: 7 },
+      ];
+      const t = treeKernel(roots, { ...chain()[1], 7: [] });
+      const { result, at, isOpen } = await open(t.kernel);
+      await act(async () => {
+        await result.current.toggle(at('m')!);
+      });
+      const original = t.kernel.requestDebug.bind(t.kernel);
+      let stale = true;
+      (t.kernel as unknown as { requestDebug: unknown }).requestDebug = (c: {
+        command: string;
+        arguments?: { variablesReference?: number };
+      }) => {
+        if (c.command === 'variables' && c.arguments?.variablesReference === 1 && stale) {
+          stale = false;
+          return { done: Promise.resolve({ content: { success: true, body: { variables: [] } } }) };
+        }
+        return (original as (c: unknown) => unknown)(c);
+      };
+      // `z` is new to the refresh, so the press never walked it: a resumed walk would.
+      roots.push({ name: 'z', ref: 99 });
+      // The refresh fills `m` (open) after it passed `a` (shut), and is held there.
+      const release = t.holdNext(7);
+      let refresh!: Promise<void>;
+      act(() => {
+        refresh = result.current.refresh();
+      });
+      await waitFor(() => expect(t.fetched.filter(ref => ref === 7)).toHaveLength(2));
+      await act(async () => {
+        await result.current.expandAll();
+      });
+      expect(result.current.expandingAll).toBe(false);
+      if (stopAfterRun) act(() => result.current.collapseAll());
+      const before = t.fetched.length;
+      await act(async () => {
+        release();
+        await refresh;
+      });
+      await settle();
+      return { t, result, isOpen, before };
+    };
+
+    it('a refresh that began before the press and commits after the run resumes it (#1431)', async () => {
+      const { result, isOpen } = await lateCommit(false);
+      expect(isOpen('a')).toBe(true);
+      expect(isOpen('a', 'b')).toBe(true);
+      expect(isOpen('a', 'b', 'c')).toBe(true);
+      expect(result.current.expandingAll).toBe(false);
+    });
+
+    // The same race when the run began first: the refresh starts while the walk is
+    // held at `a`, fills `a` (open) but not `b`, and commits after the run ended.
+    it('a refresh that began during the run and commits after it ended resumes it (#1431)', async () => {
+      const roots: V[] = [
+        { name: 'a', ref: 1 },
+        { name: 'm', ref: 7 },
+      ];
+      const t = treeKernel(roots, { ...chain()[1], 7: [] });
+      const { result, at, isOpen } = await open(t.kernel);
+      await act(async () => {
+        await result.current.toggle(at('m')!);
+      });
+      const releaseWalk = t.holdNext(1);
+      let run!: Promise<void>;
+      act(() => {
+        run = result.current.expandAll();
+      });
+      await waitFor(() => expect(t.fetched.filter(ref => ref === 1)).toHaveLength(1));
+      const releaseRefresh = t.holdNext(7);
+      let refresh!: Promise<void>;
+      act(() => {
+        refresh = result.current.refresh();
+      });
+      await waitFor(() => expect(t.fetched.filter(ref => ref === 7)).toHaveLength(2));
+      await act(async () => {
+        releaseWalk();
+        await run;
+      });
+      expect(result.current.expandingAll).toBe(false);
+      await act(async () => {
+        releaseRefresh();
+        await refresh;
+      });
+      await waitFor(() => expect(result.current.expandingAll).toBe(false));
+      await settle();
+      expect(isOpen('a', 'b', 'c')).toBe(true);
+      expect(at('a', 'b', 'c')?.children?.map(c => c.name)).toEqual(['d']);
+    });
+
+    it('Collapse All after the run stops that refresh from resuming it (#1431)', async () => {
+      const { t, result, isOpen, before } = await lateCommit(true);
+      expect(isOpen('a')).toBe(false);
+      expect(isOpen('z')).toBe(false);
+      // After Collapse All nothing is fetched: a resumed walk would fetch a, b, c and z.
+      expect(t.fetched.slice(before)).toEqual([]);
       expect(result.current.expandingAll).toBe(false);
     });
 
