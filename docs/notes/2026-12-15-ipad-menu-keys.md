@@ -25,8 +25,16 @@ focused-value change, so an item built disabled stays disabled.
   so `keyWindowPage` alone could pick another tab's page. The action checks
   the page's state when pressed, as Help › Keyboard Shortcuts did (#1345),
   which now uses the same lookup. A key that has nothing to act on is still
-  taken by the menu (⌘F in a text editor tab with no page, say); before
-  this, a stale menu did the same whenever it was built with a page.
+  taken by the menu; before this, a stale menu did the same whenever it was
+  built with a page. Find is the one where that mattered: ⌘F in a text
+  editor tab, which has no page, reached the editor's own find bar while
+  the item was disabled. Now, with no page, Cell › Find… sends `find(_:)`
+  to the first responder, the editor's `CodeTextView`, so its find bar
+  shows (`IPadPageButton`'s `withoutPage`).
+- **The iPhone.** `IPadCommands` runs there too, and the iPhone has no Zen
+  toggles and no probe, so View › Enter Zen Mode and Show/Hide Toolbar stay
+  disabled there while no scene offers them (`ZenMenu.unavailable`), as
+  before, rather than taking ⌃⌘Z and ⌥⌘T to do nothing.
 - **⌘W (#1242).** With Close Tab moved off ⌘W and no other command given
   it (`UserMenuKeys.closeKeyIsFree`), `iPadRoot` adds a hidden ⌘W button
   that does nothing, so the system's Close Window doesn't get the key and
@@ -54,11 +62,13 @@ value too, and Close Tab is left out of the menu while it is nil, so ⌘W
 after a first launch may still reach Close Window. #1394 (the #1164 entry)
 made `IPadTabCommands` `Equatable`, so the items refresh when the scene or
 its enabling state changes, but that doesn't help while the value is nil:
-nothing reaches the menu to compare. Worth its own issue; `KeyScene` could
+nothing reaches the menu to compare. That is #1456; `KeyScene` could
 hold the scene's tab commands as it holds its Zen toggles. The #1164 entry
 also says XCUITest can't open the iPadOS menu bar; the swipe above does.
 
 Tests: `IOSMenuUITests` (Cell › Run All Cells from the menu bar right after
-launch, with and without the hook; the View menu's keys), `IOSZenUITests` (new test with the
-hook), `IOSCloseTabKeyUITests` (⌘W with Close Tab on ⌥⌘W), and unit tests
+launch, with and without the hook; the View menu's keys; ⌘F in a text
+editor tab shows the editor's find bar), `IOSZenUITests` (new test with
+the hook; its first ⌃⌘Z is retried for #1217's lost presses, noted there
+to remove with that fix), `IOSCloseTabKeyUITests` (⌘W with Close Tab on ⌥⌘W), and unit tests
 for `closeKeyIsFree` and the launch flag.

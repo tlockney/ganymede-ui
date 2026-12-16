@@ -69,6 +69,55 @@ final class IOSMenuUITests: GanymedeUITestCase {
         XCTAssertTrue(toolbar.label.hasSuffix(", t"), "Hide Toolbar shows no ⌥⌘T: \(toolbar.label)")
     }
 
+    /// ⌘F in a text editor tab shows the editor's find bar (#1348):
+    /// Cell › Find… is never disabled, so it takes ⌘F there too, and with no
+    /// page to find in it passes Find on to the editor's text view, as the
+    /// key did while the item was disabled.
+    func testIPadCommandFInATextEditorTabShowsTheEditorsFindBar() throws {
+        try XCTSkipUnless(isPad, "iPad-only menu test")
+
+        try writeNotebook(relativePath: "menu-find.ipynb", cells: [codeCell("console.log('menu-find');")])
+        _ = try writeTextFile(relativePath: "find-me.txt", contents: "alpha\nbeta\ngamma")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "menu-find.ipynb")
+        waitForNotebookOpen(timeout: 35)
+
+        let sidebar = app.collectionViews["navigator-sidebar"]
+        waitFor(sidebar, timeout: 15)
+        let row = sidebar.buttons
+            .matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "find-me.txt", "find-me.txt,"))
+            .firstMatch
+        waitFor(row, timeout: 15)
+        if !row.isHittable { sidebar.swipeDown() }
+        row.tap()
+
+        let editor = app.textViews["editor-text-view"].firstMatch
+        waitFor(editor, timeout: 15)
+        editor.tap()
+        // Typing first shows the editor has the keyboard before ⌘F.
+        editor.typeText("delta")
+        XCTAssertTrue(waitUntil(timeout: 5) { (editor.value as? String ?? "").contains("delta") })
+
+        // The find bar's field: a search field, or a text field that says
+        // Find or Search, whichever UIFindInteraction draws. Not the
+        // sidebar's Find tab field (`find-field`), which the page's own
+        // find command shows.
+        let textFieldFind = app.textFields.matching(NSPredicate(
+            format: "identifier != 'find-field' AND (placeholderValue CONTAINS[c] 'find' OR placeholderValue CONTAINS[c] 'search')"
+        )).firstMatch
+        let findBarShows = { app.searchFields.firstMatch.exists || textFieldFind.exists }
+        XCTAssertFalse(findBarShows(), "a find field showed before ⌘F")
+
+        app.typeKey("f", modifierFlags: .command)
+        let shown = waitUntil(timeout: 10, condition: findBarShows)
+        let log = (try? String(contentsOf: rootDir.appendingPathComponent("menu-commands.log"), encoding: .utf8)) ?? "(none)"
+        print("MENU-LOG:\n\(log)")
+        if !shown {
+            print("FIND-PROBE:\n\(app.debugDescription.split(separator: "\n").suffix(80).joined(separator: "\n"))")
+        }
+        XCTAssertTrue(shown, "⌘F in a text editor tab showed no find bar; menu log: \(log)")
+    }
+
     private var springboard: XCUIApplication {
         XCUIApplication(bundleIdentifier: "com.apple.springboard")
     }

@@ -2024,7 +2024,11 @@ struct IPadCommands: Commands {
             IPadPageButton("Expand All Code", "expand-all-code") { $0.editsCells }
             IPadPageButton("Go to Definition", "go-to-definition")
             IPadPageButton("Rename Symbol…", "rename-symbol") { $0.editsCells }
-            IPadPageButton("Find…", "find", key: AppMenuShortcut.find.key, modifiers: AppMenuShortcut.find.modifiers)
+            // In a text editor tab there's no page: ⌘F goes on to the
+            // editor's own find bar, as it did while the item was disabled.
+            IPadPageButton(
+                "Find…", "find", key: AppMenuShortcut.find.key, modifiers: AppMenuShortcut.find.modifiers,
+                withoutPage: IPadPageButton.findInFirstResponder)
         }
         CommandMenu("Kernel") {
             IPadPageButton(
@@ -2312,17 +2316,31 @@ private struct IPadPageButton: View {
     var modifiers: EventModifiers = .command
     /// When it can run; by default, while a notebook is open.
     var enabled: (PageState) -> Bool
+    /// What the item does when the key scene has no page, as in a text
+    /// editor tab, where the item (never disabled) has taken its key from
+    /// the editor. By default, nothing.
+    var withoutPage: (@MainActor () -> Void)?
     @FocusedValue(\.pageModel) private var page
 
     init(
         _ title: String, _ id: String, key: KeyEquivalent? = nil, modifiers: EventModifiers = .command,
-        enabled: @escaping (PageState) -> Bool = { $0.hasNotebook }
+        enabled: @escaping (PageState) -> Bool = { $0.hasNotebook },
+        // After `enabled`, so a trailing closure still means `enabled`.
+        withoutPage: (@MainActor () -> Void)? = nil
     ) {
         self.title = title
         self.id = id
         self.key = key
         self.modifiers = modifiers
+        self.withoutPage = withoutPage
         self.enabled = enabled
+    }
+
+    /// Sends Find to the first responder: a text editor tab's
+    /// `CodeTextView`, whose find interaction shows its find bar.
+    static func findInFirstResponder() {
+        _ = UIApplication.shared.sendAction(
+            #selector(UIResponderStandardEditActions.find(_:)), to: nil, from: nil, for: nil)
     }
 
     var body: some View {
@@ -2336,7 +2354,11 @@ private struct IPadPageButton: View {
             UITestHarness.logMenuCommand(
                 "\(id) focused=\(page != nil) page=\(found != nil) ready=\(found?.ready == true) "
                     + "enabled=\(found.map { enabled($0.state) } == true)")
-            guard let page = found, page.ready, enabled(page.state) else { return }
+            guard let page = found else {
+                withoutPage?()
+                return
+            }
+            guard page.ready, enabled(page.state) else { return }
             page.run(id)
         }
         if let key {

@@ -109,6 +109,8 @@ final class IOSZenUITests: GanymedeUITestCase {
         // The first ⌃⌘Z can be lost after ⌥⌘T worked (#1218: one of five CI
         // iterations, run 49663594490, with the press 1 s after the toolbar
         // came back), so it is typed again while Zen mode hasn't started.
+        // Lost key presses are #1217's subject; that fix removes this retry
+        // (noted on #1217).
         XCTAssertTrue(
             typeShortcut("z", modifierFlags: [.control, .command], retries: 3, wait: 5) {
                 !isHittableNow(sidebar)
