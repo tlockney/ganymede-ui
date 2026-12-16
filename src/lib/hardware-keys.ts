@@ -47,11 +47,14 @@ export const HARDWARE_KEY_WAIT = 60;
 const BEFORE = 1000;
 /**
  * How long after the page dispatched a press WebKit's `keydown` of the key
- * counts as the same press. WebKit passes the first key after the web view
- * takes the keyboard to the page too, late: on CI 220 to 660 ms after the
- * page dispatched the app's, up to 1.5 s after the press (#1217).
+ * counts as the same press. WebKit sometimes passes a press to the page too,
+ * late: the first key after the web view takes the keyboard, and on CI a
+ * later one as well, 220 ms to 2 s after the page dispatched the app's, up to
+ * 2.2 s after the press (#1217). The pairing is one for one, so a longer
+ * window never drops a press: a `keydown` paired with an earlier press of the
+ * key leaves its own press from the app unpaired, and that one runs.
  */
-const AFTER = 2000;
+const AFTER = 5000;
 
 /**
  * Where a press goes: the focused element, or with nothing focused (as right

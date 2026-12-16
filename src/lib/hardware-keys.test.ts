@@ -112,8 +112,8 @@ describe('hardware keys from the app (#1347)', () => {
     window.__ganymedeHardwareKey?.(press('b', 'KeyB', 66));
     vi.advanceTimersByTime(HARDWARE_KEY_WAIT);
     expect(got).toHaveLength(1);
-    // WebKit's, 660 ms later, as on CI.
-    vi.advanceTimersByTime(660);
+    // WebKit's, 2 s later, as on CI.
+    vi.advanceTimersByTime(2000);
     const late = new KeyboardEvent('keydown', {
       key: 'b',
       code: 'KeyB',
@@ -143,10 +143,26 @@ describe('hardware keys from the app (#1347)', () => {
     expect(got.map(e => e.target)).toEqual([cell, editor]);
   });
 
+  it('runs every press when WebKit passes a later press but not the earlier one', () => {
+    const { cell } = notebook();
+    // The first press WebKit doesn't pass: the app's runs.
+    window.__ganymedeHardwareKey?.(press('x', 'KeyX', 88));
+    vi.advanceTimersByTime(HARDWARE_KEY_WAIT);
+    // A second press, 1 s later, WebKit passes first: it pairs with the
+    // first press, and the second's app press runs instead.
+    vi.advanceTimersByTime(1000);
+    cell.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', bubbles: true, cancelable: true }),
+    );
+    window.__ganymedeHardwareKey?.(press('x', 'KeyX', 88));
+    vi.advanceTimersByTime(HARDWARE_KEY_WAIT);
+    expect(got.map(e => e.code)).toEqual(['KeyX', 'KeyX']);
+  });
+
   it("lets WebKit's keydown through once its pairing time is over", () => {
     const { cell } = notebook();
     window.__ganymedeHardwareKey?.(press('b', 'KeyB', 66));
-    vi.advanceTimersByTime(HARDWARE_KEY_WAIT + 2500);
+    vi.advanceTimersByTime(HARDWARE_KEY_WAIT + 5500);
     cell.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', bubbles: true }));
     expect(got).toHaveLength(2);
   });
