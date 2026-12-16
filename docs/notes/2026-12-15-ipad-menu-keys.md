@@ -1,4 +1,4 @@
-## 2026-12-15, iPad menu keys and the focused page (#1219, #1242, #1348)
+## 2026-12-15, iPad menu keys and the focused page (#1219)
 
 Three iPad menu bugs with one cause in common: the menus read the scene's
 focused values, which after a first launch can stay nil while the window
