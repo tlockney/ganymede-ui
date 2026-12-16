@@ -105,7 +105,7 @@ final class IOSMenuUITests: GanymedeUITestCase {
         let textFieldFind = app.textFields.matching(NSPredicate(
             format: "identifier != 'find-field' AND (placeholderValue CONTAINS[c] 'find' OR placeholderValue CONTAINS[c] 'search')"
         )).firstMatch
-        let findBarShows = { app.searchFields.firstMatch.exists || textFieldFind.exists }
+        let findBarShows = { self.app.searchFields.firstMatch.exists || textFieldFind.exists }
         XCTAssertFalse(findBarShows(), "a find field showed before ⌘F")
 
         app.typeKey("f", modifierFlags: .command)
