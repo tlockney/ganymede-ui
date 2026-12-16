@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import WebKit
 
 /// Renders all hydrated iPad tab sessions inside a single `ZStack` so
 /// switching between open notebooks, DuckDB consoles, connected machines, and
@@ -87,7 +88,8 @@ struct IPadTabHost: View {
                 prepareInsert: tabStore.referenceExampleInsertion.prepareInsert,
                 onInserted: tabStore.referenceExampleInsertion.onInserted,
                 onLocationChange: { tab.recordLocation(page: $0, anchor: $1) },
-                locationValue: tab.locationDescription
+                locationValue: tab.locationDescription,
+                hidesFromAccessibility: !isSelected
             )
         }
     }
@@ -179,7 +181,8 @@ private struct IPadPageTabContentView: View {
                     place: place,
                     sharesName: model.sharesName(for: place),
                     usesDevice: model.usesDevice(for: place),
-                    pageRoot: model.pageRoot(for: place)
+                    pageRoot: model.pageRoot(for: place),
+                    hidesFromAccessibility: !isSelected
                 )
                 .id(place)
             } else if model.error != nil {
@@ -213,6 +216,25 @@ private struct IPadPageTabContentView: View {
         }
         .onChange(of: machineName) { _, name in
             tab.syncFromPageState(machineName: name)
+        }
+    }
+}
+
+extension WKWebView {
+    /// Takes the web view and its page out of the accessibility tree, or
+    /// puts them back (#1227). A tab the iPad isn't showing keeps its live
+    /// web view in `IPadTabHost`'s `ZStack`, and `.accessibilityHidden` there
+    /// doesn't reach it: SwiftUI's accessibility node for the representable
+    /// hands out the `WKWebView` itself. Neither does
+    /// `accessibilityElementsHidden`, on the web view (it reads back false),
+    /// its scroll view or its host. An empty `accessibilityElements` does:
+    /// the web view then has no children, page and lent kernel page alike.
+    /// Nil, when shown again, gives back WebKit's own.
+    func hidesFromAccessibility(_ hidden: Bool) {
+        if hidden {
+            if accessibilityElements?.isEmpty != true { accessibilityElements = [] }
+        } else if accessibilityElements?.isEmpty == true {
+            accessibilityElements = nil
         }
     }
 }
