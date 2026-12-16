@@ -31,7 +31,7 @@ The e2e test 'Expand all opens rows three levels down' failed now and then:
     went through. A resumed walk skips a row that is in that set but no longer
     in `expandedRef` (the person closed it, with `toggle`) and does not go below
     it. A new press resets the set.
-  - Budget: `expandFetchesRef` (a set of fetched keys since round 2) counts the walk's fetches for the press and
+  - Budget: `expandFetchedRef` (a set of fetched keys since round 2) counts the walk's fetches for the press and
     carries over resumes, so a press plus refreshes opens at most
     `EXPAND_ALL_BUDGET` containers, as the README says. A new press resets it.
   - Tests for the flag resets: with either `expandingAllRef.current = false`
@@ -51,8 +51,8 @@ The e2e test 'Expand all opens rows three levels down' failed now and then:
     and got no members for `nest` or `a`; the commit lacked their children and
     `load()` saw no run, so nothing walked on (`a` open, `b` shut). `load()` now
     also resumes when a run was going at its start or started while it loaded
-    (`expandActivityRef`) and no stop happened meanwhile (`expandStopRef`; a
-    refresh's own commit is not a stop). Tests: 'a refresh that began before
+    (`expandActivityRef`) and no stop happened meanwhile (a refresh's own
+    commit is not a stop). Tests: 'a refresh that began before
     the press ...' and 'a refresh that began during the run ...' resume, and
     'Collapse All after the run stops that refresh ...' does not.
 - Review round 2:
@@ -62,7 +62,7 @@ The e2e test 'Expand all opens rows three levels down' failed now and then:
     walked rows can fill them even when the press used the whole budget; only
     distinct keys count, so the press still opens at most `EXPAND_ALL_BUDGET`.
     Test: the press spends 98, the resume refetches `a` and needs `b` and `c`
-    (100 in all); a counter that charged the refetch stops it before `c`.
+    (100 in all).
   - Stop during a refresh: `load()` resumes when a run started after the last
     stop (`expandActivityAtStopRef`, the run count at `stopExpandAll`) and
     overlapped the load (started after it began, or was going when it began and
@@ -79,4 +79,15 @@ The e2e test 'Expand all opens rows three levels down' failed now and then:
     retries): 'Expand all opens rows' passed 40 of 40 with `--repeat-each 40`
     at the round 2 commit, and the whole spec passed (9 of 9). The earlier
     100 of 100 was at the commit before round 2 (035b4196).
+- Review round 3 (GitHub review of PR 1439):
+  - The `!fetched.has(pk)` skip had no test that failed without it: with 96
+    fillers the press never spends the budget. New test: the press spends all
+    100 (98 fillers), the refresh commits with `a` shut, and the resume must
+    refetch `a` (fetched twice, children `b`); without the term `a` stays open
+    and empty.
+  - The stop counter (`expandStopRef`) is gone: a stop sets
+    `expandActivityAtStopRef` to the run count, so the first term already
+    rules out a run stopped during the load. Tests pin that branch: a refresh
+    begins mid-run, then Collapse All or a focus change before it commits, and
+    the commit does not resume.
 - Expand All is unreleased, so the docs carry no new note.
