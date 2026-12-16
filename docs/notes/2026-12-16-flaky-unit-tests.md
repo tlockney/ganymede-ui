@@ -1,4 +1,4 @@
-## 2026-12-16, three flaky unit tests (#1442, #1423, #1459)
+## 2026-12-16, three flaky unit tests: #1442, #1423 (#1459)
 
 Three tests failed on PRs that didn't touch what they test, and passed
 on a re-run:
