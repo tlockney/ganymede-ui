@@ -198,6 +198,7 @@ struct CodeTextView: UIViewRepresentable {
     func updateUIView(_ textView: CodeUITextView, context: Context) {
         context.coordinator.sync()
         if textView.isHidden != hidesFromAccessibility { textView.isHidden = hidesFromAccessibility }
+        textView.accessibilityLabel = hidesFromAccessibility ? "PROBE_HIDDEN" : "PROBE_SHOWN"
     }
 }
 
