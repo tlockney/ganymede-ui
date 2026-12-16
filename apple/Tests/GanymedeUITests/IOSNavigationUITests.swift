@@ -205,6 +205,55 @@ final class IOSNavigationUITests: GanymedeUITestCase {
             "the hidden reference page is out of the tree")
     }
 
+    /// A text file tab the iPad isn't showing keeps its text view, but out
+    /// of the accessibility tree, as a hidden notebook's page is (#1227).
+    func testIPadHiddenEditorTabStaysOutOfTheAccessibilityTree() throws {
+        try XCTSkipUnless(isPad, "iPad-only tab accessibility test")
+
+        try writeNotebook(
+            relativePath: "hide-host.ipynb",
+            cells: [markdownCell("# Hide Host")]
+        )
+        _ = try writeTextFile(relativePath: "hide-draft.txt", contents: "HIDDEN_DRAFT_TEXT\nline 2")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "hide-host.ipynb")
+        waitForNotebookOpen(timeout: 35)
+        waitForPageText("Hide Host", timeout: 25)
+        waitFor(element("ipad-tab-strip"), timeout: 10)
+
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'hide-draft' OR title CONTAINS 'hide-draft'"))
+            .firstMatch
+        waitFor(row, timeout: 15)
+        row.tap()
+
+        let editor = app.textViews.matching(identifier: "editor-text-view")
+        let draftText = app.textViews.matching(NSPredicate(format: "value CONTAINS 'HIDDEN_DRAFT_TEXT'"))
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { draftText.firstMatch.exists },
+            "the selected text file tab's text is in the tree")
+
+        // Back on the notebook: the file tab is still open, its text view out
+        // of the tree.
+        let tabStrip = element("ipad-tab-strip")
+        let hostTab = tabStrip.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'host'")).firstMatch
+        waitFor(hostTab, timeout: 10).tap()
+        waitForPageText("Hide Host", timeout: 15)
+        let fileTab = tabStrip.buttons.matching(NSPredicate(format: "label CONTAINS 'hide-draft'")).firstMatch
+        XCTAssertTrue(fileTab.exists, "the text file tab stays open")
+        if !waitUntil(timeout: 15, condition: { editor.count == 0 && draftText.count == 0 }) {
+            dumpWebViewDiagnostics("notebook selected, file tab hidden")
+            XCTFail("the hidden text file tab's text view is in the tree (\(editor.count) text views)")
+        }
+
+        // Selecting the file tab again puts its text back.
+        fileTab.tap()
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { draftText.firstMatch.exists },
+            "the reselected text file tab's text is back in the tree")
+    }
+
     /// Waits for `text` anywhere in the tree, as `waitForTextInWebView` does,
     /// and prints the tree when it times out.
     private func waitForPageText(_ text: String, timeout: TimeInterval, file: StaticString = #filePath, line: UInt = #line) {
