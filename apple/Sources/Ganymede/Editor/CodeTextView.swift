@@ -13,6 +13,9 @@ struct CodeTextView: NSViewRepresentable {
     /// it: a reload from disk with no edits changes nothing else, and the
     /// view must take the new text (#357).
     let generation: Int
+    /// True while its iPad tab isn't selected (#1227); see
+    /// `CodeUITextView.hidesFromAccessibility`.
+    var hidesFromAccessibility = false
 
     func makeCoordinator() -> CodeTextCoordinator { CodeTextCoordinator(document: document) }
 
@@ -189,6 +192,7 @@ struct CodeTextView: UIViewRepresentable {
 
     func updateUIView(_ textView: CodeUITextView, context: Context) {
         context.coordinator.sync()
+        textView.hidesFromAccessibility = hidesFromAccessibility
     }
 }
 

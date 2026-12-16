@@ -136,6 +136,28 @@ final class CodeUITextView: UITextView {
         didSet { if lineCount != oldValue { setNeedsLayout() } }
     }
 
+    /// True while the iPad tab holding it isn't the selected one: the text
+    /// view, which `IPadTabHost` keeps alive in its `ZStack`, is then out of
+    /// the accessibility tree (#1227). `.accessibilityHidden` there doesn't
+    /// reach a representable's view, so the view answers for itself; false
+    /// gives back UIKit's own answers.
+    var hidesFromAccessibility = false
+
+    override var isAccessibilityElement: Bool {
+        get { hidesFromAccessibility ? false : super.isAccessibilityElement }
+        set { super.isAccessibilityElement = newValue }
+    }
+
+    override var accessibilityElementsHidden: Bool {
+        get { hidesFromAccessibility || super.accessibilityElementsHidden }
+        set { super.accessibilityElementsHidden = newValue }
+    }
+
+    override var accessibilityElements: [Any]? {
+        get { hidesFromAccessibility ? [] : super.accessibilityElements }
+        set { super.accessibilityElements = newValue }
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil { setNeedsLayout() }

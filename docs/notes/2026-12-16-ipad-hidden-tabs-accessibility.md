@@ -30,3 +30,11 @@ What CI showed (a dump of `app.debugDescription` and, from the app, every
   documents (labeled with the notebook's name) are in the tree: only the
   selected one's, none while the reference shows. It replaces the by-hand
   VoiceOver check. On a failure it prints the tree to the log.
+- Text file tabs too (review of #1451): `IPadTabHost` keeps a hydrated
+  `.editor` tab's `CodeUITextView`, a representable's view, in the same
+  `ZStack`. `EditorWindow` and `CodeTextView` take `hidesFromAccessibility`,
+  and `CodeUITextView` answers for itself while it is set: not an element,
+  elements hidden, no children; clearing it gives UIKit's answers back.
+  `testIPadHiddenEditorTabStaysOutOfTheAccessibilityTree` opens a text file
+  beside a notebook and asserts its text view leaves the tree when the
+  notebook is selected and comes back when the file is.
