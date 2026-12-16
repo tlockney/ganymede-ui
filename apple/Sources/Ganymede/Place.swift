@@ -263,6 +263,25 @@ enum Place: Hashable, Codable {
         return name(id) ?? "another computer"
     }
 
+    /// What a mute of this window's server is kept by (ganymede-ui#1222):
+    /// every window of one server shares it (a this-Mac window shares its
+    /// machine's), and no two servers do.
+    var deviceMuteKey: String {
+        switch self {
+        case .thisDevice: "thisDevice"
+        case .machine(let id), .thisMac(let id): "machine:\(id)"
+        }
+    }
+
+    /// What a mute of this window's server calls it (ganymede-ui#1222):
+    /// "This Mac's Server" for this device's own, whose kernels are its
+    /// server's, else the app's name for the machine, or "another computer"
+    /// when it has none.
+    func deviceMuteName(name: (String) -> String?, deviceName: String) -> String {
+        guard let id = machineID else { return "\(deviceName)'s Server" }
+        return name(id) ?? "another computer"
+    }
+
     /// Whether a link the page asked to open goes to the system: web links
     /// always, `ganymede://` and other app links only for this device.
     func opensExternally(_ url: URL) -> Bool {
@@ -283,7 +302,23 @@ enum Place: Hashable, Codable {
         guard case .machine = self, url.scheme?.lowercased() == AppURL.scheme else {
             return .notApp
         }
+        // `open?server=&notebook=` names a machine by its address, not this
+        // one's files (#1385): the system's handler picks the machine, so a
+        // click here is handed to it, as a web link is.
+        if Self.isRemoteOpen(url) { return .openRemote }
         return Self.relativeOpenPath(url).map(MachineLink.open(path:)) ?? .refused
+    }
+
+    /// Whether `url` is a `ganymede://open?server=&notebook=` link without
+    /// an x-callback reply: what `AppURLHandler` opens on the machine that
+    /// has that server URL.
+    static func isRemoteOpen(_ url: URL) -> Bool {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.host?.lowercased() != "x-callback-url",
+              !(parts.queryItems ?? []).contains(where: { callbackNames.contains($0.name.lowercased()) }),
+              let request = try? AppURL(url), case .openRemote = request.command
+        else { return false }
+        return true
     }
 
     /// The path a `ganymede://open?path=` link names, when it is relative
@@ -320,6 +355,7 @@ enum Place: Hashable, Codable {
                 switch machineLink(url) {
                 case .open(let path): return .openOnMachine(path: path)
                 case .refused: return .refuse
+                case .openRemote: return .openExternally
                 // The scheme matched, so the link isn't another kind.
                 case .notApp: return .cancel
                 }
@@ -549,6 +585,9 @@ enum MachineLink: Equatable {
     /// `open?folder=&file=`, x-callback, or a path that is absolute, `~`
     /// or climbs.
     case refused
+    /// `ganymede://open?server=&notebook=` (#1385): handed to the system,
+    /// whose app opens it on the machine with that server URL.
+    case openRemote
 }
 
 /// What a window does with a link it is asked to follow or load (#868),
