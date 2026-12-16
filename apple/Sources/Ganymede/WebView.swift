@@ -270,7 +270,14 @@ extension WKWebView {
             }
             return
         }
-        if path.contains("hide-beta") { return }
+        if path.contains("hide-beta") {
+            let wanted: [Any]? = hidden ? [] : nil
+            if let host = superview, (host.accessibilityElements == nil) != (wanted == nil) {
+                host.accessibilityElements = wanted
+                UITestWebViewReport.note("beta host elements \(hidden), reads \(host.accessibilityElements?.count ?? -1)")
+            }
+            return
+        }
         #endif
         guard let host = superview, host.accessibilityElementsHidden != hidden else { return }
         host.accessibilityElementsHidden = hidden

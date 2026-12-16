@@ -156,10 +156,10 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         launchApp(openPath: "hide-alpha.ipynb")
         waitForNotebookOpen(timeout: 35)
-        waitForTextInWebView("Hide Alpha", timeout: 25)
+        waitForPageText("Hide Alpha", timeout: 25)
         waitFor(element("ipad-tab-strip"), timeout: 10)
         element("run-button").tap()
-        waitForTextInWebView("HIDE_ALPHA_LIVE_42", timeout: 30)
+        waitForPageText("HIDE_ALPHA_LIVE_42", timeout: 30)
 
         for name in ["hide-beta", "hide-gamma"] {
             let row = app.descendants(matching: .any)
@@ -167,7 +167,7 @@ final class IOSNavigationUITests: GanymedeUITestCase {
                 .firstMatch
             waitFor(row, timeout: 15)
             row.tap()
-            waitForTextInWebView("Hide \(name.dropFirst(5).capitalized)", timeout: 25)
+            waitForPageText("Hide \(name.dropFirst(5).capitalized)", timeout: 25)
         }
 
         let tabs = elements("ipad-tab")
@@ -181,7 +181,7 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         let alphaTab = element("ipad-tab-strip").buttons.matching(NSPredicate(format: "label CONTAINS[c] 'alpha'")).firstMatch
         waitFor(alphaTab, timeout: 10)
         alphaTab.tap()
-        waitForTextInWebView("HIDE_ALPHA_LIVE_42", timeout: 15)
+        waitForPageText("HIDE_ALPHA_LIVE_42", timeout: 15)
         assertReachablePages(["hide-alpha"], of: notebooks, "Alpha selected")
 
         // The reference tab hides every notebook's page, and its own web view
@@ -198,11 +198,24 @@ final class IOSNavigationUITests: GanymedeUITestCase {
             .containing(NSPredicate(format: "label CONTAINS 'display(obj'")).firstMatch
         XCTAssertTrue(waitUntil(timeout: 15) { referenceText.exists }, "the reference page is in the tree")
         alphaTab.tap()
-        waitForTextInWebView("HIDE_ALPHA_LIVE_42", timeout: 15)
+        waitForPageText("HIDE_ALPHA_LIVE_42", timeout: 15)
         assertReachablePages(["hide-alpha"], of: notebooks, "back on Alpha")
         XCTAssertTrue(
             waitUntil(timeout: 15) { !referenceText.exists },
             "the hidden reference page is out of the tree")
+    }
+
+    /// `waitForTextInWebView`, printing the diagnostics when it times out.
+    private func waitForPageText(_ text: String, timeout: TimeInterval, file: StaticString = #filePath, line: UInt = #line) {
+        let predicate = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)
+        let found = waitUntil(timeout: timeout) {
+            self.app.staticTexts.containing(predicate).firstMatch.exists
+                || self.app.textViews.matching(predicate).firstMatch.exists
+        }
+        if !found {
+            dumpWebViewDiagnostics("waiting for \(text)")
+            XCTFail("Timed out waiting for text '\(text)' in web view", file: file, line: line)
+        }
     }
 
     /// Asserts that, of `notebooks`, only `expected` have their page in the
