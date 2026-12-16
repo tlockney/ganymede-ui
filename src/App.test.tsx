@@ -26,6 +26,12 @@ import {
 } from './lib/journal';
 import { MOUNTS_EVENT_SCHEMA } from './lib/mounts';
 import { loadRecents, recentsKey } from './lib/recents';
+import { resetWindowActiveForTests, windowActive } from './lib/window-activity';
+import {
+  notifyFinishedEnabled,
+  resetNotifySettingsForTests,
+  setNotifyFinishedEnabled,
+} from './lib/journal-notify-settings';
 import { problemWith, registerAppCommands, resetKeys, setKeys } from './lib/shortcuts';
 import {
   createMemoryLocalRecoveryStore,
@@ -2948,6 +2954,7 @@ describe('App', () => {
     const originalStorageKey = createdOptions.storageKey;
     expect(originalStorageKey).toContain('Users/me/project/Io.ipynb');
 
+    setNotifyFinishedEnabled(recentsKey(backendConfig), 'Users/me/project/Io.ipynb', true);
     // Rename the enclosing folder via native `file-moved`, which flows through `followFolder`.
     expect(
       await run('file-moved', JSON.stringify({ from: 'Users/me/project', to: 'Users/me/renamed' })),
@@ -2958,6 +2965,15 @@ describe('App', () => {
     await waitFor(() =>
       expect(createdOptions.target.notebookPath()).toBe('Users/me/renamed/Io.ipynb'),
     );
+
+    // "Notify when finished" moved with the folder (#1391).
+    expect(notifyFinishedEnabled(recentsKey(backendConfig), 'Users/me/renamed/Io.ipynb')).toBe(
+      true,
+    );
+    expect(notifyFinishedEnabled(recentsKey(backendConfig), 'Users/me/project/Io.ipynb')).toBe(
+      false,
+    );
+    resetNotifySettingsForTests();
 
     // `moveAgentStorageKeys` kept the session attached to its original durable key without recreating it.
     expect(mocks.createAgentSession).toHaveBeenCalledTimes(1);
@@ -3259,6 +3275,13 @@ describe('App', () => {
     );
     expect(asked[0]).toMatch(/kernel_usage\/get_usage\/k1/);
     expect(await run('watch-memory', 'off')).toBe(true);
+    // The app says whether its window is the active one (#1391).
+    expect(await run('window-active', 'maybe')).toBe(false);
+    expect(await run('window-active', 'on')).toBe(true);
+    expect(windowActive()).toBe(true);
+    expect(await run('window-active', 'off')).toBe(true);
+    expect(windowActive()).toBe(false);
+    resetWindowActiveForTests();
     vi.unstubAllGlobals();
   });
 
@@ -3336,7 +3359,12 @@ describe('App', () => {
     chooseView(recentsKey(backend.config), 'Io.ipynb', false);
     const place = { cell: 'c1', offset: 4, cells: 3 };
     savePosition(recentsKey(backend.config), 'Io.ipynb', place);
+    // "Notify when finished" follows the rename too (#1391).
+    setNotifyFinishedEnabled(recentsKey(backend.config), 'Io.ipynb', true);
     expect(await run('file-moved', JSON.stringify(move))).toBe(true);
+    expect(notifyFinishedEnabled(recentsKey(backend.config), 'moons/Europa.ipynb')).toBe(true);
+    expect(notifyFinishedEnabled(recentsKey(backend.config), 'Io.ipynb')).toBe(false);
+    resetNotifySettingsForTests();
     expect(chosenView(recentsKey(backend.config), 'moons/Europa.ipynb')).toBe(false);
     expect(readPosition(recentsKey(backend.config), 'moons/Europa.ipynb')).toEqual(place);
     expect(readPosition(recentsKey(backend.config), 'Io.ipynb')).toBeUndefined();
@@ -4589,7 +4617,14 @@ describe('App', () => {
     chooseView('another server', 'work/Orbits.ipynb', true);
     const place = { cell: 'c1', offset: 4, cells: 3 };
     savePosition(server, 'work/Orbits.ipynb', place);
+    // "Notify when finished" is a choice of the notebook too (#1391).
+    setNotifyFinishedEnabled(server, 'work/Orbits.ipynb', true);
+    setNotifyFinishedEnabled('another server', 'work/Orbits.ipynb', true);
     act(() => mocks.onRenamed!('work/Orbits.ipynb', 'work/Kepler.ipynb'));
+    expect(notifyFinishedEnabled(server, 'work/Kepler.ipynb')).toBe(true);
+    expect(notifyFinishedEnabled(server, 'work/Orbits.ipynb')).toBe(false);
+    expect(notifyFinishedEnabled('another server', 'work/Orbits.ipynb')).toBe(true);
+    resetNotifySettingsForTests();
     expect(readPosition(server, 'work/Kepler.ipynb')).toEqual(place);
     expect(readPosition(server, 'work/Orbits.ipynb')).toBeUndefined();
     forgetPositions();
@@ -7305,6 +7340,94 @@ describe('API Reference in the browser (#1178)', () => {
         await waitFor(() => expect(frames()).toHaveLength(0));
         expect(document.querySelector('.content')).not.toHaveClass('reference-open');
         expect(variables()).toBeInTheDocument();
+      });
+    });
+
+    describe('the Variables and Agent toggles over the reference (#1307)', () => {
+      const pane = (tab: 'Variables' | 'Agent') =>
+        screen.queryByRole('complementary', { name: tab });
+      /** `plain` is the no-reference press: the toolbar's label by state, the palette's Show or Hide. */
+      const entries = {
+        command: async (tab: 'Variables' | 'Agent') => {
+          await window.ganymede!.command(`toggle-${tab.toLowerCase()}`);
+        },
+        palette: async (tab: 'Variables' | 'Agent', plain?: 'Show' | 'Hide') => {
+          expect(await window.ganymede!.command('command-palette')).toBe(true);
+          await userEvent.type(await screen.findByRole('combobox', { name: 'Command' }), tab);
+          await userEvent.click(
+            await screen.findByRole('option', {
+              name: new RegExp(plain ? `Show or Hide ${tab}` : `Show ${tab}`),
+            }),
+          );
+        },
+        toolbar: async (tab: 'Variables' | 'Agent', plain?: 'Show' | 'Hide') => {
+          await userEvent.click(screen.getByRole('button', { name: 'More' }));
+          await userEvent.click(
+            await screen.findByRole('menuitem', { name: `${plain || 'Show'} ${tab}` }),
+          );
+        },
+      };
+      /** Opens the inspector on `tab` (or leaves it closed) with the reference down. */
+      const prepare = async (tab: 'Variables' | 'Agent' | undefined) => {
+        await start();
+        if (!tab) return;
+        await entries.command(tab);
+        await waitFor(() => expect(pane(tab)).toBeInTheDocument());
+      };
+
+      for (const [name, enter] of Object.entries(entries)) {
+        describe(`from the ${name}`, () => {
+          for (const tab of ['Variables', 'Agent'] as const) {
+            const other = tab === 'Variables' ? 'Agent' : 'Variables';
+            it(`${tab}: shows the open ${tab} pane and closes the reference`, async () => {
+              await prepare(tab);
+              await opened();
+              await enter(tab);
+              await waitFor(() => expect(frames()).toHaveLength(0));
+              expect(pane(tab)).toBeInTheDocument();
+            });
+            it(`${tab}: switches an open ${other} pane`, async () => {
+              await prepare(other);
+              await opened();
+              await enter(tab);
+              await waitFor(() => expect(frames()).toHaveLength(0));
+              expect(pane(tab)).toBeInTheDocument();
+              expect(pane(other)).not.toBeInTheDocument();
+            });
+            it(`${tab}: opens a closed inspector`, async () => {
+              await prepare(undefined);
+              await opened();
+              await enter(tab);
+              await waitFor(() => expect(frames()).toHaveLength(0));
+              expect(pane(tab)).toBeInTheDocument();
+            });
+            it(`${tab}: with no reference, still toggles`, async () => {
+              await prepare(undefined);
+              await enter(tab, 'Show');
+              await waitFor(() => expect(pane(tab)).toBeInTheDocument());
+              await enter(tab, 'Hide');
+              await waitFor(() => expect(pane(tab)).not.toBeInTheDocument());
+            });
+          }
+        });
+      }
+
+      it('the palette rows read Show over the reference, Show or Hide otherwise', async () => {
+        await start();
+        expect(await window.ganymede!.command('command-palette')).toBe(true);
+        const input = await screen.findByRole('combobox', { name: 'Command' });
+        await userEvent.type(input, 'Variables');
+        expect(
+          await screen.findByRole('option', { name: /Show or Hide Variables/ }),
+        ).toBeInTheDocument();
+        await userEvent.keyboard('{Escape}');
+        await opened();
+        expect(await window.ganymede!.command('command-palette')).toBe(true);
+        await userEvent.type(await screen.findByRole('combobox', { name: 'Command' }), 'Agent');
+        expect(await screen.findByRole('option', { name: /Show Agent/ })).toBeInTheDocument();
+        expect(
+          screen.queryByRole('option', { name: /Show or Hide Agent/ }),
+        ).not.toBeInTheDocument();
       });
     });
 
