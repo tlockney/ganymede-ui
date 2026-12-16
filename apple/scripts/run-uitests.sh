@@ -187,7 +187,9 @@ sample_app() {
 }
 
 start_sampler() {
-  sample_dir="$result_dir/samples"
+  # Absolute: the test runs in the Simulator, from another directory, and CI
+  # passes a relative UITEST_RESULT_DIR.
+  sample_dir="$(cd "$result_dir" && pwd)/samples"
   mkdir -p "$sample_dir"
   export TEST_RUNNER_UITEST_SAMPLE_DIR="$sample_dir"
   (
