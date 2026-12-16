@@ -65,7 +65,18 @@ links, the command line tool and the background server.
   first; its kernel keeps running).
 - Downloads from the page (links with a `download` attribute, files an
   output offers) ask where to save, starting in Downloads.
-- Quitting shuts every kernel down.
+- Quitting shuts every kernel down. When other devices are using this
+  Mac's notebooks, for example over your tailnet, Quit first asks "N devices
+  are using this Mac's notebooks", with Quit and Cancel (Cancel is the
+  default, since quitting ends their work; Escape cancels too). With nobody
+  else connected, or against a Ganymede server that doesn't report
+  connections, it quits without asking.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release. It needs a Ganymede server that reports connected
+  > devices (ganymede#1135, newer than v0.21.0); until the app bundles one,
+  > Quit doesn't ask.
 
 ## Sidebar
 
@@ -210,6 +221,15 @@ Settings > Remotes.
   lists them in sections such as "View commands (app)", and the key you
   add becomes the menu item's key. The system's own items (Show/Hide Sidebar,
   Settings…) keep theirs. See [Keyboard shortcuts](shortcuts.md).
+
+  The palette also lists the sidebar's tabs, one row each, such as **Show
+  Journals in the Sidebar** with its key (`⌥⌘6`), which stays as it is: the tab rows are not
+  rebindable. A row shows that tab, and
+  shows the sidebar first when it is hidden.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
 
 - Help > API Reference opens the bundled cell API reference (for `device`, and
   for `jupyter` and widgets once their packages include the generated docs) in

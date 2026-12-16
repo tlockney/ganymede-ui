@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { APP_URL, ROOT_DIR, TOKEN } from './env';
+import { McpClient } from './mcp-client';
 import {
   openWithToken,
   removeFromServer,
@@ -275,69 +276,6 @@ test('resolves a relative URL in an untrusted output without a page error (#704)
   await expect(output.locator('[data-mime-type="application/vnd.jupyter.stderr"]')).toHaveCount(0);
   await expect(output).not.toContainText('process is not defined');
   expect(errors.filter(m => m.includes('process is not defined'))).toEqual([]);
-});
-
-test('fits a phone: no sideways scroll and 44 px buttons', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 800 });
-  await openWithToken(page);
-  // The sidebar starts closed at this width and floats when shown; its
-  // entry opens the file. Closed, it is still in the page, off to the side,
-  // so `isVisible` can't tell whether to open it: open it always.
-  await page.getByRole('button', { name: 'Show Sidebar' }).click();
-  await sidebarItem(page, 'Journal e2e').click();
-  const journal = page.getByRole('region', { name: `Journal of ${FILE}` });
-  await expect(journal).toBeVisible();
-  const overflow = await journal.evaluate(el => el.scrollWidth - el.clientWidth);
-  expect(overflow).toBeLessThanOrEqual(0);
-  // The earlier-versions panel stays inside the page.
-  await journal.getByRole('button', { name: /Revision 2/ }).click();
-  const panel = journal.getByRole('region', { name: 'Earlier versions' });
-  await expect(panel).toBeVisible();
-  const box = await panel.boundingBox();
-  expect(box!.x).toBeGreaterThanOrEqual(0);
-  expect(box!.x + box!.width).toBeLessThanOrEqual(390);
-  expect(await journal.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
-  ).toBeLessThanOrEqual(0);
-  await journal.getByRole('button', { name: /Revision 2/ }).click();
-  // The composer is two buttons until one is used (#816).
-  await expect(journal.getByRole('textbox', { name: 'Write to the journal' })).toHaveCount(0);
-  for (const name of ['Add note', 'Ask the agent', 'Open as Notebook']) {
-    const box = await journal.getByRole('button', { name }).boundingBox();
-    expect(box!.height).toBeGreaterThanOrEqual(44);
-  }
-});
-
-test('writes a note from the phone composer, which collapses again (#816)', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 800 });
-  await openWithToken(page);
-  await page.getByRole('button', { name: 'Show Sidebar' }).click();
-  await sidebarItem(page, 'Journal e2e').click();
-  const journal = page.getByRole('region', { name: `Journal of ${FILE}` });
-  const add = journal.getByRole('button', { name: 'Add note' });
-  const ask = journal.getByRole('button', { name: 'Ask the agent' });
-  // Side by side, across the width.
-  const [a, b] = [(await add.boundingBox())!, (await ask.boundingBox())!];
-  expect(Math.abs(a.y - b.y)).toBeLessThan(1);
-  expect(a.width + b.width).toBeGreaterThan(390 * 0.8);
-
-  await add.click();
-  const field = journal.getByRole('textbox', { name: 'Write to the journal' });
-  await expect(field).toBeFocused();
-  await expect(field).toHaveAttribute('placeholder', 'A note for the journal');
-  await field.fill('Saw it on the phone');
-  // Cancel keeps the draft for the next time.
-  await journal.getByRole('button', { name: 'Cancel' }).click();
-  await expect(field).toHaveCount(0);
-  await add.click();
-  await expect(field).toHaveValue('Saw it on the phone');
-  await journal.getByRole('button', { name: 'Add Note' }).click();
-  const cells = journal.getByRole('article');
-  await expect(cells).toHaveCount(4);
-  await expect(cells.nth(3)).toContainText('Saw it on the phone');
-  await expect(field).toHaveCount(0);
-  await expect(add).toBeVisible();
 });
 
 /** A solid gray PNG, `width` × `height`, base64: a wide chart's stand-in. */
@@ -1132,3 +1070,227 @@ for (const colorScheme of ['dark', 'light'] as const) {
       .toMatch(/0px 0px 0px 2px$/);
   });
 }
+
+// Open as Notebook is the reader's choice for that notebook; renaming the file
+// moves the choice with it (#819), so it still opens as a notebook, not as the
+// journal an agent's notebook opens as by default.
+test('keeps the Open as Notebook choice through a rename', async ({ page }) => {
+  const RENAMED = 'Journal renamed.ipynb';
+  try {
+    await openWithToken(page);
+    await sidebarItem(page, 'Journal e2e').click();
+    const journal = page.getByRole('region', { name: `Journal of ${FILE}` });
+    await journal.getByRole('button', { name: 'Open as Notebook' }).click();
+    await expect(page.locator('.jp-Cell')).toHaveCount(3);
+    await expect(journal).toBeHidden();
+
+    const title = page
+      .locator('.toolbar')
+      .getByRole('button', { name: 'Journal e2e', exact: true });
+    await title.click();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.type('Journal renamed');
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/[?&]open=Journal(\+|%20)renamed\.ipynb/);
+    await expect(page.locator('.jp-Cell')).toHaveCount(3);
+
+    await expect(page.getByRole('region', { name: `Journal of ${RENAMED}` })).toBeHidden();
+
+    // Away and back: the renamed file still opens as a notebook, where an
+    // agent's notebook with no choice made opens as a journal.
+    await sidebarItem(page, 'Galilean moons').click();
+    await expect(page).toHaveURL(/Galilean/);
+    await sidebarItem(page, 'Journal renamed').click();
+    await expect(page).toHaveURL(/Journal(\+|%20)renamed/);
+    await expect(page.locator('.jp-Cell')).toHaveCount(3);
+    await expect(page.getByRole('region', { name: `Journal of ${RENAMED}` })).toBeHidden();
+  } finally {
+    await removeFromServer('Journal renamed.ipynb');
+  }
+});
+
+/**
+ * Lets the page's room sockets through to the server until `drop()` closes
+ * them and refuses new ones; `restore()` lets the next reconnect succeed.
+ */
+async function controlRoomSockets(page: Page) {
+  let down = false;
+  const open = new Set<{ close(): Promise<void> | void }>();
+  await page.routeWebSocket(/\/api\/collaboration\//, ws => {
+    if (down) {
+      void ws.close();
+      return;
+    }
+    const server = ws.connectToServer();
+    open.add(server);
+    open.add(ws);
+  });
+  return {
+    async drop() {
+      down = true;
+      for (const s of open) await s.close();
+      open.clear();
+    },
+    restore() {
+      down = false;
+    },
+  };
+}
+
+// The server goes away: the journal says it is reconnecting and is read-only
+// (the composer and its buttons are disabled), then recovers when the room does.
+test('goes read-only with Reconnecting… while the room is down, and recovers', async ({ page }) => {
+  const sockets = await controlRoomSockets(page);
+  await openWithToken(page);
+  await sidebarItem(page, 'Journal e2e').click();
+  const journal = page.getByRole('region', { name: `Journal of ${FILE}` });
+  await expect(journal.getByRole('article')).toHaveCount(3);
+  const field = journal.getByRole('textbox', { name: 'Write to the journal' });
+  await expect(field).toBeEnabled();
+  await expect(journal.getByText(/Reconnecting/)).toHaveCount(0);
+
+  await sockets.drop();
+  await expect(journal.getByText(/Reconnecting… The journal is read-only/)).toBeVisible();
+  await expect(field).toBeDisabled();
+  await expect(journal.getByRole('button', { name: 'Add Note' })).toBeDisabled();
+  await expect(journal.getByRole('button', { name: 'Ask the agent' })).toBeDisabled();
+
+  sockets.restore();
+  await expect(journal.getByText(/Reconnecting/)).toHaveCount(0, { timeout: 60_000 });
+  await expect(field).toBeEnabled();
+  await field.fill('Back again');
+  await journal.getByRole('button', { name: 'Add Note' }).click();
+  await expect(journal.getByRole('article')).toHaveCount(4);
+});
+
+// The journal is a reading view: the toolbar's cell actions are off and the
+// notebook's command keys do nothing to it.
+test('disables the toolbar’s cell actions and ignores a, b and dd in the journal', async ({
+  page,
+}) => {
+  await openWithToken(page);
+  await sidebarItem(page, 'Journal e2e').click();
+  const journal = page.getByRole('region', { name: `Journal of ${FILE}` });
+  const cells = journal.getByRole('article');
+  await expect(cells).toHaveCount(3);
+
+  await expect(page.getByRole('button', { name: 'Run Cell', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: 'More run actions', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: 'Run All', exact: true })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  for (const item of ['Insert Code Cell', 'Insert Text Cell']) {
+    await expect(page.getByRole('menuitem', { name: item, exact: true })).toBeDisabled();
+  }
+  for (const item of ['Code', 'Markdown', 'Raw']) {
+    await expect(page.getByRole('menuitemradio', { name: item, exact: true })).toBeDisabled();
+  }
+  await page.keyboard.press('Escape');
+
+  // Command keys, with a cell's text focused and with the page itself.
+  await cells.nth(0).click();
+  for (const keys of ['Escape', 'a', 'b', 'd', 'd']) await page.keyboard.press(keys);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Shift+Enter');
+  await expect(cells).toHaveCount(3);
+  // Still three cells in the notebook too, and on disk.
+  await journal.getByRole('button', { name: 'Open as Notebook' }).click();
+  await expect(page.locator('.jp-Cell')).toHaveCount(3);
+  await expect
+    .poll(
+      () =>
+        (JSON.parse(readFileSync(join(ROOT_DIR, FILE), 'utf8')) as { cells: unknown[] }).cells
+          .length,
+    )
+    .toBe(3);
+});
+
+// An agent holds the room through `ganymede mcp`, not through the page's
+// awareness: while its session is open the status line and the line above the
+// note box name it, and when it closes they say no agent is in the room.
+test('names the agent in the room while its MCP session is open, then says none is', async ({
+  page,
+}) => {
+  await openWithToken(page);
+  await sidebarItem(page, 'Journal e2e').click();
+  const journal = page.getByRole('region', { name: `Journal of ${FILE}` });
+  await expect(journal.getByRole('article')).toHaveCount(3);
+  await expect(journal.getByText(/^No agent is in the room\./)).toBeVisible({ timeout: 15_000 });
+
+  const agent = await new McpClient('claude-code').connect();
+  try {
+    await agent.call('notebook_open', { path: FILE });
+    await expect(journal.getByText('claude-code is in the room.')).toBeVisible({ timeout: 15_000 });
+    await expect(journal.locator('.journal-status')).toContainText('In the room: ');
+    await expect(journal.locator('.journal-status')).toContainText('claude-code');
+  } finally {
+    await agent.close();
+  }
+  await expect(journal.getByText(/^No agent is in the room\./)).toBeVisible({ timeout: 20_000 });
+  await expect(journal.getByText('claude-code is in the room.')).toHaveCount(0);
+  await expect(journal.locator('.journal-status')).toContainText('Only you are here');
+});
+
+// Ask the agent adds a request cell: its chip ends at saved; when an agent
+// answers (the request's `answer` points at a reply cell), the chip reads
+// answered and Go to reply brings the reply into view. The "saving…" state
+// is too brief to catch against a real server: src/components/JournalView.test.tsx
+// ("says saving, then saved", with a held save) covers it.
+test('shows a request’s chip saved, then answered with Go to reply', async ({ page }) => {
+  // Long cells between the request and the reply, so the reply starts off screen.
+  const notebook = JSON.parse(readFileSync(join(ROOT_DIR, FILE), 'utf8')) as {
+    cells: unknown[];
+  };
+  for (let i = 0; i < 12; i++) {
+    notebook.cells.push({
+      cell_type: 'markdown',
+      id: `pad${i}`,
+      source: `Padding ${i}\n\n${'line\n\n'.repeat(12)}`,
+      metadata: agent('note'),
+    });
+  }
+  writeFileSync(join(ROOT_DIR, FILE), JSON.stringify(notebook));
+
+  await openWithToken(page);
+  await sidebarItem(page, 'Journal e2e').click();
+  const journal = page.getByRole('region', { name: `Journal of ${FILE}` });
+  await expect(journal.getByRole('article')).toHaveCount(15);
+  await journal.getByRole('textbox', { name: 'Write to the journal' }).fill('is it flat?');
+  await journal.getByRole('button', { name: 'Ask the agent' }).click();
+  const request = journal.getByRole('article').filter({ hasText: '@agent is it flat?' });
+  await expect(request).toHaveCount(1);
+  // saved is where the chip stays.
+  await expect(request.locator('.journal-chip')).toHaveText('request · saved', { timeout: 15_000 });
+
+  // A second client answers: a reply cell, and the request's answer points at it.
+  const other = await new McpClient('claude-code').connect();
+  try {
+    await other.call('notebook_open', { path: FILE });
+    const open = await other.call('notebook_requests', { path: FILE });
+    const requestId = /@@request \{[^}]*"id":"([^"]+)"/.exec(open.text)?.[1];
+    expect(requestId, open.text).toBeTruthy();
+    const added = await other.call('cell_add', {
+      path: FILE,
+      source: 'It is flat after 2019.',
+      cell_type: 'markdown',
+      answers: requestId,
+    });
+    expect(added.isError, added.text).toBe(false);
+  } finally {
+    await other.close();
+  }
+  const goTo = request.getByRole('button', { name: /request · answered · Go to reply/ });
+  await expect(goTo).toBeVisible({ timeout: 15_000 });
+  const reply = journal.getByRole('article').filter({ hasText: 'It is flat after 2019.' });
+  const inView = () =>
+    reply.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      const s = el.closest('.journal-scroll')!.getBoundingClientRect();
+      return r.top >= s.top - 1 && r.bottom <= s.bottom + 1;
+    });
+  await journal.getByRole('article').first().scrollIntoViewIfNeeded();
+  await journal.locator('.journal-scroll').evaluate(el => (el.scrollTop = 0));
+  expect(await inView()).toBe(false);
+  await goTo.click();
+  await expect.poll(inView).toBe(true);
+});

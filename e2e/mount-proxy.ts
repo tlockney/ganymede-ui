@@ -33,6 +33,8 @@ export type MountProxy = {
    * included: a reconnect attempt shows here even while the machine is away.
    */
   upgrades(): number;
+  /** Answer `api/collaboration/rooms` with this status and no body (a machine without the list); undefined restores it. */
+  setRoomsStatus(status: number | undefined): void;
   /** The machine's own last answer to `api/collaboration/rooms`, before `rooms` replaced it. */
   machineRooms(): { status: number; body: unknown } | undefined;
   stop(): Promise<void>;
@@ -47,6 +49,8 @@ type Options = {
   machineToken: string;
   /** Answer `api/collaboration/rooms` with this in place of the machine's list. */
   rooms?: unknown;
+  /** Answer `api/collaboration/rooms` with this status and no body, as a machine older than ganymede#893 does (404). */
+  roomsStatus?: number;
 };
 
 /**
@@ -91,6 +95,7 @@ export async function startMountProxy(o: Options): Promise<MountProxy> {
   const prefix = `/machines/${o.machineId}/`;
   let down = false;
   let upgrades = 0;
+  let roomsStatus = o.roomsStatus;
   let machineRooms: { status: number; body: unknown } | undefined;
   const sockets = new Set<Socket>();
   /** The page's side of the machine's sockets, which a close frame goes down. */
@@ -124,6 +129,10 @@ export async function startMountProxy(o: Options): Promise<MountProxy> {
     }
     if (path !== undefined && down) {
       res.writeHead(502).end('machine offline');
+      return;
+    }
+    if (path?.startsWith('/api/collaboration/rooms') && roomsStatus !== undefined) {
+      res.writeHead(roomsStatus).end();
       return;
     }
     const up = request(
@@ -213,6 +222,9 @@ export async function startMountProxy(o: Options): Promise<MountProxy> {
       for (const s of sockets) if (!clients.has(s)) s.destroy();
     },
     upgrades: () => upgrades,
+    setRoomsStatus(value) {
+      roomsStatus = value;
+    },
     machineRooms: () => machineRooms,
     stop: () =>
       new Promise<void>(resolve => {
