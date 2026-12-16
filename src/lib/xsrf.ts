@@ -13,8 +13,15 @@
 /** The value of cookie `name`; the last of duplicates wins, as JupyterLab's `getCookie`. */
 export function readCookie(name: string): string | undefined {
   if (typeof document === 'undefined') return undefined;
-  const matches = document.cookie.match('\\b' + name + '=([^;]*)\\b');
-  return matches?.[1];
+  // `document.cookie` lists duplicates most-specific path first; tornado's
+  // parser keeps the last, so the last match is the one the server checks.
+  const prefix = name + '=';
+  let value: string | undefined;
+  for (const part of document.cookie.split(';')) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) value = trimmed.slice(prefix.length);
+  }
+  return value;
 }
 
 const SAFE = new Set(['GET', 'HEAD', 'OPTIONS']);

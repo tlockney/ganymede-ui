@@ -45,7 +45,7 @@ beforeEach(clearCookies);
 afterEach(clearCookies);
 
 describe('readCookie', () => {
-  it('reads a cookie, and the last of duplicates', () => {
+  it('reads a cookie', () => {
     document.cookie = '_xsrf=first; path=/';
     expect(readCookie('_xsrf')).toBe('first');
     expect(readCookie('nope')).toBeUndefined();
@@ -53,9 +53,9 @@ describe('readCookie', () => {
 
   it('takes the last match when the cookie is set twice', () => {
     vi.spyOn(document, 'cookie', 'get').mockReturnValue('_xsrf=old; a=b; _xsrf=new');
-    // Same rule as JupyterLab's getCookie: its regexp finds the first match
-    // unless the jar lists the newer cookie last.
-    expect(readCookie('_xsrf')).toBe('old');
+    // Same rule as JupyterLab's getCookie: tornado keeps the last duplicate.
+    expect(readCookie('_xsrf')).toBe('new');
+    expect(readCookie('xsrf')).toBeUndefined();
     vi.restoreAllMocks();
   });
 });
