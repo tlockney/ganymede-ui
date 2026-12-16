@@ -2931,11 +2931,47 @@ describe('useVariables Expand All and Collapse All (#1195)', () => {
       return { t, ...opened, release, run: () => run };
     };
 
-    it('a refresh mid-run stops the walk and drops the late reply', async () => {
+    // #1431: a refresh landing mid-run resumes the walk on the committed tree. That
+    // tree has no children for `a` or `a/b` (the refresh's fill ran before they were
+    // open), so this also covers the e2e race: an expanded node without children at
+    // the commit is filled by the resumed walk.
+    it('a refresh mid-run drops the late reply and resumes the walk on the new tree', async () => {
       const { t, result, at, isOpen, release, run } = await startRun();
       await act(async () => {
         await result.current.refresh();
       });
+      await waitFor(() => expect(result.current.expandingAll).toBe(false));
+      await waitFor(() => expect(isOpen('a', 'b', 'c')).toBe(true));
+      // The resumed walk reached the depth cap, as an undisturbed run does (row 1).
+      expect(at('a', 'b')?.children?.map(c => c.name)).toEqual(['c']);
+      expect(at('a', 'b', 'c')?.children?.map(c => c.name)).toEqual(['d']);
+      expect(isOpen('a')).toBe(true);
+      expect(isOpen('a', 'b')).toBe(true);
+      expect(isOpen('a', 'b', 'c', 'd')).toBe(false);
+      expect(t.fetched).not.toContain(4);
+      const before = t.fetched.length;
+      await act(async () => {
+        release();
+        await run();
+      });
+      await settle();
+      // The old run's late reply is dropped: it adds no fetch and doesn't restart the flag.
+      expect(t.fetched).toHaveLength(before);
+      expect(isOpen('a', 'b', 'c', 'd')).toBe(false);
+      expect(result.current.expandingAll).toBe(false);
+    });
+
+    it('an error commit mid-run does not resume the walk', async () => {
+      const { t, result, release, run } = await startRun();
+      const original = t.kernel.requestDebug.bind(t.kernel);
+      (t.kernel as unknown as { requestDebug: unknown }).requestDebug = (c: { command: string }) =>
+        c.command === 'inspectVariables'
+          ? { done: Promise.reject(new Error('boom')) }
+          : (original as (c: unknown) => unknown)(c);
+      await act(async () => {
+        await result.current.refresh();
+      });
+      expect(result.current.state.kind).toBe('error');
       expect(result.current.expandingAll).toBe(false);
       const before = t.fetched.length;
       await act(async () => {
@@ -2944,10 +2980,6 @@ describe('useVariables Expand All and Collapse All (#1195)', () => {
       });
       await settle();
       expect(t.fetched).toHaveLength(before);
-      expect(t.fetched).not.toContain(3);
-      expect(at('a', 'b')?.children?.map(c => c.name)).toEqual(['c']);
-      expect(isOpen('a', 'b', 'c')).toBe(false);
-      expect(keyOpen(result, 'a', 'b', 'c')).toBe(false);
       expect(result.current.expandingAll).toBe(false);
     });
 
@@ -3086,6 +3118,24 @@ describe('useVariables Expand All and Collapse All (#1195)', () => {
     expect(isOpen('a')).toBe(true);
     expect(isOpen('a', 'b')).toBe(true);
     expect(isOpen('a', 'b', 'c')).toBe(true);
+  });
+
+  it('an idle refresh with no Expand All running does not start one (#1431)', async () => {
+    const t = treeKernel(...chain());
+    const { result, rerender, at } = await open(t.kernel);
+    await act(async () => {
+      await result.current.toggle(at('a')!);
+    });
+    expect(t.fetched).toEqual([1]);
+    rerender({ k: t.kernel, status: 'busy' });
+    rerender({ k: t.kernel, status: 'idle' });
+    await waitFor(() => expect(at('a')?.children?.[0]?.name).toBe('b'));
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 50));
+    });
+    expect(result.current.expandingAll).toBe(false);
+    // At most a's own refill; no walk went on to b.
+    expect(t.fetched.every(ref => ref === 1)).toBe(true);
   });
 
   it('costs no fetch for a node already loaded (row 8)', async () => {

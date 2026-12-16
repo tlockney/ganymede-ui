@@ -450,12 +450,18 @@ export function useVariables(
   const [history, setHistory] = useState<string[]>([]);
 
   // Expand All (#1195): `expandRunRef` names the run that may still act; a new
-  // run, Collapse All, a kernel change, a focus change or any query change moves
-  // it on and stops the old one.
+  // run, Collapse All, a kernel change, a focus change, any query change, hiding
+  // the panel, or an error / unsupported / no-kernel commit moves it on and stops
+  // the old one. A refresh that commits a tree does not end the person's press
+  // (#1431): `load()` reads `expandingAllRef` before it stops the run, then
+  // starts a new run on the committed tree through `expandAllRef`.
   const [expandingAll, setExpandingAll] = useState(false);
+  const expandingAllRef = useRef(false);
   const expandRunRef = useRef(0);
+  const expandAllRef = useRef<((start: ReadyVariablesState) => Promise<void>) | null>(null);
   const stopExpandAll = useCallback(() => {
     expandRunRef.current++;
+    expandingAllRef.current = false;
     setExpandingAll(false);
   }, []);
 
@@ -798,12 +804,15 @@ export function useVariables(
       for (const id of refreshedById.keys()) pinSeqRef.current.delete(id);
 
       cancelCollectionFilterTimer();
+      // An Expand All that is running when the refresh commits resumes on the
+      // new tree below (#1431); its old run is stopped here.
+      const resume = expandingAllRef.current;
       committedSnapRef.current++;
       stopExpandAll();
       nodeSeqRef.current.clear();
       capabilitiesRef.current = capabilities;
       filteredPathsRef.current = nextFilteredPaths;
-      setState({
+      const committed: ReadyVariablesState = {
         kind: 'ready',
         variables: nodes,
         capabilities,
@@ -811,7 +820,8 @@ export function useVariables(
         query: { ...queryRef.current },
         evalState: evalStateRef.current,
         pinned: mergedPinned,
-      });
+      };
+      setState(committed);
 
       // A page the user asked for during this refresh may differ from the page
       // just committed (#1233). A node expanded for the first time during the
@@ -838,6 +848,11 @@ export function useVariables(
       // load() doesn't re-fetch the eval result, but the commit drops its pending page
       // load: a page step (#1233) or a first expand (#1352).
       if (evalStateRef.current?.kind === 'result') rerequestPages([evalStateRef.current.node]);
+      // Resume after the rerequests, so the walk's own fetches are the latest for
+      // each node. The old run's late replies stay dropped (old snapshot), and
+      // nodes that already have children cost no fetch. A resume needs a commit,
+      // which needs a kernel idle, so this cannot loop.
+      if (resume) void expandAllRef.current?.(committed);
     } catch (e) {
       if (mine === generation.current) {
         committedSnapRef.current++;
@@ -892,48 +907,61 @@ export function useVariables(
     [kernel, loadNodePage],
   );
 
+  const runExpandAll = useCallback(
+    async (start: ReadyVariablesState) => {
+      if (!kernel) return;
+      const run = ++expandRunRef.current;
+      const snap = committedSnapRef.current;
+      const alive = () => run === expandRunRef.current && snap === committedSnapRef.current;
+      expandingAllRef.current = true;
+      setExpandingAll(true);
+      try {
+        let fetches = 0;
+        let level = expandAllRoots(start);
+        for (let depth = 0; depth < EXPAND_ALL_DEPTH && level.length > 0; depth++) {
+          const next: VariableNode[] = [];
+          for (const node of level) {
+            if (!alive()) return;
+            if (!node.variablesReference) continue;
+            let children = node.children;
+            if (!children && fetches >= EXPAND_ALL_BUDGET) continue;
+            const pk = key(node.path);
+            if (!expandedRef.current.has(pk)) {
+              const nextExpanded = new Set(expandedRef.current);
+              nextExpanded.add(pk);
+              expandedRef.current = nextExpanded;
+              setExpanded(nextExpanded);
+            }
+            if (!children) {
+              fetches++;
+              const stored = pagesRef.current.get(pk);
+              children = await loadNodePage(
+                node,
+                stored?.start ?? 0,
+                stored?.pageSize ?? DEFAULT_PAGE_SIZE,
+              );
+              if (!children || !alive()) return;
+            }
+            next.push(...children);
+          }
+          level = next;
+        }
+      } finally {
+        if (run === expandRunRef.current) {
+          expandingAllRef.current = false;
+          setExpandingAll(false);
+        }
+      }
+    },
+    [kernel, loadNodePage],
+  );
+  expandAllRef.current = runExpandAll;
+
   const expandAll = useCallback(async () => {
     const start = stateRef.current;
-    if (start.kind !== 'ready' || !kernel) return;
-    const run = ++expandRunRef.current;
-    const snap = committedSnapRef.current;
-    const alive = () => run === expandRunRef.current && snap === committedSnapRef.current;
-    setExpandingAll(true);
-    try {
-      let fetches = 0;
-      let level = expandAllRoots(start);
-      for (let depth = 0; depth < EXPAND_ALL_DEPTH && level.length > 0; depth++) {
-        const next: VariableNode[] = [];
-        for (const node of level) {
-          if (!alive()) return;
-          if (!node.variablesReference) continue;
-          let children = node.children;
-          if (!children && fetches >= EXPAND_ALL_BUDGET) continue;
-          const pk = key(node.path);
-          if (!expandedRef.current.has(pk)) {
-            const nextExpanded = new Set(expandedRef.current);
-            nextExpanded.add(pk);
-            expandedRef.current = nextExpanded;
-            setExpanded(nextExpanded);
-          }
-          if (!children) {
-            fetches++;
-            const stored = pagesRef.current.get(pk);
-            children = await loadNodePage(
-              node,
-              stored?.start ?? 0,
-              stored?.pageSize ?? DEFAULT_PAGE_SIZE,
-            );
-            if (!children || !alive()) return;
-          }
-          next.push(...children);
-        }
-        level = next;
-      }
-    } finally {
-      if (run === expandRunRef.current) setExpandingAll(false);
-    }
-  }, [kernel, loadNodePage]);
+    if (start.kind !== 'ready') return;
+    await runExpandAll(start);
+  }, [runExpandAll]);
 
   const collapseAll = useCallback(() => {
     stopExpandAll();
