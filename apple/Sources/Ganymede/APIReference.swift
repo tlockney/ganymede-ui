@@ -822,7 +822,7 @@ private struct APIReferenceWebView: NSViewRepresentable {
     let prepareInsert: (() -> Void)?
     let onInserted: (() -> Void)?
     let onLocationChange: ((String?, String?) -> Void)?
-    /// Hidden from VoiceOver and UI tests while the tab isn't shown (#1227).
+    /// Set by the iPad's tab host only (#1227); the Mac ignores it.
     var hidesFromAccessibility = false
 
     func makeCoordinator() -> APIReferenceWebCoordinator {
@@ -888,7 +888,7 @@ private struct APIReferenceWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
-        view.hidesHostFromAccessibility(hidesFromAccessibility)
+        view.hidesFromAccessibility(hidesFromAccessibility)
         context.coordinator.configure(
             insertEnabled: insertEnabled,
             insertTarget: insertTarget,

@@ -155,11 +155,8 @@ struct WebView: UIViewRepresentable {
     /// server's `root_dir` in its window, the app server's root in every
     /// other. On iOS, where nothing verifies, always the app server's.
     var pageRoot: PageRoot
-    /// Takes the web view and its page out of the accessibility tree (#1227).
-    /// An iPad tab that isn't selected keeps its live web view, and SwiftUI's
-    /// `.accessibilityHidden` on the representable doesn't reach the web
-    /// view's own content, so VoiceOver and XCUITest still saw every tab's
-    /// page. Setting it on the `WKWebView` itself does.
+    /// Takes the web view and its page out of the accessibility tree while
+    /// an iPad tab isn't selected (#1227); see `hidesFromAccessibility(_:)`.
     var hidesFromAccessibility = false
 
     func makeCoordinator() -> WebViewCoordinator {
@@ -226,11 +223,7 @@ struct WebView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
-        #if DEBUG
-        UITestWebViewReport.note(
-            "update \(view.url?.lastPathComponent ?? "nil") \(url.query ?? "") want=\(hidesFromAccessibility) host=\(view.superview.map { "\($0.accessibilityElementsHidden)" } ?? "none")")
-        #endif
-        view.hidesHostFromAccessibility(hidesFromAccessibility)
+        view.hidesFromAccessibility(hidesFromAccessibility)
         // Where a parked page returns to when the notebook screen comes back
         // from under a reference (#1185).
         if let superview = view.superview, superview !== store?.parking {
@@ -249,41 +242,6 @@ struct WebView: UIViewRepresentable {
         context.coordinator.onProcessTerminated = onProcessTerminated
         context.coordinator.reloadURL = reloadURL
         context.coordinator.load(url, in: view)
-    }
-}
-
-extension WKWebView {
-    /// Takes the web view and its page out of the accessibility tree, or
-    /// puts them back (#1227). `WKWebView` ignores its own
-    /// `accessibilityElementsHidden` (it reads back false), and SwiftUI's
-    /// `.accessibilityHidden` doesn't reach a representable's view, so the
-    /// flag goes on the view SwiftUI hosts it in.
-    func hidesHostFromAccessibility(_ hidden: Bool) {
-        #if DEBUG
-        // Experiment (#1227): a different level per notebook.
-        let path = url?.absoluteString ?? ""
-        if path.contains("hide-alpha") {
-            let wanted: [Any]? = hidden ? [] : nil
-            if (accessibilityElements == nil) != (wanted == nil) {
-                accessibilityElements = wanted
-                UITestWebViewReport.note("alpha elements \(hidden), reads \(accessibilityElements?.count ?? -1)")
-            }
-            return
-        }
-        if path.contains("hide-beta") {
-            let wanted: [Any]? = hidden ? [] : nil
-            if let host = superview, (host.accessibilityElements == nil) != (wanted == nil) {
-                host.accessibilityElements = wanted
-                UITestWebViewReport.note("beta host elements \(hidden), reads \(host.accessibilityElements?.count ?? -1)")
-            }
-            return
-        }
-        #endif
-        guard let host = superview, host.accessibilityElementsHidden != hidden else { return }
-        host.accessibilityElementsHidden = hidden
-        #if DEBUG
-        UITestWebViewReport.note("set host \(type(of: host)) \(hidden), reads \(host.accessibilityElementsHidden)")
-        #endif
     }
 }
 

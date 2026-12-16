@@ -205,7 +205,8 @@ final class IOSNavigationUITests: GanymedeUITestCase {
             "the hidden reference page is out of the tree")
     }
 
-    /// `waitForTextInWebView`, printing the diagnostics when it times out.
+    /// Waits for `text` anywhere in the tree, as `waitForTextInWebView` does,
+    /// and prints the tree when it times out.
     private func waitForPageText(_ text: String, timeout: TimeInterval, file: StaticString = #filePath, line: UInt = #line) {
         let predicate = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)
         let found = waitUntil(timeout: timeout) {
@@ -238,27 +239,15 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         }
     }
 
-    /// Prints the accessibility tree and the app's own list of web views
-    /// (`UITestWebViewReport`) to the log, and attaches both (#1227).
+    /// Prints the accessibility tree to the log and attaches it, for a
+    /// failure in a run on CI (#1227).
     private func dumpWebViewDiagnostics(_ step: String) {
         let tree = app.debugDescription
-        let appReport = (try? String(
-            contentsOf: rootDir.appendingPathComponent(".uitest-webviews.txt"), encoding: .utf8)) ?? "no app report"
-        print("=== #1227 \(step): XCUI webViews \(app.webViews.count): \(webViewReport())")
-        print("=== #1227 \(step): app report\n\(appReport)")
         print("=== #1227 \(step): tree\n\(tree)\n=== #1227 end")
-        for (name, text) in [("tree", tree), ("app-webviews", appReport)] {
-            let attachment = XCTAttachment(string: text)
-            attachment.name = "\(step) \(name)"
-            attachment.lifetime = .keepAlways
-            add(attachment)
-        }
-    }
-
-    private func webViewReport() -> String {
-        app.webViews.allElementsBoundByIndex.map {
-            "[\($0.frame) hittable=\($0.isHittable) id=\($0.identifier) label=\($0.label.prefix(30)) children=\($0.descendants(matching: .any).count)]"
-        }.joined(separator: " ")
+        let attachment = XCTAttachment(string: tree)
+        attachment.name = "\(step) tree"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     func testIPhoneSwipeBackPreservesPageAndKernelAndOutlineSheetScrolls() throws {
