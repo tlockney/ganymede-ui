@@ -28,6 +28,9 @@ struct IPadTabHost: View {
                     .zIndex(isSelected ? 1 : 0)
             }
         }
+        #if DEBUG
+        .task { await UITestWebViewReport.run() }
+        #endif
     }
 
     @ViewBuilder

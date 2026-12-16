@@ -173,6 +173,10 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         let tabs = elements("ipad-tab")
         XCTAssertTrue(waitUntil(timeout: 10) { tabs.count >= 3 }, "three notebook tabs are open")
 
+        // Diagnostics (#1227): what the tree and the app hold.
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        dumpWebViewDiagnostics("three tabs open")
+
         // Three live web views, one in the tree: the selected tab's.
         XCTAssertTrue(
             waitUntil(timeout: 15) { self.app.webViews.count == 1 },
@@ -205,6 +209,23 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         XCTAssertTrue(
             waitUntil(timeout: 15) { self.app.webViews.count == 1 },
             "back on a notebook, found \(app.webViews.count) web views")
+    }
+
+    /// Prints the accessibility tree and the app's own list of web views
+    /// (`UITestWebViewReport`) to the log, and attaches both (#1227).
+    private func dumpWebViewDiagnostics(_ step: String) {
+        let tree = app.debugDescription
+        let appReport = (try? String(
+            contentsOf: rootDir.appendingPathComponent(".uitest-webviews.txt"), encoding: .utf8)) ?? "no app report"
+        print("=== #1227 \(step): XCUI webViews \(app.webViews.count): \(webViewReport())")
+        print("=== #1227 \(step): app report\n\(appReport)")
+        print("=== #1227 \(step): tree\n\(tree)\n=== #1227 end")
+        for (name, text) in [("tree", tree), ("app-webviews", appReport)] {
+            let attachment = XCTAttachment(string: text)
+            attachment.name = "\(step) \(name)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
     }
 
     private func webViewReport() -> String {
