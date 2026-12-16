@@ -68,7 +68,9 @@ also says XCUITest can't open the iPadOS menu bar; the swipe above does.
 
 Tests: `IOSMenuUITests` (Cell › Run All Cells from the menu bar right after
 launch, with and without the hook; the View menu's keys; ⌘F in a text
-editor tab shows the editor's find bar), `IOSZenUITests` (new test with
+editor tab shows the editor's find bar, choosing Cell › Find… from the
+menu bar because a `typeKey` ⌘F there reached neither the item nor the
+editor on the CI simulator, #1217's key loss), `IOSZenUITests` (new test with
 the hook; its first ⌃⌘Z is retried for #1217's lost presses, noted there
 to remove with that fix), `IOSCloseTabKeyUITests` (⌘W with Close Tab on ⌥⌘W), and unit tests
 for `closeKeyIsFree` and the launch flag.

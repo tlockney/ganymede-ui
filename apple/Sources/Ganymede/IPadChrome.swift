@@ -2339,8 +2339,9 @@ private struct IPadPageButton: View {
     /// Sends Find to the first responder: a text editor tab's
     /// `CodeTextView`, whose find interaction shows its find bar.
     static func findInFirstResponder() {
-        _ = UIApplication.shared.sendAction(
+        let handled = UIApplication.shared.sendAction(
             #selector(UIResponderStandardEditActions.find(_:)), to: nil, from: nil, for: nil)
+        UITestHarness.logMenuCommand("find sent to the first responder: handled=\(handled)")
     }
 
     var body: some View {

@@ -69,11 +69,14 @@ final class IOSMenuUITests: GanymedeUITestCase {
         XCTAssertTrue(toolbar.label.hasSuffix(", t"), "Hide Toolbar shows no ⌥⌘T: \(toolbar.label)")
     }
 
-    /// ⌘F in a text editor tab shows the editor's find bar (#1348):
-    /// Cell › Find… is never disabled, so it takes ⌘F there too, and with no
-    /// page to find in it passes Find on to the editor's text view, as the
-    /// key did while the item was disabled.
-    func testIPadCommandFInATextEditorTabShowsTheEditorsFindBar() throws {
+    /// Cell › Find… (⌘F) in a text editor tab shows the editor's find bar
+    /// (#1348): the item is never disabled, so it takes ⌘F there too, and
+    /// with no page to find in it passes Find on to the editor's text view,
+    /// as the key did while the item was disabled. The test chooses the item
+    /// from the menu bar, which is what ⌘F runs: on the CI simulator a
+    /// `typeKey` ⌘F in the editor reached neither the item nor the editor
+    /// (run 49848649226, both iterations), the key loss #1217 is about.
+    func testIPadFindInATextEditorTabShowsTheEditorsFindBar() throws {
         try XCTSkipUnless(isPad, "iPad-only menu test")
 
         try writeNotebook(relativePath: "menu-find.ipynb", cells: [codeCell("console.log('menu-find');")])
@@ -94,7 +97,7 @@ final class IOSMenuUITests: GanymedeUITestCase {
         let editor = app.textViews["editor-text-view"].firstMatch
         waitFor(editor, timeout: 15)
         editor.tap()
-        // Typing first shows the editor has the keyboard before ⌘F.
+        // Typing first shows the editor is the first responder.
         editor.typeText("delta")
         XCTAssertTrue(waitUntil(timeout: 5) { (editor.value as? String ?? "").contains("delta") })
 
@@ -106,16 +109,19 @@ final class IOSMenuUITests: GanymedeUITestCase {
             format: "identifier != 'find-field' AND (placeholderValue CONTAINS[c] 'find' OR placeholderValue CONTAINS[c] 'search')"
         )).firstMatch
         let findBarShows = { self.app.searchFields.firstMatch.exists || textFieldFind.exists }
-        XCTAssertFalse(findBarShows(), "a find field showed before ⌘F")
+        XCTAssertFalse(findBarShows(), "a find field showed before Find…")
 
-        app.typeKey("f", modifierFlags: .command)
+        let item = try menuBarItem("Find…", in: "Cell")
+        item.tap()
         let shown = waitUntil(timeout: 10, condition: findBarShows)
         let log = (try? String(contentsOf: rootDir.appendingPathComponent("menu-commands.log"), encoding: .utf8)) ?? "(none)"
         print("MENU-LOG:\n\(log)")
         if !shown {
-            print("FIND-PROBE:\n\(app.debugDescription.split(separator: "\n").suffix(80).joined(separator: "\n"))")
+            // The tree without the software keyboard's keys, which filled it.
+            let tree = app.debugDescription.split(separator: "\n").filter { !$0.contains(" Key, ") }
+            print("FIND-PROBE:\n\(tree.suffix(120).joined(separator: "\n"))")
         }
-        XCTAssertTrue(shown, "⌘F in a text editor tab showed no find bar; menu log: \(log)")
+        XCTAssertTrue(shown, "Cell › Find… in a text editor tab showed no find bar; menu log: \(log)")
     }
 
     private var springboard: XCUIApplication {
