@@ -7,4 +7,4 @@ A spike for #1302's Windows keyboard-layout line: `.github/workflows/windows-key
 - A capture-phase listener records each key's `key`, `code` and `getModifierState('AltGraph')`; the job uploads it as `key-events.json` with screenshots.
 - `playwright.windows.config.ts` runs it (`npm run e2e:windows`). The test file isn't a `*.spec.ts`, so the Linux `npm run e2e` never matches it.
 - The branch ran it through a temporary push trigger (green: Russian, Greek, German as above); the trigger came out before merge.
-- #1302's line moved out after the green run.
+- #1302's Windows line now points at this job and its first green run (run 49625134812); nothing by hand is left there.
