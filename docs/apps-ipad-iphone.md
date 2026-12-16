@@ -127,6 +127,11 @@ share (Settings, Shortcuts, links, files), and Tailscale SSH.
   nothing. Give Close Tab another key in Settings › Shortcuts and ⌘W
   does nothing, unless you give it to another command.
 
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release, where ⌘W is the system's Close Window again once
+  > Close Tab has another key.
+
 - On the iPad, the Command Palette also lists the iPad menu's commands that
   it doesn't list itself, such as New Tab, Close Tab, Select Next Tab,
   Show or Hide Terminal Panel, Fill Screen, Bigger Code Font and API
