@@ -228,14 +228,9 @@ struct WebView: UIViewRepresentable {
     func updateUIView(_ view: WKWebView, context: Context) {
         #if DEBUG
         UITestWebViewReport.note(
-            "update \(view.url?.lastPathComponent ?? "nil") \(url.query ?? "") want=\(hidesFromAccessibility) had=\(view.accessibilityElementsHidden)")
+            "update \(view.url?.lastPathComponent ?? "nil") \(url.query ?? "") want=\(hidesFromAccessibility) host=\(view.superview.map { "\($0.accessibilityElementsHidden)" } ?? "none")")
         #endif
-        if view.accessibilityElementsHidden != hidesFromAccessibility {
-            view.accessibilityElementsHidden = hidesFromAccessibility
-            #if DEBUG
-            UITestWebViewReport.note("set, reads \(view.accessibilityElementsHidden)")
-            #endif
-        }
+        view.hidesHostFromAccessibility(hidesFromAccessibility)
         // Where a parked page returns to when the notebook screen comes back
         // from under a reference (#1185).
         if let superview = view.superview, superview !== store?.parking {
@@ -254,6 +249,21 @@ struct WebView: UIViewRepresentable {
         context.coordinator.onProcessTerminated = onProcessTerminated
         context.coordinator.reloadURL = reloadURL
         context.coordinator.load(url, in: view)
+    }
+}
+
+extension WKWebView {
+    /// Takes the web view and its page out of the accessibility tree, or
+    /// puts them back (#1227). `WKWebView` ignores its own
+    /// `accessibilityElementsHidden` (it reads back false), and SwiftUI's
+    /// `.accessibilityHidden` doesn't reach a representable's view, so the
+    /// flag goes on the view SwiftUI hosts it in.
+    func hidesHostFromAccessibility(_ hidden: Bool) {
+        guard let host = superview, host.accessibilityElementsHidden != hidden else { return }
+        host.accessibilityElementsHidden = hidden
+        #if DEBUG
+        UITestWebViewReport.note("set host \(type(of: host)) \(hidden), reads \(host.accessibilityElementsHidden)")
+        #endif
     }
 }
 

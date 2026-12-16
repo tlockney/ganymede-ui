@@ -888,9 +888,7 @@ private struct APIReferenceWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
-        if view.accessibilityElementsHidden != hidesFromAccessibility {
-            view.accessibilityElementsHidden = hidesFromAccessibility
-        }
+        view.hidesHostFromAccessibility(hidesFromAccessibility)
         context.coordinator.configure(
             insertEnabled: insertEnabled,
             insertTarget: insertTarget,

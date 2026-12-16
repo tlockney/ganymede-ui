@@ -236,14 +236,20 @@ class GanymedeUITestCase: XCTestCase {
         waitForEnabled(element("run-button"), timeout: timeout)
     }
 
-    /// The web view on screen. Hidden iPad tabs are out of the accessibility
-    /// tree (#1227), so it is the only one. It waits for that one to exist.
+    /// The web view on screen. Hidden iPad tabs keep their web views in the
+    /// accessibility tree, so `app.webViews.firstMatch` can be another tab's
+    /// (#1190). Falls back to `firstMatch` when none is hittable in time.
     /// The element is bound by index, so pick it again after tabs open,
     /// close or hibernate.
     func selectedWebView(timeout: TimeInterval = 10) -> XCUIElement {
-        let web = app.webViews.firstMatch
-        _ = waitUntil(timeout: timeout) { web.exists }
-        return web
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if let web = app.webViews.allElementsBoundByIndex.first(where: \.isHittable) {
+                return web
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        } while Date() < deadline
+        return app.webViews.firstMatch
     }
 
     func waitForTextInWebView(_ text: String, timeout: TimeInterval = 30, file: StaticString = #filePath, line: UInt = #line) {

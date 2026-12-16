@@ -135,8 +135,8 @@ final class IOSNavigationUITests: GanymedeUITestCase {
 
     /// Tabs that aren't selected keep their web views alive but out of the
     /// accessibility tree, so VoiceOver can't reach a page that isn't on
-    /// screen (#1227). The tree holds one web view whichever tab is selected,
-    /// the reference tab's included, and the alive tab keeps its state.
+    /// screen (#1227). The tree holds the selected tab's page only, the
+    /// reference tab's included, and the alive tab keeps its state.
     func testIPadHiddenTabsWebViewsStayOutOfTheAccessibilityTree() throws {
         try XCTSkipUnless(isPad, "iPad-only multi-WebView tab test")
 
@@ -173,42 +173,56 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         let tabs = elements("ipad-tab")
         XCTAssertTrue(waitUntil(timeout: 10) { tabs.count >= 3 }, "three notebook tabs are open")
 
-        // Diagnostics (#1227): what the tree and the app hold.
-        RunLoop.current.run(until: Date().addingTimeInterval(3))
-        dumpWebViewDiagnostics("three tabs open")
+        // Three live pages, one in the tree: the selected tab's.
+        let notebooks = ["hide-alpha", "hide-beta", "hide-gamma"]
+        assertReachablePages(["hide-gamma"], of: notebooks, "three tabs open, Gamma selected")
 
-        // Three live web views, one in the tree: the selected tab's.
-        XCTAssertTrue(
-            waitUntil(timeout: 15) { self.app.webViews.count == 1 },
-            "only the selected tab's web view is reachable, found \(app.webViews.count): \(webViewReport())")
-
-        // Selecting another tab swaps which one it is, and the count holds.
+        // Selecting another tab swaps which one it is.
         let alphaTab = element("ipad-tab-strip").buttons.matching(NSPredicate(format: "label CONTAINS[c] 'alpha'")).firstMatch
         waitFor(alphaTab, timeout: 10)
         alphaTab.tap()
         waitForTextInWebView("HIDE_ALPHA_LIVE_42", timeout: 15)
-        XCTAssertTrue(
-            waitUntil(timeout: 15) { self.app.webViews.count == 1 },
-            "after switching tabs, found \(app.webViews.count) web views")
-        XCTAssertFalse(
-            app.webViews.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Hide Gamma'")).firstMatch.exists,
-            "another tab's page isn't in the tree")
+        assertReachablePages(["hide-alpha"], of: notebooks, "Alpha selected")
 
-        // The reference tab's web view hides too while a notebook shows.
+        // The reference tab hides every notebook's page, and its own web view
+        // hides while a notebook shows.
         waitFor(element("sidebar-tab-reference"), timeout: 15).tap()
         let entry = app.buttons
             .containing(NSPredicate(format: "label CONTAINS 'jupyter.display'"))
             .firstMatch
         waitFor(entry, timeout: 20).tap()
         waitFor(element("api-reference-view"), timeout: 25)
-        XCTAssertTrue(
-            waitUntil(timeout: 15) { self.app.webViews.count == 1 },
-            "with the reference tab selected, found \(app.webViews.count) web views")
+        assertReachablePages([], of: notebooks, "reference selected")
+        // The heading of the entry it opened at, `jupyter.display(obj, options?)`.
+        let referenceText = app.webViews.staticTexts
+            .containing(NSPredicate(format: "label CONTAINS 'display(obj'")).firstMatch
+        XCTAssertTrue(waitUntil(timeout: 15) { referenceText.exists }, "the reference page is in the tree")
         alphaTab.tap()
         waitForTextInWebView("HIDE_ALPHA_LIVE_42", timeout: 15)
+        assertReachablePages(["hide-alpha"], of: notebooks, "back on Alpha")
         XCTAssertTrue(
-            waitUntil(timeout: 15) { self.app.webViews.count == 1 },
-            "back on a notebook, found \(app.webViews.count) web views")
+            waitUntil(timeout: 15) { !referenceText.exists },
+            "the hidden reference page is out of the tree")
+    }
+
+    /// Asserts that, of `notebooks`, only `expected` have their page in the
+    /// accessibility tree: a page's document is an element labeled with its
+    /// notebook's name. Counting `app.webViews` doesn't work: one page is
+    /// several nested web view elements, and the in-app kernel's web view
+    /// sits inside the page it is lent to (#1227).
+    private func assertReachablePages(
+        _ expected: [String], of notebooks: [String], _ step: String,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        func reachable() -> [String] {
+            notebooks.filter {
+                app.webViews.otherElements.matching(NSPredicate(format: "label == %@", $0)).firstMatch.exists
+            }
+        }
+        if !waitUntil(timeout: 15, condition: { reachable() == expected }) {
+            dumpWebViewDiagnostics(step)
+            XCTFail("\(step): pages in the tree \(reachable()), expected \(expected)", file: file, line: line)
+        }
     }
 
     /// Prints the accessibility tree and the app's own list of web views
