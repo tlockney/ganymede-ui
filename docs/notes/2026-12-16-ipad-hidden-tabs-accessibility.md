@@ -21,7 +21,9 @@ What CI showed (a dump of `app.debugDescription` and, from the app, every
 
 - `WebView` and the reference's web view take `hidesFromAccessibility`, which
   the host sets to `!isSelected`; `updateUIView` calls
-  `WKWebView.hidesFromAccessibility(_:)`. The views stay alive, so scroll,
+  `WKWebView.hidesFromAccessibility(_:)`, in `Touch/WebViewAccessibility.swift`
+  so GanymedeTests-iOS, which compiles `APIReference.swift`, has it too. The
+  views stay alive, so scroll,
   focus, undo and kernels keep.
 - `testIPadHiddenTabsWebViewsStayOutOfTheAccessibilityTree` opens three
   notebooks and the reference and asserts, for each selection, which pages'
