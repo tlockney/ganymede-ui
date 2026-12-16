@@ -461,16 +461,19 @@ export function useVariables(
   const expandAllRef = useRef<((start: ReadyVariablesState) => Promise<void>) | null>(null);
   // What one press (and the resumes after refreshes, #1431) has done: the keys it
   // opened or walked, so a row the person then closed is not reopened, and the
-  // containers it fetched, so resumes share the one budget. A new press resets both.
+  // containers it fetched, so resumes share the one budget (a refetch of a key it
+  // already fetched costs nothing). A new press resets both.
   const expandVisitedRef = useRef<Set<string>>(new Set());
-  const expandFetchesRef = useRef(0);
+  const expandFetchedRef = useRef<Set<string>>(new Set());
   // `expandActivityRef` counts the runs started and `expandStopRef` the stops that
   // are not a refresh's commit. A refresh that overlapped a run (a run was going
   // when it began, or one started while it loaded) and commits after that run
   // ended has a tree that may lack what the run opened, and the run's own fetches
   // may have used references the refresh made stale (#1431). So it resumes the
-  // press if nothing stopped it meanwhile.
+  // press if nothing stopped it meanwhile. `expandActivityAtStopRef` is the run
+  // count at the last stop: only a run started after it belongs to a live press.
   const expandActivityRef = useRef(0);
+  const expandActivityAtStopRef = useRef(0);
   const expandStopRef = useRef(0);
   const endExpandRun = useCallback(() => {
     expandRunRef.current++;
@@ -479,6 +482,7 @@ export function useVariables(
   }, []);
   const stopExpandAll = useCallback(() => {
     expandStopRef.current++;
+    expandActivityAtStopRef.current = expandActivityRef.current;
     endExpandRun();
   }, [endExpandRun]);
 
@@ -827,10 +831,14 @@ export function useVariables(
       // An Expand All that is running when the refresh commits, or that ran while
       // it loaded and was not stopped, resumes on the new tree below (#1431); the
       // old run ends here.
+      // A run going now started after the last stop and overlapped this load, so
+      // it needs no test of its own. A run that started after the last stop and
+      // overlapped this load counts even when a stop came during the load
+      // (Collapse All, then a new press).
       const resume =
-        expandingAllRef.current ||
-        ((runningAtStart || expandActivityRef.current !== activityAtStart) &&
-          expandStopRef.current === stopsAtStart);
+        expandActivityRef.current > expandActivityAtStopRef.current &&
+        (expandActivityRef.current !== activityAtStart ||
+          (runningAtStart && expandStopRef.current === stopsAtStart));
       committedSnapRef.current++;
       endExpandRun();
       nodeSeqRef.current.clear();
@@ -955,7 +963,8 @@ export function useVariables(
             // (#1431). Leave it shut and don't descend.
             if (visited.has(pk) && !expandedRef.current.has(pk)) continue;
             let children = node.children;
-            if (!children && expandFetchesRef.current >= EXPAND_ALL_BUDGET) continue;
+            const fetched = expandFetchedRef.current;
+            if (!children && !fetched.has(pk) && fetched.size >= EXPAND_ALL_BUDGET) continue;
             visited.add(pk);
             if (!expandedRef.current.has(pk)) {
               const nextExpanded = new Set(expandedRef.current);
@@ -964,7 +973,7 @@ export function useVariables(
               setExpanded(nextExpanded);
             }
             if (!children) {
-              expandFetchesRef.current++;
+              fetched.add(pk);
               const stored = pagesRef.current.get(pk);
               children = await loadNodePage(
                 node,
@@ -992,7 +1001,7 @@ export function useVariables(
     const start = stateRef.current;
     if (start.kind !== 'ready') return;
     expandVisitedRef.current = new Set();
-    expandFetchesRef.current = 0;
+    expandFetchedRef.current = new Set();
     await runExpandAll(start);
   }, [runExpandAll]);
 

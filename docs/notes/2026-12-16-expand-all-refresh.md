@@ -31,7 +31,7 @@ The e2e test 'Expand all opens rows three levels down' failed now and then:
     went through. A resumed walk skips a row that is in that set but no longer
     in `expandedRef` (the person closed it, with `toggle`) and does not go below
     it. A new press resets the set.
-  - Budget: `expandFetchesRef` counts the walk's fetches for the press and
+  - Budget: `expandFetchesRef` (a set of fetched keys since round 2) counts the walk's fetches for the press and
     carries over resumes, so a press plus refreshes opens at most
     `EXPAND_ALL_BUDGET` containers, as the README says. A new press resets it.
   - Tests for the flag resets: with either `expandingAllRef.current = false`
@@ -55,4 +55,28 @@ The e2e test 'Expand all opens rows three levels down' failed now and then:
     refresh's own commit is not a stop). Tests: 'a refresh that began before
     the press ...' and 'a refresh that began during the run ...' resume, and
     'Collapse All after the run stops that refresh ...' does not.
+- Review round 2:
+  - Budget: the press keeps the set of containers it fetched
+    (`expandFetchedRef`, replacing the counter), not a count. A refetch of a key
+    in the set costs nothing, so a resume after a commit that lacks children for
+    walked rows can fill them even when the press used the whole budget; only
+    distinct keys count, so the press still opens at most `EXPAND_ALL_BUDGET`.
+    Test: the press spends 98, the resume refetches `a` and needs `b` and `c`
+    (100 in all); a counter that charged the refetch stops it before `c`.
+  - Stop during a refresh: `load()` resumes when a run started after the last
+    stop (`expandActivityAtStopRef`, the run count at `stopExpandAll`) and
+    overlapped the load (started after it began, or was going when it began and
+    nothing stopped it). So Collapse All during a refresh, then a new press that
+    ends before the commit, still resumes. The old test on stops alone dropped
+    it. The `expandingAllRef.current ||` term is gone: a run going at commit
+    started after the last stop and overlapped the load, so it was always
+    covered and removing it fails no test. Tests: the press ends before the
+    commit, and the commit lands while the press is held; 'Collapse All after
+    the run' and 'Collapse All mid-run, then a refresh' stay green.
+  - A new press resets `expandVisitedRef`: test press, close `a`, press again, `a`
+    opens.
+  - Repeat counts, run locally in Chromium (container, ganymede 0.21.0, no
+    retries): 'Expand all opens rows' passed 40 of 40 with `--repeat-each 40`
+    at the round 2 commit, and the whole spec passed (9 of 9). The earlier
+    100 of 100 was at the commit before round 2 (035b4196).
 - Expand All is unreleased, so the docs carry no new note.

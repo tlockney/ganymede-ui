@@ -5,6 +5,11 @@ name: e2e repeat (by hand)
 # it on the fix's branch with the spec (and optionally a test title filter)
 # and a repeat count. Same setup as the `e2e` job in ci.yml; not run on pull
 # requests.
+#
+# Pass `grep` with the test's title: a whole spec times the repeat count may
+# overrun the global timeout below (30 min). GitHub dispatches only a workflow
+# that exists on the default branch, so this can be used on a branch once this
+# file is on `main`.
 on:
   workflow_dispatch:
     inputs:
