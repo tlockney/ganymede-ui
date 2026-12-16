@@ -10,6 +10,6 @@ Because `==` ignores the closures, SwiftUI may keep an older value, so every clo
 
 `IPadTabStoreTests.testIPadTabCommandsEqualityFollowsSceneAndState` covers equal for the same scene and state, and unequal for a different scene id or any one state field.
 
-`IOSCloseTabKeyUITests.testIPadSelectNextTabEnablesWithASecondTab` opens a second tab with ⌘T, presses ⌃Tab and checks the selected tab changed. That shows `canCycle` going from disabled to enabled through the real key command.
+No UI test. A first try opened a second tab with ⌘T, pressed ⌃Tab and checked that the selected tab changed. In the iPad simulator ⌃Tab never reached the app: on CI (UI Tests run 49611857219) and on a local Mac, two tabs stayed with the same one selected two seconds after the key, and XCUITest can't open the iPadOS menu bar to read the item's state (#1159). The test was dropped rather than kept as a check that can't pass.
 
 Not checked: the focus change between two windows in Stage Manager, by hand. Added to ui#1206: with two windows, ⌘T and ⌘W act on the focused one, and Select Next Tab is enabled only in a window with two or more tabs.
