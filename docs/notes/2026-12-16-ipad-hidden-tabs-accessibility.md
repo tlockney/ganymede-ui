@@ -34,11 +34,14 @@ What CI showed (a dump of `app.debugDescription` and, from the app, every
   `.editor` tab's `CodeUITextView`, a representable's view, in the same
   `ZStack`, and CI showed it in the tree with the notebook selected
   (`TextView, identifier: 'editor-text-view', value: HIDDEN_DRAFT_TEXT`).
-  Overriding the text view's `isAccessibilityElement`,
-  `accessibilityElementsHidden` and `accessibilityElements` didn't take it
-  out. `EditorWindow` and `CodeTextView` now take `hidesFromAccessibility`,
-  and `updateUIView` sets the text view's `isHidden` from it: the tab is
-  transparent anyway, and the view keeps its text, selection and undo.
+  On the text view itself, neither `isHidden` nor overriding
+  `isAccessibilityElement`, `accessibilityElementsHidden` and
+  `accessibilityElements` took it out. What works is the web views' fix:
+  the representable now hands SwiftUI a `CodeTextContainer` holding the
+  text view, and `EditorWindow` and `CodeTextView` pass
+  `hidesFromAccessibility` down to it, which empties the container's
+  `accessibilityElements` (nil when shown). The text view keeps its text,
+  selection and undo.
   `testIPadHiddenEditorTabStaysOutOfTheAccessibilityTree` opens a text file
   beside a notebook and asserts its text view leaves the tree when the
   notebook is selected and comes back when the file is.
