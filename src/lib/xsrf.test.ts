@@ -110,6 +110,19 @@ describe('xsrfFetch (#1418)', () => {
     expect(writes.every(w => w.headers.get('X-XSRFToken') === 'fresh-token')).toBe(true);
   });
 
+  it('rejects a write cancelled while the refresh runs, and sends nothing', async () => {
+    const { fetch, sent, release } = fakeFetch({ delay: true });
+    const f = xsrfFetch(BASE, fetch);
+    const ctl = new AbortController();
+    const done = write(f, { signal: ctl.signal });
+    await vi.waitFor(() => expect(refreshes(sent)).toHaveLength(1));
+    ctl.abort();
+    await expect(done).rejects.toThrow();
+    // The refresh never settled; nothing but it went out.
+    expect(sent).toHaveLength(1);
+    release();
+  });
+
   it('sends the write unchanged when the refresh fails, without throwing', async () => {
     const { fetch, sent } = fakeFetch({ fails: true });
     await expect(write(xsrfFetch(BASE, fetch))).resolves.toBeInstanceOf(Response);

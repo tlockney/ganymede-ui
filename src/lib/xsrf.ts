@@ -13,8 +13,9 @@
 /** The value of cookie `name`; the last of duplicates wins, as JupyterLab's `getCookie`. */
 export function readCookie(name: string): string | undefined {
   if (typeof document === 'undefined') return undefined;
-  // `document.cookie` lists duplicates most-specific path first; tornado's
-  // parser keeps the last, so the last match is the one the server checks.
+  // `document.cookie` lists duplicates most-specific path first. Take the
+  // last, as `@jupyterlab/services`' `getCookie` does, so a refreshed write
+  // sends the same value an ordinary one would.
   const prefix = name + '=';
   let value: string | undefined;
   for (const part of document.cookie.split(';')) {
@@ -80,11 +81,33 @@ export function xsrfFetch(
     if (SAFE.has(request.method.toUpperCase()) || request.headers.has('X-XSRFToken')) {
       return send(request);
     }
-    const token = await refreshXsrf(pageBase, send);
+    // A cancelled write (the Run sheet's Cancel) stops waiting at once; the
+    // shared refresh carries no caller's signal and runs on for the others.
+    const token = await untilAborted(refreshXsrf(pageBase, send), request.signal);
     if (!token) return send(request);
     const headers = new Headers(request.headers);
     headers.set('X-XSRFToken', token);
     if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
     return send(new Request(request, { headers }));
   };
+}
+
+/** `promise`, or a rejection with the signal's reason once it aborts. */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | null): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      v => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(v);
+      },
+      e => {
+        signal.removeEventListener('abort', onAbort);
+        reject(e);
+      },
+    );
+  });
 }
