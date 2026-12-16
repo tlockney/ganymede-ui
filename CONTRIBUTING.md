@@ -38,7 +38,12 @@ specs fail, not skip, on a plain `npm run build`.
 It also writes light and dark screenshots to `test-results/screenshots/`,
 the source of the images in `screenshots/`. `npm run e2e:webkit` runs the
 WebKit desktop, iPad and iPhone viewport projects (`e2e-webkit.yml` runs it
-nightly on macOS, #918). Native XCUITest suites (`GanymedeUITests` and
+nightly on macOS, #918). To prove a flake fix, dispatch `e2e-repeat.yml` by
+hand on the branch with a spec, a test title for `grep` and a repeat count
+(default 20); pass `grep`, as a whole spec times 20 may overrun the global
+timeout (30 min). It runs in Chromium and is not part of PR CI (#1431). GitHub
+dispatches only a workflow that exists on the default branch, so this works on
+branches once it is on `main`. Native XCUITest suites (`GanymedeUITests` and
 `GanymedeUITests-iOS`, `apple/scripts/run-uitests.sh`) and automated dark
 and light Fremont Bridge screenshot captures
 (`apple/scripts/capture-screenshots.sh`) run nightly in
@@ -96,9 +101,11 @@ The app is a client of Ganymede's REST and websocket API, which matches
 
 ## Dependency overrides
 
-`package.json` has an `overrides` block. Two entries exist only to clear
-advisories that a dependency's own ranges don't allow:
+`package.json` has an `overrides` block. Three entries exist only to
+clear advisories that a dependency's own ranges don't allow:
 
+- `@jupyterlab/apputils` gets `sanitize-html` 2.18.2. Its own range is
+  `~2.13.1`, which has several sanitize-html advisories (#546).
 - `mermaid` is pinned to 12.4.1. `@jupyterlab/mermaid` asks for `^11`,
   whose `katex ^0.16` has GHSA-238p-pmpm-9mq7; 12.4.1 uses katex 0.18.x.
 - `workbox-build` gets `glob` 15.0.5. `workbox-build` 7.4.1 asks for
@@ -110,6 +117,15 @@ advisories that a dependency's own ranges don't allow:
 Drop an entry once the dependency's own range covers the fix. After any
 change here, run `npm audit` and check that `npm run build` lists the
 same precache entries as before.
+
+`packages/jupyterlab-device` has its own lockfile, so its `package.json`
+repeats the `@jupyterlab/apputils` and `mermaid` overrides and gives
+`@jupyter/builder` `glob` 15.0.5 (1.4.0, its latest, asks for `glob ^13`).
+`@jupyter/builder` only calls `glob.sync` with `cwd` and `absolute`, which
+glob 15 still takes. After a change there, run `npm audit` in that folder
+and check that `npm run build` writes the same code chunks, `style.js` and
+`third-party-licenses.json` in `labextension/static` as before.
+`remoteEntry.*.js` can change its hash with the dependency tree alone.
 
 Report security problems privately, as [SECURITY.md](SECURITY.md) says,
 not in a public issue.
