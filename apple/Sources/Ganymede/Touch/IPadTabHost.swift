@@ -113,6 +113,10 @@ private struct IPadPageTabContentView: View {
 
     private var place: Place { tab.place }
 
+    private var isBetaHidden: Bool {
+        !isSelected && (pageURL?.absoluteString.contains("hide-beta") ?? false)
+    }
+
     private var machineName: String? {
         place.machineID.flatMap(model.machineName(_:))
     }
@@ -203,6 +207,11 @@ private struct IPadPageTabContentView: View {
             }
         }
         .background(surfaceColor)
+        #if DEBUG
+        // Experiment (#1227): SwiftUI drops beta's children while hidden.
+        .accessibilityElement(children: isBetaHidden ? .ignore : .contain)
+        .accessibilityHidden(isBetaHidden)
+        #endif
         // A hidden tab's page is still in the window: it is told it isn't
         // in view, so a journal notifies (#1391).
         .onChange(of: isSelected, initial: true) { _, selected in
