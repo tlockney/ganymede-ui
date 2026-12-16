@@ -82,9 +82,10 @@ key reached it until something was tapped. Closes #1347 and #1217.
   (⌘.) and opens it again (#1248). `IOSKeyDeliveryUITests`: right after a notebook opens, with no
   tap, `B` inserts a cell and `?` opens the overlay; in command mode after a
   tap, B and A insert cells, K and X cut the Markdown cell, J and X cut
-  delete the next, and `?` and H open the overlay; `?` or Enter as the
-  first key after a notebook opens isn't typed in the filter or editor it
-  focused; and keys typed on a new tab don't reach the notebook whose tab
+  delete the next, and `?` and H open the overlay; `?` as the first key
+  after a notebook opens isn't typed in the filter it focused (Enter is
+  covered by the unit tests only: on CI a `typeKey` Return, like Esc,
+  never reached the app, not even its `sendEvent`); and keys typed on a new tab don't reach the notebook whose tab
   was left, and reach it again with no tap when its tab is back. Unit tests:
   `HardwareKeysTests` (the HID usage to `keydown` table) and
   hardware-keys.test.ts (dispatch, focus, dropping, Lumino bindings).

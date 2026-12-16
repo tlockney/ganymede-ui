@@ -88,26 +88,6 @@ final class IOSKeyDeliveryUITests: GanymedeUITestCase {
         XCTAssertFalse(text.contains("?") || text.contains("/"), "the press was typed in the filter: \(text)")
     }
 
-    /// The first key after a notebook opens is Enter: it opens the active
-    /// (Markdown) cell's editor, and WebKit's late duplicate of the press
-    /// would land there and type a newline. The page stops it.
-    func testIPadFirstKeyOpeningAnEditorIsNotTypedInIt() throws {
-        try XCTSkipUnless(isPad, "iPad-only keyboard test")
-        try openNotebook("first-enter.ipynb", prose: "Enter prose", code: "console.log('first-enter');")
-        XCTAssertEqual(editorCount, 1, "one code cell's editor")
-
-        app.typeKey(.return, modifierFlags: [])
-        XCTAssertTrue(
-            waitUntil(timeout: 10) { editorCount == 2 },
-            "Enter right after the notebook opened didn't open the Markdown cell's editor")
-        RunLoop.current.run(until: Date().addingTimeInterval(4))
-        let editor = selectedWebView(timeout: 2).textViews
-            .matching(NSPredicate(format: "value CONTAINS %@", "Enter prose")).firstMatch
-        XCTAssertTrue(editor.exists, "the Markdown cell's editor")
-        let source = (editor.value as? String) ?? ""
-        XCTAssertFalse(source.contains("\n"), "the press was typed in the editor: \(source.debugDescription)")
-    }
-
     /// The keyboard goes with the selected iPad tab: keys typed on another
     /// tab don't reach the notebook whose tab was left (where X would cut
     /// its cells), and reach it again, with no tap, when its tab is back.
