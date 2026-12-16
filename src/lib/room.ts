@@ -33,7 +33,7 @@ import { sameOutputs } from './trust';
 /** `jupyter-collaboration`'s raw message type: a JSON string. */
 const MSG_RAW = 2;
 
-/** y-websocket's awareness query: the server answers with the room's awareness. */
+/** y-websocket's awareness query: Ganymede answers with the room's awareness. */
 const MSG_QUERY_AWARENESS = 3;
 
 /**
@@ -44,8 +44,10 @@ const MSG_QUERY_AWARENESS = 3;
  * sends awareness to the other clients only, and its pings are websocket
  * frames a page never sees, so a lone client in a quiet notebook was
  * dropped and reconnected every 30 s: a moment offline and read-only each
- * time, which could swallow a tap or keystroke. An awareness query gets an
- * answer from any `jupyter-collaboration` server.
+ * time, which could swallow a tap or keystroke. Ganymede answers an
+ * awareness query with the room's awareness. `jupyter-collaboration`
+ * (pycrdt-websocket) ignores the query but echoes the client's own
+ * awareness back to it, so its sockets never went quiet.
  */
 export const KEEPALIVE_AFTER_MS = 10_000;
 

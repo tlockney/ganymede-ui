@@ -634,7 +634,7 @@ describe('NotebookRoom connection', () => {
       const { join } = joining();
       const ws = await socket();
       // The server answers an awareness query with the room's awareness,
-      // as `jupyter-collaboration` servers do; it says nothing else.
+      // as Ganymede does; it says nothing else.
       const send = ws.send.bind(ws);
       ws.send = data => {
         send(data);
