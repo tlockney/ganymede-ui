@@ -259,6 +259,25 @@ extension WKWebView {
     /// `.accessibilityHidden` doesn't reach a representable's view, so the
     /// flag goes on the view SwiftUI hosts it in.
     func hidesHostFromAccessibility(_ hidden: Bool) {
+        #if DEBUG
+        // Experiment (#1227): a different level per notebook.
+        let path = url?.absoluteString ?? ""
+        if path.contains("hide-alpha") {
+            if scrollView.accessibilityElementsHidden != hidden {
+                scrollView.accessibilityElementsHidden = hidden
+                UITestWebViewReport.note("alpha scrollView \(hidden), reads \(scrollView.accessibilityElementsHidden)")
+            }
+            return
+        }
+        if path.contains("hide-beta") {
+            if let content = scrollView.subviews.first(where: { "\(type(of: $0))".contains("Content") }),
+               content.accessibilityElementsHidden != hidden {
+                content.accessibilityElementsHidden = hidden
+                UITestWebViewReport.note("beta content \(hidden), reads \(content.accessibilityElementsHidden)")
+            }
+            return
+        }
+        #endif
         guard let host = superview, host.accessibilityElementsHidden != hidden else { return }
         host.accessibilityElementsHidden = hidden
         #if DEBUG
