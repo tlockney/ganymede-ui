@@ -40,6 +40,11 @@ final class PageModel {
     @ObservationIgnored weak var webView: WKWebView? {
         didSet {
             if webView != nil { Self.attachedPages.add(self) }
+            #if os(iOS)
+            // Made after the tab's selection was set (while the server
+            // starts, say), it starts with the tab's (#1347).
+            (webView as? PageWebView)?.isSelectedTab = tabSelected
+            #endif
             watchWindowActivity()
             flush()
         }
@@ -53,6 +58,10 @@ final class PageModel {
     @ObservationIgnored var tabSelected = true {
         didSet {
             if tabSelected != oldValue { sendWindowActivity() }
+            #if os(iOS)
+            // The keyboard goes with the selected tab (#1217, #1347).
+            (webView as? PageWebView)?.isSelectedTab = tabSelected
+            #endif
         }
     }
 

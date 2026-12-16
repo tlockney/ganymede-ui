@@ -128,19 +128,88 @@ describe('hardware keys from the app (#1347)', () => {
     expect(got).toHaveLength(2);
   });
 
-  it("lets WebKit's keydown in a field through after an app press", () => {
+  /** The app's Enter on the cell, which (as the notebook does) opens an editor. */
+  const enterOpensEditor = () => {
     const { cell } = notebook();
     window.__ganymedeHardwareKey?.(press('Enter', 'Enter', 13));
     vi.advanceTimersByTime(HARDWARE_KEY_WAIT);
-    // The app's Enter went to the cell; now an editor has the focus, and
-    // WebKit's next Enter in it is typing.
     const editor = document.createElement('div');
     editor.setAttribute('contenteditable', 'true');
     cell.append(editor);
-    editor.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }),
-    );
+    return { cell, editor };
+  };
+  const enter = () =>
+    new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true });
+
+  it("stops WebKit's late keydown of a press that moved the focus into a field", () => {
+    const { cell, editor } = enterOpensEditor();
+    // WebKit's duplicate of the app's Enter, 2 s later, lands in the editor
+    // the press opened: it would type a newline there.
+    vi.advanceTimersByTime(2000);
+    const late = enter();
+    editor.dispatchEvent(late);
+    expect(late.defaultPrevented).toBe(true);
+    expect(got.map(e => e.target)).toEqual([cell]);
+    // The next Enter is typing.
+    editor.dispatchEvent(enter());
     expect(got.map(e => e.target)).toEqual([cell, editor]);
+  });
+
+  it("stops WebKit's late `?` in the overlay's filter the press focused, past a Shift", () => {
+    const { cell } = notebook();
+    window.__ganymedeHardwareKey?.(press('?', 'Slash', 191, { shiftKey: true }));
+    vi.advanceTimersByTime(HARDWARE_KEY_WAIT);
+    const filter = document.createElement('input');
+    filter.type = 'search';
+    document.body.append(filter);
+    filter.focus();
+    vi.advanceTimersByTime(500);
+    filter.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Shift', code: 'ShiftLeft', bubbles: true }),
+    );
+    const late = new KeyboardEvent('keydown', {
+      key: '?',
+      code: 'Slash',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    filter.dispatchEvent(late);
+    expect(late.defaultPrevented).toBe(true);
+    expect(got.map(e => [e.target, e.key])).toEqual([
+      [cell, '?'],
+      [filter, 'Shift'],
+    ]);
+  });
+
+  it("lets WebKit's keydown in a field through once something was typed there", () => {
+    const { cell, editor } = enterOpensEditor();
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', bubbles: true }));
+    editor.dispatchEvent(enter());
+    expect(got.map(e => [e.target, e.code])).toEqual([
+      [cell, 'Enter'],
+      [editor, 'KeyA'],
+      [editor, 'Enter'],
+    ]);
+  });
+
+  it("lets WebKit's keydown in a field through after the press's shorter pairing time", () => {
+    const { cell, editor } = enterOpensEditor();
+    vi.advanceTimersByTime(2600);
+    editor.dispatchEvent(enter());
+    expect(got.map(e => e.target)).toEqual([cell, editor]);
+  });
+
+  it("lets WebKit's keydown in a field through after a press dispatched into the field", () => {
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.focus();
+    window.__ganymedeHardwareKey?.(press('Escape', 'Escape', 27));
+    vi.advanceTimersByTime(HARDWARE_KEY_WAIT);
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }),
+    );
+    expect(got.map(e => e.target)).toEqual([input, input]);
   });
 
   it('runs every press when WebKit passes a later press but not the earlier one', () => {

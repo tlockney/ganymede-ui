@@ -2,19 +2,23 @@
 import UIKit
 import WebKit
 
-/// The page's web view on the iPhone and iPad: it hands the page the hardware
-/// keys WebKit doesn't (#1347), and on the iPad it takes the keyboard when a
-/// notebook opens with nothing else holding it (#1217).
+/// The page's web view on the iPhone and iPad. On the iPad it hands the page
+/// the hardware keys WebKit doesn't (#1347), and takes the keyboard when a
+/// notebook opens with nothing else holding it (#1217). On the iPhone it does
+/// neither (#1457).
 final class PageWebView: WKWebView {
-    /// The iPad's: whether it takes the keyboard on its own
+    /// The iPad's: whether it hands the page hardware presses
+    /// (`pressesBegan`) and takes the keyboard on its own
     /// (`claimKeyboardIfFree`).
     var claimsKeyboard = false
 
-    /// Whether its iPad tab is the selected one (`IPadTabHost`). Other
-    /// tabs stay in the window at opacity 0, so a page whose tab was left
-    /// would keep the keyboard, and its notebook would take keys typed for
-    /// the tab on screen. It gives the keyboard up when its tab is left and
-    /// takes it again when its tab comes back, if nothing else has it.
+    /// Whether its iPad tab is the selected one (`PageModel.tabSelected`,
+    /// which `IPadTabHost` sets; the page sets this when it gets the web
+    /// view and when that changes). Other tabs stay in the window at
+    /// opacity 0, so a page whose tab was left would keep the keyboard, and
+    /// its notebook would take keys typed for the tab on screen. It gives
+    /// the keyboard up when its tab is left and takes it again when its tab
+    /// comes back, if nothing else has it.
     var isSelectedTab = true {
         didSet {
             guard isSelectedTab != oldValue else { return }
@@ -29,7 +33,7 @@ final class PageWebView: WKWebView {
     /// use. The page drops a press it got from WebKit itself or that lands
     /// in a field, where WebKit's text input session has it.
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        for press in presses where isSelectedTab && !Self.isOffScreen(self) {
+        for press in presses where claimsKeyboard && isSelectedTab && !Self.isOffScreen(self) {
             guard let key = press.key, let forwarded = Self.hardwareKey(key) else { continue }
             callAsyncJavaScript(
                 "window.__ganymedeHardwareKey && window.__ganymedeHardwareKey(key)",

@@ -43,10 +43,15 @@ key reached it until something was tapped. Closes #1347 and #1217.
 - **Tabs.** Hidden iPad tabs stay in the window at opacity 0, so the
   web view of a tab that was left could keep the keyboard, and with this
   change its notebook would have taken keys typed for the tab on screen.
-  `IPadTabHost` tells each page web view whether its tab is selected
-  (`PageWebView.isSelectedTab`): a page gives the keyboard up when its tab
-  is left, takes it back when the tab returns and nothing else has it, and
-  hands no press to its page while its tab is hidden.
+  The page's `PageModel.tabSelected`, which `IPadTabHost` sets, is passed
+  to its web view (`PageWebView.isSelectedTab`), also when the web view is
+  made after the tab was left (while the server starts, the tab has no web
+  view yet): a page gives the keyboard up when its tab is left, takes it
+  back when the tab returns and nothing else has it, and hands no press to
+  its page while its tab is hidden.
+- **iPhone.** The iPhone's page web view is a `PageWebView` too, but it
+  neither hands presses to the page nor takes the keyboard: nothing
+  documents or tests that there yet (#1457).
 - **Fix, page.** `startHardwareKeys` (src/lib/hardware-keys.ts), started in
   the apps, waits 60 ms and dispatches the press as a `keydown` on the
   focused element, with `keyCode` set (Lumino matches by it). With nothing
@@ -61,7 +66,15 @@ key reached it until something was tapped. Closes #1347 and #1217.
   the press, past a 2 s window, and X cut two cells. As the pairing is one
   for one, a longer window can't lose a press: a `keydown` taken as an
   earlier press's duplicate leaves its own app press unpaired, and that
-  one runs. A press while a field or editor
+  one runs. WebKit's late duplicate can land in a field the press itself
+  focused: `?` opens the overlay, which focuses its filter, and Enter opens
+  a cell's editor, so the duplicate would type `?` or a newline (review of
+  #1449). So the page also stops WebKit's `keydown` in a field when it is
+  the key of the last press it dispatched outside a field, up to 2.5 s
+  after, and nothing (but a modifier alone) was typed in a field since.
+  The window is shorter there, as a `keydown` in a field that isn't the
+  duplicate is typing: an Enter typed in the editor within 2.5 s of the
+  Enter that opened it, with no duplicate in between, is lost. A press while a field or editor
   has the focus is WebKit's, but for Esc: ⌘. goes to the page as Esc
   (`HardwareKey`), so it closes the overlay from its filter and leaves an
   editor.
@@ -69,7 +82,10 @@ key reached it until something was tapped. Closes #1347 and #1217.
   (⌘.) and opens it again (#1248). `IOSKeyDeliveryUITests`: right after a notebook opens, with no
   tap, `B` inserts a cell and `?` opens the overlay; in command mode after a
   tap, B and A insert cells, K and X cut the Markdown cell, J and X cut
-  delete the next, and `?` and H open the overlay. Unit tests:
+  delete the next, and `?` and H open the overlay; `?` or Enter as the
+  first key after a notebook opens isn't typed in the filter or editor it
+  focused; and keys typed on a new tab don't reach the notebook whose tab
+  was left, and reach it again with no tap when its tab is back. Unit tests:
   `HardwareKeysTests` (the HID usage to `keydown` table) and
   hardware-keys.test.ts (dispatch, focus, dropping, Lumino bindings).
 - **Left.** Held keys don't repeat (`pressesBegan` comes once). The hidden

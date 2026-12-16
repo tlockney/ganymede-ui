@@ -62,6 +62,91 @@ final class IOSKeyDeliveryUITests: GanymedeUITestCase {
         XCTAssertTrue(typeShortcut("/", modifierFlags: [.command, .option], retries: 12) { !overlay.exists })
     }
 
+    /// The overlay's filter, empty or not: its value, or its placeholder.
+    private var overlayFilterText: String {
+        let web = selectedWebView(timeout: 2)
+        let search = web.searchFields.firstMatch
+        let field = search.exists ? search : web.textFields.firstMatch
+        return (field.value as? String) ?? ""
+    }
+
+    /// The first key after a notebook opens, with nothing tapped, is `?`:
+    /// it opens the overlay, which focuses its filter, and WebKit's late
+    /// duplicate of the press (#1217) would land there and type `?`. The
+    /// page stops it: the press was dispatched outside a field.
+    func testIPadFirstKeyOpeningTheOverlayIsNotTypedInItsFilter() throws {
+        try XCTSkipUnless(isPad, "iPad-only keyboard test")
+        try openNotebook("first-overlay.ipynb", prose: "Overlay prose", code: "console.log('first-overlay');")
+        let overlay = shortcutsOverlay
+        XCTAssertFalse(overlay.exists)
+        // Typed again while Shift is lost after the launch (#1218): a bare
+        // `/` does nothing in command mode.
+        XCTAssertTrue(typeShortcut("?", modifierFlags: [], retries: 12) { overlay.exists })
+        // WebKit's duplicate came up to 2.2 s after the press on CI.
+        RunLoop.current.run(until: Date().addingTimeInterval(4))
+        let text = overlayFilterText
+        XCTAssertFalse(text.contains("?") || text.contains("/"), "the press was typed in the filter: \(text)")
+    }
+
+    /// The first key after a notebook opens is Enter: it opens the active
+    /// (Markdown) cell's editor, and WebKit's late duplicate of the press
+    /// would land there and type a newline. The page stops it.
+    func testIPadFirstKeyOpeningAnEditorIsNotTypedInIt() throws {
+        try XCTSkipUnless(isPad, "iPad-only keyboard test")
+        try openNotebook("first-enter.ipynb", prose: "Enter prose", code: "console.log('first-enter');")
+        XCTAssertEqual(editorCount, 1, "one code cell's editor")
+
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { editorCount == 2 },
+            "Enter right after the notebook opened didn't open the Markdown cell's editor")
+        RunLoop.current.run(until: Date().addingTimeInterval(4))
+        let editor = selectedWebView(timeout: 2).textViews
+            .matching(NSPredicate(format: "value CONTAINS %@", "Enter prose")).firstMatch
+        XCTAssertTrue(editor.exists, "the Markdown cell's editor")
+        let source = (editor.value as? String) ?? ""
+        XCTAssertFalse(source.contains("\n"), "the press was typed in the editor: \(source.debugDescription)")
+    }
+
+    /// The keyboard goes with the selected iPad tab: keys typed on another
+    /// tab don't reach the notebook whose tab was left (where X would cut
+    /// its cells), and reach it again, with no tap, when its tab is back.
+    func testIPadKeysGoWithTheSelectedTab() throws {
+        try XCTSkipUnless(isPad, "iPad-only keyboard test")
+        try openNotebook("tab-keys.ipynb", prose: "Tab keys prose", code: "console.log('tab-keys');")
+        waitFor(webText("Tab keys prose"), timeout: 10).tap()
+        // Every tab's web view stays in the tree, so this counts the
+        // notebook's editors whichever tab is selected.
+        let editors = { self.app.webViews.textViews.count }
+        let before = editors()
+        XCTAssertEqual(before, 1, "one code cell's editor")
+        app.typeKey("b", modifierFlags: [])
+        XCTAssertTrue(waitUntil(timeout: 10) { editors() == before + 1 }, "B didn't insert a cell")
+
+        let tabs = elements("ipad-tab")
+        XCTAssertTrue(
+            typeShortcut("t", modifierFlags: .command, retries: 12) { tabs.count == 2 },
+            "⌘T didn't open a second tab")
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        app.typeKey("b", modifierFlags: [])
+        app.typeKey("b", modifierFlags: [])
+        RunLoop.current.run(until: Date().addingTimeInterval(4))
+        XCTAssertEqual(editors(), before + 1, "B on the new tab reached the notebook whose tab was left")
+
+        let named = tabs.matching(NSPredicate(format: "label CONTAINS %@", "tab-keys")).firstMatch
+        (named.exists ? named : tabs.element(boundBy: 0)).tap()
+        let prose = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Tab keys prose", "Tab keys prose")
+        XCTAssertTrue(
+            waitUntil(timeout: 10) {
+                self.selectedWebView(timeout: 1).descendants(matching: .any).matching(prose).firstMatch.exists
+            },
+            "the notebook's tab is back")
+        app.typeKey("b", modifierFlags: [])
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { editors() == before + 2 },
+            "B didn't reach the notebook when its tab came back: \(editors()) editors")
+    }
+
     /// #1347: in command mode after a tap on a cell, the notebook's own keys
     /// reach the page: B and A insert cells, K and J move between them, X
     /// cuts one, and `?` and H open the shortcuts overlay.

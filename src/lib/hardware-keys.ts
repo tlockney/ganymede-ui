@@ -14,6 +14,10 @@
  * - an app press that WebKit's `keydown` of the same key came just before is
  *   dropped, and WebKit's `keydown` that comes just after an app press the
  *   page dispatched is stopped before the page's listeners, one for one;
+ * - WebKit's late `keydown` that lands in a field the dispatched press itself
+ *   moved the focus to (`?` opens the overlay and focuses its filter, Enter
+ *   opens a cell's editor) is stopped too, if it comes before any typing
+ *   there;
  * - an app press while a field or an editor has the focus is dropped, as
  *   WebKit's text input session has it, but for Esc.
  */
@@ -55,6 +59,16 @@ const BEFORE = 1000;
  * key leaves its own press from the app unpaired, and that one runs.
  */
 const AFTER = 5000;
+/**
+ * How long after the page dispatched a press WebKit's `keydown` of the key in
+ * a field counts as the same press, when that press moved the focus into the
+ * field. Shorter than `AFTER`: there a `keydown` that isn't the duplicate is
+ * typing, and the window loses it. The duplicate came up to 2 s after the
+ * dispatch on CI.
+ */
+const AFTER_INTO_FIELD = 2500;
+
+const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock']);
 
 /**
  * Where a press goes: the focused element, or with nothing focused (as right
@@ -94,14 +108,33 @@ export function startHardwareKeys(win: Window = window): () => void {
     return paired;
   };
 
+  // The last press the page dispatched, while WebKit's late `keydown` of it
+  // may still land in a field it moved the focus to: cleared when that
+  // `keydown` comes, when a later press is dispatched, and when anything is
+  // typed in a field.
+  let intoField: { code: string; at: number } | undefined;
+
   // Before the page's own listeners (theirs are on the document).
   const record = (e: KeyboardEvent) => {
     if (ours.has(e)) return;
     const at = now();
+    const inField = takesText(e.target as Element | null);
     // WebKit's own of a press already dispatched: the page has it. Not in
     // a field or an editor, where WebKit passes every key and a press is
-    // typing (an app press that went there, Esc, came first and isn't).
-    if (!takesText(e.target as Element | null) && pair(dispatched, e.code, at - AFTER)) {
+    // typing (an app press that went there, Esc, came first and isn't),
+    // unless the press itself took the focus there and nothing was typed
+    // since: then it is the press's duplicate, which would type the key.
+    const last = intoField;
+    // A modifier alone (WebKit passes ⇧, ⌘ and ⌥ as they go down) types
+    // nothing.
+    if (inField && !MODIFIERS.has(e.key)) intoField = undefined;
+    const duplicate = inField
+      ? last !== undefined &&
+        last.code === e.code &&
+        last.at >= at - AFTER_INTO_FIELD &&
+        pair(dispatched, e.code, last.at)
+      : pair(dispatched, e.code, at - AFTER);
+    if (duplicate) {
       e.preventDefault();
       e.stopImmediatePropagation();
       return;
@@ -133,10 +166,15 @@ export function startHardwareKeys(win: Window = window): () => void {
     Object.defineProperty(event, 'keyCode', { get: () => key.keyCode });
     Object.defineProperty(event, 'which', { get: () => key.keyCode });
     ours.add(event);
+    const sent = now();
     dispatched.set(key.code, [
-      ...(dispatched.get(key.code) ?? []).filter(t => t >= now() - AFTER),
-      now(),
+      ...(dispatched.get(key.code) ?? []).filter(t => t >= sent - AFTER),
+      sent,
     ]);
+    // Only a press dispatched outside a field can move the focus into one
+    // and leave its duplicate to be typed there; one into a field (Esc) is
+    // its own.
+    intoField = takesText(el) ? undefined : { code: key.code, at: sent };
     el.dispatchEvent(event);
   };
 
