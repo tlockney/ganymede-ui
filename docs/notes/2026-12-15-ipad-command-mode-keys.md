@@ -92,3 +92,7 @@ key reached it until something was tapped. Closes #1347 and #1217.
 - **Left.** Held keys don't repeat (`pressesBegan` comes once). The hidden
   ⌃⌘Z / ⌥⌘T / ⌘4 buttons in `iPadRoot` stay: menu keys already ran with no
   first responder, so this fix doesn't make them unnecessary.
+
+Review round 2: a test now covers the field branch's `pair` term (a
+duplicate already paired outside a field leaves the next same key typed in
+the field alone), and the `intoField` comment says what clears it.

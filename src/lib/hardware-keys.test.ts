@@ -300,4 +300,19 @@ describe('hardware keys from the app (#1347)', () => {
     stop();
     expect(window.__ganymedeHardwareKey).toBeUndefined();
   });
+  it('a duplicate already paired outside a field does not also stop the next same key typed in the field', () => {
+    const { cell } = notebook();
+    window.__ganymedeHardwareKey?.(press('Enter', 'Enter', 13));
+    vi.advanceTimersByTime(HARDWARE_KEY_WAIT + 300);
+    const dup = enter();
+    cell.dispatchEvent(dup); // WebKit's duplicate, before the focus moved
+    expect(dup.defaultPrevented).toBe(true);
+    const editor = document.createElement('div');
+    editor.setAttribute('contenteditable', 'true');
+    cell.append(editor);
+    vi.advanceTimersByTime(500);
+    const typed = enter();
+    editor.dispatchEvent(typed); // the person's own Enter
+    expect(typed.defaultPrevented).toBe(false);
+  });
 });

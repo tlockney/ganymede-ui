@@ -109,9 +109,10 @@ export function startHardwareKeys(win: Window = window): () => void {
   };
 
   // The last press the page dispatched, while WebKit's late `keydown` of it
-  // may still land in a field it moved the focus to: cleared when that
-  // `keydown` comes, when a later press is dispatched, and when anything is
-  // typed in a field.
+  // may still land in a field it moved the focus to: cleared when a later
+  // press is dispatched and when anything is typed in a field. A duplicate
+  // that came outside the field already took the press from `dispatched`, so
+  // the field branch's `pair` no longer matches it.
   let intoField: { code: string; at: number } | undefined;
 
   // Before the page's own listeners (theirs are on the document).
