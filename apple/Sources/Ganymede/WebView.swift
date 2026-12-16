@@ -226,8 +226,15 @@ struct WebView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
+        #if DEBUG
+        UITestWebViewReport.note(
+            "update \(view.url?.lastPathComponent ?? "nil") \(url.query ?? "") want=\(hidesFromAccessibility) had=\(view.accessibilityElementsHidden)")
+        #endif
         if view.accessibilityElementsHidden != hidesFromAccessibility {
             view.accessibilityElementsHidden = hidesFromAccessibility
+            #if DEBUG
+            UITestWebViewReport.note("set, reads \(view.accessibilityElementsHidden)")
+            #endif
         }
         // Where a parked page returns to when the notebook screen comes back
         // from under a reference (#1185).

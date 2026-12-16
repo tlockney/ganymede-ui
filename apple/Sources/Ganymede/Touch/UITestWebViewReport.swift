@@ -8,6 +8,14 @@ import WebKit
 @MainActor
 enum UITestWebViewReport {
     static let fileName = ".uitest-webviews.txt"
+    private static var notes: [String] = []
+
+    /// Records an event for the report, with the time.
+    static func note(_ text: String) {
+        guard UITestHarness.active != nil else { return }
+        notes.append("\(Date().timeIntervalSince1970) \(text)")
+        if notes.count > 200 { notes.removeFirst(notes.count - 200) }
+    }
 
     static func run() async {
         guard let root = UITestHarness.active?.root else { return }
@@ -26,6 +34,8 @@ enum UITestWebViewReport {
                 collect(window, window: window, into: &lines)
             }
         }
+        lines.append("notes:")
+        lines += notes
         return lines.joined(separator: "\n") + "\n"
     }
 
@@ -59,7 +69,8 @@ enum UITestWebViewReport {
             )
             current = view.superview
         }
-        return "WKWebView \(purpose) frame=\(web.convert(web.bounds, to: window)) url=\(url.prefix(160))\n  "
+        let content = web.scrollView.subviews.first { "\(type(of: $0))".contains("Content") }
+        return "WKWebView \(purpose) now=\(Date().timeIntervalSince1970) content=\(content.map { "\(type(of: $0)) axHidden=\($0.accessibilityElementsHidden)" } ?? "none") frame=\(web.convert(web.bounds, to: window)) url=\(url.prefix(160))\n  "
             + chain.joined(separator: "\n  < ")
     }
 }
