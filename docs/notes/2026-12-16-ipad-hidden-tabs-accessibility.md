@@ -32,9 +32,13 @@ What CI showed (a dump of `app.debugDescription` and, from the app, every
   VoiceOver check. On a failure it prints the tree to the log.
 - Text file tabs too (review of #1451): `IPadTabHost` keeps a hydrated
   `.editor` tab's `CodeUITextView`, a representable's view, in the same
-  `ZStack`. `EditorWindow` and `CodeTextView` take `hidesFromAccessibility`,
-  and `CodeUITextView` answers for itself while it is set: not an element,
-  elements hidden, no children; clearing it gives UIKit's answers back.
+  `ZStack`, and CI showed it in the tree with the notebook selected
+  (`TextView, identifier: 'editor-text-view', value: HIDDEN_DRAFT_TEXT`).
+  Overriding the text view's `isAccessibilityElement`,
+  `accessibilityElementsHidden` and `accessibilityElements` didn't take it
+  out. `EditorWindow` and `CodeTextView` now take `hidesFromAccessibility`,
+  and `updateUIView` sets the text view's `isHidden` from it: the tab is
+  transparent anyway, and the view keeps its text, selection and undo.
   `testIPadHiddenEditorTabStaysOutOfTheAccessibilityTree` opens a text file
   beside a notebook and asserts its text view leaves the tree when the
   notebook is selected and comes back when the file is.

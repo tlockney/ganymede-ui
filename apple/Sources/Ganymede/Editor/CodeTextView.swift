@@ -161,8 +161,13 @@ struct CodeTextView: UIViewRepresentable {
     /// it: a reload from disk with no edits changes nothing else, and the
     /// view must take the new text (#357).
     let generation: Int
-    /// True while its iPad tab isn't selected (#1227); see
-    /// `CodeUITextView.hidesFromAccessibility`.
+    /// True while its iPad tab isn't selected (#1227): `IPadTabHost` keeps
+    /// the tab in its `ZStack`, where `.accessibilityHidden` doesn't reach a
+    /// representable's view, and the text view stayed in the tree, text and
+    /// all. Neither did the text view's own `isAccessibilityElement`,
+    /// `accessibilityElementsHidden` or `accessibilityElements`. Hiding the
+    /// view does; the tab is transparent already, and the view keeps its
+    /// text, selection and undo.
     var hidesFromAccessibility = false
 
     func makeCoordinator() -> CodeTextCoordinator { CodeTextCoordinator(document: document) }
@@ -192,7 +197,7 @@ struct CodeTextView: UIViewRepresentable {
 
     func updateUIView(_ textView: CodeUITextView, context: Context) {
         context.coordinator.sync()
-        textView.hidesFromAccessibility = hidesFromAccessibility
+        if textView.isHidden != hidesFromAccessibility { textView.isHidden = hidesFromAccessibility }
     }
 }
 
