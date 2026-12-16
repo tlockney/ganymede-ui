@@ -11,22 +11,8 @@ name: e2e repeat (by hand)
 # that exists on the default branch, so this can be used on a branch once this
 # file is on `main`.
 on:
-  workflow_dispatch:
-    inputs:
-      spec:
-        description: 'Spec file to run, e.g. e2e/variables-inspector.spec.ts'
-        type: string
-        required: true
-      grep:
-        description: 'Only tests whose title matches this (optional)'
-        type: string
-        required: false
-        default: ''
-      repeat_each:
-        description: 'Times to run each test'
-        type: number
-        required: false
-        default: 20
+  push:
+    branches: [claude/project-thread-g5mbgs-ganymede-ui-1431-repeat]
 
 permissions:
   contents: read
@@ -77,9 +63,9 @@ jobs:
       # --global-timeout (30 min) makes a hang fail the run before the job limit.
       - name: Run the spec
         env:
-          SPEC: ${{ inputs.spec }}
-          GREP: ${{ inputs.grep }}
-          REPEAT: ${{ inputs.repeat_each }}
+          SPEC: e2e/variables-inspector.spec.ts
+          GREP: Expand all opens rows
+          REPEAT: 40
         run: |
           set -euo pipefail
           npx playwright test "$SPEC" --project chromium --repeat-each "$REPEAT" ${GREP:+-g "$GREP"} --retries 0 --trace off --global-timeout=1800000
