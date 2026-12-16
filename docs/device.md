@@ -191,7 +191,8 @@ has the details.
 
 A cell on a server kernel that keeps asking, such as one that calls
 [`device.ui.alert`](https://ganymede-server.com/docs/cell-api/device#device-ui-alert-message-options)
-in a loop, can be stopped without closing the notebook. Every dialog a server kernel raises, and every click prompt in
+in a loop, can be stopped without closing the notebook. Every dialog a
+server kernel raises, and every click prompt in
 a browser, has "Mute `<server>` for this session". It mutes the server the
 kernel runs on, not just the notebook: every notebook of that server at
 once. In the app that is every window; in a browser, every notebook in
