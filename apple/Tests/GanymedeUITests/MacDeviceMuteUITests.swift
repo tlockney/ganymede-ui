@@ -56,9 +56,10 @@ final class MacDeviceMuteUITests: GanymedeUITestCase {
         waitFor(unmuteButton, timeout: 15)
 
         let settings = openDeviceSettings()
-        waitFor(settings.staticTexts["Muted Servers"].firstMatch, timeout: 10)
         let unmute = settings.buttons["Unmute \(serverName)"].firstMatch
-        waitFor(unmute, timeout: 5).click()
+        waitFor(unmute, timeout: 10)
+        XCTAssertTrue(settings.staticTexts["Muted Servers"].exists, "the section's header")
+        unmute.click()
         waitForDisappear(unmute, timeout: 5)
         XCTAssertFalse(settings.staticTexts["Muted Servers"].exists, "the section goes with the last muted server")
 

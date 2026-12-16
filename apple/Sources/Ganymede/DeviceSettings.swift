@@ -83,6 +83,8 @@ struct DeviceSettings: View {
 
     var body: some View {
         Form {
+            // First, so a muted server is in view when the pane opens.
+            MutedHostsSection()
             Section {
                 Toggle("Run Scripts from Shortcuts", isOn: $shortcutRuns)
             } footer: {
@@ -95,7 +97,6 @@ struct DeviceSettings: View {
             SecretsSettingsSection(model: secretsModel) {
                 model.reload()
             }
-            MutedHostsSection()
             if model.notebooks.isEmpty {
                 Section {
                     Text("No notebook has been allowed or denied anything, or given a folder, yet.")
