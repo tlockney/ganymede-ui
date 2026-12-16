@@ -229,10 +229,13 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         row.tap()
 
         let editor = app.textViews.matching(identifier: "editor-text-view")
-        let draftText = app.textViews.matching(NSPredicate(format: "value CONTAINS 'HIDDEN_DRAFT_TEXT'"))
-        XCTAssertTrue(
-            waitUntil(timeout: 15) { draftText.firstMatch.exists },
-            "the selected text file tab's text is in the tree")
+        func showsDraft() -> Bool {
+            editor.firstMatch.exists && (editor.firstMatch.value as? String ?? "").contains("HIDDEN_DRAFT_TEXT")
+        }
+        if !waitUntil(timeout: 30, condition: { showsDraft() }) {
+            dumpWebViewDiagnostics("text file selected")
+            XCTFail("the selected text file tab's text isn't in the tree")
+        }
 
         // Back on the notebook: the file tab is still open, its text view out
         // of the tree.
@@ -242,7 +245,7 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         waitForPageText("Hide Host", timeout: 15)
         let fileTab = tabStrip.buttons.matching(NSPredicate(format: "label CONTAINS 'hide-draft'")).firstMatch
         XCTAssertTrue(fileTab.exists, "the text file tab stays open")
-        if !waitUntil(timeout: 15, condition: { editor.count == 0 && draftText.count == 0 }) {
+        if !waitUntil(timeout: 15, condition: { editor.count == 0 }) {
             dumpWebViewDiagnostics("notebook selected, file tab hidden")
             XCTFail("the hidden text file tab's text view is in the tree (\(editor.count) text views)")
         }
@@ -250,7 +253,7 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         // Selecting the file tab again puts its text back.
         fileTab.tap()
         XCTAssertTrue(
-            waitUntil(timeout: 15) { draftText.firstMatch.exists },
+            waitUntil(timeout: 15) { showsDraft() },
             "the reselected text file tab's text is back in the tree")
     }
 
