@@ -39,14 +39,19 @@ declare global {
 
 /** How long a press waits for WebKit's own `keydown` of it, in ms. */
 export const HARDWARE_KEY_WAIT = 60;
-/** How long before the app's call WebKit's `keydown` counts as the same press. */
-const BEFORE = 250;
+/**
+ * How long before the app's call WebKit's `keydown` counts as the same press.
+ * The app's call can take most of a second to arrive (800 ms on CI); the
+ * pairing is one for one, so a longer wait drops no other press.
+ */
+const BEFORE = 1000;
 /**
  * How long after the page dispatched a press WebKit's `keydown` of the key
- * counts as the same press. On CI the first key after the web view took the
- * keyboard came from WebKit too, 220 ms after the app's (#1217).
+ * counts as the same press. WebKit passes the first key after the web view
+ * takes the keyboard to the page too, late: on CI 220 to 660 ms after the
+ * page dispatched the app's, up to 1.5 s after the press (#1217).
  */
-const AFTER = 750;
+const AFTER = 2000;
 
 /**
  * Where a press goes: the focused element, or with nothing focused (as right
@@ -90,8 +95,10 @@ export function startHardwareKeys(win: Window = window): () => void {
   const record = (e: KeyboardEvent) => {
     if (ours.has(e)) return;
     const at = now();
-    // WebKit's own of a press already dispatched: the page has it.
-    if (pair(dispatched, e.code, at - AFTER)) {
+    // WebKit's own of a press already dispatched: the page has it. Not in
+    // a field or an editor, where WebKit passes every key and a press is
+    // typing (an app press that went there, Esc, came first and isn't).
+    if (!takesText(e.target as Element | null) && pair(dispatched, e.code, at - AFTER)) {
       e.preventDefault();
       e.stopImmediatePropagation();
       return;

@@ -112,8 +112,8 @@ describe('hardware keys from the app (#1347)', () => {
     window.__ganymedeHardwareKey?.(press('b', 'KeyB', 66));
     vi.advanceTimersByTime(HARDWARE_KEY_WAIT);
     expect(got).toHaveLength(1);
-    // WebKit's, 220 ms later, as on CI.
-    vi.advanceTimersByTime(220);
+    // WebKit's, 660 ms later, as on CI.
+    vi.advanceTimersByTime(660);
     const late = new KeyboardEvent('keydown', {
       key: 'b',
       code: 'KeyB',
@@ -128,10 +128,25 @@ describe('hardware keys from the app (#1347)', () => {
     expect(got).toHaveLength(2);
   });
 
+  it("lets WebKit's keydown in a field through after an app press", () => {
+    const { cell } = notebook();
+    window.__ganymedeHardwareKey?.(press('Enter', 'Enter', 13));
+    vi.advanceTimersByTime(HARDWARE_KEY_WAIT);
+    // The app's Enter went to the cell; now an editor has the focus, and
+    // WebKit's next Enter in it is typing.
+    const editor = document.createElement('div');
+    editor.setAttribute('contenteditable', 'true');
+    cell.append(editor);
+    editor.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }),
+    );
+    expect(got.map(e => e.target)).toEqual([cell, editor]);
+  });
+
   it("lets WebKit's keydown through once its pairing time is over", () => {
     const { cell } = notebook();
     window.__ganymedeHardwareKey?.(press('b', 'KeyB', 66));
-    vi.advanceTimersByTime(HARDWARE_KEY_WAIT + 2000);
+    vi.advanceTimersByTime(HARDWARE_KEY_WAIT + 2500);
     cell.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', bubbles: true }));
     expect(got).toHaveLength(2);
   });
