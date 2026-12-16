@@ -465,23 +465,20 @@ export function useVariables(
   // already fetched costs nothing). A new press resets both.
   const expandVisitedRef = useRef<Set<string>>(new Set());
   const expandFetchedRef = useRef<Set<string>>(new Set());
-  // `expandActivityRef` counts the runs started and `expandStopRef` the stops that
-  // are not a refresh's commit. A refresh that overlapped a run (a run was going
-  // when it began, or one started while it loaded) and commits after that run
-  // ended has a tree that may lack what the run opened, and the run's own fetches
-  // may have used references the refresh made stale (#1431). So it resumes the
-  // press if nothing stopped it meanwhile. `expandActivityAtStopRef` is the run
+  // `expandActivityRef` counts the runs started. A refresh that overlapped a run
+  // (a run was going when it began, or one started while it loaded) and commits
+  // after that run ended has a tree that may lack what the run opened, and the
+  // run's own fetches may have used references the refresh made stale (#1431).
+  // So it resumes the press if nothing stopped it meanwhile. `expandActivityAtStopRef` is the run
   // count at the last stop: only a run started after it belongs to a live press.
   const expandActivityRef = useRef(0);
   const expandActivityAtStopRef = useRef(0);
-  const expandStopRef = useRef(0);
   const endExpandRun = useCallback(() => {
     expandRunRef.current++;
     expandingAllRef.current = false;
     setExpandingAll(false);
   }, []);
   const stopExpandAll = useCallback(() => {
-    expandStopRef.current++;
     expandActivityAtStopRef.current = expandActivityRef.current;
     endExpandRun();
   }, [endExpandRun]);
@@ -628,7 +625,6 @@ export function useVariables(
     const mine = ++generation.current;
     const activityAtStart = expandActivityRef.current;
     const runningAtStart = expandingAllRef.current;
-    const stopsAtStart = expandStopRef.current;
     if (!kernel) {
       committedSnapRef.current++;
       stopExpandAll();
@@ -831,14 +827,13 @@ export function useVariables(
       // An Expand All that is running when the refresh commits, or that ran while
       // it loaded and was not stopped, resumes on the new tree below (#1431); the
       // old run ends here.
-      // A run going now started after the last stop and overlapped this load, so
-      // it needs no test of its own. A run that started after the last stop and
-      // overlapped this load counts even when a stop came during the load
-      // (Collapse All, then a new press).
+      // A stop sets the count at the last stop to the run count, so the first term
+      // holds only for a run started after the last stop; the second asks that such
+      // a run overlapped this load. That counts even when a stop came during the
+      // load (Collapse All, then a new press).
       const resume =
         expandActivityRef.current > expandActivityAtStopRef.current &&
-        (expandActivityRef.current !== activityAtStart ||
-          (runningAtStart && expandStopRef.current === stopsAtStart));
+        (expandActivityRef.current !== activityAtStart || runningAtStart);
       committedSnapRef.current++;
       endExpandRun();
       nodeSeqRef.current.clear();

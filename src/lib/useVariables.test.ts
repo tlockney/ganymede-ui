@@ -3053,6 +3053,44 @@ describe('useVariables Expand All and Collapse All (#1195)', () => {
       expect(h.t.fetched).not.toContain(3);
     });
 
+    // A refresh that begins while the walk runs and a stop that lands before it
+    // commits: the commit does not resume the walk, though the run was going when
+    // the load began.
+    const stopsDuringLoad = async (
+      stop: (h: Awaited<ReturnType<typeof startRun>>) => Promise<void>,
+    ) => {
+      const h = await startRun();
+      h.t.roots.push({ name: 'z', ref: 99 });
+      await act(async () => {
+        const r = h.result.current.refresh();
+        await stop(h);
+        await r;
+      });
+      await act(async () => {
+        h.release();
+        await h.run();
+      });
+      await settle();
+      expect(h.t.fetched).not.toContain(99);
+      expect(h.isOpen('z')).toBe(false);
+      expect(h.result.current.expandingAll).toBe(false);
+      return h;
+    };
+
+    it('a refresh mid-run, Collapse All before it commits: no resume (#1431)', async () => {
+      const h = await stopsDuringLoad(async ({ result }) => {
+        result.current.collapseAll();
+      });
+      expect(h.isOpen('a')).toBe(false);
+    });
+
+    it('a refresh mid-run, a focus change before it commits: no resume (#1431)', async () => {
+      const h = await stopsDuringLoad(async ({ result, at }) => {
+        await result.current.focus(['a'], at('a'));
+      });
+      expect(h.t.fetched).not.toContain(3);
+    });
+
     it('a finished run, a closed row, then a refresh: it stays shut, no walk fetches (#1431)', async () => {
       const t = treeKernel(...chain());
       const { result, at, isOpen } = await open(t.kernel);
@@ -3147,7 +3185,7 @@ describe('useVariables Expand All and Collapse All (#1195)', () => {
       });
       await waitFor(() => expect(result.current.expandingAll).toBe(false));
       await settle();
-      return { t, result, isOpen, before };
+      return { t, result, at, isOpen, before };
     };
 
     it('a refresh that began before the press and commits after the run resumes it (#1431)', async () => {
@@ -3239,11 +3277,24 @@ describe('useVariables Expand All and Collapse All (#1195)', () => {
     // The budget counts distinct containers a press fetched, so the resume's refetch
     // of `a` (the press fetched it already) is free. The press fetches `a`, `y` and
     // 96 fillers (98); the resume then refetches `a` and needs `b` and `c`: 100 in
-    // all. A budget that charged the refetch would stop the walk before `c`.
+    // all. The next test pins the free refetch once the budget is spent.
     it('a resume refetches a row the press walked at no cost to the budget (#1431)', async () => {
       const { t, result, isOpen } = await lateCommit(false, { fillers: 96 });
       expect(isOpen('a', 'b', 'c')).toBe(true);
       expect(isOpen('a', 'b', 'c', 'd')).toBe(false);
+      expect(new Set(t.fetched.filter(ref => ref !== 7)).size).toBe(EXPAND_ALL_BUDGET);
+      expect(result.current.expandingAll).toBe(false);
+    });
+
+    // The press spends the whole budget (`a`, `y` and 98 fillers), then the refresh
+    // commits with `a` shut. The resume must still refetch `a`, which the press
+    // fetched already, or `a` stays open with no children.
+    it('a resume refetches a walked row after the press spent the budget (#1431)', async () => {
+      const { t, result, at, isOpen } = await lateCommit(false, { fillers: 98 });
+      expect(t.fetched.filter(ref => ref === 1)).toHaveLength(2);
+      expect(isOpen('a')).toBe(true);
+      expect(at('a')?.children?.map(c => c.name)).toEqual(['b']);
+      expect(isOpen('a', 'b')).toBe(false);
       expect(new Set(t.fetched.filter(ref => ref !== 7)).size).toBe(EXPAND_ALL_BUDGET);
       expect(result.current.expandingAll).toBe(false);
     });
