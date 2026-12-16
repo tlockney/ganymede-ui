@@ -36,8 +36,8 @@ tapped about 40 s after the wake, near the second drop.
   add-cell bar was there.
 
 The server could also echo a client's awareness back to it, as
-y-websocket's reference server does; that is Ganymede's to decide, and the
-client no longer needs it.
+y-websocket's reference server does (tlockney/ganymede#1154); that is
+Ganymede's to decide, and the client no longer needs it.
 
 ### Tests
 
