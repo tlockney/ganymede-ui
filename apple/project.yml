@@ -728,6 +728,7 @@ targets:
       - path: Sources/Ganymede/UITestHarness.swift
       # Places: connected machines (#701).
       - path: Sources/Ganymede/ServerEndpoint.swift
+      - path: Sources/Ganymede/RemoteConnectionGuard.swift
       - path: Sources/Ganymede/ThisMacTypes.swift
       - path: Sources/Ganymede/Place.swift
       - path: Sources/Ganymede/PlaceReachability.swift
@@ -820,6 +821,7 @@ targets:
       - path: Sources/Ganymede/CrashScrub.swift
       - path: Sources/Ganymede/NotebookActions.swift
       - path: Sources/Ganymede/AppURL.swift
+      - path: Sources/Ganymede/JournalNotifications.swift
       - path: Sources/Ganymede/LinkFolders.swift
       - path: Sources/Ganymede/LinkOpener.swift
       - path: Sources/Ganymede/AppMCP.swift
@@ -997,6 +999,7 @@ targets:
       - path: Sources/Ganymede/CrashScrub.swift
       - path: Sources/Ganymede/NotebookActions.swift
       - path: Sources/Ganymede/AppURL.swift
+      - path: Sources/Ganymede/JournalNotifications.swift
       - path: Sources/Ganymede/LinkFolders.swift
       - path: Sources/Ganymede/LinkOpener.swift
       - path: Sources/Ganymede/AppMCP.swift

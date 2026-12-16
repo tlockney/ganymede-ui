@@ -163,6 +163,9 @@ struct ContentView: View {
     /// A reference page's request token: a new value reloads the page even
     /// when the index picks the same one twice.
     @State private var referenceRequest = 0
+    /// The reference as a sheet, on the idiom with neither the iPad's tab nor
+    /// the iPhone's screen (#1209).
+    @State private var referenceSheetShown = false
     /// The iPad's bottom panel (#251): terminals on remotes. The iPhone
     /// has none; its sidebar lists this one's (empty) terminals.
     @State private var panel = PanelController()
@@ -1047,6 +1050,12 @@ struct ContentView: View {
     private func openReferenceOnPhone() {
         sheetState.pendingSettings = false
         sheetState.dismissSettings()
+        guard isPhone else {
+            // The third root's sheet waits for Settings' sheet to finish
+            // closing: one presented during that is dropped (#1209).
+            Self.afterPresentationEnds { referenceSheetShown = true }
+            return
+        }
         let next = phonePathAfterOpeningReference(phonePath)
         if next != phonePath {
             referenceRequest += 1
@@ -1071,9 +1080,12 @@ struct ContentView: View {
             } else {
                 // Neither pad nor phone (no other idiom in this target, whose
                 // family is iPhone and iPad): this stack has no reference
-                // screen to push onto, so Help and Settings › Help would open
-                // nothing (#1209).
+                // screen to push onto, so Help and Settings › Help show the
+                // reference as a sheet, as a secondary scene's do (#1209).
                 NavigationStack { notebook }
+                    .sheet(isPresented: $referenceSheetShown) {
+                        APIReferenceSheet { referenceSheetShown = false }
+                    }
             }
         }
         .focusedSceneValue(\.pageModel, isIPadTabbed ? iPadTabStore.activePageTab?.page : currentPageModel)
@@ -2651,10 +2663,11 @@ struct ContentView: View {
 
     /// Focused scene tab commands for `IPadCommands` (`⌘T`, `⌘W`, `⌃Tab`, etc.).
     private var iPadTabCommandsValue: IPadTabCommands {
-        let folder = currentPlace.isMachine
-            ? (sidebarScope.map { FolderEntry.serverPath($0.folder) } ?? "")
-            : MountedFolders.appFolderName
+        // The closures read live state when the menu runs them: `==` ignores
+        // them, so SwiftUI may keep an older value (#1164), and anything
+        // computed here in the body would be stale by then.
         return IPadTabCommands(
+            id: windowID,
             canClose: iPadTabStore.canCloseActiveTab,
             canCycle: iPadTabStore.sessions.count > 1,
             canCreateConsole: currentPlace.isThisDevice,
@@ -2667,6 +2680,9 @@ struct ContentView: View {
                 )
             },
             newNotebook: {
+                let folder = currentPlace.isMachine
+                    ? (sidebarScope.map { FolderEntry.serverPath($0.folder) } ?? "")
+                    : MountedFolders.appFolderName
                 workspaceLayout.noteContentOpened()
                 iPadTabStore.openNewNotebook(
                     in: folder,
