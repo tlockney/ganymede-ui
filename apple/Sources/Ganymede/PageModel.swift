@@ -191,7 +191,13 @@ final class PageModel {
         // After `forgetPage` until the new page's load commits: a page the
         // scene has dropped may still post.
         guard pageStart >= 0 else { return }
+        let wasOpen = self.state.notebookHasOpened
         if state != self.state { self.state = state }
+        #if os(iOS)
+        // A notebook opening on the iPad takes the keyboard when nothing has
+        // it, so its keys work without a tap first (#1217).
+        if state.notebookHasOpened, !wasOpen { (webView as? PageWebView)?.claimKeyboardSoon() }
+        #endif
         // Ready once it is connected: before that, `open` and
         // `new-notebook` have no backend to act on.
         if !ready, pageStart >= awaitedStart, state.backend != nil {
