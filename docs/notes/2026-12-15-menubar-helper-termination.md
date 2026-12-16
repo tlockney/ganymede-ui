@@ -21,11 +21,10 @@ removes the per-redraw lookups whatever the exact CoreUI path.
 bundle under a running helper, launches a second helper from the new copy
 (the issue's case), and fails on any `CUICatalog` log line from either, or if
 `log show` itself fails. It is a regression guard only: it has not been shown
-to fail with the old renderer. Proof runs of ui-tests.yml on branches with
-`main`'s renderer (claude/ui-1181-proof) and with the fix
-(claude/ui-1181-proof-fixed) were dispatched on 2026-12-15 but sat in the
-macOS runner queue for over two hours and never started, and a hosted runner
-may not reproduce the fault at all. Until a run shows it failing, the
+to fail with the old renderer. Proof runs of ui-tests.yml on 2026-12-15
+both passed: one with `main`'s renderer (claude/ui-1181-proof, UI Tests
+run 49654809548) and one with the fix (claude/ui-1181-proof-fixed, run
+49654814265). So the hosted runner doesn't reproduce the fault, and the
 by-hand check below is the real proof.
 `exitIfUpdatedOnDisk()` is not the cause: it reads only Info.plist and the
 executable's inode, no images, and it already runs first in `performRefresh`.
