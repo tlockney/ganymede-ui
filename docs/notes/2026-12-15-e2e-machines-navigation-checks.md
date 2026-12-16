@@ -17,7 +17,8 @@ Done, in `e2e/`:
   taps on touch) joins `RESPONSIVE_WEBKIT_SPECS` (iPad, iPhone) and also runs in the desktop
   WebKit project, which is the WKWebView check of the `blob:` module.
 - `examples.spec.ts`: 07 UI Frameworks (React table sorts, Preact counts, Lit
-  moon moves; the frameworks load from esm.sh, so it needs the network) and 08
+  moon moves; the frameworks load from esm.sh, so it runs only with
+  `E2E_NETWORK=1`, which the nightly WebKit run sets, not the required e2e job) and 08
   Device Run All with no cell failing.
 - `device-remote.spec.ts`: a permission-free browser fallback test (confirm in
   the modal, file pick dismissed), which also runs on WebKit, and a second page

@@ -90,11 +90,12 @@ async function openExample(page: Page, name: string) {
 
 // The saved React, Preact and Lit output load their framework from esm.sh. Only
 // react is in node_modules (no preact or lit), so the CDN cannot be vendored
-// and the test runs only where E2E_NETWORK=1 (the required CI job stays offline).
+// and the test runs only where E2E_NETWORK=1: the nightly WebKit run
+// (e2e-webkit.yml) sets it; the required CI job stays offline.
 test('07 UI Frameworks: the React table sorts, the Preact counter counts, the Lit moon moves', async ({
   page,
 }) => {
-  test.skip(!process.env.E2E_NETWORK, 'needs the network (esm.sh); set E2E_NETWORK=1');
+  test.skip(process.env.E2E_NETWORK !== '1', 'needs the network (esm.sh); set E2E_NETWORK=1');
   test.setTimeout(180_000);
   await openExample(page, '07 UI Frameworks');
   // Saved outputs, trusted: no Trust Notebook, and a frame for each.
