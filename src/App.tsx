@@ -135,6 +135,8 @@ import { sendTestReport } from './lib/crash-reports';
 import { useSignals } from './lib/useSignal';
 import { fileActions, within } from './lib/file-actions';
 import { moveChosenViews, movePositions } from './lib/journal';
+import { moveNotifyFinished } from './lib/journal-notify-settings';
+import { setWindowActive } from './lib/window-activity';
 import { getLocalRecoveryStore } from './lib/local-recovery';
 import { useFileSearch } from './lib/search';
 import {
@@ -261,6 +263,7 @@ const KEEPS_REFERENCE = new Set([
   'toggle-live-markdown',
   'toggle-wrap-code',
   'watch-memory',
+  'window-active',
   'inspect-variables',
   'shutdown-kernel',
   'shutdown-others',
@@ -367,6 +370,7 @@ export function App() {
       const scope = recentsKey(b.config);
       moveChosenViews(scope, from, to);
       movePositions(scope, from, to);
+      moveNotifyFinished(scope, from, to);
       // The recent consoles in it follow, as the one shown does (#735).
       moveConsoleFolders(scope, from, to);
       moveAgentStorageKeys(scope, from, to);
@@ -496,6 +500,7 @@ export function App() {
         const scope = recentsKey(b.config);
         moveChosenViews(scope, from, to);
         movePositions(scope, from, to);
+        moveNotifyFinished(scope, from, to);
         moveAgentStorageKeys(scope, from, to);
         void getLocalRecoveryStore().moveUnder(scope, from, to);
       }
@@ -596,11 +601,16 @@ export function App() {
   const inspectorTabRef = useRef(inspectorTab);
   inspectorTabRef.current = inspectorTab;
   const toggleInspectorTab = useCallback((tab: InspectorTab) => {
+    // With the API Reference up, a press shows the tab, as ⌃⌥0 does (#1307):
+    // the pane the toggle would hide is one the person can't see, so hiding
+    // it would look like a no-op. The reference goes, then the tab shows.
+    // The callers clear the reference themselves.
+    const referenceUp = !!referenceRef.current;
     // In the Mac and iPad apps, route to the native inspector instead of
     // opening a duplicate web Variables / Agent panel (#123, #249, #276).
     if (showNativeInspector(tab)) return;
     setInspectorOpen(open => {
-      if (open && inspectorTabRef.current === tab) return false;
+      if (open && inspectorTabRef.current === tab && !referenceUp) return false;
       setInspectorTab(tab);
       return true;
     });
@@ -1340,6 +1350,10 @@ export function App() {
       case 'watch-memory':
         if (arg !== 'on' && arg !== 'off') return false;
         setWatchMemory(arg === 'on');
+        return true;
+      case 'window-active':
+        if (arg !== 'on' && arg !== 'off') return false;
+        setWindowActive(arg === 'on');
         return true;
       case 'inspect-variables':
         if (arg !== 'on' && arg !== 'off') return false;
@@ -2083,6 +2097,7 @@ export function App() {
     // With the reference up the inspector can't be seen, and its row shows
     // it (#1259), so the row says Show.
     inspectorOpen: inspectorOpen && !reference,
+    reference: !!reference,
     appCommands,
     native,
     appCommandsAvailable,
@@ -2299,9 +2314,9 @@ export function App() {
               onShowPalette={() => setPaletteOpen(true)}
               onToggleJournal={() => void runCommand.current('toggle-journal')}
               onToggleVariables={() => toggleInspectorTab('variables')}
-              variablesOpen={inspectorOpen && inspectorTab === 'variables'}
+              variablesOpen={inspectorOpen && !reference && inspectorTab === 'variables'}
               onToggleAgent={() => toggleInspectorTab('agent')}
-              agentOpen={inspectorOpen && inspectorTab === 'agent'}
+              agentOpen={inspectorOpen && !reference && inspectorTab === 'agent'}
               specs={specs}
               places={places}
               machine={machineName}
