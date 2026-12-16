@@ -148,7 +148,7 @@ jobs:
           HELPER: apple/build/DerivedData/Build/Products/Debug/Ganymede.app/Contents/Helpers/GanymedeMenuBar.app
           UITEST_ONLY: ${{ inputs.only_testing || '' }}
         run: |
-          if [ -n "$UITEST_ONLY" ] && [ ! -d "$HELPER" ]; then
+          if [ -n "$UITEST_ONLY" ] && [ ! -d "${HELPER%/Contents/*}" ]; then
             echo "Skipped: this run's only_testing built no Mac app."
             exit 0
           fi
