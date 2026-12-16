@@ -33,9 +33,19 @@ What the runs show:
 
 Changes:
 
-- The kernel web view is hidden from accessibility on iOS
-  (`accessibilityElementsHidden`), so neither VoiceOver nor XCUITest waits
-  on its web process.
+- The kernel web view is hidden from accessibility on iOS with an empty
+  `accessibilityElements`, so neither VoiceOver nor XCUITest waits on its
+  web process. The first version set `accessibilityElementsHidden`, which
+  #1227's runs showed reads back false on a `WKWebView` at once (run
+  49753139609), so it hid nothing; its unit test also sat in
+  `KernelHostTests`, which builds for macOS only, and never ran. The empty
+  list is the kernel view's own, so the notebook page it is lent into
+  (`AppKernels.lend` adds it as a subview) keeps its tree.
+  `NotebookIntentsTests.testKernelWebViewIsHiddenFromAccessibility` (iOS)
+  checks the list and element count, lent and not, and that the page's own
+  list is untouched; `testSpinningCellInterruptKeepsAppResponsive` checks
+  the tree: while the cell spins, the notebook page's document (labeled
+  `spin`) is there and the kernel page's (`Ganymede kernels`) is not.
 - `run-uitests.sh` runs a sampler outside the Simulator: a test that sees
   the app stall writes `NAME.request` into `UITEST_SAMPLE_DIR`, and the
   script samples the app and the Simulator's WebKit processes, prints the

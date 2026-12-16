@@ -271,8 +271,11 @@ final class AppKernels: NSObject {
         // Nothing here is for a person, and its page can be busy starting
         // or running kernels: VoiceOver and XCUITest read a web view's tree
         // from its web process, so each read of the app's tree waited on
-        // this one's (#1230).
-        webView.accessibilityElementsHidden = true
+        // this one's (#1230). `accessibilityElementsHidden` doesn't stick on
+        // a `WKWebView` (it reads back false, #1227); no children does. It
+        // is this view's own list, so the notebook page it is lent into
+        // keeps its tree.
+        webView.accessibilityElements = []
         #endif
     }
 

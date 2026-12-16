@@ -303,6 +303,21 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         XCTAssertTrue(busy, "The kernel never went busy after Run")
         expectText("spin-started", timeout: 45, sampling: "spin-no-output")
 
+        // The kernel web view, lent into this page, is out of the tree: its
+        // document (titled "Ganymede kernels") isn't there, while the page's
+        // own (titled with the notebook's name) still is.
+        let kernelPage = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "Ganymede kernels")).firstMatch
+        let notebookPage = app.webViews.otherElements
+            .matching(NSPredicate(format: "label == %@", "spin")).firstMatch
+        let pageFound = waitUntil(timeout: 10) { notebookPage.exists }
+        let kernelFound = kernelPage.exists
+        if !pageFound || kernelFound {
+            print("=== #1230 accessibility tree\n\(app.debugDescription)\n=== #1230 end")
+        }
+        XCTAssertTrue(pageFound, "The notebook page is in the accessibility tree")
+        XCTAssertFalse(kernelFound, "The kernel page is in the accessibility tree")
+
         // While the cell spins: a lookup and an accessibility read.
         assertQuick("Reading Run while the cell spins") { _ = try? run.snapshot() }
         assertQuick("Finding Interrupt while the cell spins") { XCTAssertTrue(interrupt.exists) }
