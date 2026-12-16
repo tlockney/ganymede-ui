@@ -51,7 +51,12 @@ focused-value change, so an item built disabled stays disabled.
 
 Not done: `iPadTabCommands` (New Tab, Close Tab, tab cycling) is a focused
 value too, and Close Tab is left out of the menu while it is nil, so ⌘W
-after a first launch may still reach Close Window. Worth its own issue.
+after a first launch may still reach Close Window. #1394 (the #1164 entry)
+made `IPadTabCommands` `Equatable`, so the items refresh when the scene or
+its enabling state changes, but that doesn't help while the value is nil:
+nothing reaches the menu to compare. Worth its own issue; `KeyScene` could
+hold the scene's tab commands as it holds its Zen toggles. The #1164 entry
+also says XCUITest can't open the iPadOS menu bar; the swipe above does.
 
 Tests: `IOSMenuUITests` (Cell › Run All Cells from the menu bar right after
 launch, with and without the hook; the View menu's keys), `IOSZenUITests` (new test with the
