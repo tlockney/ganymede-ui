@@ -21,7 +21,7 @@ key reached it until something was tapped. Closes #1347 and #1217.
     field (`typeKey` with `.escape`, `"\u{1B}"`, on the app or the web view).
     ⌘., the iPad's Esc, did: UIKit gives it as `UIKeyInputEscape`.
   - Once the web view had taken the keyboard, WebKit passed the first press
-    (`b`) to the page as well, 220 ms after the app's: WebKit asks for an
+    (`b`) to the page as well, 220 to 660 ms after the app's: WebKit asks for an
     input session after the first hardware key in a non-editable element
     (`_seenHardwareKeyDownInNonEditableElement`).
   - The first ⌥⌘T of the second launch arrived as a bare `t`, as #1218
@@ -51,9 +51,11 @@ key reached it until something was tapped. Closes #1347 and #1217.
   focused element, with `keyCode` set (Lumino matches by it). With nothing
   focused it focuses the active cell of the notebook in command mode
   first. Each press runs once: an app press drops when WebKit's `keydown`
-  of the same key came up to 250 ms before, and WebKit's `keydown` up to
-  750 ms after a dispatched app press is stopped at the window before the
-  page's listeners, paired one for one. A press while a field or editor
+  of the same key came up to 1 s before, and WebKit's `keydown` up to
+  2 s after a dispatched app press is stopped at the window before the
+  page's listeners (not in a field, where it is typing), paired one for
+  one. A later run showed the duplicate 660 ms after the page's dispatch,
+  1.5 s after the press, so a 750 ms window missed it. A press while a field or editor
   has the focus is WebKit's, but for Esc: ⌘. goes to the page as Esc
   (`HardwareKey`), so it closes the overlay from its filter and leaves an
   editor.
