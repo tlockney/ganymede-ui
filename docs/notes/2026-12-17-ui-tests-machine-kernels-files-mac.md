@@ -7,7 +7,7 @@ The rest of #1199's open Mac hand checks (#399, #832, #842, #855, #860, #868, #8
 - `MacMachineDeviceAndTerminalUITests`: a machine's remote saved again with SSH only dims File › New Terminal and the panel's + menu's New Terminal, and its "(SSH)" item opens a terminal; with "Let this machine's notebooks use this device" on, `ui.pickDate` and `files.pick` name the machine and the clipboard asks each time; This Mac's own notebook reads the clipboard without asking.
 - `HubSignInWebViewTests` (unit): `HubSignInController`'s own web view loads a page at the Hub's address with a stub `fetch` in the `.defaultClient` world, so Cancel's sweep and the take-back of a replaced mint's token are each seen to send their `DELETE`.
 
-`run-uitests.sh` starts two more servers for these: a `ganymede serve` whose `--gateway-url` points at a port nothing listens on (a machine whose kernels run on a remote that doesn't answer), and a stock `jupyter server` when `jupyter` is installed. The stock tests skip without it; the hosted runner doesn't install `jupyter_server` yet.
+`run-uitests.sh` starts two more servers for these: a `ganymede serve` whose `--gateway-url` points at a port nothing listens on (a machine whose kernels run on a remote that doesn't answer), and a stock `jupyter server` when `jupyter` is installed. The stock tests skip without it; UI Tests now installs `jupyter_server` 2.21.2 in a venv on the macOS runner so they run there.
 
 `placeText` now reads the place menu's title first: on macOS 27 the title is the "Place: …" text and the label is the chevron's ("go down"), so the label-first read from #1470 failed every machine test on the m4mini; macOS 26 leaves the title empty, so it still falls back to the label there.
 
