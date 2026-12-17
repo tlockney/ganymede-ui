@@ -67,10 +67,8 @@ final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
     }
 
     /// The page's text holds `text` (not counting the cells' sources).
-    /// Any web view counts: on macOS 26 the first web view can be another
-    /// tab's, or the page's sheet can be its own.
     private func pageShows(_ text: String) -> Bool {
-        textSnapshots(text).contains { $0.elementType != .textView }
+        hasText(text, in: app.webViews.firstMatch)
     }
 
     /// Picks `title` in the toolbar's run menu.
@@ -248,7 +246,10 @@ final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
         func edit(_ source: String) {
             var frame = CGRect.zero
             XCTAssertTrue(waitUntil(timeout: 15) {
-                guard let editor = self.textSnapshots(source).first(where: { $0.elementType == .textView && !$0.frame.isEmpty })
+                guard let editor = self.textSnapshots(source).first(where: {
+                    $0.elementType == .textView && !$0.frame.isEmpty && !$0.frame.isInfinite
+                        && $0.frame.minX.isFinite && $0.frame.minY.isFinite
+                })
                 else { return false }
                 frame = editor.frame
                 return true
@@ -473,7 +474,11 @@ final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
         let before = groupEdges()
         XCTAssertLessThan(access.frame.maxX, before.min() ?? 0, "Access is left of the group: \(access.frame) \(before)")
         access.click()
-        XCTAssertTrue(waitUntil(timeout: 15) { self.pageShows("This notebook asks to run other notebooks") },
+        // "This notebook asks to {asked}." is three text nodes, which macOS
+        // 26 exposes as separate texts: match the asked part, in any web view.
+        XCTAssertTrue(waitUntil(timeout: 15) {
+            self.textSnapshots("run other notebooks").contains { $0.elementType != .textView }
+        },
                       "The sheet says what the notebook asks for")
         // The sheet's "Use the server's default" boxes: Read, its own cells,
         // then Run.
