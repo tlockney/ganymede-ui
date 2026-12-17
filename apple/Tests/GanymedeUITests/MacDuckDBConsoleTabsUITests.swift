@@ -248,7 +248,9 @@ final class MacDuckDBConsoleTabsUITests: MacMachineUITestCase {
                           "\(what) opens a tab: \(tabTitles())")
             XCTAssertFalse(selectedTitle()?.hasPrefix("Console 1") ?? true, "\(what) leaves the console's tab: \(tabs())")
             selectTab("Console 1")
-            XCTAssertTrue(waitUntil(timeout: 10) { self.hasText("io_radius") },
+            // In the console's own web view: the exported notebook holds
+            // the same statement.
+            XCTAssertTrue(waitUntil(timeout: 10) { self.hasText("io_radius", in: self.selectedWebView(timeout: 2)) },
                           "The console keeps its statement after \(what)")
         }
 

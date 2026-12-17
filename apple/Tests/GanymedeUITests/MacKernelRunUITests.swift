@@ -276,17 +276,35 @@ final class MacKernelRunUITests: MacMachineUITestCase {
     /// restarts on its own data store, and can't read the server's files:
     /// `/api/contents/` answers 403.
     func testTheInAppKernelCantReadTheServersFiles() throws {
+        // Each run prints a new token, and "fresh" only on a kernel that
+        // hasn't run the cell before, so the rerun after the restart can be
+        // told from the first run's output.
         try putInApp("store.ipynb", cells: [
-            codeCell("console.log(['contents', String((await fetch('/api/contents/')).status)].join(' '));"),
+            codeCell("console.log(['contents', String((await fetch('/api/contents/')).status), "
+                + "globalThis.seen ? 'warm' : 'fresh', Math.random().toString(36).slice(2, 10)].join(' ')); "
+                + "globalThis.seen = true;"),
         ])
         try openOnThisMac("store.ipynb")
+        /// The tokens of the output lines that read `contents 403 fresh <token>`.
+        func freshTokens() -> Set<String> {
+            var found = Set<String>()
+            for node in textSnapshots("contents 403 fresh ", in: app.webViews.firstMatch) where node.elementType != .textView {
+                for field in [node.label, node.title, node.value as? String ?? ""] {
+                    guard let range = field.range(of: "contents 403 fresh ") else { continue }
+                    let token = field[range.upperBound...].prefix { $0.isLetter || $0.isNumber }
+                    if !token.isEmpty { found.insert(String(token)) }
+                }
+            }
+            return found
+        }
         runSelected()
-        XCTAssertTrue(waitUntil(timeout: 30) { self.pageShows("contents 403") },
+        var first = Set<String>()
+        XCTAssertTrue(waitUntil(timeout: 30) { first = freshTokens(); return !first.isEmpty },
                       "/api/contents/ answers 403")
         runMenu("Restart & Run All")
         if app.sheets.buttons["Restart"].waitForExistence(timeout: 3) { app.sheets.buttons["Restart"].click() }
-        XCTAssertTrue(waitUntil(timeout: 30) { self.chip.contains("Idle") }, "It restarts: \(chip)")
-        XCTAssertTrue(pageShows("contents 403"), "And still answers 403")
+        XCTAssertTrue(waitUntil(timeout: 30) { !freshTokens().subtracting(first).isEmpty },
+                      "After Restart & Run All the cell runs again on a fresh kernel and still gets 403: \(freshTokens())")
     }
 }
 #endif
