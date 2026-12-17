@@ -23,8 +23,7 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
 
     private func didntAnswer() -> XCUIElementQuery {
         app.windows.firstMatch.descendants(matching: .any)
-            .matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@ OR title CONTAINS %@",
-                                  "didn’t answer", "didn’t answer", "didn’t answer"))
+            .matching(textPredicate(containing: "didn’t answer"))
     }
 
     /// Right-clicks `row` and waits for its menu, which every row's has
@@ -309,7 +308,7 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
         field.typeText("findable-name")
         XCTAssertTrue(anyText("findable-name").waitForExistence(timeout: 15) && waitUntil(timeout: 15) {
             self.element("navigator-sidebar").descendants(matching: .any)
-                .matching(NSPredicate(format: "label CONTAINS 'findable-name' OR value CONTAINS 'findable-name'"))
+                .matching(textPredicate(containing: "findable-name"))
                 .allElementsBoundByIndex.contains { $0.elementType != .textField }
         }, "Find lists the machine's file by name")
 
@@ -320,7 +319,7 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
         field.typeText("zebraquartz")
         XCTAssertTrue(waitUntil(timeout: 20) {
             self.element("navigator-sidebar").descendants(matching: .any)
-                .matching(NSPredicate(format: "label CONTAINS 'other' OR value CONTAINS 'other'"))
+                .matching(textPredicate(containing: "other"))
                 .firstMatch.exists
         }, "Find with Contents lists the machine's notebook that holds the word")
     }
@@ -341,7 +340,7 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
             .matching(NSPredicate(format: "label CONTAINS 'journal-one'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20), "Journals lists the agent's notebook")
         XCTAssertTrue(list.descendants(matching: .any)
-            .matching(NSPredicate(format: "label CONTAINS 'test-agent' OR value CONTAINS 'test-agent'")).firstMatch.exists,
+            .matching(textPredicate(containing: "test-agent")).firstMatch.exists,
                       "The row names the agent")
 
         try controlServer("stop")
@@ -478,8 +477,7 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
         XCTAssertTrue(element("folder-sidebar").exists, "The tab has its own sidebar, not a blank window")
         XCTAssertTrue(waitUntil(timeout: 20) {
             self.app.windows.firstMatch.descendants(matching: .any)
-                .matching(NSPredicate(format: "value == %@ OR label == %@",
-                                      "“\(self.machine)” didn’t answer.", "“\(self.machine)” didn’t answer."))
+                .matching(self.textPredicate(containing: "“\(self.machine)” didn’t answer.", exact: true))
                 .firstMatch.exists
         }, "The folder says the machine didn't answer")
         XCTAssertTrue(waitUntil(timeout: 30) { self.offlineLine().count == 1 }, "Then the offline line shows")
@@ -505,8 +503,7 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
         rename.click()
         XCTAssertTrue(waitUntil(timeout: 20) {
             self.app.descendants(matching: .any)
-                .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR title CONTAINS %@",
-                                      "didn’t answer", "didn’t answer", "didn’t answer"))
+                .matching(self.textPredicate(containing: "didn’t answer"))
                 .firstMatch.exists
         }, "An alert says the machine didn't answer")
     }

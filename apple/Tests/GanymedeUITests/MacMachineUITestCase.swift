@@ -222,7 +222,7 @@ class MacMachineUITestCase: GanymedeUITestCase {
             remoteURL: remote.url,
             remoteToken: remote.token,
             remoteName: Self.machineName,
-            windowSize: "1100x760",
+            windowSize: "1000x700",
             keepState: keepState,
             extraArguments: extraArguments
         )
@@ -297,9 +297,20 @@ class MacMachineUITestCase: GanymedeUITestCase {
 
     /// A text anywhere in the app, by part of its label, value or title.
     func anyText(_ text: String) -> XCUIElement {
-        app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR title CONTAINS %@", text, text, text))
-            .firstMatch
+        app.descendants(matching: .any).matching(textPredicate(containing: text)).firstMatch
+    }
+
+    /// Matches an element whose label, title or text contains `text`, or
+    /// equals it with `exact`. `value` is read only on text elements: a
+    /// checkbox's value is a number, and on macOS 26 `value CONTAINS` on a
+    /// number throws inside the app's accessibility server and ends the app.
+    /// AND stops at its first false, so the type check guards the value.
+    func textPredicate(containing text: String, exact: Bool = false) -> NSPredicate {
+        let op = exact ? "==" : "CONTAINS"
+        let textTypes = [XCUIElement.ElementType.staticText, .textField, .textView].map(\.rawValue)
+        return NSPredicate(
+            format: "label \(op) %@ OR title \(op) %@ OR (elementType IN %@ AND value \(op) %@)",
+            text, text, textTypes as NSArray, text)
     }
 
     /// A menu bar menu's item, by title.
