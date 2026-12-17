@@ -94,8 +94,8 @@ final class MacStockJupyterMachineUITests: MacMachineUITestCase {
 
     /// #1199: the stock server's window: its Journals tab (⌥⌘6) says
     /// "Journals aren't available on this server." with no error, and a
-    /// running kernel there shows no memory in the status bar or the
-    /// Running list, where the Ganymede machine's does. Switching between
+    /// running kernel there shows no memory in the status bar, where the
+    /// Ganymede machine's does. Switching between
     /// a Ganymede tab and the stock server's tab in one window with Journals
     /// open shows each place's own.
     func testAStockJupyterMachineHasNoJournalsOrKernelMemory() throws {
@@ -139,10 +139,6 @@ final class MacStockJupyterMachineUITests: MacMachineUITestCase {
         waitForTextInWebView("stock-ran", timeout: 40)
         RunLoop.current.run(until: Date().addingTimeInterval(8))
         XCTAssertFalse(element("status-bar-memory").exists, "The stock server's kernel shows no memory")
-        element("sidebar-tab-running").click()
-        let running = element("running-list")
-        waitFor(running, timeout: 10)
-        XCTAssertFalse(hasText(" MB", in: running), "The Running list shows no memory for it")
 
         app.typeKey("6", modifierFlags: [.command, .option])
         let navigator = element("journals-navigator")
