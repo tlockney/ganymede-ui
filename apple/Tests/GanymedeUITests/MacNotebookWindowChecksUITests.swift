@@ -8,14 +8,17 @@ import XCTest
 /// Notebook | Journal control, Notebook Access's toolbar button, the Share
 /// menu, the Find tab, the command palette's menu commands, and a window
 /// closed down to none. The notebooks are on This Mac's own server, in a
-/// folder the test writes through the test server (see `folderOnThisMac`).
+/// folder the test writes through the test server (see `thisMacFolder`).
 @MainActor
 final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
     // MARK: Helpers
 
     /// This test's folder on the test server, as This Mac's root: the
-    /// test build can't read the runner's container on every Mac.
-    private func folderOnThisMac() throws -> URL {
+    /// test build can't read the runner's container on every Mac. (The
+    /// #1199 batch adds the same helper to the base class as
+    /// `folderOnThisMac`; this name keeps the two apart until they're
+    /// merged into one.)
+    private func thisMacFolder() throws -> URL {
         let root = try XCTUnwrap(remote.rootDir, "run-uitests.sh gives the server's root")
         return root.appendingPathComponent(folder, isDirectory: true)
     }
@@ -60,7 +63,7 @@ final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
     /// the view control instead.
     private func openOnThisMac(_ name: String, appearance: String? = nil, waitForRun: Bool = true) throws {
         launchApp(
-            root: try folderOnThisMac(), appearance: appearance, openPath: name,
+            root: try thisMacFolder(), appearance: appearance, openPath: name,
             windowSize: "1000x700")
         if waitForRun { waitForNotebookOpen(timeout: 30) }
         ensureForeground()
@@ -105,7 +108,12 @@ final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
     /// Parameters…, Clear All Outputs, Restart Kernel and Restart & Run All,
     /// and each does what it says.
     func testTheRunMenusItemsEachWork() throws {
-        try putNotebook("runs.ipynb", cells: [logCell("first", "out"), logCell("second", "out")])
+        // The first cell counts its runs on the kernel: "first-1" on a fresh
+        // kernel, "first-2" on one that ran it before.
+        try putNotebook("runs.ipynb", cells: [
+            codeCell("console.log(['first', String(globalThis.runs = (globalThis.runs ?? 0) + 1)].join('-'));"),
+            logCell("second", "out"),
+        ])
         try openOnThisMac("runs.ipynb")
 
         let menu = element("run-menu")
@@ -117,20 +125,29 @@ final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
         key(.escape)
 
         runMenu("Run All")
-        waitForTextInWebView("first-out", timeout: 40)
+        waitForTextInWebView("first-1", timeout: 40)
         waitForTextInWebView("second-out", timeout: 20)
 
         runMenu("Clear All Outputs")
-        XCTAssertTrue(waitUntil(timeout: 10) { !self.pageShows("first-out") && !self.pageShows("second-out") },
+        XCTAssertTrue(waitUntil(timeout: 10) { !self.pageShows("first-1") && !self.pageShows("second-out") },
                       "Clear All Outputs clears both outputs")
 
+        // Restart Kernel: the next Run All counts from 1 again.
         runMenu("Restart Kernel")
-        // A restart gives the kernel a new execution count: the next run's
-        // prompt reads [1] again.
+        if app.sheets.buttons["Restart"].waitForExistence(timeout: 3) { app.sheets.buttons["Restart"].click() }
         XCTAssertTrue(waitUntil(timeout: 30) { self.element("run-button").isEnabled }, "The kernel is back")
+        runMenu("Run All")
+        XCTAssertTrue(waitUntil(timeout: 40) { self.pageShows("first-1") || self.pageShows("first-2") }, "Run All runs again")
+        XCTAssertTrue(pageShows("first-1") && !pageShows("first-2"), "Restart Kernel started the kernel fresh")
 
+        runMenu("Clear All Outputs")
+        XCTAssertTrue(waitUntil(timeout: 10) { !self.pageShows("first-1") }, "Cleared again")
+
+        // Restart & Run All: fresh again, so "first-1", not "first-2".
         runMenu("Restart & Run All")
-        waitForTextInWebView("first-out", timeout: 40)
+        if app.sheets.buttons["Restart"].waitForExistence(timeout: 3) { app.sheets.buttons["Restart"].click() }
+        XCTAssertTrue(waitUntil(timeout: 40) { self.pageShows("first-1") || self.pageShows("first-2") }, "Restart & Run All runs")
+        XCTAssertTrue(pageShows("first-1") && !pageShows("first-2"), "Restart & Run All restarted first")
         waitForTextInWebView("second-out", timeout: 20)
 
     }
@@ -230,11 +247,12 @@ final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
         waitUntil(timeout: 5) { self.hasText("kept", in: self.app.windows.firstMatch) }
     }
 
-    /// #1200 (#399): with two notebooks edited, ⌘S saves the first and ⌘W
-    /// closes its tab without asking, leaving the other open. The line's ⌘Q
-    /// half (the prompt for the other, Cancel keeps its window) is #1482:
-    /// on macOS 26 ⌘Q quits with no prompt once the room has the edit.
-    func testSavingThenClosingOneNotebookClosesItWithoutAsking() throws {
+    /// #1200 (#399): with two notebooks edited, ⌘W closes the first's tab
+    /// without asking, leaving the other open. Notebooks are in rooms that
+    /// autosave about a second after an edit, so the edit is in the file
+    /// either way; what ⌘S adds over that, and the line's ⌘Q half (the
+    /// prompt for the other, Cancel keeps its window), are #1482.
+    func testClosingAnEditedNotebooksTabAsksNothingAndKeepsTheOther() throws {
         try putNotebook("saved.ipynb", cells: [codeCell("const a = 1;")])
         try putNotebook("kept.ipynb", cells: [codeCell("const b = 2;")])
         try openOnThisMac("saved.ipynb")
@@ -266,7 +284,6 @@ final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
             type(" ")
         }
         edit("const a = 1;")
-        key("s", .command)
         key("t", .command)
         XCTAssertTrue(waitUntil(timeout: 10) { self.tabCount == 2 }, "A second tab")
         waitFor(sidebarRow("kept.ipynb", in: element("folder-sidebar")), timeout: 15).click()
@@ -281,7 +298,7 @@ final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
         // Close the saved one's tab: the first (⌘1, #905).
         key("1", .command)
         XCTAssertTrue(waitUntil(timeout: 10) { self.text(self.inFolder("saved.ipynb"))?.contains("const a = 1; ") == true },
-                      "⌘S saved the first: \(text(inFolder("saved.ipynb")) ?? "nil")")
+                      "The first's edit is in its file: \(text(inFolder("saved.ipynb")) ?? "nil")")
         key("w", .command)
         XCTAssertTrue(waitUntil(timeout: 10) { self.tabCount == 1 }, "and ⌘W closed it without asking")
 
