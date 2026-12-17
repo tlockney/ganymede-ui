@@ -295,22 +295,27 @@ class MacMachineUITestCase: GanymedeUITestCase {
         waitFor(childRow, timeout: 10, file: file, line: line)
     }
 
-    /// A text anywhere in the app, by part of its label, value or title.
-    func anyText(_ text: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(textPredicate(containing: text)).firstMatch
+    /// Queries for elements under `root` (the app by default) whose label,
+    /// title or text contains `text`, or equals it with `exact`. `value` is
+    /// matched only on text elements, in queries of their own: a checkbox's
+    /// value is a number, and on macOS 26 `value CONTAINS` on a number
+    /// throws in the app's accessibility server (it ended the app on
+    /// run 49996131436), even behind an `elementType` check.
+    func textQueries(_ text: String, in root: XCUIElement? = nil, exact: Bool = false) -> [XCUIElementQuery] {
+        let op = exact ? "==" : "CONTAINS"
+        let base = root ?? app
+        let named = NSPredicate(format: "label \(op) %@ OR title \(op) %@", text, text)
+        let valued = NSPredicate(format: "value \(op) %@", text)
+        return [
+            base.descendants(matching: .any).matching(named),
+            base.descendants(matching: .staticText).matching(valued),
+            base.descendants(matching: .textView).matching(valued),
+        ]
     }
 
-    /// Matches an element whose label, title or text contains `text`, or
-    /// equals it with `exact`. `value` is read only on text elements: a
-    /// checkbox's value is a number, and on macOS 26 `value CONTAINS` on a
-    /// number throws inside the app's accessibility server and ends the app.
-    /// AND stops at its first false, so the type check guards the value.
-    func textPredicate(containing text: String, exact: Bool = false) -> NSPredicate {
-        let op = exact ? "==" : "CONTAINS"
-        let textTypes = [XCUIElement.ElementType.staticText, .textField, .textView].map(\.rawValue)
-        return NSPredicate(
-            format: "label \(op) %@ OR title \(op) %@ OR (elementType IN %@ AND value \(op) %@)",
-            text, text, textTypes as NSArray, text)
+    /// Whether a text shows under `root`, by part of its label, title or text.
+    func hasText(_ text: String, in root: XCUIElement? = nil, exact: Bool = false) -> Bool {
+        textQueries(text, in: root, exact: exact).contains { $0.firstMatch.exists }
     }
 
     /// A menu bar menu's item, by title.

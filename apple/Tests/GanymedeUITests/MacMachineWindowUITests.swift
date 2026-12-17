@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import XCTest
 
 /// #1199's hand checks of a machine's window on the Mac (#399, #741, #753),
@@ -21,9 +22,8 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
                                   "is offline. Reconnecting", "is offline. Reconnecting"))
     }
 
-    private func didntAnswer() -> XCUIElementQuery {
-        app.windows.firstMatch.descendants(matching: .any)
-            .matching(textPredicate(containing: "didn’t answer"))
+    private func didntAnswer() -> Bool {
+        hasText("didn’t answer", in: app.windows.firstMatch)
     }
 
     /// Right-clicks `row` and waits for its menu, which every row's has
@@ -306,10 +306,9 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
         waitFor(field, timeout: 10)
         field.click()
         field.typeText("findable-name")
-        XCTAssertTrue(anyText("findable-name").waitForExistence(timeout: 15) && waitUntil(timeout: 15) {
-            self.element("navigator-sidebar").descendants(matching: .any)
-                .matching(textPredicate(containing: "findable-name"))
-                .allElementsBoundByIndex.contains { $0.elementType != .textField }
+        XCTAssertTrue(waitUntil(timeout: 30) {
+            self.textQueries("findable-name", in: self.element("navigator-sidebar"))
+                .flatMap(\.allElementsBoundByIndex).contains { $0.elementType != .textField }
         }, "Find lists the machine's file by name")
 
         let contents = element("find-contents-toggle")
@@ -318,9 +317,7 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
         field.typeKey("a", modifierFlags: .command)
         field.typeText("zebraquartz")
         XCTAssertTrue(waitUntil(timeout: 20) {
-            self.element("navigator-sidebar").descendants(matching: .any)
-                .matching(textPredicate(containing: "other"))
-                .firstMatch.exists
+            self.hasText("other", in: self.element("navigator-sidebar"))
         }, "Find with Contents lists the machine's notebook that holds the word")
     }
 
@@ -339,20 +336,19 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
         let row = list.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS 'journal-one'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20), "Journals lists the agent's notebook")
-        XCTAssertTrue(list.descendants(matching: .any)
-            .matching(textPredicate(containing: "test-agent")).firstMatch.exists,
+        XCTAssertTrue(hasText("test-agent", in: list),
                       "The row names the agent")
 
         try controlServer("stop")
         XCTAssertTrue(waitUntil(timeout: 30) {
-            self.anyText("Couldn’t list journals").exists
+            self.hasText("Couldn’t list journals")
         }, "Journals says it couldn't list them while the machine is down")
         try controlServer("start")
         // The server keeps its rooms in memory, so a restarted one has none
         // until the agent writes again.
         try writeAsAgent(inFolder("journal-one.ipynb"), agent: "test-agent", note: "Back again")
         let recovered = waitUntil(timeout: 40) {
-            !self.anyText("Couldn’t list journals").exists && list.descendants(matching: .any)
+            !self.hasText("Couldn’t list journals") && list.descendants(matching: .any)
                 .matching(NSPredicate(format: "label CONTAINS 'journal-one'")).firstMatch.exists
         }
         XCTAssertTrue(recovered, "Journals lists them again once the machine is back")
@@ -365,13 +361,33 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
 
     // MARK: Finder
 
+    /// Opens `file` in the app under test as Finder does: LaunchServices
+    /// hands it to the running copy. `XCUIApplication.open(_:)` relaunches
+    /// the app on macOS 26, and the relaunched copy outlived the test there
+    /// and stole the front from the next one. The copy is picked by its
+    /// bundle path, never the installed app's, which shares the bundle id.
+    private func openFromOutside(_ file: URL) throws {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.ganymede-server.Ganymede")
+            .filter { $0.bundleURL.map { !$0.path.hasPrefix("/Applications/") } ?? false }
+        let target = try XCTUnwrap(running.first?.bundleURL, "The app under test is running")
+        XCTAssertEqual(running.count, 1, "One copy of the app under test runs: \(running.compactMap(\.bundleURL))")
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        let done = expectation(description: "LaunchServices opened the file")
+        NSWorkspace.shared.open([file], withApplicationAt: target, configuration: configuration) { _, error in
+            XCTAssertNil(error, "LaunchServices opened the file")
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 15)
+    }
+
     /// #1199: opening a notebook on this Mac from outside the app, as Finder
     /// does, opens it on This Mac even with the machine's tab in front.
     func testAFinderOpenOfALocalNotebookOpensOnThisMac() throws {
         let local = try writeNotebook(relativePath: "from-finder.ipynb", cells: [codeCell("1")])
         launchWithMachine()
         openMachineWindow()
-        app.open(local)
+        try openFromOutside(local)
         XCTAssertTrue(waitUntil(timeout: 20) { self.app.windows.firstMatch.title.contains("from-finder") },
                       "The notebook opens: \(app.windows.allElementsBoundByIndex.map(\.title))")
         XCTAssertTrue(waitUntil(timeout: 10) { self.placeText.contains("This Mac") },
@@ -446,7 +462,7 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
         XCTAssertEqual(offlineLine().count, 1, "The offline line shows once")
         XCTAssertTrue(offlineLine().firstMatch.value as? String == "“\(machine)” is offline. Reconnecting…"
                       || offlineLine().firstMatch.label == "“\(machine)” is offline. Reconnecting…")
-        XCTAssertEqual(didntAnswer().count, 0, "No folder shows an error while the machine is offline")
+        XCTAssertFalse(didntAnswer(), "No folder shows an error while the machine is offline")
 
         rightClickMenu(sidebarRow("inner.ipynb", in: sidebar))
         XCTAssertTrue(contextItem("Open").isEnabled, "Open stays")
@@ -476,9 +492,7 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
         openMachineWindow()
         XCTAssertTrue(element("folder-sidebar").exists, "The tab has its own sidebar, not a blank window")
         XCTAssertTrue(waitUntil(timeout: 20) {
-            self.app.windows.firstMatch.descendants(matching: .any)
-                .matching(self.textPredicate(containing: "“\(self.machine)” didn’t answer.", exact: true))
-                .firstMatch.exists
+            self.hasText("“\(self.machine)” didn’t answer.", in: self.app.windows.firstMatch, exact: true)
         }, "The folder says the machine didn't answer")
         XCTAssertTrue(waitUntil(timeout: 30) { self.offlineLine().count == 1 }, "Then the offline line shows")
         try controlServer("start")
@@ -502,9 +516,7 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
         field.typeText("while-down")
         rename.click()
         XCTAssertTrue(waitUntil(timeout: 20) {
-            self.app.descendants(matching: .any)
-                .matching(self.textPredicate(containing: "didn’t answer"))
-                .firstMatch.exists
+            self.hasText("didn’t answer")
         }, "An alert says the machine didn't answer")
     }
 }
