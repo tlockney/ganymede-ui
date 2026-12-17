@@ -56,8 +56,8 @@ final class IOSTabMenuFallbackUITests: GanymedeUITestCase {
         launchApp(extraArguments: ["--uitest-no-focused-menu-values"])
 
         let runButton = element("run-button")
-        // Only an open notebook has a Run button.
-        let opened = typeShortcut("n", modifierFlags: .command, retries: 12) { runButton.exists }
+        // Only an open notebook has an enabled Run button.
+        let opened = typeShortcut("n", modifierFlags: .command, retries: 12) { runButton.exists && runButton.isEnabled }
         XCTAssertTrue(opened, "⌘N opens a notebook from the blank start tab with no focused tab commands (#1456, #1218)")
         if opened { waitForNotebookOpen(timeout: 35) }
         XCTAssertEqual(app.state, .runningForeground)
