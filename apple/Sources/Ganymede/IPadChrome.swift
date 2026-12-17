@@ -2221,18 +2221,17 @@ private struct IPadTabNavigationButtons: View {
         // On the iPad never disabled (#1456): the menu isn't rebuilt on every
         // focused-value change, so an item built while `tabs` was nil could
         // stay disabled (#1444). The action asks the key scene's tab commands
-        // when pressed, and cycles only with another tab to go to. The
-        // iPhone has no tabs: its items stay disabled.
+        // when pressed; `IPadTabStore.selectNext`/`selectPrevious` cycle only
+        // with another tab to go to. The iPhone has no tabs: its items stay
+        // disabled.
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
         Button(IPadMenuTitle.previousTab) {
-            guard let resolved = KeyScene.tabCommands(focused: tabs), resolved.canCycle else { return }
-            resolved.previousTab()
+            KeyScene.tabCommands(focused: tabs)?.previousTab()
         }
         .userMenuKey("menu:previous-tab", fixed: IPadMenuShortcut.previousTab)
         .disabled(!isPad && tabs?.canCycle != true)
         Button(IPadMenuTitle.nextTab) {
-            guard let resolved = KeyScene.tabCommands(focused: tabs), resolved.canCycle else { return }
-            resolved.nextTab()
+            KeyScene.tabCommands(focused: tabs)?.nextTab()
         }
         .userMenuKey("menu:next-tab", fixed: IPadMenuShortcut.nextTab)
         .disabled(!isPad && tabs?.canCycle != true)

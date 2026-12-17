@@ -64,15 +64,16 @@ enum IPadTabMenu {
 extension IPadTabCommands: Equatable {
     // Same shape as `APIReferenceAction`, which stayed stuck disabled until it
     // was `Equatable` (#1159), so the tab items get the same treatment (#1164).
-    // Commands from one scene are equal while the state read from them
-    // (`canCreateConsole` by New DuckDB Console's `.disabled(...)` in
-    // IPadChrome.swift, `canCycle` by the tab cycling items' off the iPad,
-    // `canClose` by the palette's `iPadMenuState`; Close Tab itself is never
-    // disabled, #1241, and on the iPad nor is tab cycling, #1456) is, so a body pass's new closures
-    // don't count as a change; when that state changes, or another scene's
-    // commands arrive, they differ and the items refresh. Closures can't be
-    // compared, so they are left out, and they must read live state when run
-    // rather than capture values computed in the body.
+    // Commands from one scene are equal while the state read from them is:
+    // `canCreateConsole` (New DuckDB Console's `.disabled(...)` in
+    // IPadChrome.swift), `canCycle` (the tab cycling items' disabled state off
+    // the iPad; on the iPad they are never disabled, #1456) and `canClose`
+    // (the palette's `iPadMenuState`; Close Tab itself is never disabled,
+    // #1241). So a body pass's new closures don't count as a change; when
+    // that state changes, or another scene's commands arrive, they differ and
+    // the items refresh. Closures can't be compared, so they are left out,
+    // and they must read live state when run rather than capture values
+    // computed in the body.
     static func == (lhs: IPadTabCommands, rhs: IPadTabCommands) -> Bool {
         lhs.id == rhs.id
             && lhs.canClose == rhs.canClose

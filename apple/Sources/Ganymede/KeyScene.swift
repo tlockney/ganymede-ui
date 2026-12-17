@@ -37,8 +37,22 @@ enum KeyScene {
     /// tabs). New Tab, Close Tab and tab cycling use this when pressed
     /// (#1456), so Close Tab stays in the menu and holds ⌘W while the focused
     /// value is nil.
+    ///
+    /// Unlike `keyProbe` (Zen and page commands), this never stands in the
+    /// lone probe for a key window that has none: an iPad Terminal or Editor
+    /// `WindowGroup` scene has no probe, and ⌘T, ⌘W or ⌃Tab there must not
+    /// act on the main scene's tabs (#1456 review). The scene whose window is
+    /// key answers; the only live probe answers only when no window of the
+    /// app is key at all.
     static func tabCommands(focused: IPadTabCommands?) -> IPadTabCommands? {
-        focused ?? keyProbe?.tabs
+        if let focused { return focused }
+        let live = probes.allObjects.filter { $0.window != nil }
+        if let key = live.first(where: { $0.window?.isKeyWindow == true }) { return key.tabs }
+        let anyWindowKey = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .contains { $0.windows.contains { $0.isKeyWindow } }
+        if !anyWindowKey, live.count == 1 { return live.first?.tabs }
+        return nil
     }
 
     private static var keyProbe: KeySceneProbeView? {

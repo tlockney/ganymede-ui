@@ -80,7 +80,6 @@ final class IOSMenuUITests: GanymedeUITestCase {
 
         // SpringBoard writes the key after the title: "Close Tab, , w".
         let closeTab = try menuBarItem("Close Tab", in: "File")
-        print("MENU-PROBE label: [\(closeTab.label)]")
         XCTAssertTrue(closeTab.label.hasSuffix(", w"), "Close Tab shows no ⌘W: \(closeTab.label)")
     }
 

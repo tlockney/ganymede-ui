@@ -102,7 +102,10 @@ final class IOSCloseTabKeyUITests: GanymedeUITestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         launchApp(extraArguments: ["--uitest-no-focused-menu-values"])
         let tabs = elements("ipad-tab")
-        try openSecondTab(tabs)
+        // Fails rather than skips: under the hook ⌘T is New Tab from the
+        // key scene's commands (#1456), which must work however UIKit took
+        // the keys (#1218).
+        guard openSecondTabUnderHook(tabs) else { return }
 
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(waitUntil(timeout: 10) { tabs.count == 0 }, "⌘W closes the new tab")
@@ -115,14 +118,27 @@ final class IOSCloseTabKeyUITests: GanymedeUITestCase {
         XCTAssertTrue(app.windows.firstMatch.exists)
     }
 
-    /// Whether the notebook's cell shows in the selected tab.
-    /// CodeMirror splits the source into spans; its text view holds it whole.
-    private var notebookShown: Bool {
-        let web = selectedWebView(timeout: 2)
-        let predicate = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "close-key", "close-key")
-        return web.staticTexts.containing(predicate).firstMatch.exists
-            || web.textViews.matching(predicate).firstMatch.exists
+    /// With the focused tab commands withheld, ⌘W closes a notebook's tab
+    /// with no ⌘T first (#1456): Close Tab asks the key scene's probe for the
+    /// commands. Without that fallback ⌘W does nothing, and the test fails.
+    func testIPadCommandWClosesANotebookTabWithoutFocusedMenuValues() throws {
+        try XCTSkipUnless(isPad, "iPad-only tab key test")
+
+        try writeNotebook(relativePath: "close-key.ipynb", cells: [codeCell("console.log('close-key');")])
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "close-key.ipynb", extraArguments: ["--uitest-no-focused-menu-values"])
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("close-key")
+
+        // `typeShortcut` types ⌘W again while UIKit hasn't registered the
+        // app's keys yet (#1218); it stops at the first press that closes.
+        let closed = typeShortcut("w", modifierFlags: .command, retries: 12) { !notebookTextShown("close-key") }
+        XCTAssertTrue(closed, "⌘W closes the notebook's tab with no focused tab commands (#1456, #1218)")
+        XCTAssertEqual(app.state, .runningForeground, "closing the last tab keeps the app")
     }
+
+    /// Whether the notebook's cell shows in the selected tab.
+    private var notebookShown: Bool { notebookTextShown("close-key") }
 
     private func openSecondTab(_ tabs: XCUIElementQuery) throws {
         let opened = typeShortcut("t", modifierFlags: .command, retries: 12) { tabs.count == 2 }
