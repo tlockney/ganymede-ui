@@ -25,14 +25,35 @@ enum LaunchctlPrint {
     }
 }
 
+/// What `launchctl print` said about the background server's job (#1441).
+enum BackgroundServerJobState: Equatable, Sendable {
+    /// `launchctl` completed and named the job's process.
+    case running(pid: Int32)
+    /// `launchctl` completed (with any exit status): the job is not loaded,
+    /// or is loaded with no process.
+    case notRunning
+    /// `launchctl` couldn't run or timed out: nothing is known.
+    case unknown
+
+    /// The state a completed `launchctl print` run's output gives.
+    init(launchctlOutput output: String) {
+        if let pid = LaunchctlPrint.pid(from: output) {
+            self = .running(pid: pid)
+        } else {
+            self = .notRunning
+        }
+    }
+}
+
 /// What the background server's launchd job says about whether the running
 /// process predates the installed app (#1424), behind a protocol so tests
 /// answer without launchd or processes.
 protocol BackgroundServerJobProbe: Sendable {
-    /// The process launchd runs the background server job as, or nil when
-    /// the job is not loaded or not running. Blocks (runs `launchctl`): call
-    /// it off the main thread.
-    func jobPID() -> Int32?
+    /// The process launchd runs the background server job as, or that it runs
+    /// none (a completed `launchctl`), or that it couldn't be asked
+    /// (`.unknown`: `launchctl` failed to run or timed out). Blocks (runs
+    /// `launchctl`): call it off the main thread.
+    func jobState() -> BackgroundServerJobState
     /// The path `pid` was launched from (`KERN_PROCARGS2`, standardized and
     /// symlink-resolved), or nil when it can't be read.
     func launchedPath(of pid: Int32) -> String?
@@ -48,7 +69,7 @@ struct SystemBackgroundServerJobProbe: BackgroundServerJobProbe {
     /// How long `launchctl print` may run.
     var timeout: TimeInterval = 2
 
-    func jobPID() -> Int32? {
+    func jobState() -> BackgroundServerJobState {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         process.arguments = ["print", "gui/\(getuid())/\(BackgroundServer.label)"]
@@ -61,14 +82,29 @@ struct SystemBackgroundServerJobProbe: BackgroundServerJobProbe {
         do {
             try process.run()
         } catch {
-            return nil
+            return .unknown
+        }
+        // Read while it runs, so a full pipe can't stall it until the timeout.
+        let collected = Collected()
+        let reading = DispatchGroup()
+        DispatchQueue.global().async(group: reading) {
+            collected.set(output.fileHandleForReading.readDataToEndOfFile())
         }
         if exited.wait(timeout: .now() + timeout) == .timedOut {
             process.terminate()
-            return nil
+            _ = reading.wait(timeout: .now() + 1)
+            return .unknown
         }
-        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        return LaunchctlPrint.pid(from: text)
+        reading.wait()
+        return BackgroundServerJobState(launchctlOutput: String(decoding: collected.get(), as: UTF8.self))
+    }
+
+    /// Bytes read on another thread.
+    private final class Collected: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+        func set(_ value: Data) { lock.withLock { data = value } }
+        func get() -> Data { lock.withLock { data } }
     }
 
     func launchedPath(of pid: Int32) -> String? {
@@ -120,6 +156,23 @@ struct StaleBackgroundServer: Equatable, Sendable {
             return "Restart to Update (v\(runningVersion) → v\(bundledVersion))"
         }
         return "Restart to Update"
+    }
+}
+
+/// The answer to "is the background server stale?" (#1441): a check that
+/// couldn't tell is not the same as one that found it current.
+enum StaleBackgroundServerCheck: Equatable, Sendable {
+    case stale(StaleBackgroundServer)
+    /// A completed check: launchd named this job pid (or none) and the
+    /// process isn't stale.
+    case notStale(jobPID: Int32?)
+    /// Couldn't tell: `launchctl` failed or timed out, or the job's info
+    /// file or live server didn't pass.
+    case unknown
+
+    var stale: StaleBackgroundServer? {
+        if case .stale(let server) = self { return server }
+        return nil
     }
 }
 
