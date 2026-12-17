@@ -272,6 +272,14 @@ final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
         waitFor(sidebarRow("kept.ipynb", in: element("folder-sidebar")), timeout: 15).click()
         waitForNotebookOpen(timeout: 30)
         edit("const b = 2;")
+        // The edit landed (in the editor, or in the server's copy, which
+        // follows the room), and the window has had time to mark the notebook unsaved before ⌘Q.
+        XCTAssertTrue(waitUntil(timeout: 10) {
+            self.text(self.inFolder("kept.ipynb"))?.contains("const b = 2; ") == true
+                || self.textSnapshots("const b = 2; ").contains { $0.elementType == .textView }
+        },
+                      "The second edit landed: \(text(inFolder("kept.ipynb")) ?? "nil")")
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
         // Close the saved one's tab: the first (⌘1, #905).
         key("1", .command)
         XCTAssertTrue(waitUntil(timeout: 10) { self.text(self.inFolder("saved.ipynb"))?.contains("const a = 1; ") == true },
