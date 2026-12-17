@@ -55,17 +55,22 @@ final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
     }
 
     /// Opens `name` (in this test's folder) on This Mac, in `appearance`.
-    private func openOnThisMac(_ name: String, appearance: String? = nil) throws {
+    /// `waitForRun` waits for Run to enable; a journal opening in its
+    /// journal view leaves Run dimmed on macOS 26, so its test waits for
+    /// the view control instead.
+    private func openOnThisMac(_ name: String, appearance: String? = nil, waitForRun: Bool = true) throws {
         launchApp(
             root: try folderOnThisMac(), appearance: appearance, openPath: name,
             windowSize: "1000x700")
-        waitForNotebookOpen(timeout: 30)
+        if waitForRun { waitForNotebookOpen(timeout: 30) }
         ensureForeground()
     }
 
     /// The page's text holds `text` (not counting the cells' sources).
+    /// Any web view counts: on macOS 26 the first web view can be another
+    /// tab's, or the page's sheet can be its own.
     private func pageShows(_ text: String) -> Bool {
-        hasText(text, in: app.webViews.firstMatch)
+        textSnapshots(text).contains { $0.elementType != .textView }
     }
 
     /// Picks `title` in the toolbar's run menu.
@@ -236,20 +241,31 @@ final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
         try putNotebook("kept.ipynb", cells: [codeCell("const b = 2;")])
         try openOnThisMac("saved.ipynb")
 
-        /// Types a space at the end of the first cell's source.
-        func edit() {
-            let editor = selectedWebView().textViews.firstMatch
-            waitFor(editor, timeout: 15).click()
+        /// Types a space at the end of the cell whose source is `source`.
+        /// The editor is found by its text in one snapshot and clicked by
+        /// its frame: on macOS 26 a hidden tab's web view can still read as
+        /// hittable, so "the first hittable web view" may be the wrong tab.
+        func edit(_ source: String) {
+            var frame = CGRect.zero
+            XCTAssertTrue(waitUntil(timeout: 15) {
+                guard let editor = self.textSnapshots(source).first(where: { $0.elementType == .textView && !$0.frame.isEmpty })
+                else { return false }
+                frame = editor.frame
+                return true
+            }, "The editor for \(source) shows")
+            ensureForeground()
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX, dy: frame.midY)).click()
             key(.downArrow, .command)
             type(" ")
         }
-        edit()
+        edit("const a = 1;")
         key("s", .command)
         key("t", .command)
         XCTAssertTrue(waitUntil(timeout: 10) { self.tabCount == 2 }, "A second tab")
         waitFor(sidebarRow("kept.ipynb", in: element("folder-sidebar")), timeout: 15).click()
         waitForNotebookOpen(timeout: 30)
-        edit()
+        edit("const b = 2;")
         // Close the saved one's tab: the first (⌘1, #905).
         key("1", .command)
         XCTAssertTrue(waitUntil(timeout: 10) { self.text(self.inFolder("saved.ipynb"))?.contains("const a = 1; ") == true },
@@ -402,9 +418,9 @@ final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
                 cells: [markdownCell("# Journal heading"), logCell("x", "y")],
                 metadataExtra: ["ganymede": ["journal": true]]),
         ])
-        try openOnThisMac("journal.ipynb")
+        try openOnThisMac("journal.ipynb", waitForRun: false)
         let picker = element("journal-view-picker")
-        waitFor(picker, timeout: 15)
+        waitFor(picker, timeout: 30)
         let journal = picker.radioButtons["Journal"].firstMatch
         let notebook = picker.radioButtons["Notebook"].firstMatch
         waitFor(journal, timeout: 5)
