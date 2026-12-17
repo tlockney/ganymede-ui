@@ -243,11 +243,12 @@ class MacMachineUITestCase: GanymedeUITestCase {
     var placeMenu: XCUIElement { element("place-menu") }
 
     /// The place menu's text: its accessibility label ("Place: <name>, …,
-    /// reachable"). macOS 27 reports the label as the menu button's title
-    /// too; macOS 26 leaves the title empty, so read the label first.
+    /// reachable"). macOS 27 reports it as the menu button's title, and its
+    /// label is the chevron's ("go down"); macOS 26 leaves the title empty
+    /// and gives the label, so read the title first.
     var placeText: String {
         let menu = placeMenu
-        return menu.label.isEmpty ? menu.title : menu.label
+        return menu.title.isEmpty ? menu.label : menu.title
     }
 
     /// The place menu's items' titles, read with the menu open, then closed.
