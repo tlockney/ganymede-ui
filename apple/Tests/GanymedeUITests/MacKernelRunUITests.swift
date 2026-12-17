@@ -9,14 +9,14 @@ import XCTest
 /// notice; the kernel's state across ⌘R and Restart, and a quick quit; and
 /// the kernel kept out of the server's files. The notebooks are on This
 /// Mac's own server, in a folder the test writes through the test server
-/// (see `folderOnThisMac`).
+/// (see `thisMacFolder`).
 @MainActor
 final class MacKernelRunUITests: MacMachineUITestCase {
     // MARK: Helpers
 
     /// This test's folder on the test server, as This Mac's root: the
     /// test build can't read the runner's container on every Mac.
-    private func folderOnThisMac() throws -> URL {
+    private func thisMacFolder() throws -> URL {
         let root = try XCTUnwrap(remote.rootDir, "run-uitests.sh gives the server's root")
         return root.appendingPathComponent(folder, isDirectory: true)
     }
@@ -47,7 +47,7 @@ final class MacKernelRunUITests: MacMachineUITestCase {
 
     /// Opens `name` (in this test's folder) on This Mac.
     private func openOnThisMac(_ name: String) throws {
-        launchApp(root: try folderOnThisMac(), openPath: name, windowSize: "1000x700")
+        launchApp(root: try thisMacFolder(), openPath: name, windowSize: "1000x700")
         waitForNotebookOpen(timeout: 30)
         ensureForeground()
     }
