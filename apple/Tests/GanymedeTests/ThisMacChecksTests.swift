@@ -820,8 +820,11 @@ final class ThisMacChecksTests: XCTestCase {
                 .deletingLastPathComponent() // apple
                 .appendingPathComponent("Sources/Ganymede/AppModel.swift"),
             encoding: .utf8)
-        // Comment lines don't count: a commented-out call must fail this.
-        let lines = source.split(whereSeparator: \.isNewline).map {
+        // Comments don't count: a commented-out call must fail this, whether
+        // by `//` lines or a `/* ... */` span.
+        let uncommented = source.replacingOccurrences(
+            of: #"/\*[\s\S]*?\*/"#, with: "", options: .regularExpression)
+        let lines = uncommented.split(whereSeparator: \.isNewline).map {
             $0.trimmingCharacters(in: .whitespaces)
         }
         let code = lines.filter { !$0.hasPrefix("//") }

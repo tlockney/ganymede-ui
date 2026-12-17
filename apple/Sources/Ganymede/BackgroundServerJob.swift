@@ -29,13 +29,34 @@ enum LaunchctlPrint {
 enum BackgroundServerJobState: Equatable, Sendable {
     /// `launchctl` completed and named the job's process.
     case running(pid: Int32)
-    /// `launchctl` completed (with any exit status): the job is not loaded,
-    /// or is loaded with no process.
+    /// `launchctl` completed with status 0 and named no process, or with 113
+    /// (`Could not find service`): the job is loaded with no process, or is
+    /// not loaded.
     case notRunning
-    /// `launchctl` couldn't run or timed out: nothing is known.
+    /// `launchctl` couldn't run, timed out, was killed by a signal, or
+    /// exited with a status other than 0 or 113: nothing is known.
     case unknown
 
-    /// The state a completed `launchctl print` run's output gives.
+    /// `launchctl print` exits 113 when the service isn't loaded, the normal
+    /// not-loaded case.
+    static let serviceNotFoundStatus: Int32 = 113
+
+    /// The state a completed `launchctl print` run gives: status 0 reads the
+    /// output; 113 is `.notRunning`; any other status, or a termination by
+    /// signal, is `.unknown` (it says nothing about the job).
+    init(exitStatus: Int32, reason: Process.TerminationReason, output: String) {
+        guard reason == .exit else {
+            self = .unknown
+            return
+        }
+        switch exitStatus {
+        case 0: self.init(launchctlOutput: output)
+        case Self.serviceNotFoundStatus: self = .notRunning
+        default: self = .unknown
+        }
+    }
+
+    /// The state a successful `launchctl print` run's output gives.
     init(launchctlOutput output: String) {
         if let pid = LaunchctlPrint.pid(from: output) {
             self = .running(pid: pid)
@@ -50,8 +71,9 @@ enum BackgroundServerJobState: Equatable, Sendable {
 /// answer without launchd or processes.
 protocol BackgroundServerJobProbe: Sendable {
     /// The process launchd runs the background server job as, or that it runs
-    /// none (a completed `launchctl`), or that it couldn't be asked
-    /// (`.unknown`: `launchctl` failed to run or timed out). Blocks (runs
+    /// none (`launchctl` exited 0 or 113), or that it couldn't be asked
+    /// (`.unknown`: `launchctl` failed to run, timed out, was killed by a
+    /// signal or exited with another status). Blocks (runs
     /// `launchctl`): call it off the main thread.
     func jobState() -> BackgroundServerJobState
     /// The path `pid` was launched from (`KERN_PROCARGS2`, standardized and
@@ -68,11 +90,15 @@ protocol BackgroundServerJobProbe: Sendable {
 struct SystemBackgroundServerJobProbe: BackgroundServerJobProbe {
     /// How long `launchctl print` may run.
     var timeout: TimeInterval = 2
+    /// The program that prints the job; tests substitute their own.
+    var executable = URL(fileURLWithPath: "/bin/launchctl")
+    /// Its arguments; nil means `print gui/<uid>/<label>`.
+    var arguments: [String]? = nil
 
     func jobState() -> BackgroundServerJobState {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.arguments = ["print", "gui/\(getuid())/\(BackgroundServer.label)"]
+        process.executableURL = executable
+        process.arguments = arguments ?? ["print", "gui/\(getuid())/\(BackgroundServer.label)"]
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -96,7 +122,9 @@ struct SystemBackgroundServerJobProbe: BackgroundServerJobProbe {
             return .unknown
         }
         reading.wait()
-        return BackgroundServerJobState(launchctlOutput: String(decoding: collected.get(), as: UTF8.self))
+        return BackgroundServerJobState(
+            exitStatus: process.terminationStatus, reason: process.terminationReason,
+            output: String(decoding: collected.get(), as: UTF8.self))
     }
 
     /// Bytes read on another thread.
