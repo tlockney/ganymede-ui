@@ -248,9 +248,16 @@ final class MacDuckDBConsoleTabsUITests: MacMachineUITestCase {
                           "\(what) opens a tab: \(tabTitles())")
             XCTAssertFalse(selectedTitle()?.hasPrefix("Console 1") ?? true, "\(what) leaves the console's tab: \(tabs())")
             selectTab("Console 1")
-            // In the console's own web view: the exported notebook holds
-            // the same statement.
-            XCTAssertTrue(waitUntil(timeout: 10) { self.hasText("io_radius", in: self.selectedWebView(timeout: 2)) },
+            // In the console's own web view (the one with Export to
+            // Notebook): the exported notebook holds the same statement, and
+            // on macOS 26 a hidden tab's web view can read as hittable, so
+            // selectedWebView() may be another tab's.
+            XCTAssertTrue(waitUntil(timeout: 10) {
+                guard let console = self.app.webViews.allElementsBoundByIndex
+                    .first(where: { $0.buttons["Export to Notebook"].exists })
+                else { return false }
+                return self.hasText("io_radius", in: console)
+            },
                           "The console keeps its statement after \(what)")
         }
 
