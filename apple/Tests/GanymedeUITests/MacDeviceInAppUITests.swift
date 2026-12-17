@@ -8,7 +8,7 @@ import XCTest
 /// interrupt and after its handler is removed; `device.maps` answering with
 /// no prompt; and `device.vision` reading text and a QR code with no
 /// prompt. The notebooks are on This Mac's own server, in a folder the
-/// test writes through the test server (see `folderOnThisMac`).
+/// test writes through the test server (see `thisMacFolder`).
 ///
 /// Each cell checks its own results and logs `<name> good`, or
 /// `<name> bad: <what failed>`, joined at run time so the source never
@@ -19,7 +19,7 @@ final class MacDeviceInAppUITests: MacMachineUITestCase {
 
     /// This test's folder on the test server, as This Mac's root: the
     /// test build can't read the runner's container on every Mac.
-    private func folderOnThisMac() throws -> URL {
+    private func thisMacFolder() throws -> URL {
         let root = try XCTUnwrap(remote.rootDir, "run-uitests.sh gives the server's root")
         return root.appendingPathComponent(folder, isDirectory: true)
     }
@@ -45,7 +45,7 @@ final class MacDeviceInAppUITests: MacMachineUITestCase {
 
     /// Opens `name` (in this test's folder) on This Mac.
     private func openOnThisMac(_ name: String) throws {
-        launchApp(root: try folderOnThisMac(), openPath: name, windowSize: "1000x700")
+        launchApp(root: try thisMacFolder(), openPath: name, windowSize: "1000x700")
         waitForNotebookOpen(timeout: 30)
         ensureForeground()
     }
