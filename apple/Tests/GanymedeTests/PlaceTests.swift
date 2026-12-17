@@ -758,6 +758,123 @@ final class PlaceTests: XCTestCase {
         XCTAssertEqual(first, [])
     }
 
+    // MARK: server stopped caption (#1427)
+
+    /// The page's rule: stopped after 30 s of the machine being down, and an
+    /// answer ends the outage, so the next one has its own 30 s.
+    @MainActor
+    func testAMachineDownFor30SecondsHasItsServerStopped() {
+        let reachability = PlaceReachability()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        reachability.recorded(false, for: id, at: t0)
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(29))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(30))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        // It stays stopped while the failures go on.
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(61))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        // An answer clears it, and a new outage starts its own clock.
+        reachability.recorded(true, for: id, at: t0.addingTimeInterval(62))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(70))
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(99))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(100))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+    }
+
+    @MainActor
+    func testAnAnswerInTheMiddleResetsTheClock() {
+        let reachability = PlaceReachability()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        reachability.recorded(false, for: id, at: t0)
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(20))
+        reachability.recorded(true, for: id, at: t0.addingTimeInterval(25))
+        // 35 s after the first failure, but only 10 s into this outage.
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(30))
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(35))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(60))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+    }
+
+    @MainActor
+    func testThisDeviceAndUnknownMachinesAreNeverServerStopped() {
+        let reachability = PlaceReachability()
+        XCTAssertFalse(reachability.isServerStopped(.thisDevice))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        // Another machine's outage isn't this one's.
+        let other = "7A1D9E02-BBBB-4CCC-8DDD-0123456789AB"
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        reachability.recorded(false, for: other, at: t0)
+        reachability.recorded(false, for: other, at: t0.addingTimeInterval(30))
+        XCTAssertTrue(reachability.isServerStopped(.machine(other)))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        XCTAssertFalse(reachability.isServerStopped(.thisDevice))
+    }
+
+    /// A machine that is no longer watched forgets its outage, so it isn't
+    /// stopped from the start when it is watched again.
+    @MainActor
+    func testUnwatchingAMachineClearsItsServerStopped() {
+        let reachability = PlaceReachability(
+            probe: { _, _ in
+                // Never answers, so the poll's own records don't race the test.
+                try? await Task.sleep(nanoseconds: 100_000_000_000)
+                return false
+            },
+            sleep: { _ in }
+        )
+        reachability.watch([.machine(id)], on: server)
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        reachability.recorded(false, for: id, at: t0)
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(30))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        reachability.watch([], on: server)
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        // The old outage's start is gone too: 10 s of a new one isn't 30.
+        reachability.watch([.machine(id)], on: server)
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(40))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        reachability.watch([], on: nil)
+    }
+
+    func testTheCaptionSaysReconnectingThenTheServerIsntRunning() {
+        XCTAssertEqual(
+            MachineOfflineCaption.text(machineName: "mini", serverStopped: false),
+            "“mini” is offline. Reconnecting…")
+        XCTAssertEqual(
+            MachineOfflineCaption.text(machineName: nil, serverStopped: false),
+            "The machine is offline. Reconnecting…")
+        XCTAssertEqual(
+            MachineOfflineCaption.text(machineName: "mini", serverStopped: true),
+            "“mini”’s server isn't running.")
+        XCTAssertEqual(
+            MachineOfflineCaption.text(machineName: nil, serverStopped: true),
+            "The server isn't running.")
+    }
+
+    /// The page's rule is `SERVER_STOPPED_AFTER_MS` in `src/lib/room-stopped.ts`
+    /// (#1383); the sidebar waits as long.
+    func testTheServerStoppedWaitMatchesThePages() throws {
+        let file = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("../../../src/lib/room-stopped.ts")
+            .standardizedFileURL
+        let source = try String(contentsOf: file, encoding: .utf8)
+        let line = try XCTUnwrap(
+            source.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+                .first { $0.hasPrefix("export const SERVER_STOPPED_AFTER_MS") },
+            "SERVER_STOPPED_AFTER_MS not found in room-stopped.ts")
+        let value = try XCTUnwrap(line.split(separator: "=").last)
+            .trimmingCharacters(in: CharacterSet(charactersIn: " ;"))
+            .replacingOccurrences(of: "_", with: "")
+        let ms = try XCTUnwrap(Double(value), "not a number: \(line)")
+        XCTAssertEqual(ReachabilitySchedule.serverStoppedAfterSeconds, ms / 1000)
+    }
+
     func testStatusIsAskedThroughTheMount() throws {
         let url = try XCTUnwrap(PlaceReachability.statusURL(id, server: server))
         XCTAssertEqual(url.path, "/machines/\(id)/api/status")

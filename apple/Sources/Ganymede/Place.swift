@@ -834,6 +834,11 @@ enum ReachabilitySchedule {
     static let pollSeconds = 15.0
     static let firstRetrySeconds = 1.0
     static let maxBackoffSeconds = 30.0
+    /// How long a machine stays unreachable before the sidebar says its server
+    /// isn't running. Must match `SERVER_STOPPED_AFTER_MS` in
+    /// `src/lib/room-stopped.ts` (#1383), the page's banner rule; a test reads
+    /// that file and checks it.
+    static let serverStoppedAfterSeconds = 30.0
 
     /// The wait before the next check after `failures` in a row failed.
     static func delay(afterFailures failures: Int) -> Double {
