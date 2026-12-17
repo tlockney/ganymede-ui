@@ -171,9 +171,12 @@ final class PlaceReachability {
     ///
     /// - `true` marks the machine stopped and unreachable at once, and starts
     ///   the outage's clock if it has none.
-    /// - `false` (the room came back) clears the flag and the outage's clock
-    ///   and last failure, so a stale clock can't mark it again at the next
-    ///   failed poll. `reachable` is left for the next poll to answer.
+    /// - `false` means the room is live, so the server answers: it clears
+    ///   the flag and the outage's clock and last failure, so a stale clock
+    ///   can't mark it again at the next failed poll. `reachable` is left for
+    ///   the next poll to answer. It only reaches here from a page whose room
+    ///   reconnected after it reported stopped (`PageModel` filters the
+    ///   rest).
     ///
     /// A successful poll still clears the flag. With several pages of one
     /// machine open, any page's `true` marks it, and a page's change to

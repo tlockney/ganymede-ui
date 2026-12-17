@@ -299,9 +299,10 @@ caption reads "_machine_'s server isn't running." (on the Mac, iPad and
 iPhone sidebars alike), as the page's banner does; the app keeps checking and
 the folders list again once it answers. The caption also follows the open
 notebook: when its server shuts down the caption turns at once, without
-waiting out the 30 seconds, and it clears when the notebook reconnects. When it doesn't answer, a failed file
-operation says "_machine_ didn't answer" (or "_machine_ isn't connected to
-this Mac" when it isn't connected).
+waiting out the 30 seconds, and it clears when the notebook's room
+reconnects; closing the notebook leaves it as it is. When it doesn't answer,
+a failed file operation says "_machine_ didn't answer" (or "_machine_ isn't
+connected to this Mac" when it isn't connected).
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in

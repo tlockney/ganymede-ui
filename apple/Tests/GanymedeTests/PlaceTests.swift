@@ -880,13 +880,28 @@ final class PlaceTests: XCTestCase {
         reachability.pageReported(serverStopped: true, for: id, at: t0)
         reachability.pageReported(serverStopped: false, for: id, at: t0.addingTimeInterval(5))
         XCTAssertFalse(reachability.isServerStopped(.machine(id)))
-        // The stale clock (started at t0) is gone: a failed poll 40 s later
-        // starts a new outage instead of marking it stopped.
+        // The stale clock (started at t0) is gone: a failed poll at t0+20
+        // starts a new outage instead of marking it stopped, and that outage
+        // counts its own 30 s (t0+50).
         reachability.recorded(false, for: id, at: t0.addingTimeInterval(20))
         XCTAssertFalse(reachability.isServerStopped(.machine(id)))
         reachability.recorded(false, for: id, at: t0.addingTimeInterval(49))
         XCTAssertFalse(reachability.isServerStopped(.machine(id)))
         reachability.recorded(false, for: id, at: t0.addingTimeInterval(50))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+    }
+
+    /// Failed polls after the page said stopped keep the mark: the outage's
+    /// clock the page started isn't restarted by them.
+    @MainActor
+    func testAFailedPollWhileThePageSaysStoppedKeepsTheClock() {
+        let reachability = watchingReachability()
+        defer { reachability.watch([], on: nil) }
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        reachability.pageReported(serverStopped: true, for: id, at: t0)
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(5))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(20))
         XCTAssertTrue(reachability.isServerStopped(.machine(id)))
     }
 

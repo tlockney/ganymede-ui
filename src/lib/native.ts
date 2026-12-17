@@ -394,9 +394,10 @@ export type PageState = {
   /** Offline/disconnected with unsaved or local-recovery edits not yet synced (#808). */
   offlineEdits?: boolean;
   /**
-   * Whether the open notebook's or journal's room says its machine's server
-   * isn't running, as the page's banner does (#1383): shut down, or
-   * unreachable for 30 s. The sidebar's caption follows it at once (#1464).
+   * What the open notebook's or journal's room says of its machine's server
+   * (#1464): `true` = stopped, as the page's banner says (#1383: shut down,
+   * or unreachable for 30 s); `false` = the room is live; absent = no news
+   * (no room, or down but not yet stopped). The sidebar's caption follows it.
    */
   serverStopped?: boolean;
   /** A save attempt timed out or dropped before confirmation, until a later save succeeds (#808). */

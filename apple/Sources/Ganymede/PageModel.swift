@@ -37,6 +37,10 @@ final class PageModel {
     /// Told when the page's room says its machine's server stopped or is back
     /// (#1464); tests replace it.
     @ObservationIgnored var reachability: PlaceReachability = .shared
+    /// The last non-nil `serverStopped` the page reported (#1464), kept apart
+    /// from `state` so a reloaded page's first state, which carries none,
+    /// changes nothing. `forgetPage` clears it.
+    @ObservationIgnored private var reportedStopped: Bool?
     private(set) var state = PageState()
     /// Built-in agent inspector snapshots posted to the dedicated `agent` handler (#123, #249).
     let agent = AgentInspectorModel()
@@ -204,14 +208,25 @@ final class PageModel {
         // scene has dropped may still post.
         guard pageStart >= 0 else { return }
         let wasOpen = self.state.notebookHasOpened
-        let wasStopped = self.state.serverStopped ?? false
         if state != self.state { self.state = state }
-        // The sidebar's caption follows the page's banner at once (#1464),
-        // on a change only, so a page that keeps posting other state doesn't
-        // keep marking a machine a poll has since cleared.
-        let isStopped = state.serverStopped ?? false
-        if isStopped != wasStopped, let id = place?.machineID {
-            reachability.pageReported(serverStopped: isStopped, for: id)
+        // The sidebar's caption follows the page's banner at once (#1464).
+        // `true` marks the machine stopped; `false` only means "back" after
+        // the page itself reported stopped, because the page reports `false`
+        // for any live room and nil for no news (closed notebook, room down
+        // but not yet stopped, a reloaded page's first state). nil changes
+        // nothing, and only a change is passed on, so a page that keeps
+        // posting other state doesn't keep marking a machine a poll has since
+        // cleared.
+        if let stopped = state.serverStopped {
+            let last = reportedStopped
+            reportedStopped = stopped
+            if let id = place?.machineID {
+                if stopped, last != true {
+                    reachability.pageReported(serverStopped: true, for: id)
+                } else if !stopped, last == true {
+                    reachability.pageReported(serverStopped: false, for: id)
+                }
+            }
         }
         #if os(iOS)
         // A notebook opening on the iPad takes the keyboard when nothing has
@@ -361,6 +376,9 @@ final class PageModel {
         for command in waiting { command.drop() }
         started = nil
         pageStart = -1
+        // The new page hasn't reported stopped; its `false` isn't "back"
+        // (#1464). Reachability isn't told: a poll answers for the machine.
+        reportedStopped = nil
     }
 
     /// The app started loading its page for server start `start`;

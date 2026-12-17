@@ -50,6 +50,10 @@ final class PageModelTests: XCTestCase {
         return (page, reachability)
     }
 
+    func testAPageTellsTheSharedReachabilityByDefault() {
+        XCTAssertTrue(PageModel().reachability === PlaceReachability.shared)
+    }
+
     func testAPageReportingItsServerStoppedMarksItsMachineOnChangeOnly() {
         let id = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
         let (page, reachability) = machinePage(.machine(id), id: id)
@@ -62,11 +66,43 @@ final class PageModelTests: XCTestCase {
         reachability.recorded(true, for: id)
         page.update(stoppedState(true))
         XCTAssertFalse(reachability.isServerStopped(.machine(id)))
-        // The room came back: cleared.
+    }
+
+    func testAPageThatReportedStoppedThenLiveClearsItWithoutAPoll() {
+        let id = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
+        let (page, reachability) = machinePage(.machine(id), id: id)
+        defer { reachability.watch([], on: nil) }
         page.update(stoppedState(true))
-        reachability.recorded(false, for: id)
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
         page.update(stoppedState(false))
         XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+    }
+
+    func testAStateWithoutServerStoppedIsNoNewsNotBack() {
+        let id = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
+        let (page, reachability) = machinePage(.machine(id), id: id)
+        defer { reachability.watch([], on: nil) }
+        page.update(stoppedState(true))
+        // A reloaded page's first state, or a closed notebook: nothing.
+        page.update(stoppedState(nil))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        page.update(stoppedState(false))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+    }
+
+    func testANewPageNeverReportedStoppedSoItsLiveRoomClearsNothing() {
+        let id = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
+        let (page, reachability) = machinePage(.machine(id), id: id)
+        defer { reachability.watch([], on: nil) }
+        page.update(stoppedState(true))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        // Another place's page loads into the same model.
+        page.forgetPage()
+        let load = NSObject()
+        page.loadStarted(load, start: 1)
+        page.committed(load)
+        page.update(stoppedState(false))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)), "its false isn't \"back\"")
     }
 
     func testAPageWithoutAMachinePlaceMarksNothing() {

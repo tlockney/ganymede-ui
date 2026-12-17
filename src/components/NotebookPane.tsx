@@ -211,10 +211,13 @@ export type NotebookController = {
   /** Offline/disconnected with unsaved or local-recovery edits not yet synced (#808). */
   offlineEdits?: boolean;
   /**
-   * The notebook's room is down and its machine's server looks stopped, as
-   * the page's banner says (#1383): the native sidebar's caption follows it
-   * at once (#1464). The journal view shares the notebook's room, so this
-   * covers it too.
+   * What the open room says of its machine's server, for the native
+   * sidebar's caption (#1464): `true` while the room is down and the
+   * server looks stopped, as the page's banner says (#1383); `false` only
+   * while a room is open and live; `undefined` otherwise (no notebook or
+   * room, the room down but not yet stopped, a room closed for good), so
+   * closing, reloading or switching rooms never reads as "back". The
+   * journal view shares the notebook's room, so this covers it too.
    */
   serverStopped?: boolean;
   /** A save attempt timed out or dropped before confirmation, until a later save succeeds (#808). */
@@ -2220,6 +2223,15 @@ export function NotebookPane({
     open?.room,
     roomOffline && !roomClosedState,
   );
+  // Tri-state for the native sidebar (#1464): see the controller's field.
+  const reportedServerStopped: boolean | undefined =
+    !open?.room || roomClosedState
+      ? undefined
+      : serverStopped
+        ? true
+        : roomOffline
+          ? undefined
+          : false;
   const hasServerRecoveryCopies = Boolean(
     open?.room &&
     roomServerSettings &&
@@ -2644,7 +2656,7 @@ export function NotebookPane({
       saveAttentionDetail,
       saving,
       offlineEdits,
-      serverStopped,
+      serverStopped: reportedServerStopped,
       saveUnconfirmed,
       reviewRecovery: canReviewRecovery ? openRecovery : undefined,
       save: async () => {
@@ -2957,7 +2969,7 @@ export function NotebookPane({
     saveAttentionDetail,
     saving,
     offlineEdits,
-    serverStopped,
+    reportedServerStopped,
     saveUnconfirmed,
     canReviewRecovery,
     openRecovery,
