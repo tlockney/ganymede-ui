@@ -70,8 +70,8 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
         try putNotebook("on-the-machine.ipynb", cells: [codeCell("1")])
         launchWithMachine()
         XCTAssertEqual(placeMenuTitles(), ["This Mac", machine], "The place menu lists This Mac, then the machine")
-        XCTAssertTrue(waitUntil(timeout: 10) { self.placeMenu.title.hasSuffix(", reachable") },
-                      "The place menu says the place answers: \(placeMenu.title)")
+        XCTAssertTrue(waitUntil(timeout: 10) { self.placeText.hasSuffix(", reachable") },
+                      "The place menu says the place answers: \(placeText)")
         // This Mac's window is rooted at this test's folder here.
         let localRoot = rootDir.lastPathComponent
         XCTAssertTrue(sidebarRow(localRoot, in: element("folder-sidebar")).waitForExistence(timeout: 15),
@@ -199,7 +199,7 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
 
         app.typeKey("t", modifierFlags: .command)
         XCTAssertTrue(waitUntil(timeout: 10) { tabs.count == before + 1 }, "⌘T opens a tab")
-        XCTAssertTrue(waitUntil(timeout: 10) { self.machineSubtitle.exists && self.placeMenu.title.contains(self.machine) },
+        XCTAssertTrue(waitUntil(timeout: 10) { self.machineSubtitle.exists && self.placeText.contains(self.machine) },
                       "⌘T's tab is on the machine's root: \(app.windows.firstMatch.title)")
         XCTAssertTrue(sidebarRow(folder, in: element("folder-sidebar")).waitForExistence(timeout: 15),
                       "The new tab lists the machine's files")
@@ -235,7 +235,7 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
         let before = tabs.count
         app.typeKey("t", modifierFlags: .command)
         XCTAssertTrue(waitUntil(timeout: 10) { tabs.count == before + 1 }, "⌘T opens a tab")
-        XCTAssertTrue(waitUntil(timeout: 10) { self.placeMenu.title.contains("This Mac") }, "The tab is on This Mac")
+        XCTAssertTrue(waitUntil(timeout: 10) { self.placeText.contains("This Mac") }, "The tab is on This Mac")
         XCTAssertFalse(machineSubtitle.exists)
 
         app.typeKey("n", modifierFlags: [.command, .option])
@@ -375,8 +375,8 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
         app.open(local)
         XCTAssertTrue(waitUntil(timeout: 20) { self.app.windows.firstMatch.title.contains("from-finder") },
                       "The notebook opens: \(app.windows.allElementsBoundByIndex.map(\.title))")
-        XCTAssertTrue(waitUntil(timeout: 10) { self.placeMenu.title.contains("This Mac") },
-                      "It opens on This Mac: \(placeMenu.title)")
+        XCTAssertTrue(waitUntil(timeout: 10) { self.placeText.contains("This Mac") },
+                      "It opens on This Mac: \(placeText)")
         XCTAssertFalse(machineSubtitle.exists, "Its window isn't on the machine")
     }
 

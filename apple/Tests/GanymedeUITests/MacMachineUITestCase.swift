@@ -242,6 +242,14 @@ class MacMachineUITestCase: GanymedeUITestCase {
     /// The place menu of the window in front.
     var placeMenu: XCUIElement { element("place-menu") }
 
+    /// The place menu's text: its accessibility label ("Place: <name>, …,
+    /// reachable"). macOS 27 reports the label as the menu button's title
+    /// too; macOS 26 leaves the title empty, so read the label first.
+    var placeText: String {
+        let menu = placeMenu
+        return menu.label.isEmpty ? menu.title : menu.label
+    }
+
     /// The place menu's items' titles, read with the menu open, then closed.
     func placeMenuTitles() -> [String] {
         ensureForeground()
@@ -271,8 +279,8 @@ class MacMachineUITestCase: GanymedeUITestCase {
     /// Waits until the front window's place menu names the machine.
     func waitForMachinePlace(timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(
-            waitUntil(timeout: timeout) { self.placeMenu.title.contains(Self.machineName) },
-            "The window should be on \(Self.machineName); its place menu reads \(placeMenu.title)",
+            waitUntil(timeout: timeout) { self.placeText.contains(Self.machineName) },
+            "The window should be on \(Self.machineName); its place menu reads \(placeText)",
             file: file, line: line)
     }
 
