@@ -295,27 +295,30 @@ class MacMachineUITestCase: GanymedeUITestCase {
         waitFor(childRow, timeout: 10, file: file, line: line)
     }
 
-    /// Queries for elements under `root` (the app by default) whose label,
-    /// title or text contains `text`, or equals it with `exact`. `value` is
-    /// matched only on text elements, in queries of their own: a checkbox's
-    /// value is a number, and on macOS 26 `value CONTAINS` on a number
-    /// throws in the app's accessibility server (it ended the app on
-    /// run 49996131436), even behind an `elementType` check.
-    func textQueries(_ text: String, in root: XCUIElement? = nil, exact: Bool = false) -> [XCUIElementQuery] {
-        let op = exact ? "==" : "CONTAINS"
+    /// Elements under `root` (the app by default) whose label, title or
+    /// text contains `text`, or equals it with `exact`, read from one
+    /// snapshot and matched here. On macOS 26 a `CONTAINS` query that meets
+    /// a number (a checkbox's value, and others even behind type checks)
+    /// throws in the app's accessibility server; on run 49996131436 it
+    /// ended the app.
+    func textSnapshots(_ text: String, in root: XCUIElement? = nil, exact: Bool = false) -> [XCUIElementSnapshot] {
         let base: XCUIElement = root ?? app
-        let named = NSPredicate(format: "label \(op) %@ OR title \(op) %@", text, text)
-        let valued = NSPredicate(format: "value \(op) %@", text)
-        return [
-            base.descendants(matching: .any).matching(named),
-            base.descendants(matching: .staticText).matching(valued),
-            base.descendants(matching: .textView).matching(valued),
-        ]
+        guard let top = try? base.snapshot() else { return [] }
+        func matches(_ field: String) -> Bool { exact ? field == text : field.contains(text) }
+        var found: [XCUIElementSnapshot] = []
+        var stack = [top]
+        while let node = stack.popLast() {
+            if matches(node.label) || matches(node.title) || matches(node.value as? String ?? "") {
+                found.append(node)
+            }
+            stack.append(contentsOf: node.children)
+        }
+        return found
     }
 
     /// Whether a text shows under `root`, by part of its label, title or text.
     func hasText(_ text: String, in root: XCUIElement? = nil, exact: Bool = false) -> Bool {
-        textQueries(text, in: root, exact: exact).contains { $0.firstMatch.exists }
+        !textSnapshots(text, in: root, exact: exact).isEmpty
     }
 
     /// A menu bar menu's item, by title.

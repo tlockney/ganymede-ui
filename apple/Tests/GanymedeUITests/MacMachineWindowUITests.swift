@@ -307,8 +307,8 @@ final class MacMachineWindowUITests: MacMachineUITestCase {
         field.click()
         field.typeText("findable-name")
         XCTAssertTrue(waitUntil(timeout: 30) {
-            self.textQueries("findable-name", in: self.element("navigator-sidebar"))
-                .flatMap(\.allElementsBoundByIndex).contains { $0.elementType != .textField }
+            self.textSnapshots("findable-name", in: self.element("navigator-sidebar"))
+                .contains { $0.elementType != .textField }
         }, "Find lists the machine's file by name")
 
         let contents = element("find-contents-toggle")
