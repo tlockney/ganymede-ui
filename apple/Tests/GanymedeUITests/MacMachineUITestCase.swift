@@ -303,7 +303,7 @@ class MacMachineUITestCase: GanymedeUITestCase {
     /// run 49996131436), even behind an `elementType` check.
     func textQueries(_ text: String, in root: XCUIElement? = nil, exact: Bool = false) -> [XCUIElementQuery] {
         let op = exact ? "==" : "CONTAINS"
-        let base = root ?? app
+        let base: XCUIElement = root ?? app
         let named = NSPredicate(format: "label \(op) %@ OR title \(op) %@", text, text)
         let valued = NSPredicate(format: "value \(op) %@", text)
         return [
