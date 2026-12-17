@@ -912,7 +912,7 @@ struct ContentView: View {
         // The same toggles for the View menu while the focused value hasn't
         // reached it (#1219).
         .background {
-            KeySceneProbe(zen: zenToggles, page: scenePage)
+            KeySceneProbe(zen: zenToggles, tabs: iPadTabCommandsValue, page: scenePage)
                 .frame(width: 0, height: 0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -991,7 +991,10 @@ struct ContentView: View {
             \.iPadFill,
             IPadFillToggle(filled: workspaceLayout.filled, toggle: toggleIPadFill)
         )
-        .focusedSceneValue(\.iPadTabCommands, iPadTabCommandsValue)
+        // Withheld under the test hook too, so the menus run their fallback to
+        // `KeyScene.tabCommands` (#1456).
+        .focusedSceneValue(
+            \.iPadTabCommands, UITestHarness.withholdsFocusedMenuValues ? nil : iPadTabCommandsValue)
         .focusedSceneValue(\.iPadEditorDocument, iPadTabStore.activeEditorTab?.document)
         .modifier(IPadInspectorSync(
             inspector: inspector,

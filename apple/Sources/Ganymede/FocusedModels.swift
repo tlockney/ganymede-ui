@@ -50,13 +50,25 @@ struct IPadTabCommands {
     var previousTab: () -> Void
 }
 
+/// Whether the File menu has New Tab and Close Tab (#1456). On the iPad
+/// always: Close Tab must hold ⌘W even while the scene's focused tab commands
+/// haven't reached the menus (#1348), or the system's Close Window takes the
+/// key and ends the app. Elsewhere (the iPhone, which has no tabs) only
+/// while a scene publishes them.
+enum IPadTabMenu {
+    static func shown(focused: IPadTabCommands?, isPad: Bool) -> Bool {
+        isPad || focused != nil
+    }
+}
+
 extension IPadTabCommands: Equatable {
     // Same shape as `APIReferenceAction`, which stayed stuck disabled until it
     // was `Equatable` (#1159), so the tab items get the same treatment (#1164).
     // Commands from one scene are equal while the state read from them
-    // (`canCycle` and `canCreateConsole` by the menu items' `.disabled(...)`
-    // in IPadChrome.swift, `canClose` by the palette's `iPadMenuState`; Close
-    // Tab itself is never disabled, #1241) is, so a body pass's new closures
+    // (`canCreateConsole` by New DuckDB Console's `.disabled(...)` in
+    // IPadChrome.swift, `canCycle` by the tab cycling items' off the iPad,
+    // `canClose` by the palette's `iPadMenuState`; Close Tab itself is never
+    // disabled, #1241, and on the iPad nor is tab cycling, #1456) is, so a body pass's new closures
     // don't count as a change; when that state changes, or another scene's
     // commands arrive, they differ and the items refresh. Closures can't be
     // compared, so they are left out, and they must read live state when run

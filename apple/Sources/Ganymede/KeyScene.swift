@@ -32,6 +32,15 @@ enum KeyScene {
         return PageModel.keyWindowPage
     }
 
+    /// The tab commands a tab menu command runs: the focused ones, else the
+    /// key scene's (nil with no iPad scene to ask, the iPhone, which has no
+    /// tabs). New Tab, Close Tab and tab cycling use this when pressed
+    /// (#1456), so Close Tab stays in the menu and holds ⌘W while the focused
+    /// value is nil.
+    static func tabCommands(focused: IPadTabCommands?) -> IPadTabCommands? {
+        focused ?? keyProbe?.tabs
+    }
+
     private static var keyProbe: KeySceneProbeView? {
         let live = probes.allObjects.filter { $0.window != nil }
         return live.first { $0.window?.isKeyWindow == true } ?? (live.count == 1 ? live.first : nil)
@@ -42,6 +51,7 @@ enum KeyScene {
 /// is in, and holds the scene's values for it.
 final class KeySceneProbeView: UIView {
     var zen: ZenToggles?
+    var tabs: IPadTabCommands?
     weak var page: PageModel?
 
     override init(frame: CGRect) {
@@ -69,6 +79,10 @@ final class KeySceneProbeView: UIView {
 /// Puts a `KeySceneProbeView` in the scene, with the scene's current values.
 struct KeySceneProbe: UIViewRepresentable {
     var zen: ZenToggles
+    /// The scene's tab commands, which it publishes as its focused value
+    /// (#1456). Their closures read live state; `canClose` and `canCycle`
+    /// are as of the scene's last update.
+    var tabs: IPadTabCommands?
     /// The scene's active page, which it publishes as its focused page.
     var page: PageModel?
 
@@ -78,6 +92,7 @@ struct KeySceneProbe: UIViewRepresentable {
 
     func updateUIView(_ view: KeySceneProbeView, context: Context) {
         view.zen = zen
+        view.tabs = tabs
         view.page = page
     }
 }

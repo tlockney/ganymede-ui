@@ -92,6 +92,29 @@ final class IOSCloseTabKeyUITests: GanymedeUITestCase {
         XCTAssertTrue(app.windows.firstMatch.exists)
     }
 
+    /// With the scene's focused tab commands withheld, as after a first launch
+    /// (#1348, #1456), Close Tab is still in the menu and holds ⌘W: it closes
+    /// the second tab through the key scene's commands, and on the lone blank
+    /// start tab the app stays.
+    func testIPadCommandWClosesTabsWithoutFocusedMenuValues() throws {
+        try XCTSkipUnless(isPad, "iPad-only tab key test")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(extraArguments: ["--uitest-no-focused-menu-values"])
+        let tabs = elements("ipad-tab")
+        try openSecondTab(tabs)
+
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(waitUntil(timeout: 10) { tabs.count == 0 }, "⌘W closes the new tab")
+        XCTAssertEqual(app.state, .runningForeground, "⌘W keeps the app")
+
+        // The lone blank start tab: nothing to close, and the window stays.
+        app.typeKey("w", modifierFlags: .command)
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        XCTAssertEqual(app.state, .runningForeground, "⌘W on the start tab keeps the app")
+        XCTAssertTrue(app.windows.firstMatch.exists)
+    }
+
     /// Whether the notebook's cell shows in the selected tab.
     /// CodeMirror splits the source into spans; its text view holds it whole.
     private var notebookShown: Bool {
