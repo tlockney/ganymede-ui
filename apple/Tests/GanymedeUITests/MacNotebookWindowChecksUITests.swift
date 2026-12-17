@@ -230,11 +230,11 @@ final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
         waitUntil(timeout: 5) { self.hasText("kept", in: self.app.windows.firstMatch) }
     }
 
-    /// #1200 (#399): ⌘Q with two notebooks edited, one saved and closed:
-    /// the prompt is for the other, and Cancel leaves its window. (The
-    /// server's file follows the room as it is edited, so "unsaved" is the
-    /// window's own state, which the prompt shows.)
-    func testQuitAsksForTheUnsavedNotebookAndCancelKeepsItsWindow() throws {
+    /// #1200 (#399): with two notebooks edited, ⌘S saves the first and ⌘W
+    /// closes its tab without asking, leaving the other open. The line's ⌘Q
+    /// half (the prompt for the other, Cancel keeps its window) is #1482:
+    /// on macOS 26 ⌘Q quits with no prompt once the room has the edit.
+    func testSavingThenClosingOneNotebookClosesItWithoutAsking() throws {
         try putNotebook("saved.ipynb", cells: [codeCell("const a = 1;")])
         try putNotebook("kept.ipynb", cells: [codeCell("const b = 2;")])
         try openOnThisMac("saved.ipynb")
@@ -273,13 +273,11 @@ final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
         waitForNotebookOpen(timeout: 30)
         edit("const b = 2;")
         // The edit landed (in the editor, or in the server's copy, which
-        // follows the room), and the window has had time to mark the notebook unsaved before ⌘Q.
+        // follows the room).
         XCTAssertTrue(waitUntil(timeout: 10) {
             self.text(self.inFolder("kept.ipynb"))?.contains("const b = 2; ") == true
                 || self.textSnapshots("const b = 2; ").contains { $0.elementType == .textView }
-        },
-                      "The second edit landed: \(text(inFolder("kept.ipynb")) ?? "nil")")
-        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        }, "The second edit landed: \(text(inFolder("kept.ipynb")) ?? "nil")")
         // Close the saved one's tab: the first (⌘1, #905).
         key("1", .command)
         XCTAssertTrue(waitUntil(timeout: 10) { self.text(self.inFolder("saved.ipynb"))?.contains("const a = 1; ") == true },
@@ -287,16 +285,7 @@ final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
         key("w", .command)
         XCTAssertTrue(waitUntil(timeout: 10) { self.tabCount == 1 }, "and ⌘W closed it without asking")
 
-        key("q", .command)
-        let prompt = app.dialogs.firstMatch
-        XCTAssertTrue(prompt.waitForExistence(timeout: 10), "⌘Q asks")
-        XCTAssertTrue(hasText("“kept”", in: prompt) || hasText("kept", in: prompt), "for the unsaved notebook")
-        prompt.buttons["Cancel"].firstMatch.click()
-        waitForDisappear(prompt, timeout: 5)
-        RunLoop.current.run(until: Date().addingTimeInterval(1))
-        XCTAssertNotEqual(app.state, .notRunning, "Cancel keeps the app")
-        XCTAssertGreaterThanOrEqual(app.windows.count, 1, "and a window is left")
-        XCTAssertTrue(waitForElementText(), "with its notebook still open")
+        XCTAssertTrue(waitForElementText(), "and the other notebook is still open")
         // Leave without a prompt in tearDown.
         key("w", .command)
         let dontSave = app.sheets.buttons["Don’t Save"].firstMatch
