@@ -841,6 +841,72 @@ final class PlaceTests: XCTestCase {
         reachability.watch([], on: nil)
     }
 
+    /// Polling that stopped (asleep, suspended, no server) isn't outage time:
+    /// a failure after a longer gap starts a new outage.
+    @MainActor
+    func testAGapInPollingStartsANewOutage() {
+        let reachability = PlaceReachability()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        reachability.recorded(false, for: id, at: t0)
+        // 300 s later, the first failure after a resume: not 300 s down.
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(300))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        // Polls every 35 s or less keep the new outage going and flip it at 30 s.
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(329))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(330))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        // A gap after the flip clears it and starts over.
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(1_000))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+    }
+
+    /// Another server's outage isn't this one's: a server change clears the
+    /// clocks and flags of machines that are still watched.
+    @MainActor
+    func testAServerChangeClearsTheOutage() {
+        let reachability = PlaceReachability(
+            probe: { _, _ in
+                try? await Task.sleep(nanoseconds: 100_000_000_000)
+                return false
+            },
+            sleep: { _ in }
+        )
+        reachability.watch([.machine(id)], on: server)
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        reachability.recorded(false, for: id, at: t0)
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(30))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        let other = URL(string: "http://127.0.0.1:8124/?token=def")!
+        reachability.watch([.machine(id)], on: other)
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        // The clock is gone too: 10 s after the old start isn't 30.
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(40))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        reachability.watch([], on: nil)
+    }
+
+    /// A machine with a clock but no poll task (a tunnel drop records a
+    /// failure for any machine) is cleared when `watch` doesn't list it.
+    @MainActor
+    func testAClockWithoutATaskIsClearedByWatch() {
+        let reachability = PlaceReachability(
+            probe: { _, _ in false },
+            sleep: { _ in }
+        )
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        reachability.recorded(false, for: id, at: t0)
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(30))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        reachability.watch([], on: nil)
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        XCTAssertNil(reachability.reachable[id])
+        // The clock is gone: a failure 10 s later starts a new outage.
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(40))
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(69))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+    }
+
     func testTheCaptionSaysReconnectingThenTheServerIsntRunning() {
         XCTAssertEqual(
             MachineOfflineCaption.text(machineName: "mini", serverStopped: false),
