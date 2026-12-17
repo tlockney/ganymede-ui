@@ -34,6 +34,9 @@ final class PageModel {
     /// coordinator: where a journal notification's tap finds the window
     /// to open a machine's notebook in (#1391).
     @ObservationIgnored var place: Place?
+    /// Told when the page's room says its machine's server stopped or is back
+    /// (#1464); tests replace it.
+    @ObservationIgnored var reachability: PlaceReachability = .shared
     private(set) var state = PageState()
     /// Built-in agent inspector snapshots posted to the dedicated `agent` handler (#123, #249).
     let agent = AgentInspectorModel()
@@ -201,7 +204,15 @@ final class PageModel {
         // scene has dropped may still post.
         guard pageStart >= 0 else { return }
         let wasOpen = self.state.notebookHasOpened
+        let wasStopped = self.state.serverStopped ?? false
         if state != self.state { self.state = state }
+        // The sidebar's caption follows the page's banner at once (#1464),
+        // on a change only, so a page that keeps posting other state doesn't
+        // keep marking a machine a poll has since cleared.
+        let isStopped = state.serverStopped ?? false
+        if isStopped != wasStopped, let id = place?.machineID {
+            reachability.pageReported(serverStopped: isStopped, for: id)
+        }
         #if os(iOS)
         // A notebook opening on the iPad takes the keyboard when nothing has
         // it, so its keys work without a tap first (#1217).

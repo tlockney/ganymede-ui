@@ -4725,6 +4725,25 @@ describe('NotebookPane room reconnecting read-only (#702)', () => {
     expect(model.readOnly).toBe(false);
   });
 
+  it('reports the stopped server in its state for the native sidebar, and clears it when back (#1464)', async () => {
+    const { latest, setLive, stop } = await joinWithLive({
+      kind: 'ganymede',
+      url: '',
+      token: '',
+      machine: 'm1',
+      machineName: 'Studio',
+    });
+    expect(latest()?.serverStopped).toBe(false);
+    // Down but not yet stopped: still false.
+    act(() => setLive(false));
+    await screen.findByRole('status');
+    expect(latest()?.serverStopped).toBe(false);
+    act(() => stop());
+    await waitFor(() => expect(latest()?.serverStopped).toBe(true));
+    act(() => setLive(true));
+    await waitFor(() => expect(latest()?.serverStopped).toBe(false));
+  });
+
   it('never says the server is stopped for a room closed for good, even after 30 s (#1383)', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

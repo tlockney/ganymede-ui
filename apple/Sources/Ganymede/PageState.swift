@@ -447,6 +447,10 @@ struct PageState: Decodable, Equatable {
     /// Offline/disconnected with unsaved or local-recovery edits not yet
     /// synced (#808, #1030); absent from a page older than #1004.
     var offlineEdits: Bool?
+    /// Whether the open notebook's or journal's room says its machine's
+    /// server isn't running, as the page's banner does (#1383, #1464): shut
+    /// down, or unreachable for 30 s. Absent from a page older than #1464.
+    var serverStopped: Bool?
     /// A save attempt timed out or dropped before confirmation, until a later
     /// save succeeds (#808, #1030); absent from a page older than #1004.
     var saveUnconfirmed: Bool?

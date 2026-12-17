@@ -837,6 +837,7 @@ describe('App', () => {
       saveAttention: true,
       saving: true,
       offlineEdits: true,
+      serverStopped: true,
       saveUnconfirmed: true,
       reviewRecovery: vi.fn(),
     };
@@ -877,6 +878,8 @@ describe('App', () => {
         saveAttention: true,
         saving: true,
         offlineEdits: true,
+        // The room's machine server is stopped, for the sidebar caption (#1464).
+        serverStopped: true,
         saveUnconfirmed: true,
         kernels: [
           { name: 'python3', displayName: 'Python 3', device: false },
