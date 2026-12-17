@@ -255,8 +255,13 @@ final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
                 return true
             }, "The editor for \(source) shows")
             ensureForeground()
-            app.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: frame.midX, dy: frame.midY)).click()
+            // Clicked from the window's corner: on macOS 26 a click based
+            // on the app element's own (unbounded) frame asserts on an
+            // infinite point.
+            let window = app.windows.firstMatch
+            let origin = window.frame.origin
+            window.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - origin.x, dy: frame.midY - origin.y)).click()
             key(.downArrow, .command)
             type(" ")
         }
