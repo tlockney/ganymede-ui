@@ -118,7 +118,7 @@ final class MacAgentSettingsUITests: GanymedeUITestCase {
         // model in Model ID: the focused field writes its text back as it
         // loses the focus, and its setter turns Custom… on again
         // (`customModelTextBinding`). Expected to fail until that's fixed.
-        XCTExpectFailure("Picking a listed model while Model ID has the focus leaves Custom… on") {
+        XCTExpectFailure("#1490: picking a listed model while Model ID has the focus leaves Custom… on") {
             XCTAssertTrue(waitUntil(timeout: 5) { modelID() == nil }, "A listed model hides Model ID")
         }
         XCTAssertEqual(model.value as? String, "Custom…", "The menu stays on Custom… (see above)")
