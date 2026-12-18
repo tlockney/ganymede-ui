@@ -81,7 +81,8 @@ final class KernelProviderSocketIntegrationTests: XCTestCase {
             if !process.isRunning { break }
             Thread.sleep(forTimeInterval: 0.05)
         }
-        throw XCTSkip("ganymede serve wrote no server info file (status \(process.isRunning ? -1 : process.terminationStatus))")
+        // A CLI that is there but can't serve is a failure, not a skip.
+        throw ServerDidNotStart(status: process.isRunning ? nil : process.terminationStatus)
     }
 
     /// The server's kernelspecs, by name.
@@ -168,15 +169,14 @@ final class KernelProviderSocketIntegrationTests: XCTestCase {
             """)
         let socket = try XCTUnwrap(server.kernelProvidersSocket, "The server info file names the provider socket")
 
-        let lock = NSLock()
-        var states: [KernelProviderClient.State] = []
+        let states = StateLog()
         let client = try KernelProviderClient(
             socketPath: socket, token: server.token, spec: AppKernels.providerSpec,
             onEvent: { _, _ in },
-            onStateChange: { state in lock.withLock { states.append(state) } })
+            onStateChange: { state in states.append(state) })
         defer { client.disconnectSync(sendUnregister: false) }
         client.start()
-        func seen() -> [KernelProviderClient.State] { lock.withLock { states } }
+        func seen() -> [KernelProviderClient.State] { states.all }
         XCTAssertTrue(spin(until: 15) { seen().contains { if case .failed = $0 { return true }; return false } },
                       "The registration fails: \(seen())")
         XCTAssertFalse(seen().contains(.registered(name: specName)), "It never registers: \(seen())")
@@ -184,5 +184,21 @@ final class KernelProviderSocketIntegrationTests: XCTestCase {
         XCTAssertTrue(failure.contains("reserved"), "The server says the name is reserved: \(failure)")
         XCTAssertNil(kernelspecs(server)[specName], "The server doesn't list \(specName)")
     }
+}
+
+/// `ganymede serve` exited, or wrote no server info file in time.
+private struct ServerDidNotStart: Error, CustomStringConvertible {
+    let status: Int32?
+    var description: String {
+        "ganymede serve wrote no server info file (" + (status.map { "exit status \($0)" } ?? "still running") + ")"
+    }
+}
+
+/// The client's state changes, which arrive off the test's thread.
+private final class StateLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var states: [KernelProviderClient.State] = []
+    func append(_ state: KernelProviderClient.State) { lock.withLock { states.append(state) } }
+    var all: [KernelProviderClient.State] { lock.withLock { states } }
 }
 #endif

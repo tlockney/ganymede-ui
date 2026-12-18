@@ -308,10 +308,8 @@ final class MacAccessibilityAndLayoutUITests: MacMachineUITestCase {
     // MARK: Zen mode
 
     /// #1205 (#399, #1173): in full screen, ⌃⌘Z hides the sidebar, the
-    /// inspector, the toolbar and the status bar and brings them back. Quit
-    /// in Zen mode and reopen: the window comes back out of it. The quit is
-    /// from a window out of full screen (see below).
-    func testZenModeInFullScreenAndAfterARelaunch() throws {
+    /// inspector, the toolbar and the status bar and brings them back.
+    func testZenModeInFullScreen() throws {
         try putInApp("zen.ipynb", cells: [markdownCell("Zen")])
         try openOnThisMac("zen.ipynb")
         setSidebarVisible(true)
@@ -342,9 +340,9 @@ final class MacAccessibilityAndLayoutUITests: MacMachineUITestCase {
         waitFor(inspector, timeout: 10)
         waitFor(statusBar, timeout: 10)
 
-        // Out of full screen before the quit: ending the app in full screen
-        // leaves its Space going away under the next test's launch, which
-        // took the test runner down once in three runs here.
+        // Out of full screen before the test ends: ending the app in full
+        // screen leaves its Space going away under the next test's launch,
+        // which took the test runner down once in three runs on the m4mini.
         // In full screen the menu bar is hidden: on the hosted macOS 26
         // runner XCUITest can't open View from it, and ⌃⌘F doesn't leave
         // full screen there. Hovering at the top of the screen shows it.
@@ -355,19 +353,10 @@ final class MacAccessibilityAndLayoutUITests: MacMachineUITestCase {
         XCTAssertTrue(waitUntil(timeout: 10) { window.frame.width < screen.width - 1 }, "The window leaves full screen")
         pause(1.5)
 
-        key("z", [.control, .command])
-        waitForDisappear(statusBar, timeout: 10)
-        key("q", .command)
-        XCTAssertTrue(app.wait(for: .notRunning, timeout: 20), "The app quits")
-
-        try openOnThisMac("zen.ipynb", keepState: true)
-        XCTAssertTrue(waitFor(statusBar, timeout: 15).exists, "The status bar is back")
-        XCTAssertTrue(sidebar.waitForExistence(timeout: 10), "The sidebar is back")
-        XCTAssertTrue(waitUntil(timeout: 10) { self.element("kernel-chip").isHittable }, "The toolbar is back")
-        app.menuBars.menuBarItems["View"].click()
-        XCTAssertTrue(app.menuBars.menuBarItems["View"].menuItems["Enter Zen Mode"].waitForExistence(timeout: 5),
-                      "View offers Enter Zen Mode: the window is out of it")
-        app.typeKey(.escape, modifierFlags: [])
+        // Quit and relaunch isn't checked here: UI-test launches turn
+        // window restoration off (`-ApplePersistenceIgnoreState YES`), so
+        // the window would come back out of Zen mode on any build. The
+        // panel isn't checked either. Both stay by-hand lines on #1205.
     }
 }
 
