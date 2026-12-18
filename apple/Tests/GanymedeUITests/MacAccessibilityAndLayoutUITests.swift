@@ -345,9 +345,13 @@ final class MacAccessibilityAndLayoutUITests: MacMachineUITestCase {
         // Out of full screen before the quit: ending the app in full screen
         // leaves its Space going away under the next test's launch, which
         // took the test runner down once in three runs here.
-        // By its key, ⌃⌘F: in full screen the menu bar is hidden, and on
-        // the hosted macOS 26 runner XCUITest can't open View from it.
-        key("f", [.control, .command])
+        // In full screen the menu bar is hidden: on the hosted macOS 26
+        // runner XCUITest can't open View from it, and ⌃⌘F doesn't leave
+        // full screen there. Hovering at the top of the screen shows it.
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).hover()
+        pause(1.5)
+        app.menuBars.menuBarItems["View"].click()
+        waitFor(app.menuBars.menuItems.matching(identifier: "toggleFullScreen:").firstMatch, timeout: 5).click()
         XCTAssertTrue(waitUntil(timeout: 10) { window.frame.width < screen.width - 1 }, "The window leaves full screen")
         pause(1.5)
 
