@@ -18,6 +18,7 @@ import {
   WITHOUT_URL,
   WORK_DIR,
 } from './env.ts';
+import { newestVersion } from './lab-version.ts';
 
 const BUILT = join(dirname(fileURLToPath(import.meta.url)), '..', 'labextension');
 
@@ -25,11 +26,11 @@ const BUILT = join(dirname(fileURLToPath(import.meta.url)), '..', 'labextension'
 function labStatic(): string {
   if (process.env.E2E_LAB_STATIC_DIR) return process.env.E2E_LAB_STATIC_DIR;
   const info = JSON.parse(execFileSync(GANYMEDE_BIN, ['info', '--json'], { encoding: 'utf8' }));
-  const versions: string[] = info.lab_versions ?? [];
-  if (!info.lab_dir || versions.length === 0) {
+  const newest = newestVersion(info.lab_versions ?? []);
+  if (!info.lab_dir || newest === undefined) {
     throw new Error(`no JupyterLab installed: run \`${GANYMEDE_BIN} lab install\``);
   }
-  return join(info.lab_dir, versions[versions.length - 1], 'static');
+  return join(info.lab_dir, newest, 'static');
 }
 
 async function waitForServer(child: ChildProcess, url: string, timeoutMs = 30_000) {
