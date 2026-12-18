@@ -106,11 +106,14 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  await Promise.all(contexts.map(c => c.close()));
-  contexts = [];
-  await stopSecond();
-  rmSync(CONFIG_DIR, { recursive: true, force: true });
-  await removeFromServer(FILE);
+  try {
+    await Promise.all(contexts.map(c => c.close()));
+  } finally {
+    contexts = [];
+    await stopSecond();
+    rmSync(CONFIG_DIR, { recursive: true, force: true });
+    await removeFromServer(FILE);
+  }
 });
 
 const banner = (page: Page) => page.getByRole('status').filter({ hasText: BANNER });
@@ -232,9 +235,10 @@ test('when the page that owns the notebook closes it, the other becomes editable
   await palette.getByRole('combobox', { name: 'Command' }).fill('Close Notebook');
   await palette.getByRole('option', { name: /^Close Notebook\b/ }).click();
   await expect(owner.locator('.jp-Notebook')).toHaveCount(0);
-  expect(second?.exitCode).toBeNull();
 
   await expect(banner(reader)).toHaveCount(0, { timeout: 10_000 });
+  // Released by the close, not by the server going away.
+  expect((await fetch(`${URL2}/api/status?token=${TOKEN}`)).ok).toBe(true);
   await expect(reader.getByRole('button', { name: 'Run Cell', exact: true })).toBeEnabled();
   await firstCode(reader).click();
   await reader.keyboard.press('ControlOrMeta+End');
