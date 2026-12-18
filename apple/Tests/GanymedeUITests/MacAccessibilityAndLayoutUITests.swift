@@ -183,7 +183,7 @@ final class MacAccessibilityAndLayoutUITests: MacMachineUITestCase {
         let nodeItem = change.menuItems.matching(NSPredicate(format: "title BEGINSWITH 'TypeScript (cdp-kernel, node)'")).firstMatch
         XCTAssertFalse(nodeItem.title.contains("◆"), "A kernel without it has no ◆: \(nodeItem.title)")
         let label = item.label
-        XCTExpectFailure("Change Kernel's menu item drops its accessibility label (#648)") {
+        XCTExpectFailure("#1494: Change Kernel's menu item has no accessibility label") {
             XCTAssertEqual(label, "TypeScript (cdp-kernel, in app), offers the device API",
                            "VoiceOver reads that it offers the device API, not \"\(label)\"")
         }
