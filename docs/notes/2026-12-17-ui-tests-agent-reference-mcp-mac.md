@@ -1,4 +1,4 @@
-## 2026-12-17, UI tests: Settings › Agent, journal, API Reference and MCP in the Mac app (#1203, #1204)
+## 2026-12-17, UI tests: Settings › Agent, journal, API Reference and MCP in the Mac app and #1204 (#1203)
 
 The open Mac hand checks of #1203 and #1204 (#399), as UI tests and one script. The UI tests' notebooks are in each test's own folder. The app's MCP token, agent keys, config and runtime folders are the UI test harness's own, so nothing here touches the Keychain, `~/.config/ganymede`, `~/.jupyter` or `~/Library/Jupyter/runtime`.
 
