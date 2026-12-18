@@ -120,8 +120,8 @@ final class MacAgentSettingsUITests: GanymedeUITestCase {
         // (`customModelTextBinding`). Expected to fail until that's fixed.
         XCTExpectFailure("#1490: picking a listed model while Model ID has the focus leaves Custom… on") {
             XCTAssertTrue(waitUntil(timeout: 5) { modelID() == nil }, "A listed model hides Model ID")
+            XCTAssertNotEqual(model.value as? String, "Custom…", "The menu leaves Custom…")
         }
-        XCTAssertEqual(model.value as? String, "Custom…", "The menu stays on Custom… (see above)")
     }
 
     // MARK: Approvals

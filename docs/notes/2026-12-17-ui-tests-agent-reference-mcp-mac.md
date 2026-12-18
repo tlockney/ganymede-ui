@@ -33,7 +33,7 @@ The open Mac hand checks of #1203 and #1204 (#399), as UI tests and one script. 
 - `ganymede serve` with `[kernel_providers] enabled = true` writes `kernel_providers_socket` in its server info file.
 - The app's bundled `ganymede` refuses `update` and says it comes with the app, and the binary is unchanged.
 
-The script isn't wired into a workflow: it needs a Mac build and a kernelspec on the machine.
+UI Tests (`ui-tests.yml`) runs the script on every macOS run that built the Mac app, after the XCUITests: that run has the bundled CLI, the built app and the `cdp-node` kernelspec.
 
 Found on the m4mini:
 
@@ -45,7 +45,7 @@ Found on the m4mini:
 - The app's embedded server is rooted at `/`, so `notebooks_list` with no folder lists the disk's root. The test lists its own folder.
 - Settings' form controls have no label of their own: the title is a text beside them. The tests find a control by its row.
 
-On the m4mini (macOS 27), at the commit that adds this note (on main 7653de29), every test here passed 3 runs in a row, and each failed once with its key condition broken. The script passed, and each of its checks failed once when broken.
+On the m4mini (macOS 27), at the commit that adds this note (on main 7653de29), every test here passed 3 runs in a row, and each failed once with its key condition broken. The script passed, and each of its checks failed once when broken. The journal tests changed after those runs, for the hosted macOS 26 runner: they wait for the toolbar's More menu and collapse the sidebar first, since at 1000x700 on a 1024x768 display the journal control pushes Share, More and the inspector toggle into the toolbar's overflow. On the hosted runner, all 13 tests passed on abcadf3 ([run 50208658853](https://github.com/tlockney/ganymede-ui/actions/runs/50208658853)), and the script runs in UI Tests from the commit that wires it in.
 
 | Line                                                                                             | Coverage                                                                                                                                                                                | Test                                                                                          |
 | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
