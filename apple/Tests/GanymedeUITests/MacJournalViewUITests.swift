@@ -18,6 +18,10 @@ final class MacJournalViewUITests: GanymedeUITestCase {
             metadataExtra: ["ganymede": ["journal": true]])
         launchApp(openPath: "kept.ipynb", windowSize: "1000x700")
         waitFor(picker, timeout: 30)
+        // The journal control widens the toolbar: on the 1024x768 hosted
+        // runner Share, More and the inspector toggle go into its overflow
+        // unless the sidebar is collapsed.
+        setSidebarVisible(false)
     }
 
     private var picker: XCUIElement { element("journal-view-picker") }
@@ -57,9 +61,7 @@ final class MacJournalViewUITests: GanymedeUITestCase {
 
     /// The More menu's cell items' enabled states, by title.
     private func moreMenuStates() -> [String: Bool] {
-        // Waited for: on the hosted macOS 26 runner the toolbar's More
-        // menu comes a few seconds after the journal control.
-        let more = waitFor(element("more-menu"), timeout: 20)
+        let more = waitFor(element("more-menu"), timeout: 10)
         more.click()
         var states: [String: Bool] = [:]
         // The Cell Type picker's items read as on even while the picker is
