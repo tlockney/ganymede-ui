@@ -1,11 +1,14 @@
 // Picks the newest JupyterLab from `ganymede info --json`'s `lab_versions`,
-// whatever order the list comes in (#1501).
+// whatever order the list comes in (#1501). The order matches ganymede-server's
+// `lab::compare_versions`, which `ganymede serve` uses to pick its default.
+import { join } from 'node:path';
 
 /** Splits `4.7.0rc1` into its release numbers and pre-release tag. */
 function parse(version: string): { nums: number[]; pre: string } {
   const m = /^(\d+(?:\.\d+)*)(.*)$/.exec(version);
   if (!m) return { nums: [], pre: version };
-  return { nums: m[1].split('.').map(Number), pre: m[2] };
+  // `4.7.0.dev0`: the tag is `dev0`, as Ganymede reads it.
+  return { nums: m[1].split('.').map(Number), pre: m[2].replace(/^\./, '') };
 }
 
 /** Negative when `a` is older than `b`, positive when newer. */
@@ -29,4 +32,19 @@ export function newestVersion(versions: readonly string[]): string | undefined {
     (best, v) => (best === undefined || compareVersions(v, best) > 0 ? v : best),
     undefined,
   );
+}
+
+/** What `ganymede info --json` says about installed JupyterLabs. */
+export interface LabInfo {
+  lab_dir?: string | null;
+  lab_versions?: string[];
+}
+
+/** The static dir of the newest installed JupyterLab; throws when there is none. */
+export function labStaticDir(info: LabInfo, bin = 'ganymede'): string {
+  const newest = newestVersion(info.lab_versions ?? []);
+  if (!info.lab_dir || newest === undefined) {
+    throw new Error(`no JupyterLab installed: run \`${bin} lab install\``);
+  }
+  return join(info.lab_dir, newest, 'static');
 }
