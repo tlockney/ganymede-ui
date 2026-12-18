@@ -154,12 +154,22 @@ final class MacReferenceAndDeveloperUITests: GanymedeUITestCase {
         // Its index and filter are in the page.
         let web = dedicatedWindow.webViews.firstMatch
         XCTAssertTrue(waitUntil(timeout: 20) { web.links.count > 20 }, "Its index lists entries")
-        let all = web.links.count
+        // The index can still be filling in: read its size once it holds
+        // still for a second.
+        var all = web.links.count
+        _ = waitUntil(timeout: 10) {
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            let now = web.links.count
+            defer { all = now }
+            return now == all
+        }
         let filter = web.searchFields.count > 0 ? web.searchFields.firstMatch : web.textFields.firstMatch
         XCTAssertTrue(filter.waitForExistence(timeout: 10), "The page's filter")
         filter.click()
         app.typeText("sql")
-        XCTAssertTrue(waitUntil(timeout: 10) { web.links.count < all && web.links.count > 0 },
+        // On the hosted macOS 26 runner the filter took over 10 s to show
+        // in the accessibility tree once (f60230d).
+        XCTAssertTrue(waitUntil(timeout: 30) { (1..<all).contains(web.links.count) },
                       "The filter narrows the index: \(all) to \(web.links.count)")
         XCTAssertTrue(waitUntil(timeout: 10) { self.dedicatedWindow.webViews.staticTexts.count > 10 },
                       "The page renders")
