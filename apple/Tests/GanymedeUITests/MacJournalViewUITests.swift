@@ -57,7 +57,9 @@ final class MacJournalViewUITests: GanymedeUITestCase {
 
     /// The More menu's cell items' enabled states, by title.
     private func moreMenuStates() -> [String: Bool] {
-        let more = element("more-menu")
+        // Waited for: on the hosted macOS 26 runner the toolbar's More
+        // menu comes a few seconds after the journal control.
+        let more = waitFor(element("more-menu"), timeout: 20)
         more.click()
         var states: [String: Bool] = [:]
         // The Cell Type picker's items read as on even while the picker is
