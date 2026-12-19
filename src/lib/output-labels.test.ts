@@ -564,6 +564,35 @@ describe('chart expansion bar (#1399)', () => {
     expect(bars()).toHaveLength(0);
   });
 
+  it("judges the chart by the cell's trust: an untrusted cell skips an unsafe type that outranks Vega", async () => {
+    // Registered ahead of Vega and unsafe: a trusted cell would draw it
+    // (preferredMimeType 'any'), an untrusted one skips it ('ensure').
+    const unsafeMime = 'application/x-unsafe-test';
+    const make = () => {
+      open([cellWith('c', [chartOutput({ [unsafeMime]: 'x' })])]);
+      notebook.rendermime.addFactory(
+        { safe: false, mimeTypes: [unsafeMime], createRenderer: () => new Widget() as never },
+        0,
+      );
+    };
+    make();
+    expect(notebook.model!.cells.get(0)!.trusted).toBe(false);
+    labels!.dispose();
+    const requests: unknown[] = [];
+    labels = attachOutputLabels(notebook, {
+      runs: runs!,
+      onExpandOutput: request => requests.push(request),
+    });
+    await settle();
+    expect(bars().filter(b => b.dataset.kind === 'chart')).toHaveLength(1);
+
+    // The same bundle in a trusted cell is drawn by the unsafe type: no chart bar.
+    notebook.model!.cells.get(0)!.trusted = true;
+    labels!.refresh();
+    await settle();
+    expect(bars().filter(b => b.dataset.kind === 'chart')).toHaveLength(0);
+  });
+
   it('adds no chart bar when the table renderer draws the bundle', async () => {
     const rows = [{ m: 'Io' }, { m: 'Europa' }];
     await attach([
