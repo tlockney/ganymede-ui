@@ -4,8 +4,8 @@
 // registers a comm target whose handler spins for `HANDLER_MS`; the test opens
 // that comm over a second connection to the same kernel, runs a second cell
 // from the UI so it queues behind the handler, and taps the toolbar's
-// Interrupt. Before 0.20.0 the kernel dropped that interrupt and the queued
-// cell ran once the handler returned (#1360).
+// Interrupt. On 0.19.0 the interrupt stopped the handler and the queued cell
+// then ran; 0.20.0 also answers the queued cell as aborted (#1360).
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -111,29 +111,33 @@ test('an interrupt with no cell running aborts the cell queued behind a busy han
 
   // Busy with a handler, no cell running.
   const close = await openComm('busy-target');
-  await expect(page.locator('.toolbar .status-line .status-dot')).toHaveClass(/\bs-busy\b/, {
-    timeout: 30_000,
-  });
-  // The second cell queues behind it: the UI shows it running.
-  const queued = page.locator('.jp-Cell').nth(1);
-  await selectCell(page, 1);
-  await page.keyboard.press('ControlOrMeta+Enter');
-  await expect(queued.locator('.gn-meta-state')).toHaveText(/Running|Queued/);
-  const interrupt = page
-    .locator('.toolbar')
-    .getByRole('button', { name: 'Interrupt', exact: true });
-  await expect(interrupt).toBeEnabled();
-  await interrupt.click();
+  try {
+    await expect(page.locator('.toolbar .status-line .status-dot')).toHaveClass(/\bs-busy\b/, {
+      timeout: 30_000,
+    });
+    // The second cell queues behind it: the UI shows it running.
+    const queued = page.locator('.jp-Cell').nth(1);
+    await selectCell(page, 1);
+    await page.keyboard.press('ControlOrMeta+Enter');
+    await expect(queued.locator('.gn-meta-state')).toHaveText(/Running|Queued/);
+    const interrupt = page
+      .locator('.toolbar')
+      .getByRole('button', { name: 'Interrupt', exact: true });
+    await expect(interrupt).toBeEnabled();
+    await interrupt.click();
 
-  // The kernel answers the queued cell as aborted: the cell leaves the
-  // running state with no output and no execution count, well before the
-  // handler's own time is up (the 0.19.0 kernel kept it running until then).
-  await expect(queued.locator('.gn-meta-state')).toHaveText('', { timeout: 10_000 });
-  await expect(queued.locator('.gn-meta-count')).toHaveText('Not run');
-  await expect(queued.getByRole('button', { name: 'Interrupt' })).toHaveCount(0);
-  await waitForIdle(page, HANDLER_MS + 30_000);
-  // The cell never ran: its marker is in no output and it has no outputs.
-  await expect(queued.locator('.jp-OutputArea-output')).toHaveCount(0);
-  await expect(outputs(page).filter({ hasText: MARKER })).toHaveCount(0);
-  close();
+    // The kernel answers the queued cell as aborted: the cell leaves the
+    // running state with no output and no execution count. On 0.19.0 the queued
+    // cell ran instead, so the "Not run", no-output and marker checks below are
+    // what fail there.
+    await expect(queued.locator('.gn-meta-state')).toHaveText('', { timeout: 10_000 });
+    await expect(queued.locator('.gn-meta-count')).toHaveText('Not run');
+    await expect(queued.getByRole('button', { name: 'Interrupt' })).toHaveCount(0);
+    await waitForIdle(page, HANDLER_MS + 30_000);
+    // The cell never ran: its marker is in no output and it has no outputs.
+    await expect(queued.locator('.jp-OutputArea-output')).toHaveCount(0);
+    await expect(outputs(page).filter({ hasText: MARKER })).toHaveCount(0);
+  } finally {
+    close();
+  }
 });
