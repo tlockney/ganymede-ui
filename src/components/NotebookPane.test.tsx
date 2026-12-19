@@ -57,7 +57,7 @@ vi.mock('../lib/jupyterlab', async () => {
         (w as unknown as { renderModel: unknown }).renderModel = async () => {};
         return w;
       },
-      preferredMimeType: () => undefined,
+      preferredMimeType: (data: Record<string, unknown>) => Object.keys(data ?? {})[0],
     })),
     createNotebook: vi.fn((rendermime: unknown) => {
       // A plain Lumino widget stands in for JupyterLab's Notebook.
@@ -4165,6 +4165,71 @@ describe('NotebookPane progress reporting (#913)', () => {
     });
     expect(await screen.findByRole('dialog', { name: 'Moons · 20 rows' })).toBeInTheDocument();
     act(() => latest()!.toggleJournal());
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+});
+
+describe('NotebookPane closes an expanded output when its outputs change (#822, #1399)', () => {
+  const tableOutput = {
+    output_type: 'display_data',
+    data: {
+      'application/vnd.dataresource+json': {
+        schema: { fields: [{ name: 'moon', type: 'string' }] },
+        data: Array.from({ length: 20 }, (_, i) => ({ moon: `M${i}` })),
+        ganymede: { rows: 20, shown: 20, title: 'Moons' },
+      },
+    },
+    metadata: {},
+  };
+  const chartOutput = {
+    output_type: 'display_data',
+    data: {
+      'application/vnd.vegalite.v5+json': {
+        title: 'Orbits',
+        mark: 'bar',
+        data: { values: [{ a: 1 }] },
+      },
+    },
+    metadata: {},
+  };
+
+  it.each([
+    ['table', tableOutput, 'Moons · 20 rows'],
+    ['chart', chartOutput, 'Chart · Orbits'],
+  ])('closes the %s dialog when the cell outputs change', async (kind, output, name) => {
+    const nb: nbformat.INotebookContent = {
+      nbformat: 4,
+      nbformat_minor: 5,
+      metadata: {},
+      cells: [
+        {
+          cell_type: 'code',
+          id: 'c1',
+          source: 'x',
+          execution_count: 5,
+          outputs: [output as nbformat.IOutput],
+          metadata: {},
+        },
+      ],
+    };
+    const { latest } = setup(vi.fn(async () => ({ path: 'moons/Io.ipynb', content: nb })));
+    await waitFor(() => expect(latest()?.cellCount).toBe(1));
+    const fakeNb = fakes.notebooks[0] as { widgets: { model: ICodeCellModel }[] };
+    act(() => {
+      outputLabels.options?.onExpandOutput?.({
+        kind,
+        cell: fakeNb.widgets[0],
+        outputIndex: 0,
+        output,
+        opener: document.body,
+      } as never);
+    });
+    expect(await screen.findByRole('dialog', { name })).toBeInTheDocument();
+    act(() => {
+      fakeNb.widgets[0]!.model.outputs.fromJSON([
+        { output_type: 'stream', name: 'stdout', text: 'rerun\n' },
+      ]);
+    });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 });

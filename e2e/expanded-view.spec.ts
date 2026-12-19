@@ -69,6 +69,28 @@ const vegaLiteChart = {
   metadata: {},
 };
 
+const tallChart = {
+  output_type: 'display_data',
+  data: {
+    'application/vnd.vegalite.v5+json': {
+      width: 200,
+      height: 1500,
+      data: {
+        values: [
+          { moon: 'Io', days: 1.8 },
+          { moon: 'Europa', days: 3.6 },
+        ],
+      },
+      mark: 'bar',
+      encoding: {
+        y: { field: 'moon', type: 'nominal' },
+        x: { field: 'days', type: 'quantitative' },
+      },
+    },
+  },
+  metadata: {},
+};
+
 function writeFixture() {
   writeFileSync(
     join(ROOT_DIR, FILE),
@@ -108,6 +130,14 @@ function writeFixture() {
           metadata: {},
           outputs: [vegaLiteChart],
           execution_count: 3,
+        },
+        {
+          cell_type: 'code',
+          id: 'tall-chart-cell',
+          source: 'tallChart()',
+          metadata: {},
+          outputs: [tallChart],
+          execution_count: 4,
         },
       ],
     }),
@@ -250,12 +280,50 @@ test('desktop: Expand chart draws the chart wider than inline, Escape returns fo
   const drawnBox = (await drawn.boundingBox())!;
   const hostBox = (await dialog.locator('.expanded-chart-host').boundingBox())!;
   expect(drawnBox.height).toBeLessThanOrEqual(hostBox.height);
+  expect(drawnBox.width).toBeLessThanOrEqual(hostBox.width);
   // The aspect ratio holds.
   expect(drawnBox.width / drawnBox.height).toBeCloseTo(inlineBox.width / inlineBox.height, 1);
 
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(button).toBeFocused();
+});
+
+test('desktop: a chart taller than the dialog keeps its width and scrolls (#1399)', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await openSaved(page);
+
+  const cell = page.locator('.jp-CodeCell').nth(4);
+  const inline = cell.locator('.jp-RenderedVega img');
+  await expect(inline).toBeVisible();
+  const inlineBox = (await inline.boundingBox())!;
+
+  await cell.getByRole('button', { name: 'Expand chart' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  const host = dialog.locator('.expanded-chart-host');
+  const drawn = host.locator('img');
+  await expect(drawn).toBeVisible();
+  await expect
+    .poll(async () => (await drawn.boundingBox())?.width ?? 0)
+    .toBeGreaterThan(inlineBox.width + 100);
+  const hostWidth = await host.evaluate(el => {
+    const style = getComputedStyle(el);
+    return el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  });
+  expect((await drawn.boundingBox())!.width).toBeCloseTo(hostWidth, 0);
+  const ratio = await drawn.evaluate(img => {
+    const el = img as HTMLImageElement;
+    const box = el.getBoundingClientRect();
+    return box.width / box.height / (el.naturalWidth / el.naturalHeight);
+  });
+  expect(Math.abs(ratio - 1)).toBeLessThan(0.02);
+  const scroll = await host.evaluate(el => ({ scroll: el.scrollHeight, client: el.clientHeight }));
+  expect(scroll.scroll).toBeGreaterThan(scroll.client);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
 });
 
 test.describe('touch and narrow responsive layouts (#822)', () => {
@@ -313,6 +381,33 @@ test.describe('touch and narrow responsive layouts (#822)', () => {
       .first()
       .evaluate(el => getComputedStyle(el).backgroundColor);
     expect(thBg).not.toBe('rgba(0, 0, 0, 0)');
+    await dialog.getByRole('button', { name: 'Close' }).tap();
+    await expect(dialog).toHaveCount(0);
+
+    // A chart fits the host's width, with no sideways scroll, under the narrow padding rule.
+    await cells.nth(3).getByRole('button', { name: 'Expand chart' }).tap();
+    await expect(dialog).toBeVisible();
+    const host = dialog.locator('.expanded-chart-host');
+    const drawn = host.locator('img');
+    await expect(drawn).toBeVisible();
+    await expect
+      .poll(async () => {
+        const { img, client } = await host.evaluate(el => ({
+          img: el.querySelector('img')!.getBoundingClientRect().width,
+          client: el.clientWidth,
+        }));
+        return img > 0 && img <= client;
+      })
+      .toBe(true);
+    const hostFit = await host.evaluate(el => ({
+      scroll: el.scrollWidth,
+      client: el.clientWidth,
+      padLeft: parseFloat(getComputedStyle(el).paddingLeft),
+    }));
+    expect(hostFit.scroll).toBeLessThanOrEqual(hostFit.client);
+    expect(hostFit.padLeft).toBe(10);
+    const afterChart = await pageOverflow(page);
+    expect(afterChart.scroll).toBeLessThanOrEqual(afterChart.client);
     await dialog.getByRole('button', { name: 'Close' }).tap();
   });
 

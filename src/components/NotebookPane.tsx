@@ -3162,7 +3162,7 @@ export function NotebookPane({
     open.model.cells.changed.connect(onCells);
     expanded.cell.disposed?.connect?.(close);
     const outputs =
-      expanded.target.kind === 'table'
+      expanded.target.kind !== 'source'
         ? (expanded.cell.model as ICodeCellModel).outputs
         : undefined;
     outputs?.changed.connect(close);

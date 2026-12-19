@@ -5101,21 +5101,17 @@ button {
   padding: 12px 14px;
 }
 
-/* The chart is an image of the SVG: scale it to the host's width, keep its
-   aspect ratio, and never taller than the space the dialog leaves. */
+/* The chart is an image of the SVG: scale it to the host's width and keep its
+   aspect ratio. A chart taller than the dialog scrolls in the host. */
 .expanded-chart-host .jp-RenderedVega,
 .expanded-chart-host .jp-RenderedSVG {
   display: block;
 }
 
-.expanded-chart-host img,
-.expanded-chart-host svg {
+.expanded-chart-host img {
   display: block;
   width: 100%;
   height: auto;
-  max-height: calc(100vh - 140px);
-  object-fit: contain;
-  object-position: left top;
 }
 
 @media (max-width: 600px) {

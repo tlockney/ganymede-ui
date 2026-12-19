@@ -29,7 +29,7 @@ import type { Notebook } from '@jupyterlab/notebook';
 import type { PartialJSONValue } from '@lumino/coreutils';
 import type { IDisposable } from '@lumino/disposable';
 import { guardCellControl } from './cell-control-guard';
-import { chartMimeOf } from './expanded-view';
+import { drawnChartMime } from './expanded-view';
 import type { RunStatus } from './run-status';
 import { type RenderedTable, TABLE_MIME, type TableResource, tableWidgetFor } from './table-output';
 
@@ -408,7 +408,11 @@ export function attachOutputLabels(
         !info &&
         !expandTable &&
         Boolean(onExpandOutput) &&
-        chartMimeOf((json as nbformat.IDisplayData).data) !== undefined;
+        drawnChartMime(
+          (json as nbformat.IDisplayData).data,
+          notebook.rendermime,
+          Boolean(cell.model.trusted),
+        ) !== undefined;
       const showBar = Boolean((info && (info.label || long)) || expandTable || expandChart);
       const barKind = info ? info.kind : expandChart ? 'chart' : 'table';
       const barLabel = info?.label ?? (expandTable ? tableInfo!.label : expandChart ? 'Chart' : '');

@@ -52,12 +52,24 @@ describe('chartTargetFromOutput (#1399)', () => {
     expect(chart({ [LITE]: lite })?.title).toBe('Chart');
   });
 
+  it('joins the lines of an array title with a space', () => {
+    expect(chart({ [LITE]: { ...lite, title: ['Orbit', ' periods '] } })?.title).toBe(
+      'Chart · Orbit periods',
+    );
+    expect(chart({ [LITE]: { ...lite, title: { text: ['a', 'b'] } } })?.title).toBe('Chart · a b');
+  });
+
+  it('opens no chart for a bundle the table renderer draws', () => {
+    const table = { schema: { fields: [{ name: 'a' }] }, data: [{ a: 1 }] };
+    expect(chart({ 'application/vnd.dataresource+json': table, [LITE]: lite })).toBeUndefined();
+  });
+
   it('ignores an empty or non-string title', () => {
     expect(chart({ [LITE]: { ...lite, title: '   ' } })?.title).toBe('Chart');
     expect(chart({ [LITE]: { ...lite, title: { text: '' } } })?.title).toBe('Chart');
     expect(chart({ [LITE]: { ...lite, title: { text: 5 } } })?.title).toBe('Chart');
     expect(chart({ [LITE]: { ...lite, title: 7 } })?.title).toBe('Chart');
-    expect(chart({ [LITE]: { ...lite, title: ['a'] } })?.title).toBe('Chart');
+    expect(chart({ [LITE]: { ...lite, title: [1, 2] } })?.title).toBe('Chart');
   });
 
   it('still opens a spec that does not parse, for the renderer to explain', () => {

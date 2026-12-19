@@ -564,6 +564,16 @@ describe('chart expansion bar (#1399)', () => {
     expect(bars()).toHaveLength(0);
   });
 
+  it('adds no chart bar when the table renderer draws the bundle', async () => {
+    const rows = [{ m: 'Io' }, { m: 'Europa' }];
+    await attach([
+      chartOutput({
+        'application/vnd.dataresource+json': { schema: { fields: [{ name: 'm' }] }, data: rows },
+      }),
+    ]);
+    expect(bars()).toHaveLength(0);
+  });
+
   it('keeps Expand table on a long table, with no second bar for a chart bundle', async () => {
     const rows = Array.from({ length: TABLE_EXPAND_ROWS + 1 }, (_, i) => ({ m: `m${i}` }));
     const requests = await attach([
