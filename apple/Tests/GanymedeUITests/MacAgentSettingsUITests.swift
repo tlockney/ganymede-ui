@@ -114,14 +114,8 @@ final class MacAgentSettingsUITests: GanymedeUITestCase {
         let listed = model.menuItems.allElementsBoundByIndex.first { $0.title != "Custom…" && !$0.title.isEmpty && $0.isEnabled }
         let first = try XCTUnwrap(listed, "A listed model")
         first.click()
-        // On the m4mini (macOS 27) the menu stays on Custom… with the picked
-        // model in Model ID: the focused field writes its text back as it
-        // loses the focus, and its setter turns Custom… on again
-        // (`customModelTextBinding`). Expected to fail until that's fixed.
-        XCTExpectFailure("#1490: picking a listed model while Model ID has the focus leaves Custom… on") {
-            XCTAssertTrue(waitUntil(timeout: 5) { modelID() == nil }, "A listed model hides Model ID")
-            XCTAssertNotEqual(model.value as? String, "Custom…", "The menu leaves Custom…")
-        }
+        XCTAssertTrue(waitUntil(timeout: 5) { modelID() == nil }, "A listed model hides Model ID")
+        XCTAssertNotEqual(model.value as? String, "Custom…", "The menu leaves Custom…")
     }
 
     // MARK: Approvals
