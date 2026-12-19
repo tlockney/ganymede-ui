@@ -12,6 +12,7 @@ import {
   type TableResource,
   type TableViewState,
 } from './table-output';
+import { parseSpec, VEGA_LITE_MIMES, VEGA_MIMES } from './vega-output';
 
 export type ExpandedSourceTarget = {
   kind: 'source';
@@ -44,7 +45,69 @@ export type ExpandedTableTarget =
       rendermime: IRenderMimeRegistry;
     };
 
-export type ExpandedTarget = ExpandedSourceTarget | ExpandedTableTarget;
+export type ExpandedChartTarget = {
+  kind: 'chart';
+  /** `Chart`, or `Chart · <the spec's title>`. */
+  title: string;
+  /** The Vega or Vega-Lite MIME type the chart is drawn from. */
+  mimeType: string;
+  /** The output's whole bundle, so the kernel's `image/svg+xml` fallback stays. */
+  data: nbformat.IMimeBundle;
+  trusted: boolean;
+  rendermime: IRenderMimeRegistry;
+};
+
+export type ExpandedTarget = ExpandedSourceTarget | ExpandedTableTarget | ExpandedChartTarget;
+
+/** The Vega and Vega-Lite MIME types, in the order the renderer ranks them. */
+const CHART_MIMES = [...VEGA_LITE_MIMES, ...VEGA_MIMES];
+
+/** The first Vega or Vega-Lite MIME type a bundle has, or undefined. */
+export function chartMimeOf(data: nbformat.IMimeBundle | undefined): string | undefined {
+  return data ? CHART_MIMES.find(mime => data[mime] !== undefined) : undefined;
+}
+
+/** A spec's title: `title` as a string, or `title.text`; trimmed, empty ignored. */
+function specTitle(value: unknown): string | undefined {
+  let spec: Record<string, unknown>;
+  try {
+    spec = parseSpec(value);
+  } catch {
+    return undefined; // the renderer says why the spec can't be drawn
+  }
+  const title = spec.title;
+  const text =
+    typeof title === 'string'
+      ? title
+      : title && typeof title === 'object' && !Array.isArray(title)
+        ? (title as { text?: unknown }).text
+        : undefined;
+  return typeof text === 'string' && text.trim() ? text.trim() : undefined;
+}
+
+/** Builds an `ExpandedChartTarget` from a notebook output with a Vega or Vega-Lite spec. */
+export function chartTargetFromOutput({
+  output,
+  trusted,
+  rendermime,
+}: {
+  output: nbformat.IOutput;
+  trusted: boolean;
+  rendermime: IRenderMimeRegistry;
+}): ExpandedChartTarget | undefined {
+  const data = (output as nbformat.IDisplayData | undefined)?.data;
+  const mimeType = chartMimeOf(data);
+  if (!data || !mimeType) return undefined;
+  const heading = specTitle(data[mimeType]);
+  return {
+    kind: 'chart',
+    title: heading ? `Chart · ${heading}` : 'Chart',
+    mimeType,
+    data,
+    trusted,
+    rendermime,
+  };
+}
 
 /** Builds an `ExpandedTableTarget` from a `TableResource` and optional live `RenderedTable` widget. */
 export function dataTableTarget({

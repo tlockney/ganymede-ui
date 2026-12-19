@@ -45,6 +45,30 @@ const htmlTable = (rows: number) => ({
   metadata: {},
 });
 
+const vegaLiteChart = {
+  output_type: 'display_data',
+  data: {
+    'application/vnd.vegalite.v5+json': {
+      title: 'Orbit periods',
+      width: 700,
+      height: 200,
+      data: {
+        values: [
+          { moon: 'Io', days: 1.8 },
+          { moon: 'Europa', days: 3.6 },
+          { moon: 'Ganymede', days: 7.2 },
+        ],
+      },
+      mark: 'bar',
+      encoding: {
+        x: { field: 'moon', type: 'nominal' },
+        y: { field: 'days', type: 'quantitative' },
+      },
+    },
+  },
+  metadata: {},
+};
+
 function writeFixture() {
   writeFileSync(
     join(ROOT_DIR, FILE),
@@ -76,6 +100,14 @@ function writeFixture() {
           metadata: {},
           outputs: [htmlTable(20)],
           execution_count: 2,
+        },
+        {
+          cell_type: 'code',
+          id: 'chart-cell',
+          source: 'chart()',
+          metadata: {},
+          outputs: [vegaLiteChart],
+          execution_count: 3,
         },
       ],
     }),
@@ -191,6 +223,39 @@ test('desktop: expands long source with live edits and expands tables past 32em'
   await expect(dialog.locator('.expanded-html-host')).toContainText('Moon 19');
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
+});
+
+test('desktop: Expand chart draws the chart wider than inline, Escape returns focus (#1399)', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await openSaved(page);
+
+  const cell = page.locator('.jp-CodeCell').nth(3);
+  await expect(cell.locator('.gn-output-bar[data-kind="chart"]')).toHaveCount(1);
+  const inline = cell.locator('.jp-RenderedVega img');
+  await expect(inline).toBeVisible();
+  const inlineBox = (await inline.boundingBox())!;
+
+  const button = cell.getByRole('button', { name: 'Expand chart' });
+  await button.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('heading')).toHaveText('Chart · Orbit periods');
+  const drawn = dialog.locator('.expanded-chart-host img');
+  await expect(drawn).toBeVisible();
+  await expect
+    .poll(async () => (await drawn.boundingBox())?.width ?? 0)
+    .toBeGreaterThan(inlineBox.width + 100);
+  const drawnBox = (await drawn.boundingBox())!;
+  const hostBox = (await dialog.locator('.expanded-chart-host').boundingBox())!;
+  expect(drawnBox.height).toBeLessThanOrEqual(hostBox.height);
+  // The aspect ratio holds.
+  expect(drawnBox.width / drawnBox.height).toBeCloseTo(inlineBox.width / inlineBox.height, 1);
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(button).toBeFocused();
 });
 
 test.describe('touch and narrow responsive layouts (#822)', () => {

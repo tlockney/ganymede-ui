@@ -148,13 +148,16 @@ vi.mock('../lib/cell-controls', async importOriginal => ({
 // that says what "saved output" means (#852), and a look again when a kernel
 // comes or goes (#813).
 const outputLabels = vi.hoisted(() => ({
-  options: undefined as { runs: unknown; onExpandTable?: (target: unknown) => void } | undefined,
+  options: undefined as { runs: unknown; onExpandOutput?: (target: unknown) => void } | undefined,
   refresh: vi.fn(),
 }));
 vi.mock('../lib/output-labels', async importOriginal => ({
   ...(await importOriginal<typeof import('../lib/output-labels')>()),
   attachOutputLabels: vi.fn(
-    (_notebook: unknown, options: { runs: unknown; onExpandTable?: (target: unknown) => void }) => {
+    (
+      _notebook: unknown,
+      options: { runs: unknown; onExpandOutput?: (target: unknown) => void },
+    ) => {
       outputLabels.options = options;
       return { dispose: vi.fn(), isDisposed: false, refresh: outputLabels.refresh };
     },
@@ -4153,7 +4156,7 @@ describe('NotebookPane progress reporting (#913)', () => {
 
     // Table expansion opens table view and auto-closes when switching to Journal.
     act(() => {
-      outputLabels.options?.onExpandTable?.({
+      outputLabels.options?.onExpandOutput?.({
         cell: fakeNb.widgets[0],
         outputIndex: 0,
         output: tableOutput,

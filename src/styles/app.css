@@ -5094,13 +5094,38 @@ button {
   display: block;
 }
 
+.expanded-chart-host {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px;
+}
+
+/* The chart is an image of the SVG: scale it to the host's width, keep its
+   aspect ratio, and never taller than the space the dialog leaves. */
+.expanded-chart-host .jp-RenderedVega,
+.expanded-chart-host .jp-RenderedSVG {
+  display: block;
+}
+
+.expanded-chart-host img,
+.expanded-chart-host svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: calc(100vh - 140px);
+  object-fit: contain;
+  object-position: left top;
+}
+
 @media (max-width: 600px) {
   .expanded-header {
     padding: calc(8px + var(--safe-top)) 10px 8px;
   }
 
   .expanded-table-host,
-  .expanded-html-host {
+  .expanded-html-host,
+  .expanded-chart-host {
     padding: 8px 10px 10px;
   }
 }

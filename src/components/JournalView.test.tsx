@@ -1381,6 +1381,42 @@ describe('opening, input and position keeping (#816, review)', () => {
   });
 });
 
+describe('Expand chart in the journal (#1399)', () => {
+  it('offers one Expand chart bar on a chart output and opens it', async () => {
+    const nb = new YNotebook();
+    nb.addCell({
+      cell_type: 'code',
+      id: 'chart-code',
+      source: 'chart',
+      execution_count: 2,
+      metadata: agent('executed'),
+      outputs: [
+        {
+          output_type: 'display_data',
+          data: {
+            'application/vnd.vegalite.v5+json': {
+              title: 'Moons',
+              mark: 'bar',
+              data: { values: [{ a: 1 }] },
+            },
+          },
+          metadata: {},
+        },
+        { output_type: 'display_data', data: { 'text/plain': 'x' }, metadata: {} },
+      ],
+    });
+    show(nb);
+    expect(screen.queryByRole('button', { name: 'Expand table' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Expand chart' }));
+    expect(await screen.findByRole('dialog', { name: 'Chart · Moons' })).toHaveAttribute(
+      'data-kind',
+      'chart',
+    );
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
 describe('clean-run badge (#702, ganymede#944)', () => {
   const openRoom: Partial<NotebookRoom> = {
     live: true,
