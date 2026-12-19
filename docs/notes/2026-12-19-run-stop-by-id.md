@@ -1,4 +1,4 @@
-## 2026-12-19, Stop stops the run by its id
+## 2026-12-19, Stop stops the run by its id (#1520)
 
 The WebKit nightly failed `e2e/run-params.spec.ts`'s "Stop during a long
 run" test on 2026-12-19 on both tries, after failing its first try on
