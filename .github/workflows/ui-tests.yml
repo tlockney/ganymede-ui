@@ -35,7 +35,7 @@ on:
         type: string
 
 env:
-  CDP_KERNEL_VERSION: '0.18.0'
+  CDP_KERNEL_VERSION: '0.20.0'
 
 concurrency:
   group: ui-tests-${{ github.ref }}-${{ inputs.platform || 'all' }}
