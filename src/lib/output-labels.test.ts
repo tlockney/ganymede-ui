@@ -568,28 +568,27 @@ describe('chart expansion bar (#1399)', () => {
     // Registered ahead of Vega and unsafe: a trusted cell would draw it
     // (preferredMimeType 'any'), an untrusted one skips it ('ensure').
     const unsafeMime = 'application/x-unsafe-test';
-    const make = () => {
-      open([cellWith('c', [chartOutput({ [unsafeMime]: 'x' })])]);
-      notebook.rendermime.addFactory(
-        { safe: false, mimeTypes: [unsafeMime], createRenderer: () => new Widget() as never },
-        0,
-      );
-    };
-    make();
+    open([cellWith('c', [chartOutput({ [unsafeMime]: 'x' })])]);
+    notebook.rendermime.addFactory(
+      {
+        safe: false,
+        mimeTypes: [unsafeMime],
+        createRenderer: () => Object.assign(new Widget(), { renderModel: async () => {} }) as never,
+      },
+      0,
+    );
     expect(notebook.model!.cells.get(0)!.trusted).toBe(false);
     labels!.dispose();
-    const requests: unknown[] = [];
-    labels = attachOutputLabels(notebook, {
-      runs: runs!,
-      onExpandOutput: request => requests.push(request),
-    });
+    labels = attachOutputLabels(notebook, { runs: runs!, onExpandOutput: () => {} });
     await settle();
     expect(bars().filter(b => b.dataset.kind === 'chart')).toHaveLength(1);
 
-    // The same bundle in a trusted cell is drawn by the unsafe type: no chart bar.
+    // The same bundle in a trusted cell is drawn by the unsafe type: no chart bar,
+    // and the output is still there (not lost to a render error).
     notebook.model!.cells.get(0)!.trusted = true;
     labels!.refresh();
     await settle();
+    expect(notebook.node.querySelectorAll('.jp-OutputArea-child')).toHaveLength(1);
     expect(bars().filter(b => b.dataset.kind === 'chart')).toHaveLength(0);
   });
 
