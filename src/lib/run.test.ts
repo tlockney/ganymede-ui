@@ -74,7 +74,8 @@ describe('run with parameters', () => {
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     const stop = fetch.mock.calls[1]![0] as Request;
     expect(stop.method).toBe('DELETE');
-    expect(stop.url).toBe(`http://h/api/notebooks/run/${id}`);
+    // ServerConnection adds a cache-busting query to the URL.
+    expect(new URL(stop.url).pathname).toBe(`/api/notebooks/run/${id}`);
 
     // A run that has answered has nothing to stop.
     fetch.mockResolvedValueOnce(json({ status: 'ok', results: {} }));
