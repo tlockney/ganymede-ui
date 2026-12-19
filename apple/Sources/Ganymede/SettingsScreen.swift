@@ -382,7 +382,7 @@ struct AgentSettingsView: View {
                     )
                     .plainTextInput()
                     .focused($customModelFocused)
-                    .onChange(of: customModelFocused) { _, focused in
+                    .onChange(of: customModelFocused, initial: true) { _, focused in
                         if focused { modelFieldWritesHeld = false }
                     }
                 }

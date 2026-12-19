@@ -275,5 +275,17 @@ final class AgentKeysTests: XCTestCase {
             XCTAssertTrue(block.contains("modelFieldWritesHeld = true"),
                           "line \(index + 1): customModel = false must be followed by modelFieldWritesHeld = true")
         }
+        // The field's focus lifts the hold, so a custom ID can be typed.
+        let focusClear = lines.indices.contains { index in
+            lines[index].hasPrefix(".onChange(of: customModelFocused")
+                && lines[(index + 1)...].prefix(2).contains("if focused { modelFieldWritesHeld = false }")
+        }
+        XCTAssertTrue(focusClear, "An onChange of customModelFocused must set modelFieldWritesHeld = false")
+        // Picking Custom… lifts it too.
+        let customCase = lines.indices.contains { index in
+            lines[index] == "case .custom:"
+                && lines[(index + 1)...].prefix(2).contains("modelFieldWritesHeld = false")
+        }
+        XCTAssertTrue(customCase, "The picker's .custom branch must set modelFieldWritesHeld = false")
     }
 }
