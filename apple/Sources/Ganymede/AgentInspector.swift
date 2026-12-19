@@ -666,8 +666,8 @@ struct AgentInspectorView: View {
                 // streamed snapshot, and a lazy stack's size invalidation
                 // during the window's layout pass asks AppKit for yet another
                 // Update Constraints pass, which throws once the passes
-                // outnumber the window's views. A transcript is a few dozen
-                // rows, so laying them all out costs little.
+                // outnumber the window's views. The cost is laying out every
+                // row on each snapshot, which a long session pays for.
                 VStack(alignment: .leading, spacing: 10) {
                     if snapshot.messages.isEmpty {
                         Text("Ask the agent to read, edit, or run cells in this notebook.")
