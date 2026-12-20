@@ -419,6 +419,19 @@ count_local_origins() {
   if [ -z "$files" ]; then echo 0; else printf '%s\n' "$files" | wc -l | tr -d ' '; fi
 }
 
+# The UI tests' own data stores (`UITestHarness.pageStoreMarker`, "GNYU"),
+# one directory each. Only the last launch's page and kernel stores may stay:
+# each launch removes the earlier ones. `-iname`, as WebKit may name the
+# directory with the identifier's uppercase or lowercase hex.
+website_data_stores="$HOME/Library/WebKit/com.ganymede-server.Ganymede/WebsiteDataStore"
+count_test_stores() {
+  local dirs
+  [ -d "$website_data_stores" ] || { echo 0; return 0; }
+  dirs=$(find "$website_data_stores" -mindepth 1 -maxdepth 1 -type d -iname '474E5955-*' 2>/dev/null || true)
+  if [ -z "$dirs" ]; then echo 0; else printf '%s\n' "$dirs" | wc -l | tr -d ' '; fi
+}
+max_test_stores=2
+
 run_macos() {
   local bundle="$result_dir/GanymedeUITests-macOS.xcresult"
   rm -rf "$bundle"
@@ -432,7 +445,7 @@ run_macos() {
     return 0
   fi
   echo "==> Running GanymedeUITests (macOS)"
-  local origins_before origins_after status=0
+  local origins_before origins_after stores_after status=0
   origins_before=$(count_local_origins)
   xcodebuild test "${xc_common[@]}" \
     -scheme GanymedeUITests \
@@ -445,6 +458,12 @@ run_macos() {
   echo "==> 127.0.0.1 origins in the app's default WebKit data: $origins_before before, $origins_after after"
   if [ "$origins_after" -gt "$origins_before" ]; then
     echo "error: the UI tests left $((origins_after - origins_before)) server origin(s) in $website_data_default (#1499)" >&2
+    [ "$status" -ne 0 ] || status=1
+  fi
+  stores_after=$(count_test_stores)
+  echo "==> UI test data stores left in the app's WebKit folder: $stores_after (at most $max_test_stores)"
+  if [ "$stores_after" -gt "$max_test_stores" ]; then
+    echo "error: $stores_after UI test data stores remain in $website_data_stores; only the last launch's page and kernel stores may (#1499)" >&2
     [ "$status" -ne 0 ] || status=1
   fi
   return "$status"

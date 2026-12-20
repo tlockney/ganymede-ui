@@ -222,7 +222,8 @@ final class UITestHarnessTests: XCTestCase {
 
     // MARK: Page data store (#1499)
 
-    private let kernelStore = UUID(uuidString: "6A1D3C2E-5B7F-4E81-9C0A-2F4D8B6E1A57")!
+    private let kernelStore = AppKernels.kernelStore
+    private let plain = UUID(uuidString: "11111111-2222-4333-8444-555566667777")!
     private let marked = UUID(uuidString: "474E5955-1111-4222-8333-444455556666")!
     private let otherMarked = UUID(uuidString: "474E5955-AAAA-4BBB-8CCC-DDDDEEEEFFFF")!
 
@@ -269,13 +270,97 @@ final class UITestHarnessTests: XCTestCase {
         }
     }
 
-    func testStaleIdentifiersKeepCurrentKernelAndUnmarked() {
-        let plain = UUID(uuidString: "11111111-2222-4333-8444-555566667777")!
+    func testStaleIdentifiersKeepBothCurrentKernelAndUnmarked() {
         let stale = UITestHarness.staleIdentifiers(
-            all: [marked, otherMarked, kernelStore, plain], keeping: marked)
-        XCTAssertEqual(stale, [otherMarked])
-        XCTAssertEqual(UITestHarness.staleIdentifiers(all: [marked, kernelStore, plain], keeping: marked), [])
-        XCTAssertEqual(UITestHarness.staleIdentifiers(all: [], keeping: marked), [])
+            all: [marked, otherMarked, stale1, kernelStore, plain, stale2], keeping: [marked, otherMarked])
+        XCTAssertEqual(stale, [stale1, stale2])
+        XCTAssertEqual(
+            UITestHarness.staleIdentifiers(all: [marked, kernelStore, plain], keeping: [marked, otherMarked]), [])
+        XCTAssertEqual(UITestHarness.staleIdentifiers(all: [], keeping: [marked]), [])
+    }
+
+    private let stale1 = UUID(uuidString: "474E5955-0000-4000-8000-000000000001")!
+    private let stale2 = UUID(uuidString: "474E5955-0000-4000-8000-000000000002")!
+
+    /// A `make` that hands out `ids` in order.
+    private func maker(_ ids: [UUID]) -> () -> UUID {
+        var rest = ids
+        return { rest.removeFirst() }
+    }
+
+    private func withSuite(_ body: (UserDefaults) throws -> Void) throws {
+        let suite = "com.ganymede-server.Ganymede.tests.datastore.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        try body(defaults)
+    }
+
+    func testFreshLaunchMakesAndSavesBothIdentifiersUnderOwnKeys() throws {
+        try withSuite { defaults in
+            // Saved values of an earlier launch are replaced.
+            defaults.set(stale1.uuidString, forKey: UITestHarness.pageDataStoreKey)
+            defaults.set(stale2.uuidString, forKey: UITestHarness.kernelDataStoreKey)
+            var kept: [Set<UUID>] = []
+            let ids = UITestHarness.launchStoreIdentifiers(
+                defaults: defaults, keepState: false, make: maker([marked, otherMarked]),
+                cleanup: { kept.append($0) })
+            XCTAssertEqual(ids.page, marked)
+            XCTAssertEqual(ids.kernel, otherMarked)
+            XCTAssertEqual(defaults.string(forKey: UITestHarness.pageDataStoreKey), marked.uuidString)
+            XCTAssertEqual(defaults.string(forKey: UITestHarness.kernelDataStoreKey), otherMarked.uuidString)
+            XCTAssertEqual(kept, [[marked, otherMarked]])
+        }
+    }
+
+    func testKeepStateReusesBothSavedIdentifiersAndSavesNothing() throws {
+        try withSuite { defaults in
+            defaults.set(marked.uuidString, forKey: UITestHarness.pageDataStoreKey)
+            defaults.set(otherMarked.uuidString, forKey: UITestHarness.kernelDataStoreKey)
+            var kept: [Set<UUID>] = []
+            let ids = UITestHarness.launchStoreIdentifiers(
+                defaults: defaults, keepState: true, make: maker([stale1, stale2]),
+                cleanup: { kept.append($0) })
+            XCTAssertEqual(ids.page, marked)
+            XCTAssertEqual(ids.kernel, otherMarked)
+            XCTAssertEqual(defaults.string(forKey: UITestHarness.pageDataStoreKey), marked.uuidString)
+            XCTAssertEqual(defaults.string(forKey: UITestHarness.kernelDataStoreKey), otherMarked.uuidString)
+            // The cleanup still runs, and keeps both reused stores.
+            XCTAssertEqual(kept, [[marked, otherMarked]])
+        }
+    }
+
+    func testKeepStateMakesAndSavesOnlyTheMissingIdentifier() throws {
+        try withSuite { defaults in
+            defaults.set(marked.uuidString, forKey: UITestHarness.pageDataStoreKey)
+            let ids = UITestHarness.launchStoreIdentifiers(
+                defaults: defaults, keepState: true, make: maker([otherMarked]), cleanup: { _ in })
+            XCTAssertEqual(ids.page, marked)
+            XCTAssertEqual(ids.kernel, otherMarked)
+            XCTAssertEqual(defaults.string(forKey: UITestHarness.pageDataStoreKey), marked.uuidString)
+            XCTAssertEqual(defaults.string(forKey: UITestHarness.kernelDataStoreKey), otherMarked.uuidString)
+        }
+    }
+
+    func testCleanupRemovesStaleMarkedStoresAndKeepsBothCurrentKernelAndUnmarked() async {
+        var removed: [UUID] = []
+        await UITestHarness.removeStaleStores(
+            keeping: [marked, otherMarked],
+            fetchAll: { [self.stale1, self.marked, self.kernelStore, self.plain, self.otherMarked, self.stale2] },
+            remove: { removed.append($0) })
+        XCTAssertEqual(removed, [stale1, stale2])
+    }
+
+    func testCleanupGoesOnAfterAStoreFailsToRemove() async {
+        struct Busy: Error {}
+        var removed: [UUID] = []
+        await UITestHarness.removeStaleStores(
+            keeping: [marked],
+            fetchAll: { [self.stale1, self.stale2] },
+            remove: { id in
+                if id == self.stale1 { throw Busy() }
+                removed.append(id)
+            })
+        XCTAssertEqual(removed, [stale2])
     }
 
     /// A later edit must not drop the tests' store from a page that loads the
@@ -295,5 +380,9 @@ final class UITestHarnessTests: XCTestCase {
             contentsOf: sources.appendingPathComponent("ShortcutsPane.swift"), encoding: .utf8)
         let makeView = try XCTUnwrap(shortcuts.range(of: "func makeView()"))
         XCTAssertTrue(String(shortcuts[makeView.lowerBound...].prefix(600)).contains(line), "ShortcutsPane.makeView")
+        let kernels = try String(
+            contentsOf: sources.appendingPathComponent("AppKernels.swift"), encoding: .utf8)
+        XCTAssertTrue(
+            kernels.contains("config.websiteDataStore = UITestHarness.kernelDataStore()"), "AppKernels.init")
     }
 }
