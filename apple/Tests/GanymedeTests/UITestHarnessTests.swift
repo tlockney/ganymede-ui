@@ -219,4 +219,81 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertNil(testDefaults.persistentDomain(forName: keepStateConfig.suiteName)?["ApplePersistenceIgnoreState"])
     }
     #endif
+
+    // MARK: Page data store (#1499)
+
+    private let kernelStore = UUID(uuidString: "6A1D3C2E-5B7F-4E81-9C0A-2F4D8B6E1A57")!
+    private let marked = UUID(uuidString: "474E5955-1111-4222-8333-444455556666")!
+    private let otherMarked = UUID(uuidString: "474E5955-AAAA-4BBB-8CCC-DDDDEEEEFFFF")!
+
+    func testMadeIdentifiersAreMarked() {
+        for _ in 0..<20 {
+            let id = UITestHarness.makePageStoreIdentifier()
+            XCTAssertTrue(id.uuidString.hasPrefix("474E5955"))
+            XCTAssertTrue(UITestHarness.isPageStoreIdentifier(id))
+        }
+        XCTAssertNotEqual(UITestHarness.makePageStoreIdentifier(), UITestHarness.makePageStoreIdentifier())
+    }
+
+    func testKernelStoreAndOtherIdentifiersAreNotMarked() {
+        XCTAssertFalse(UITestHarness.isPageStoreIdentifier(kernelStore))
+        XCTAssertFalse(UITestHarness.isPageStoreIdentifier(UUID(uuidString: "00000000-0000-0000-0000-000000000000")!))
+    }
+
+    func testFreshLaunchMakesNewIdentifierEvenWhenOneIsSaved() {
+        let choice = UITestHarness.pageStoreIdentifier(
+            saved: marked.uuidString, keepState: false, make: { self.otherMarked })
+        XCTAssertEqual(choice.id, otherMarked)
+        XCTAssertTrue(choice.save)
+    }
+
+    func testKeepStateReusesSavedIdentifier() {
+        let choice = UITestHarness.pageStoreIdentifier(
+            saved: marked.uuidString, keepState: true, make: { self.otherMarked })
+        XCTAssertEqual(choice.id, marked)
+        XCTAssertFalse(choice.save)
+    }
+
+    func testKeepStateWithNothingSavedMakesAndSavesOne() {
+        let choice = UITestHarness.pageStoreIdentifier(saved: nil, keepState: true, make: { self.otherMarked })
+        XCTAssertEqual(choice.id, otherMarked)
+        XCTAssertTrue(choice.save)
+    }
+
+    func testKeepStateDoesNotReuseAnUnmarkedOrGarbledSavedValue() {
+        for saved in [kernelStore.uuidString, "not-a-uuid", ""] {
+            let choice = UITestHarness.pageStoreIdentifier(
+                saved: saved, keepState: true, make: { self.otherMarked })
+            XCTAssertEqual(choice.id, otherMarked, saved)
+            XCTAssertTrue(choice.save, saved)
+        }
+    }
+
+    func testStaleIdentifiersKeepCurrentKernelAndUnmarked() {
+        let plain = UUID(uuidString: "11111111-2222-4333-8444-555566667777")!
+        let stale = UITestHarness.staleIdentifiers(
+            all: [marked, otherMarked, kernelStore, plain], keeping: marked)
+        XCTAssertEqual(stale, [otherMarked])
+        XCTAssertEqual(UITestHarness.staleIdentifiers(all: [marked, kernelStore, plain], keeping: marked), [])
+        XCTAssertEqual(UITestHarness.staleIdentifiers(all: [], keeping: marked), [])
+    }
+
+    /// A later edit must not drop the tests' store from a page that loads the
+    /// app's own server, or the tests fill the installed app's website data.
+    func testPagesOfTheAppsServerUseTheTestsStore() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()  // GanymedeTests
+            .deletingLastPathComponent()  // Tests
+            .deletingLastPathComponent()  // apple
+            .appendingPathComponent("Sources/Ganymede", isDirectory: true)
+        let line = "websiteDataStore = UITestHarness.pageDataStore()"
+        let web = try String(contentsOf: sources.appendingPathComponent("WebView.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(web.range(of: "func makeWebView(keepRunning"))
+        let makeWebView = String(web[start.lowerBound...].prefix(600))
+        XCTAssertTrue(makeWebView.contains(line), "WebViewCoordinator.makeWebView")
+        let shortcuts = try String(
+            contentsOf: sources.appendingPathComponent("ShortcutsPane.swift"), encoding: .utf8)
+        let makeView = try XCTUnwrap(shortcuts.range(of: "func makeView()"))
+        XCTAssertTrue(String(shortcuts[makeView.lowerBound...].prefix(600)).contains(line), "ShortcutsPane.makeView")
+    }
 }

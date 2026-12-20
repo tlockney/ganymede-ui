@@ -157,6 +157,52 @@ enum UITestHarness {
         return CGSize(width: width, height: height)
     }
 
+    // MARK: Page data store (#1499)
+
+    /// The key, in the test's isolated defaults, of the page data store's
+    /// identifier.
+    static let pageDataStoreKey = "uitest.pageDataStore"
+
+    /// The first 4 bytes (8 hex digits, "GNYU" in ASCII) of every identifier
+    /// of a test's page data store. It tells those stores apart from any
+    /// other the app has (`AppKernels.kernelStore`, and whatever is added
+    /// later), so the cleanup below never removes one of those.
+    static let pageStoreMarker = "474E5955"
+
+    /// A random UUID whose first 4 bytes are `pageStoreMarker`.
+    static func makePageStoreIdentifier() -> UUID {
+        let rest = UUID().uuidString.dropFirst(pageStoreMarker.count)
+        return UUID(uuidString: pageStoreMarker + rest) ?? UUID()
+    }
+
+    /// Whether `id` was made by `makePageStoreIdentifier`.
+    static func isPageStoreIdentifier(_ id: UUID) -> Bool {
+        id.uuidString.hasPrefix(pageStoreMarker)
+    }
+
+    /// The identifier this launch's page store gets. A fresh launch
+    /// (`keepState` false) always makes a new one, as the saved one went
+    /// with the cleared defaults; a `--uitest-keep-state` relaunch reuses the
+    /// saved one so the page keeps its storage, cookies and service worker.
+    /// A saved value that isn't a marked identifier is not reused (the
+    /// cleanup would never remove it). `save` says to write `id` back.
+    static func pageStoreIdentifier(
+        saved: String?,
+        keepState: Bool,
+        make: () -> UUID = makePageStoreIdentifier
+    ) -> (id: UUID, save: Bool) {
+        if keepState, let saved, let id = UUID(uuidString: saved), isPageStoreIdentifier(id) {
+            return (id, false)
+        }
+        return (make(), true)
+    }
+
+    /// The test page stores in `all` other than `keeping`: what the cleanup
+    /// removes. Never the kernel store or any unmarked identifier.
+    static func staleIdentifiers(all: [UUID], keeping: UUID) -> [UUID] {
+        all.filter { $0 != keeping && isPageStoreIdentifier($0) }
+    }
+
     #if DEBUG
     private final class RuntimeState {
         let config: Config
@@ -219,6 +265,45 @@ enum UITestHarness {
 
     static var active: Config? { runtime?.config }
     static var isActive: Bool { runtime != nil }
+
+    @MainActor private static var cachedPageStore: WKWebsiteDataStore?
+
+    /// The data store for a page that loads the app's own server (#1499).
+    /// `.default()` outside `-UITesting`. Under it, a persistent store of the
+    /// test's own, made once and shared by every page of the launch (they
+    /// share the server's login cookie and storage, as they do through
+    /// `.default()`), so the tests leave nothing in the installed app's
+    /// website data: each fresh launch's new server port is a new origin,
+    /// and its service worker caches the app again.
+    @MainActor
+    static func pageDataStore() -> WKWebsiteDataStore {
+        guard let runtime else { return .default() }
+        if let store = cachedPageStore { return store }
+        let choice = pageStoreIdentifier(
+            saved: runtime.defaults.string(forKey: pageDataStoreKey),
+            keepState: runtime.config.keepState
+        )
+        if choice.save {
+            runtime.defaults.set(choice.id.uuidString, forKey: pageDataStoreKey)
+        }
+        let store = WKWebsiteDataStore(forIdentifier: choice.id)
+        cachedPageStore = store
+        // On every launch, not only a fresh one: the current store is kept,
+        // so a keep-state launch removes nothing it needs, and one after a
+        // crashed run still cleans up what that run left.
+        Task { @MainActor in await removeStalePageStores(keeping: choice.id) }
+        return store
+    }
+
+    /// Removes the earlier launches' page stores. A cleanup: errors are
+    /// ignored (a store still in use by another process stays).
+    @MainActor
+    private static func removeStalePageStores(keeping current: UUID) async {
+        let all = await WKWebsiteDataStore.fetchAllDataStoreIdentifiers()
+        for id in staleIdentifiers(all: all, keeping: current) {
+            try? await WKWebsiteDataStore.remove(forIdentifier: id)
+        }
+    }
     static var defaults: UserDefaults { runtime?.defaults ?? .standard }
     static var preferredColorScheme: ColorScheme? { runtime?.config.appearance?.colorScheme }
     static var shouldSkipTabRestore: Bool {
@@ -415,6 +500,8 @@ enum UITestHarness {
     static let defaults: UserDefaults = .standard
     static let preferredColorScheme: ColorScheme? = nil
     static let shouldSkipTabRestore = false
+
+    @MainActor static func pageDataStore() -> WKWebsiteDataStore { .default() }
 
     static func secretStore(fallback: @autoclosure () -> any SecretStore) -> any SecretStore {
         fallback()

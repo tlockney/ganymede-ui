@@ -214,6 +214,8 @@ apple/scripts/run-uitests.sh all
 apple/scripts/capture-screenshots.sh apple/build/screenshots
 ```
 
+Under `-UITesting` the app's pages use a WebKit data store of the test's own (`UITestHarness.pageDataStore()`), so the tests leave no cache in the installed app's website data.
+
 To run some tests on CI, for example a flaky one, dispatch UI Tests on a
 branch with `platform`, `only_testing` (test classes or `Class/method`) and
 `iterations` (1-99), with `capture_screenshots` off:
