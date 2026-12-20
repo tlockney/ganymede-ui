@@ -214,6 +214,8 @@ apple/scripts/run-uitests.sh all
 apple/scripts/capture-screenshots.sh apple/build/screenshots
 ```
 
+Under `-UITesting` the app's pages (the API reference's too) and its kernel page each use a WebKit data store of the test's own (`UITestHarness.pageDataStore()`, `kernelDataStore()`), so the tests leave no cache in the installed app's website data or kernel store. `run-uitests.sh` checks after a macOS run that no `127.0.0.1` origin was added to the default store and that at most 4 test stores remain (the last two launches'). Removing old ports' data in normal use is #1523.
+
 To run some tests on CI, for example a flaky one, dispatch UI Tests on a
 branch with `platform`, `only_testing` (test classes or `Class/method`) and
 `iterations` (1-99), with `capture_screenshots` off:
@@ -225,6 +227,14 @@ gh workflow run ui-tests.yml --ref my-branch -f platform=ipad \
 
 Locally, `UITEST_ONLY=IOSZenUITests UITEST_ITERATIONS=5
 apple/scripts/run-uitests.sh ipad` does the same.
+
+The nightly run, and a dispatch with `platform=all`, run one job per
+platform (macOS, iPad, iPhone) in parallel, each with its own timeout;
+`platform=ios` runs the iPad and iPhone jobs. A job that fails uploads
+`ui-test-results-<platform>`, and a dispatch with `capture_screenshots`
+uploads `app-screenshots-<platform>`. Dispatch Mac-only `only_testing`
+names with `platform=macos`: under `all` the iPad and iPhone jobs would
+set up a runner only to skip.
 
 On macOS, headless XCUITest runs (`GanymedeUITests`) require Automation Mode
 without per-run authentication prompts (`sudo DevToolsSecurity -enable` and
