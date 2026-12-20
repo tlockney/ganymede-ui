@@ -37,5 +37,7 @@ in normal use is not done here.
 
 **Checks.** No Swift toolchain in the container, so the Swift was read, not
 built. The unit tests cover the identifier decisions and a source scan of the two
-sites; the store's effect on `WebsiteData/Default` is checked on CI only by the UI
-tests.
+sites. `run-uitests.sh` counts the `127.0.0.1` origins in the app's default
+`WebsiteData/Default` before and after the macOS XCUITests and fails the run
+when the count grows, so the issue's "adds no folders" holds on every macOS UI
+Tests run (the test runner's sandbox can't read that folder, the script can).

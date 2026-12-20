@@ -406,6 +406,19 @@ start_sampler() {
   sampler_pid=$!
 }
 
+# Origins of the app's own server (`127.0.0.1`) in the default WebKit data
+# store the installed app uses. UI tests give their pages a store of their
+# own (#1499), so a macOS run must not add any here.
+website_data_default="$HOME/Library/WebKit/com.ganymede-server.Ganymede/WebsiteData/Default"
+count_local_origins() {
+  local files
+  [ -d "$website_data_default" ] || { echo 0; return 0; }
+  # grep finds nothing (status 1) on a clean store: not an error here.
+  files=$(find "$website_data_default" -type f -name origin -print0 2>/dev/null \
+    | xargs -0 grep -la '127\.0\.0\.1' 2>/dev/null || true)
+  if [ -z "$files" ]; then echo 0; else printf '%s\n' "$files" | wc -l | tr -d ' '; fi
+}
+
 run_macos() {
   local bundle="$result_dir/GanymedeUITests-macOS.xcresult"
   rm -rf "$bundle"
@@ -419,13 +432,22 @@ run_macos() {
     return 0
   fi
   echo "==> Running GanymedeUITests (macOS)"
+  local origins_before origins_after status=0
+  origins_before=$(count_local_origins)
   xcodebuild test "${xc_common[@]}" \
     -scheme GanymedeUITests \
     -destination platform=macOS \
     -resultBundlePath "$bundle" \
     ${only[@]+"${only[@]}"} \
     ${repeat[@]+"${repeat[@]}"} \
-    "${cli_env[@]}"
+    "${cli_env[@]}" || status=$?
+  origins_after=$(count_local_origins)
+  echo "==> 127.0.0.1 origins in the app's default WebKit data: $origins_before before, $origins_after after"
+  if [ "$origins_after" -gt "$origins_before" ]; then
+    echo "error: the UI tests left $((origins_after - origins_before)) server origin(s) in $website_data_default (#1499)" >&2
+    [ "$status" -ne 0 ] || status=1
+  fi
+  return "$status"
 }
 
 run_sim() {
