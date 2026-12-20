@@ -324,8 +324,20 @@ enum UITestHarness {
                 Task { @MainActor in
                     await removeStaleStores(
                         keeping: keeping,
-                        fetchAll: { await WKWebsiteDataStore.fetchAllDataStoreIdentifiers() },
-                        remove: { try await WKWebsiteDataStore.remove(forIdentifier: $0) })
+                        // WebKit gives these completion handlers only (no
+                        // async import of the fetch on the CI SDK).
+                        fetchAll: {
+                            await withCheckedContinuation { done in
+                                WKWebsiteDataStore.fetchAllDataStoreIdentifiers { done.resume(returning: $0) }
+                            }
+                        },
+                        remove: { id in
+                            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+                                WKWebsiteDataStore.remove(forIdentifier: id) { error in
+                                    if let error { done.resume(throwing: error) } else { done.resume() }
+                                }
+                            }
+                        })
                 }
             })
         launchIdentifiers = ids
