@@ -214,7 +214,7 @@ apple/scripts/run-uitests.sh all
 apple/scripts/capture-screenshots.sh apple/build/screenshots
 ```
 
-Under `-UITesting` the app's pages and its kernel page each use a WebKit data store of the test's own (`UITestHarness.pageDataStore()`, `kernelDataStore()`), so the tests leave no cache in the installed app's website data or kernel store. `run-uitests.sh` checks after a macOS run that no `127.0.0.1` origin was added to the default store and that at most 2 test stores remain. Removing old ports' data in normal use is a separate follow-up.
+Under `-UITesting` the app's pages and its kernel page each use a WebKit data store of the test's own (`UITestHarness.pageDataStore()`, `kernelDataStore()`), so the tests leave no cache in the installed app's website data or kernel store. `run-uitests.sh` checks after a macOS run that no `127.0.0.1` origin was added to the default store and that at most 4 test stores remain (the last two launches'). Removing old ports' data in normal use is a separate follow-up.
 
 To run some tests on CI, for example a flaky one, dispatch UI Tests on a
 branch with `platform`, `only_testing` (test classes or `Class/method`) and

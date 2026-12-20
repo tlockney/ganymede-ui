@@ -420,9 +420,12 @@ count_local_origins() {
 }
 
 # The UI tests' own data stores (`UITestHarness.pageStoreMarker`, "GNYU"),
-# one directory each. Only the last launch's page and kernel stores may stay:
-# each launch removes the earlier ones. `-iname`, as WebKit may name the
-# directory with the identifier's uppercase or lowercase hex.
+# one directory each. Each launch removes the earlier ones, so only the last
+# launch's page and kernel stores should stay; the limit also allows the one
+# before, in case the last launch quit before its cleanup finished. A run
+# makes dozens of launches, so a broken cleanup still trips it. `-iname`, as
+# WebKit may name the directory with the identifier's uppercase or
+# lowercase hex.
 website_data_stores="$HOME/Library/WebKit/com.ganymede-server.Ganymede/WebsiteDataStore"
 count_test_stores() {
   local dirs
@@ -430,7 +433,7 @@ count_test_stores() {
   dirs=$(find "$website_data_stores" -mindepth 1 -maxdepth 1 -type d -iname '474E5955-*' 2>/dev/null || true)
   if [ -z "$dirs" ]; then echo 0; else printf '%s\n' "$dirs" | wc -l | tr -d ' '; fi
 }
-max_test_stores=2
+max_test_stores=4
 
 run_macos() {
   local bundle="$result_dir/GanymedeUITests-macOS.xcresult"
@@ -463,7 +466,7 @@ run_macos() {
   stores_after=$(count_test_stores)
   echo "==> UI test data stores left in the app's WebKit folder: $stores_after (at most $max_test_stores)"
   if [ "$stores_after" -gt "$max_test_stores" ]; then
-    echo "error: $stores_after UI test data stores remain in $website_data_stores; only the last launch's page and kernel stores may (#1499)" >&2
+    echo "error: $stores_after UI test data stores remain in $website_data_stores; only the last launches' page and kernel stores may (#1499)" >&2
     [ "$status" -ne 0 ] || status=1
   fi
   return "$status"

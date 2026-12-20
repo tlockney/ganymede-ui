@@ -55,7 +55,7 @@ called with both ids, which stores it removes (stale marked ones only, never
 either current one, `AppKernels.kernelStore` or an unmarked one), and a source
 scan of the three sites. `run-uitests.sh` checks two things after the macOS
 XCUITests, and prints both counts: the `127.0.0.1` origins in the app's default
-`WebsiteData/Default` must not grow, and at most 2 test data stores (directories
-named `474E5955-*` in `WebsiteDataStore`) may remain, the last launch's page
+`WebsiteData/Default` must not grow, and at most 4 test data stores (directories
+named `474E5955-*` in `WebsiteDataStore`) may remain, the last two launches' page
 and kernel stores. The test runner's sandbox can't read those folders, the
 script can.
