@@ -226,6 +226,11 @@ gh workflow run ui-tests.yml --ref my-branch -f platform=ipad \
 Locally, `UITEST_ONLY=IOSZenUITests UITEST_ITERATIONS=5
 apple/scripts/run-uitests.sh ipad` does the same.
 
+The nightly run, and a dispatch with `platform=all`, run one job per
+platform (macOS, iPad, iPhone) in parallel, each with its own timeout;
+`platform=ios` runs the iPad and iPhone jobs. Each job uploads its own
+`ui-test-results-<platform>` and `app-screenshots-<platform>` artifacts.
+
 On macOS, headless XCUITest runs (`GanymedeUITests`) require Automation Mode
 without per-run authentication prompts (`sudo DevToolsSecurity -enable` and
 `sudo automationmodetool enable-automationmode-without-authentication`).
