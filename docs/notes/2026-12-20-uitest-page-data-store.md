@@ -36,24 +36,23 @@ launch's new port. Outside `-UITesting` (and in release builds)
   store; UI Tests runs one at a time.
 
 **Web views.** Changed: `WebViewCoordinator.makeWebView` (macOS and iOS) and
-`ShortcutsPane.makeView`, which load the app's own server, and `AppKernels`
-(the kernel page). Left: `HubSignInView` (already `.nonPersistent()`),
-`APIReference` (loads its own `apiref` scheme handler, not the server; it
-keeps the default store, as it needs no persistent data and writes no origin
-per port), the QuickLook preview (a separate extension). No popup web view is
+`ShortcutsPane.makeView`, which load the app's own server, `AppKernels`
+(the kernel page), and `APIReference.makeWebView` (its own `apiref` scheme,
+not the server, but the page keeps `localStorage`, which would otherwise land
+in the installed app's store). Left: `HubSignInView` (already
+`.nonPersistent()`), the QuickLook preview (a separate extension). No popup web view is
 made: `WebViewCoordinator.webView(_:createWebViewWith:…)` returns nil and
 loads the target in place.
 
 **Not done.** The issue's optional idea of removing old `127.0.0.1` port data
-in normal use (the installed app's own stores) is not done here; a follow-up
-issue is filed after the merge.
+in normal use (the installed app's own stores) is not done here: #1523.
 
 **Checks.** No Swift toolchain in the container, so the Swift was read, not
 built. The unit tests cover the identifier decisions for both stores (fresh,
 keep-state, a missing one), what is saved under which key, that the cleanup is
 called with both ids, which stores it removes (stale marked ones only, never
 either current one, `AppKernels.kernelStore` or an unmarked one), and a source
-scan of the three sites. `run-uitests.sh` checks two things after the macOS
+scan of the four sites. `run-uitests.sh` checks two things after the macOS
 XCUITests, and prints both counts: the `127.0.0.1` origins in the app's default
 `WebsiteData/Default` must not grow, and at most 4 test data stores (directories
 named `474E5955-*` in `WebsiteDataStore`) may remain, the last two launches' page

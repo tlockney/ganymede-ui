@@ -380,6 +380,11 @@ final class UITestHarnessTests: XCTestCase {
             contentsOf: sources.appendingPathComponent("ShortcutsPane.swift"), encoding: .utf8)
         let makeView = try XCTUnwrap(shortcuts.range(of: "func makeView()"))
         XCTAssertTrue(String(shortcuts[makeView.lowerBound...].prefix(600)).contains(line), "ShortcutsPane.makeView")
+        let reference = try String(
+            contentsOf: sources.appendingPathComponent("APIReference.swift"), encoding: .utf8)
+        let makeReference = try XCTUnwrap(reference.range(of: "func makeWebView()"))
+        XCTAssertTrue(
+            String(reference[makeReference.lowerBound...].prefix(600)).contains(line), "APIReference.makeWebView")
         let kernels = try String(
             contentsOf: sources.appendingPathComponent("AppKernels.swift"), encoding: .utf8)
         XCTAssertTrue(
